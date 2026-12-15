@@ -1,0 +1,323 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+packages:
+  - ca-certificates
+  - curl
+  - gnupg
+  - jq
+  - openssl
+  - ufw
+  - unattended-upgrades
+
+write_files:
+  - path: /etc/modules-load.d/br_netfilter.conf
+    permissions: "0644"
+    content: |
+      br_netfilter
+
+  - path: /etc/sysctl.d/99-gha-runner-bridge.conf
+    permissions: "0644"
+    content: |
+      net.bridge.bridge-nf-call-iptables = 1
+      net.bridge.bridge-nf-call-ip6tables = 1
+
+  - path: /etc/docker/daemon.json
+    permissions: "0644"
+    content: |
+      {
+        "live-restore": true,
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "20m",
+          "max-file": "3"
+        },
+        "default-ulimits": {
+          "nofile": {
+            "Name": "nofile",
+            "Hard": 65536,
+            "Soft": 65536
+          }
+        }
+      }
+
+  - path: /usr/local/sbin/install-pinned-repos.sh
+    permissions: "0750"
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      # Verified APT signing key fingerprints (Ubuntu 24.04 noble).
+      # Fail closed if downloaded key does not contain exactly one primary key matching the pinned fingerprint.
+      DOCKER_FPR="9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+      TAILSCALE_FPR="2596A99EAAB33821893C0A79458CA832957F5868"
+      OVERLAY_MODE="${OVERLAY_MODE:-tailscale}" # "tailscale" (commercial Standard) or "wireguard" (Ubuntu signed repo)
+
+      install -m 0755 -d /etc/apt/keyrings
+      TMPDIR_KEYS="$(mktemp -d)"
+      trap 'rm -rf "${TMPDIR_KEYS}"' EXIT
+
+      verify_and_install_key() {
+        local url="$1"
+        local expected_fpr="$2"
+        local dest="$3"
+        local raw="${TMPDIR_KEYS}/key.raw"
+
+        curl -fsSL --proto '=https' --tlsv1.2 "${url}" -o "${raw}"
+        mapfile -t fprs < <(gpg --show-keys --with-colons "${raw}" | awk -F: '$1 == "fpr" { print $10 }')
+        if [[ "${#fprs[@]}" -lt 1 || "${fprs[0]}" != "${expected_fpr}" ]]; then
+          echo "ERROR: GPG fingerprint mismatch for ${url}: got '${fprs[0]:-none}', expected '${expected_fpr}'" >&2
+          exit 1
+        fi
+        install -m 0644 "${raw}" "${dest}"
+      }
+
+      # 1. Official Docker Engine signed APT repository (replaces unverified curl | sh)
+      verify_and_install_key \
+        "https://download.docker.com/linux/ubuntu/gpg" \
+        "${DOCKER_FPR}" \
+        "/etc/apt/keyrings/docker.asc"
+
+      ARCH="$(dpkg --print-architecture)"
+      CODENAME="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME}")"
+      cat > /etc/apt/sources.list.d/docker.sources <<EOF
+      Types: deb
+      URIs: https://download.docker.com/linux/ubuntu
+      Suites: ${CODENAME}
+      Components: stable
+      Architectures: ${ARCH}
+      Signed-By: /etc/apt/keyrings/docker.asc
+      EOF
+
+      # 2. Overlay transport: Tailscale signed APT repository OR Ubuntu-signed wireguard-tools
+      EXTRA_PKGS=()
+      if [[ "${OVERLAY_MODE}" == "tailscale" ]]; then
+        verify_and_install_key \
+          "https://pkgs.tailscale.com/stable/ubuntu/${CODENAME}.noarmor.gpg" \
+          "${TAILSCALE_FPR}" \
+          "/etc/apt/keyrings/tailscale-archive-keyring.gpg"
+        cat > /etc/apt/sources.list.d/tailscale.sources <<EOF
+      Types: deb
+      URIs: https://pkgs.tailscale.com/stable/ubuntu
+      Suites: ${CODENAME}
+      Components: main
+      Architectures: ${ARCH}
+      Signed-By: /etc/apt/keyrings/tailscale-archive-keyring.gpg
+      EOF
+        EXTRA_PKGS+=(tailscale)
+      else
+        EXTRA_PKGS+=(wireguard-tools)
+      fi
+
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -q
+      apt-get install -y --no-install-recommends \
+        docker-ce docker-ce-cli containerd.io "${EXTRA_PKGS[@]}"
+      systemctl enable --now docker
+
+  - path: /usr/local/sbin/gha-runner-net.sh
+    permissions: "0750"
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      # Max concurrent runner slots prepared with dedicated isolated per-slot /29 bridge networks.
+      MAX_SLOTS="${MAX_SLOTS:-12}"
+
+      modprobe br_netfilter || true
+      sysctl --system >/dev/null 2>&1 || true
+
+      ensure_rule() {
+        local tool="$1"
+        shift
+        if ! "${tool}" -C "$@" 2>/dev/null; then
+          "${tool}" -I "$@"
+        fi
+      }
+
+      iptables -L DOCKER-USER -n >/dev/null 2>&1
+
+      # Create one dedicated bridge per slot (br-gha1 .. br-ghaN, subnet 172.30.<slot>.0/29)
+      # with enable_icc=false so concurrent jobs share neither an L2 bridge nor an L3 subnet.
+      for slot in $(seq 1 "${MAX_SLOTS}"); do
+        net="gha-slot-${slot}"
+        br="br-gha${slot}"
+        subnet="172.30.${slot}.0/29"
+        if ! docker network inspect "${net}" >/dev/null 2>&1; then
+          docker network create \
+            --driver bridge \
+            --subnet "${subnet}" \
+            --label "managed-by=osnova-gha-runner" \
+            --label "osnova.slot=${slot}" \
+            -o "com.docker.network.bridge.name=${br}" \
+            -o "com.docker.network.bridge.enable_icc=false" \
+            "${net}" >/dev/null
+        fi
+      done
+
+      # 1. Block container FORWARD egress from any br-gha+ interface to Tailscale CGNAT,
+      #    Hetzner metadata, and RFC1918 private networks (including all other runner slot subnets).
+      for cidr in 100.64.0.0/10 169.254.169.254/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+        ensure_rule iptables DOCKER-USER -i "br-gha+" -d "${cidr}" -j DROP
+      done
+      ensure_rule iptables DOCKER-USER -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+
+      # 2. Block container INPUT directly to host-bound services (host Tailscale IP, bridge GW, etc.)
+      ensure_rule iptables INPUT -i "br-gha+" -j DROP
+      ensure_rule iptables INPUT -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+      # 3. IPv6 defense-in-depth (Tailscale ULA fd7a:115c:a1e0::/48, RFC4193 ULA, link-local)
+      if command -v ip6tables >/dev/null 2>&1 && ip6tables -L DOCKER-USER -n >/dev/null 2>&1; then
+        for cidr6 in fd7a:115c:a1e0::/48 fc00::/7 fe80::/10; do
+          ensure_rule ip6tables DOCKER-USER -i "br-gha+" -d "${cidr6}" -j DROP
+        done
+        ensure_rule ip6tables DOCKER-USER -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+        ensure_rule ip6tables INPUT -i "br-gha+" -j DROP
+        ensure_rule ip6tables INPUT -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+      fi
+
+  - path: /etc/systemd/system/gha-runner-net.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Per-slot isolated Docker networks and netfilter rules for GitHub Actions runners
+      After=docker.service
+      Requires=docker.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/gha-runner-net.sh
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /usr/local/sbin/gha-jit-runner.sh
+    permissions: "0750"
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      SLOT="${1:?missing slot number}"
+      if ! [[ "${SLOT}" =~ ^[0-9]+$ ]] || [[ "${SLOT}" -lt 1 || "${SLOT}" -gt 12 ]]; then
+        echo "ERROR: slot '${SLOT}' out of allowed range 1..12." >&2
+        exit 1
+      fi
+
+      ENV_FILE="/etc/gha-runner/env"
+      if [[ ! -f "${ENV_FILE}" ]]; then
+        echo "ERROR: ${ENV_FILE} not found; write root-only config over private overlay SSH first." >&2
+        exit 1
+      fi
+      PERMS="$(stat -c '%a' "${ENV_FILE}")"
+      OWNER="$(stat -c '%u:%g' "${ENV_FILE}")"
+      if [[ "${OWNER}" != "0:0" || ( "${PERMS}" != "600" && "${PERMS}" != "400" ) ]]; then
+        echo "ERROR: ${ENV_FILE} must be owned by 0:0 with mode 600 or 400 (got ${OWNER} ${PERMS})." >&2
+        exit 1
+      fi
+
+      # Expected vars in /etc/gha-runner/env (mode 0600, root:root):
+      #   KEYHOLE_JIT_URL="https://keyhole.tailnet.ts.net/ops/v1/github/jitconfig"
+      #   KEYHOLE_HOST_TOKEN="<overlay-only-host-token>"
+      #   RUNNER_IMAGE="ghcr.io/actions/actions-runner@sha256:<verified-64-hex-digest>"
+      #   RUNNER_MEM="2g"
+      #   RUNNER_CPUS="2"
+      # shellcheck disable=SC1090
+      source "${ENV_FILE}"
+
+      : "${KEYHOLE_JIT_URL:?KEYHOLE_JIT_URL not set}"
+      : "${KEYHOLE_HOST_TOKEN:?KEYHOLE_HOST_TOKEN not set}"
+      : "${RUNNER_IMAGE:?RUNNER_IMAGE must be pinned to an immutable @sha256 digest}"
+
+      if ! [[ "${RUNNER_IMAGE}" =~ @sha256:[0-9a-f]{64}$ ]]; then
+        echo "ERROR: RUNNER_IMAGE must end with an immutable @sha256:<64-hex> digest (mutable tags forbidden)." >&2
+        exit 1
+      fi
+
+      RUNNER_MEM="${RUNNER_MEM:-2g}"
+      RUNNER_CPUS="${RUNNER_CPUS:-2}"
+      CONTAINER_NAME="gha-slot-${SLOT}"
+      SLOT_NET="gha-slot-${SLOT}"
+
+      docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+
+      # Broker-side policy enforcement: runner host sends ONLY slot + hostname.
+      # Keyhole pins org, runner_group_id, labels, and verifies allows_public_repositories == false server-side.
+      REQ_PAYLOAD="$(jq -nc \
+        --arg host "$(hostname -s)" \
+        --argjson slot "${SLOT}" \
+        '{hostname: $host, slot: $slot}')"
+
+      # Pass Bearer token via Bash builtin process-substitution FD (zero argv / /proc/pid/cmdline exposure).
+      JIT_RESP="$(curl -fsS --max-time 15 --proto '=https' --tlsv1.2 \
+        --config <(printf 'header = "Authorization: Bearer %s"\n' "${KEYHOLE_HOST_TOKEN}") \
+        -H "Content-Type: application/json" \
+        --data-binary "${REQ_PAYLOAD}" \
+        "${KEYHOLE_JIT_URL}")"
+
+      ENCODED_JIT="$(jq -er '.encoded_jit_config' <<< "${JIT_RESP}")"
+      RUNNER_NAME="$(jq -er '.runner_name' <<< "${JIT_RESP}")"
+      unset KEYHOLE_HOST_TOKEN JIT_RESP
+
+      # Pass ENCODED_JIT over anonymous kernel pipe into ACTIONS_RUNNER_INPUT_JITCONFIG:
+      # zero host argv exposure, zero docker inspect Config.Cmd/Config.Env exposure,
+      # and Runner.Listener reads, masks, and unsets ACTIONS_RUNNER_INPUT_* before executing job steps.
+      exec docker run -i --rm \
+        --name "${CONTAINER_NAME}" \
+        --network "${SLOT_NET}" \
+        --label "managed-by=osnova-gha-runner" \
+        --label "osnova.slot=${SLOT}" \
+        --cap-drop=ALL \
+        --security-opt=no-new-privileges:true \
+        --pids-limit=512 \
+        --memory="${RUNNER_MEM}" \
+        --memory-swap="${RUNNER_MEM}" \
+        --cpus="${RUNNER_CPUS}" \
+        --tmpfs /tmp:rw,nosuid,nodev,size=2g \
+        -e "RUNNER_NAME=${RUNNER_NAME}" \
+        "${RUNNER_IMAGE}" \
+        /bin/sh -c 'IFS= read -r ACTIONS_RUNNER_INPUT_JITCONFIG && export ACTIONS_RUNNER_INPUT_JITCONFIG && exec /home/runner/run.sh' \
+        < <(printf '%s\n' "${ENCODED_JIT}")
+
+  - path: /etc/systemd/system/gha-runner@.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Ephemeral GitHub Actions JIT Runner (Slot %i)
+      After=docker.service tailscaled.service network-online.target gha-runner-net.service
+      Requires=docker.service gha-runner-net.service
+
+      [Service]
+      Type=simple
+      User=root
+      ExecStart=/usr/local/sbin/gha-jit-runner.sh %i
+      ExecStopPost=-/usr/bin/docker rm -f gha-slot-%i
+      Restart=always
+      RestartSec=5
+      TimeoutStopSec=900
+
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/cron.daily/docker-runner-prune
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      # Ownership-scoped cleanup only: never prune unrelated host containers or the active pinned runner image.
+      docker container prune -f --filter "label=managed-by=osnova-gha-runner" --filter "until=24h" >/dev/null 2>&1 || true
+
+runcmd:
+  - /usr/local/sbin/install-pinned-repos.sh
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow in on tailscale0
+  - ufw allow in on wg0
+  - ufw --force enable
+  - mkdir -p /etc/gha-runner
+  - chmod 0700 /etc/gha-runner
+  - systemctl daemon-reload
+  - systemctl enable --now gha-runner-net.service
