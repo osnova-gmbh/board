@@ -132,3 +132,23 @@ def pytest_sessionfinish(session, exitstatus):
 def pytest_terminal_summary(terminalreporter):
     if EXITS:
         terminalreporter.write_line("tried to end the test process: " + "; ".join(EXITS), red=True)
+
+
+# Include existing platform-specific reasons from tests that exercise Windows APIs.
+_PLATFORM_REASONS = ("windows only", "linux only", "posix only", "macos only", "[optional]",
+                     "windows access lists", "windows file sharing", "uses posix file locks",
+                     "needs a posix shell", "the process lookup is for windows and linux",
+                     "the mark is in the environment on linux", "the connection's process is found in /proc on linux")
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = yield
+    if (os.environ.get("BOARD_STRICT_SKIPS") == "1" and report.skipped
+            and not hasattr(report, "wasxfail")):
+        reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
+        if not any(tag in reason.casefold() for tag in _PLATFORM_REASONS):
+            report.outcome = "failed"
+            report.longrepr = (f"{item.nodeid} skipped under BOARD_STRICT_SKIPS=1 ({reason}). "
+                               "Install missing requirements or explicitly mark a platform-only or [optional] skip.")
+    return report

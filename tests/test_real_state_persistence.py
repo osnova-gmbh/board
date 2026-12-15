@@ -1,0 +1,95 @@
+"""Persistence through real files, including recovery, rotation and HTTP archival."""
+import json
+import os
+import sys
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_real_http_lifecycle import BoardCase
+
+
+class Persistence(BoardCase):
+    def setUp(self):
+        super().setUp()
+        self.path = self.data / "state.json"
+
+    def disk_state(self):
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def test_round_trip(self):
+        self.store.state.update(permissions=[dict(id="p", thread="T", state="allowed")],
+                                orchEvents=[dict(thread="T", text="✓")], alwaysAllowed={"Read": True})
+        expected = json.loads(json.dumps(self.store.state))
+        self.store.save_and_push()
+        self.assertEqual(self.disk_state(), expected)
+        self.assertEqual(self.store.load(), expected)
+
+    def test_newest_valid_sibling(self):
+        self.store.save_and_push()
+        old = self.disk_state()
+        pending = self.data / "state.pending.json"
+        new = dict(old, messages=[])
+        pending.write_text(json.dumps(new), encoding="utf-8")
+        os.utime(self.path, (1000000000, 1000000000))
+        self.assertEqual(self.store.load(), new)
+        pending.write_text('{"threads":', encoding="utf-8")
+        self.assertEqual(self.store.load(), old)
+        pending.write_text(json.dumps(new), encoding="utf-8")
+        os.utime(pending, (1000000000, 1000000000))
+        self.path.write_text("{", encoding="utf-8")
+        self.assertEqual(self.store.load(), new)
+
+    def test_clear_archives_only_selected_history(self):
+        self.store.state["threads"]["U"] = {"driver": "board"}
+        other = dict(self.history[0], thread="U", id="3")
+        self.store.state["messages"].append(other)
+        self.store.save_and_push()
+        self.assertEqual(self.disk_state()["messages"], [*self.history, other])
+        self.start_server()
+        self.assertEqual(self.api("clear", {"thread": "T"})["archived"], 2)
+        archive, = (self.data / "archive").glob("T-*.json")
+        self.assertEqual(json.loads(archive.read_text(encoding="utf-8")),
+                         {"thread": "T", "ccid": "old", "messages": self.history})
+        self.assertEqual(self.disk_state()["messages"], [other])
+        self.assertEqual(self.store.load()["messages"], [other])
+
+    def test_decisions_across_month_boundary(self):
+        def read(name):
+            return [json.loads(line) for line in (self.data / name).read_text(encoding="utf-8").splitlines()]
+
+        with patch.object(self.store, "now", return_value="2025-01-31T23:59:59"):
+            for decision in ("first", "second"):
+                self.store.log_decision({"thread": "T", "decision": decision})
+            before = read("decisions.jsonl")
+            self.assertEqual([d["decision"] for d in before], ["first", "second"])
+        with patch.object(self.store, "now", return_value="2025-02-01T00:00:00"):
+            self.store.log_decision({"thread": "T", "decision": "third"})
+            self.assertEqual(read("decisions-2025-01.jsonl"), before)
+            after = read("decisions.jsonl")
+            self.assertEqual([d["decision"] for d in after], ["third"])
+            self.store._load_index()
+            self.assertEqual(self.store.recent_decisions("T"), before + after)
+
+    def test_concurrent_saves(self):
+        barrier = threading.Barrier(8, timeout=5)
+
+        def save(i):
+            barrier.wait()
+            for step in range(5):
+                with self.store.lock:
+                    self.store.state["threads"][str(i)] = {"step": step}
+                self.store.save_and_push()
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(save, range(8)))
+        saved = self.disk_state()
+        self.assertEqual(saved, self.store.state)
+        self.assertEqual([saved["threads"][str(i)]["step"] for i in range(8)], [4] * 8)
+
+
+if __name__ == "__main__":
+    unittest.main()

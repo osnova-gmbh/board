@@ -1,0 +1,193 @@
+"""Loopback tests with the production request handler and a disposable board."""
+import gzip
+import importlib
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+from http.cookies import SimpleCookie
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def detach_board():
+    return {k: sys.modules.pop(k) for k in list(sys.modules) if k == "board" or k.startswith("board.")}
+
+
+class BoardCase(unittest.TestCase):
+    def setUp(self):
+        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, BOARD_DATA=str(self.data), BOARD_POLICY="strict",
+                                     BOARD_SELF_UPDATE="0", BOARD_SESSION="", BOARD_PORT="0",
+                                     BOARD_SETTINGS=str(self.data / "settings.json"), BOARD_AUTHORITY=str(self.data / "authority.md")))
+        self.addCleanup(sys.modules.update, detach_board())
+        self.addCleanup(detach_board)
+        from board import payload, store, web
+        self.store, self.payload, self.web = store, payload, web
+        self.history = [dict(thread="T", id=str(i), state="answered", text=f"grüße {i}", at=f"2025-01-0{i}T12:00:00")
+                        for i in (1, 2)]
+        store.state.update(threads={"T": dict(driver="board", status="done", updated="2025-01-01", ccid="old")},
+                           messages=self.history.copy())
+
+    def start_server(self):
+        web = self.web
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), web.H))
+        self.port = server.server_port
+        # The handler computes these at import, before the OS assigns the ephemeral port.
+        host = f"127.0.0.1:{self.port}"
+        self.origin = "http://" + host
+        web.config.PORT = self.port
+        os.environ["BOARD_PORT"] = str(self.port)
+        server.RequestHandlerClass = importlib.reload(web).H
+        worker = threading.Thread(target=server.serve_forever, args=(0.02,))
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        self.cookie = ""
+        self.login, _ = self.request("/login", expected=303)
+        self.cookie = self.login["Set-Cookie"].split(";", 1)[0]
+
+    def request(self, path, body=None, *, expected=200, auth=True, origin=True, headers=None):
+        fields = dict(headers or {})
+        if auth:
+            fields["Cookie"] = self.cookie
+        if body is not None:
+            if origin:
+                fields.setdefault("Origin", self.origin)
+            if not isinstance(body, bytes):
+                fields["Content-Type"] = "application/json"
+                body = json.dumps(body).encode()
+        client = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            client.request("GET" if body is None else "POST", path, body, fields)
+            with client.getresponse() as response:
+                data = response.read()
+                self.assertEqual(response.status, expected, (path, data[:300]))
+                return response.headers, data
+        finally:
+            client.close()
+
+    def api(self, path, body=None, **kw):
+        return json.loads(self.request("/api/" + path, body, **kw)[1])
+
+
+class Lifecycle(BoardCase):
+    def setUp(self):
+        super().setUp()
+        self.start_server()
+
+    def test_cookie_and_page(self):
+        # Both entry points issue a cookie and point directly at the signed-in page.
+        root, _ = self.request("/", auth=False, expected=303)
+        for headers in (root, self.login):
+            self.assertEqual(headers["Location"], "/")
+            cookie = SimpleCookie(headers["Set-Cookie"])[f"board_session_{self.port}"]
+            self.assertTrue(cookie["httponly"])
+            self.assertEqual(cookie["samesite"], "Strict")
+            self.assertEqual(f"{cookie.key}={cookie.value}", self.cookie)
+        self.assertEqual(self.request("/")[1], (ROOT / "static/index.html").read_bytes())
+
+    def test_host_and_origin(self):
+        bad = {"Host": "evil.invalid"}
+        self.request("/", headers=bad, expected=403)
+        self.request("/api/stop-all", {}, headers=bad, expected=403)
+        self.request("/api/stop-all", {}, origin=False, expected=403)
+        self.request("/api/stop-all", {}, headers={"Origin": "https://evil.invalid"}, expected=403)
+
+    def test_sensitive_actions(self):
+        restarted = threading.Event()
+        with patch.object(self.web.runs, "restart_board", restarted.set):
+            for action, body in [("stop-all", {}), ("restart", {}), ("revoke", {"thread": "T", "tool": "Read"}),
+                                 ("clear", {"thread": "T"}), ("policy", {"preset": "strict"})]:
+                with self.subTest(action=action):
+                    self.api(action, body, auth=False, expected=403)
+                    if action == "policy":
+                        self.assertIn("fixed", self.api(action, body, expected=409)["error"])
+                        policy = self.data / "policy.json"
+                        policy.write_text(json.dumps(body), encoding="utf-8")
+                        with patch.dict(os.environ, BOARD_POLICY=str(policy)):
+                            self.assertEqual(self.api(action, body)["policy"]["preset"], "strict")
+                    else:
+                        self.assertTrue(self.api(action, body)["ok"])
+            self.assertTrue(restarted.wait(3))
+
+    def test_events(self):
+        self.request("/api/events", auth=False, expected=401)
+        client = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(client.close)
+        client.request("GET", "/api/events", headers={"Cookie": self.cookie})
+        with client.getresponse() as stream, ThreadPoolExecutor(max_workers=1) as reader:
+            self.assertEqual(stream.status, 200)
+            self.assertEqual(stream.getheader("Content-Type"), "text/event-stream")
+
+            def frame():
+                line = stream.readline()
+                self.assertTrue(line.startswith(b"data: "), line)
+                self.assertEqual(stream.readline(), b"\n")
+                return json.loads(line[6:])
+
+            initial = reader.submit(frame).result(timeout=6)
+            self.assertIs(initial["full"], True)
+            self.assertEqual(initial["threads"]["T"]["status"], "done")
+            self.assertEqual(initial["messages"], [])
+            self.assertEqual(initial["permissions"], [])
+            self.assertEqual(initial["alwaysAllowed"], {})
+            self.assertEqual(len(self.payload.feed.listeners), 1)
+            pending = reader.submit(frame)
+            self.assertTrue(self.api("status", {"thread": "T", "status": "need"})["ok"])
+            diff = pending.result(timeout=6)
+            self.assertNotIn("full", diff)
+            self.assertEqual(diff["seq"], initial["seq"] + 1)
+            self.assertEqual(diff["threads"]["set"]["T"]["status"], "need")
+            self.assertEqual(diff["messages"]["set"], self.history[-1:])
+        client.close()
+        # A FIN can take two writes to surface. Wake the handler without waiting for heartbeats.
+        deadline = time.monotonic() + 3
+        while self.payload.feed.listeners and time.monotonic() < deadline:
+            with self.store.lock:
+                for listener in self.payload.feed.listeners:
+                    self.payload.feed.resync(listener)
+            time.sleep(0.02)
+        self.assertEqual(self.payload.feed.listeners, [])
+
+    def test_compressed_state_and_history(self):
+        thread = self.store.state["threads"]["T"]
+        thread.update(dict.fromkeys(self.payload.THREAD_INTERNAL, "private"))
+        thread["title"] = "long" * 800
+        headers, raw = self.request("/api/state", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(headers["Content-Encoding"], "gzip")
+        page = json.loads(gzip.decompress(raw))
+        self.assertEqual(page["messages"], [])
+        visible = page["threads"]["T"]
+        self.assertTrue(self.payload.THREAD_INTERNAL.isdisjoint(visible))
+        self.assertEqual(visible["updated"], self.history[-1]["at"])
+        self.assertEqual(self.api("messages?thread=T")["messages"], self.history)
+
+    def test_upload(self):
+        self.api("upload", expected=404)
+        content = b"\x00\xffhello"
+        uploaded = self.api("upload?thread=T&name=file.bin", content)
+        self.assertTrue(uploaded["url"].startswith("/uploads/T/"))
+        self.assertEqual(self.request(uploaded["url"])[1], content)
+        self.store.save_and_push()
+        for dots in ("..", "%2e%2e"):
+            self.request(f"/uploads/T/{dots}/{dots}/state.json", expected=404)
+
+    def test_stats_and_update(self):
+        self.assertTrue({"totals", "metrics", "cleanup"} <= self.api("stats").keys())
+        update = self.api("update")
+        self.assertFalse(update["enabled"])
+        self.assertEqual(update["why"], "turned off")
+
+
+if __name__ == "__main__":
+    unittest.main()
