@@ -610,3 +610,5 @@ button.accept-button.accept-button:disabled{transform:none;box-shadow:none}
 /* Match the shared rule's specificity so constrained actions can wrap their text. */
 button.accept-button:is(.act,.scr-b){white-space:normal;overflow-wrap:anywhere;min-width:0}
 button.act.accept-button{padding-inline:8px}
+
+@media (max-width:820px){button.act.accept-button{padding-inline:4px}}
