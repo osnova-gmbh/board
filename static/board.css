@@ -589,3 +589,20 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .settings-inline {display:flex;gap:8px;}
 #settings-paths label {display:block;margin:20px 0 8px;}
 @media(max-width:600px) {#who {width:calc(100vw - 16px);padding:16px;max-height:94dvh;} .settings-tabs {gap:0;} .settings-tabs button {font-size:12px;padding:12px 3px;} .settings-field {grid-template-columns:1fr;gap:6px;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
+/* Shared reward for accepting completed work; unrelated primary actions stay green. */
+button.accept-button.accept-button{
+  flex:none;align-self:center;min-height:48px;max-width:100%;padding:12px 28px;
+  font:500 16px/1.35 var(--sans);text-transform:lowercase;white-space:nowrap;
+  color:var(--paper);background:var(--orange);border:1px solid var(--orange-dark);
+  border-radius:5px 4px 6px 3px;box-shadow:0 4px 12px rgb(44 48 36 / 0.16);
+  transition:background .15s,transform .15s,box-shadow .15s;
+}
+button.accept-button.accept-button:hover:not(:disabled){background:var(--orange-dark);transform:translateY(-1px)}
+button.accept-button.accept-button:active:not(:disabled){background:var(--orange-dark);transform:translateY(0);box-shadow:0 1px 3px rgb(44 48 36 / 0.16)}
+button.accept-button.accept-button:disabled{transform:none;box-shadow:none}
+/* The toolbar remains one row; its tabs scroll on small screens. */
+.tabs{min-width:0}
+#accept-done{align-self:center}
+.toolbar>.tabs{padding-block:4px 7px}
+@media (max-width:1280px){#accept-done{padding-inline:18px}}
+.act.accept-button{padding-inline:12px;white-space:normal;overflow-wrap:normal}

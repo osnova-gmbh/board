@@ -125,9 +125,9 @@ def page_run(body):
 @unittest.skipUnless(NODE, "node is not installed")
 class CleanTopBar(unittest.TestCase):
     def test_one_accept_done_next_to_settings(self):
-        self.assertEqual(HTML.count("Accept done"), 1)
+        self.assertEqual(HTML.count(">accept</button>"), 1)
         self.assertEqual(HTML.count('id="accept-done"'), 1)
-        self.assertRegex(HTML, r'Accept done</button>\s*</div>\s*<div class="board-menu">')
+        self.assertRegex(HTML, r'accept</button>\s*</div>\s*<div class="board-menu">')
         self.assertIn('post("/api/accept-done"', PAGE)
 
     def test_no_recovery_chrome(self):
@@ -562,7 +562,7 @@ class OneAcceptButton(unittest.TestCase):
           t.complete=true; t.options=[{label:"Accept as done",text:"close it"},{label:"Verify",text:"verify"}];
           renderPanel(); console.log(JSON.stringify([rowActs(t).acts,$("conv").innerHTML]));
         """):
-            self.assertEqual(html.lower().count(">accept as done<"), 1)
+            self.assertEqual(html.lower().count(">accept<"), 1)
             self.assertIn(">Verify<", html)
 
 
@@ -1254,7 +1254,7 @@ class Screens(unittest.TestCase):
         self.assertEqual(set(deck), {"ORCH", "T1", "T2", "T3", "T6", "T7"})   # running (T4) and closed (T5) threads wait for nobody
         # the board's fixed "the goal looks reached" line is no news (the tag says it), and "open the chat" only comes
         # when a card has no other button
-        self.assertEqual(deck["T6"], ("goal reached", "", [["accept as done", True], ["check quality", False]]))
+        self.assertEqual(deck["T6"], ("goal reached", "", [["accept", True], ["check quality", False]]))
         self.assertEqual(deck["T7"][1], "paused: budget: $45.01 spent in the last hour, over the $40.00 cap")
         self.assertEqual(deck["T7"][2], [["continue anyway", True]])
         self.assertEqual([a for a, _ in deck["T3"][2]][:3], ["allow", "always allow commands", "don't allow"])
@@ -1277,7 +1277,7 @@ class Screens(unittest.TestCase):
         self.assertEqual(t6[1], "Not fixed yet: T138 fixes it in PR #79.")
         self.assertEqual(t6[2], ["Any agent can release a held thread.", "Two waiting threads can block each other.",
                                  "Still open: the fixes."])
-        self.assertEqual(t6[3], [["accept as done", True], ["Re-review PR #79", False]])
+        self.assertEqual(t6[3], [["accept", True], ["Re-review PR #79", False]])
         self.assertEqual(t8[3], [["open the chat", True]], "a card with no other button keeps the chat, preselected")
 
     def test_an_agents_button_that_deletes_shows_its_whole_message_and_is_never_preselected(self):
@@ -1376,7 +1376,7 @@ class Screens(unittest.TestCase):
         first, (d1, b1, h1) = got
         self.assertEqual(first, "ORCH")                                   # the orchestrator's deck
         self.assertEqual(d1, [["open", False, "goal reached",
-                               [["accept as done", "/api/status", "D1"]]]])
+                               [["accept", "/api/status", "D1"]]]])
         self.assertEqual(b1, [["open", False, "your call",
                                [["continue", "/api/continue", "B1"]]]])
         self.assertEqual(h1, [])
@@ -1477,7 +1477,7 @@ class Screens(unittest.TestCase):
         got = self.ask(self.state() + "S.threads.T2.complete=true; S.threads.T2.options=[{label:'Accept as done',text:'close it'},{label:'Push the fix',text:'push'}];"
                        "delete S.threads.ORCH.options[1].rec;"
                        "console.log(JSON.stringify(['T2','ORCH'].map(k=>scrOf(S.threads[k]).acts.map(a=>[a.label,a.primary]))));")
-        self.assertEqual(got[0], [["accept as done", True], ["Push the fix", False]])
+        self.assertEqual(got[0], [["accept", True], ["Push the fix", False]])
         self.assertEqual(got[1], [["raise it", False], ["keep it", False]])
 
     def test_a_permission_card_preselects_the_chat_never_allow(self):
