@@ -94,7 +94,7 @@ class BusyThreadSend(unittest.TestCase):
         store.flush()
         self.addCleanup(store.state["threads"].pop, tid)
         self.addCleanup(store.procs.pop, tid, None)
-        self.addCleanup(store.state["messages"].clear)
+        self.addCleanup(lambda: store.state["messages"].clear())
         q = payload.feed.subscribe(store.state)
         self.addCleanup(payload.feed.unsubscribe, q)
         q.get(timeout=1)
