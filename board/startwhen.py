@@ -69,10 +69,10 @@ def otherwise_of(body: dict[str, Any]) -> tuple[str, str]:
     return ("discard" if v == "discard" else ""), ("" if v in OTHERWISE else 'otherwise is "ask" (the default) or "discard"')
 
 
-def parse_at(s: str) -> str:
+def parse_at(s: str | int | float) -> str:
     """The UTC stamp of a date/time ('2026-12-12T09:00', '2026-12-12 09:00:00+01:00', '...Z', '2026-12-12'). A time
     without a zone is this PC's local time. ValueError when it can't be read."""
-    return utc_at(s, config.setting("timezone") or None)
+    return utc_at(str(s or "").strip(), config.setting("timezone") or None)
 
 
 def check(conds: Any, tid: str | None = None, what: str = "start_when",

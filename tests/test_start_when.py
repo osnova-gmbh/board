@@ -970,14 +970,107 @@ class TypedConditions(Base):
         for c in legacy:
             out, err = startwhen.check(c)
             self.assertEqual(err, "")
-            self.assertEqual(out, [c])
+            self.assertEqual(out, [{**c, "tz": "Z"}] if "at" in c else [c])
         tid, _ = self.new({"at": "2020-01-01T00:00:00Z"})
+        store.state["threads"][tid]["startWhen"]["conds"][0].pop("tz")
         # The old state format has no discriminator or timezone. Reload it from disk unchanged.
         path = TMP / "legacy-state.json"
         path.write_text(json.dumps(store.state), encoding="utf-8")
         store.state.clear()
         store.state.update(json.loads(path.read_text(encoding="utf-8")))
         self.assertEqual(startwhen.due(), [tid])
+
+
+class TimeCompatibility(Base):
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory(prefix="time-compat-", dir=TMP)
+        self.addCleanup(folder.cleanup)
+        root = pathlib.Path(folder.name)
+        for name, path in (("SETTINGS_FILE", root / "settings.json"), ("STATE_FILE", root / "state.json")):
+            self.addCleanup(setattr, config, name, getattr(config, name))
+            setattr(config, name, path)
+        config.SETTINGS_FILE.write_text(json.dumps({"timezone": "Europe/Berlin"}), encoding="utf-8")
+
+    def persisted(self):
+        snapshot = json.loads(json.dumps(store.state))
+        config.STATE_FILE.write_text(json.dumps(snapshot), encoding="utf-8")
+        loaded = store.load()
+        self.assertEqual(loaded, snapshot)
+        store.state.clear()
+        store.state.update(loaded)
+
+    def set_through_apis(self, condition):
+        tid, created = self.new(condition)
+        code, changed = orch_call("/api/threads/start-when", {
+            "thread": tid, "action": "change", "start_when": condition})
+        self.assertEqual(code, 200, changed)
+        code, waited = orch_call("/api/threads/wait", {"thread": "T03", "until": condition, "then": "inspect"})
+        self.assertEqual(code, 200, waited)
+        return tid, (created, changed, waited)
+
+    def test_numeric_date_api_validation_persistence_and_utc_scheduling(self):
+        from board.startwhen_models import CONDITION, condition_dict
+        tid, _ = self.set_through_apis({"at": 20260101})
+        expected = {"at": "2025-12-31T23:00:00Z", "tz": "Europe/Berlin"}
+        self.assertEqual(startwhen.parse_at(20260101), expected["at"])
+        self.persisted()
+        for t, key in ((tid, "startWhen"), ("T03", "waitFor")):
+            stored = store.state["threads"][t][key]["conds"][0]
+            self.assertEqual(stored, expected)
+            self.assertEqual(condition_dict(CONDITION.validate_json(json.dumps(stored))), expected)
+        boundary = store.ts(expected["at"])
+        self.assertEqual(startwhen.due(boundary - 1), [])
+        self.assertEqual(startwhen.due(boundary), [tid])
+
+    def test_numeric_date_host_fallback_matches_legacy_string(self):
+        config.SETTINGS_FILE.write_text(json.dumps({"timezone": ""}), encoding="utf-8")
+        tid, _ = self.set_through_apis({"at": 20260712})
+        self.persisted()
+        conds, error = startwhen.check({"at": "20260712"})
+        self.assertEqual(error, "")
+        self.assertEqual(store.state["threads"][tid]["startWhen"]["conds"], conds)
+        self.assertEqual(startwhen.parse_at(20260712), startwhen.parse_at("20260712"))
+
+    def test_invalid_numeric_dates_remain_400s(self):
+        for bad in (0, 123, -20260101, 20260230, 20260101.0, True, None, [], {}):
+            with self.subTest(at=bad):
+                condition = {"at": bad}
+                code, _ = orch_call("/api/threads/new", {
+                    "cwd": str(TMP), "first_message": "x", "start_when": condition})
+                self.assertEqual(code, 400)
+                code, _ = orch_call("/api/threads/wait", {"thread": "T03", "until": condition})
+                self.assertEqual(code, 400)
+                tid, _ = self.new({"at": "2030-01-01T00:00Z"})
+                code, _ = orch_call("/api/threads/start-when", {
+                    "thread": tid, "action": "change", "start_when": condition})
+                self.assertEqual(code, 400)
+
+    def test_zero_offsets_survive_apis_disk_and_berlin_display(self):
+        from board import waits
+        from board.startwhen_models import CONDITION, condition_dict
+        for condition, display in (({"at": "2026-07-12T09:00Z"}, "Z"),
+                                   ({"at": "2026-07-12T09:00+00:00"}, "+00:00"),
+                                   ({"at": "2026-07-12T09:00", "tz": "Z"}, "Z"),
+                                   ({"at": "2026-07-12T09:00", "tz": "+00:00"}, "+00:00")):
+            with self.subTest(condition=condition):
+                tid, responses = self.set_through_apis(condition)
+                expected = {"at": "2026-07-12T09:00:00Z", "tz": display}
+                for response in responses:
+                    self.assertIn(f"09:00 ({display})", response["waiting"])
+                self.persisted()
+                for t, key in ((tid, "startWhen"), ("T03", "waitFor")):
+                    stored = store.state["threads"][t][key]["conds"][0]
+                    self.assertEqual(stored, expected)
+                    self.assertEqual(condition_dict(CONDITION.validate_json(json.dumps(stored))), expected)
+                    self.assertIn(f"09:00 ({display})", startwhen.words(stored))
+                    self.assertIn(f"09:00 ({display})", waits._fact(stored))
+                boundary = store.ts(expected["at"])
+                self.assertEqual(startwhen.due(boundary - 1), [])
+                self.assertEqual(startwhen.due(boundary), [tid])
+        default, error = startwhen.check({"at": "2026-07-12T09:00"})
+        self.assertEqual(error, "")
+        self.assertEqual(default, [{"at": "2026-07-12T07:00:00Z", "tz": "Europe/Berlin"}])
 
 
 if __name__ == "__main__":

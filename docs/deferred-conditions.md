@@ -2,13 +2,13 @@
 
 The existing JSON shapes for `start_when` and `/api/threads/wait` (`until`) remain valid. Conditions are validated by Pydantic v2 using their existing selector (`thread`, `pr`, `run`, `at`, or `user_message`); state files need no migration. Existing scheduler metadata is preserved by the scheduler, while API validation ignores old clients' extra annotations.
 
-Set `"timezone": "Europe/Berlin"` in `board-settings.json` to interpret wall times on a remote board. An empty or absent setting uses host local time. Each time condition may override it:
+Set `"timezone": "Europe/Berlin"` in `board-settings.json` to interpret wall times on a remote board. An empty or absent setting uses host local time. Legacy numeric ISO dates such as `{"at": 20260101}` are stringified as before and interpreted as wall dates, not epoch timestamps; invalid numeric dates remain invalid. Each time condition may override it:
 
 ```json
 {"at": "2026-07-12T09:00", "tz": "Europe/Berlin"}
 ```
 
-This stores `at` as `2026-07-12T07:00:00Z` and retains `tz` for display. ISO offsets (`2026-07-12T09:00+01:00`) specify an instant directly and retain their offset for display; explicit offsets take precedence over a named zone for interpreting the instant. Unknown zones and nonexistent spring-forward wall times are rejected. Ambiguous fall-back wall times use the first occurrence; specify an offset for the second.
+This stores `at` as `2026-07-12T07:00:00Z` and retains `tz` for display. ISO offsets (`2026-07-12T09:00+01:00`) specify an instant directly and retain their offset for display, including `tz: "Z"` for a `Z` suffix and `tz: "+00:00"` for a zero offset; explicit offsets take precedence over a named zone for interpreting the instant. Unknown zones and nonexistent spring-forward wall times are rejected. Ambiguous fall-back wall times use the first occurrence; specify an offset for the second.
 
 A thread can report a result on one line:
 

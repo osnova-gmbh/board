@@ -171,11 +171,17 @@ class TimeCondition(WireModel):
     at: str
     tz: str | None = None
 
+    @field_validator("at", mode="before")
+    @classmethod
+    def legacy_numeric(cls, value: Any) -> Any:
+        # The previous parser stringified JSON numbers before parsing ISO dates (not epoch timestamps).
+        return str(value) if isinstance(value, (int, float)) else value
+
     @model_validator(mode="after")
     def canonical(self, info: ValidationInfo) -> TimeCondition:
         original = dt.datetime.fromisoformat(self.at.strip().replace("Z", "+00:00"))
         offset = original.strftime("%z")
-        display = (offset[:3] + ":" + offset[3:]) if offset else None
+        display = "Z" if self.at.strip().endswith("Z") else (offset[:3] + ":" + offset[3:]) if offset else None
         zone = self.tz or display or (info.context or {}).get("timezone")
         self.at = utc_at(self.at, zone)
         self.tz = zone
@@ -218,8 +224,6 @@ CONDITION = TypeAdapter(Condition)
 
 def condition_dict(condition: Any) -> dict[str, Any]:
     out: dict[str, Any] = condition.model_dump(by_alias=True, exclude_none=True)
-    if isinstance(condition, TimeCondition) and out.get("tz") == "+00:00":
-        out.pop("tz", None)
     if isinstance(condition, PrCondition) and condition.is_ == "merged":
         out.pop("is", None)
     if isinstance(condition, UserMessageCondition) and not condition.contains:
