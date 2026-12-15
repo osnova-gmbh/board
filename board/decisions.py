@@ -862,7 +862,7 @@ def held_step(t: Thread, d: Decision, msgs: list[Message]) -> str:
     declared = policy.known(d.get("classes"))
     if "|" in str(d.get("user_said") or ""):     # a yes of the user's that the engine points to counts first
         who, quote = str(d["user_said"]).split("|", 1)
-        grants.user_said(t, policy.known(who), quote, msgs)
+        t, _ = grants.preview_said(t, policy.known(who), quote, msgs)
     if without_refused(message, t, declared)[1]:
         return ""                                # the user's no on a card decides that part: it is taken out, not asked
     need = grants.missing(t, message, declared)
@@ -1072,14 +1072,24 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     """Check one decision against the hard rules, log it, and carry it out."""
     info = info or {}
     stamp = time.strftime("%H:%M")
-    if decider.superseded_by_user(tid, msg, req_at):
-        with store.lock:
-            if tid not in store.procs and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) \
-                    and status.show_need(tid, t, msg):
-                t["needs"] = t.get("asked") or ""
+    with store.lock:
+        if revision is None:
+            revision = t.get("decisionRevision", 0)
+
+    def fresh() -> bool:
+        # Called under store.lock, including at the queue append after slow gate/PR checks.
+        return (store.state["threads"].get(tid) is t and revision == t.get("decisionRevision", 0)
+                and t.get("status") != "done" and not holds.hold_of(t)
+                and not decider.superseded_by_user(tid, msg, req_at))
+
+    def superseded() -> str:
         store.log_decision({"thread": tid, "decision": "superseded", "reason": "the user or another run acted first",
-                      "proposed": brakes.norm_kind(d.get("decision")), "source": source})
+                            "proposed": brakes.norm_kind(d.get("decision")), "source": source, **brakes.cost_fields(info)})
         return "superseded"
+
+    with store.lock:
+        if not fresh():
+            return superseded()
     kind = brakes.norm_kind(d.get("decision"))
     proposed = kind                       # what the engine said; if the board changes it, the reply was rejected
     reason = (d.get("reason") or "").strip()
@@ -1129,16 +1139,19 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # the classes the engine named for this decision, and a yes of the user's it points to (checked: their own words)
     declared = policy.known(d.get("classes"))
     said_yes: list[str] = []
+    preview = t
+    pending_ask = None
+    who = quote = ""
     # only an instruction sends the agent to a step, so only a continue can stand on a yes. A park that quotes the user
     # quotes what put the step off (5 Dec: "Publication ... stays for later" was booked as their yes to publishing)
     if kind == "continue" and "|" in str(d.get("user_said") or ""):
         who, quote = str(d["user_said"]).split("|", 1)
         with store.lock:
-            said_yes = grants.user_said(t, policy.known(who), quote, list(store.state["messages"]))
+            preview, said_yes = grants.preview_said(t, policy.known(who), quote, store.state["messages"])
     refused = ""
     if kind == "continue" and message and not GENERIC.match(message):
         with store.lock:
-            rest, no = without_refused(message, t, declared)
+            rest, no = without_refused(message, preview, declared)
         if no:
             # the user said no to this step on a card and has not written since: it is neither sent nor asked again.
             # What else the instruction holds goes to the thread; when nothing else is in it, the thread waits for them
@@ -1156,18 +1169,17 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 d["waits_for"], d["options"] = waits_for_no(no), []
     if kind == "continue":
         with store.lock:
-            need = {} if not message or GENERIC.match(message) else grants.missing(t, message, declared)
+            need = {} if not message or GENERIC.match(message) else grants.missing(preview, message, declared)
         if need:
             # B8: send the thread the part it may do; the step only the user may approve becomes a precise question
             with store.lock:
-                allowed, blocked = split_user_only(message, t, declared)
+                allowed, blocked = split_user_only(message, preview, declared)
             held = {"q": blocked, "at": store.now(), "why": reason, "classes": [c for c in need if c in policy.BY_ID]}
             if allowed:
                 message = allowed + (" Do only this, then stop and report: the board asks the user about the step "
                                      "it held back.")
                 reason += " · the board held one step back for you and will ask you about it"
-                with store.lock:
-                    t["heldAsk"] = held
+                pending_ask = held
             else:
                 kind, reason = "ask-user", reason + " · the board kept this for you: it touches something only you may approve"
                 hq = held_question(held, t)
@@ -1244,6 +1256,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # and green completes; otherwise the review runs first (the thread shows "working" meanwhile), its must-fix items
     # go back to the thread, and only an ok verdict lets the next "complete" through
     gate: dict[str, Any] = reviewgate.gate(tid, t) if kind == "complete" else {}
+    with store.lock:
+        if not fresh():
+            return superseded()
     if gate.get("stop") and reviewgate.answers_limit(t, msg):
         # stopped on the review limit, the orchestrator wrote to the thread, and its next report finds the goal
         # reached with nothing left: that is the orchestrator's "accept as it is" (12 Dec: T168 was handed over again
@@ -1257,10 +1272,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         kind, rv, rv_level = "review", gate["review"], gate["level"]
         reason += (f" · before accept as done the board runs a {rv} re-check of the must-fix items ({gate['why']})"
                    if gate.get("mode") == "recheck" else f" · before accept as done the board runs a {rv} review ({gate['why']})")
+    elif gate.get("checks_required"):
+        kind, message = "continue", gate["checks_required"]
+        reason += " · " + message
     elif gate.get("stop"):
         kind, reason = "pause", reason + " · " + gate["stop"]
-        with store.lock:
-            reviewgate.mark_limit(t, str(gate.get("kind") or ""))
         d["ask_user"] = (gate["stop"] + ": read the last review's must-fix items and say how to go on (fix them, "
                          "accept as it is, or change the task)")
     probe, sp = "", d.get("spawn")
@@ -1329,12 +1345,15 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         entry["blocked"] = d["blocked"]       # B8: the step the user-only filter held back, kept for the record
         entry["proposed_message"] = (d.get("message") or "").strip()
     ground: dict[str, str] | None = None
+    with store.lock:
+        wait_on = wait_conds(tid, d) if kind == "park" else []
     if kind == "park":
         entry["waits_for"] = textrules.short(waits_line, 300)
         if not useronly.legacy():
             # why it may wait: on whom, and the reason in plain words (shown on its row)
             with store.lock:
-                ground = d.get("ground") or park_ground(tid, t, d, list(store.state["messages"])) or ON_REPORT
+                ground = ({"on": "outside", "why": str(d.get("wait_on"))} if wait_on else
+                          d.get("ground") or park_ground(tid, t, d, list(store.state["messages"])) or ON_REPORT)
             entry["park_on"], entry["park_why"] = ground["on"], ground["why"]
     # a thread that knows it is not finished is driven to completion: a pause that asks nothing the user's policy keeps
     # for the user, and a wait that only the agent's own report keeps open, go to the orchestrator as a board event
@@ -1343,11 +1362,18 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             " ".join([ask, *[str(o.get("text") or "") for o in d.get("options") or []]])))
             or (kind == "park" and ground is not None and ground.get("on") == "report")):
         entry.update(decision="handed-over", proposed=proposed, handed_over=kind)
-        store.log_decision(entry)
         item = (waits_line if kind == "park" else "") or textrules.waits_note(answer, textrules.not_finished(answer, note)) \
             or ask or reason
-        return hand_over(tid, t, msg, item, f"the orchestrator's {'pause' if kind == 'pause' else 'wait'}: "
-                                            f"{textrules.short(reason, 160)}")
+        with store.lock:
+            if not fresh():
+                return superseded()
+            store.log_decision(entry)
+            t.pop("deciding", None)
+            limits.handoff(tid, t, msg, item, f"the orchestrator's {'pause' if kind == 'pause' else 'wait'}: "
+                                             f"{textrules.short(reason, 160)}")
+        store.save_and_push()
+        limits.flush_rest_events()
+        return "handoff"
     if d.get("unparked"):
         entry["unparked"] = True              # the board sent the agent on where a park had no ground
     if defaulted:
@@ -1362,41 +1388,61 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         entry["asked_classes"] = asked_classes
     if cleaned:
         entry["buttons_cleaned"] = cleaned
-    store.log_decision(entry)
-    with store.lock:
+    told = False
+    mid = uuid.uuid4().hex[:10]
+
+    def commit() -> None:
+        nonlocal told
+        if gate.get("stop"):
+            reviewgate.mark_limit(t, str(gate.get("kind") or ""))
+        if kind in ("continue", "review"):
+            t["needs"] = ""
+            entry["delivery"] = "queued"
+        if kind == "continue":
+            if pending_ask:
+                t["heldAsk"] = pending_ask
+            if said_yes:
+                grants.user_said(t, policy.known(who), quote, store.state["messages"])
+            raised = set(useronly.named_classes(answer))
+            named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
+            grants.orchestrator_sent(t, mid, named)
+        store.log_decision(entry)
         # decided again with the same outcome (after a policy change): the user was told once, not twice
         told = tid in _again and kind in ("ask-user", "park", "pause") and (t.get("lastDecision") or {}).get("kind") == kind
         t["lastDecision"] = {"kind": kind, "words": WORDS[kind], "short": textrules.short(headline, 70), "reason": reason,
                              "at": store.now(), "source": source, "run": msg.get("id")}
         t.pop("escalated", None)
         thread_waits.end(tid, t, "a new decision was made for it", "rule")   # a park with WAIT ON below sets it again
-        wait_on = wait_conds(tid, d) if kind == "park" else []
-    if kind == "continue":
-        mid = uuid.uuid4().hex[:10]
-        with store.lock:
-            t["needs"] = ""
-            # the instruction is the orchestrator's go-ahead for the steps it names, for the run it starts; a step the
-            # user already said yes to keeps their yes for that run. Read strictly: for a go-ahead doubt means no
-            # (5 Dec: "Prove merged Core main ..." gave the run a go-ahead to merge)
-            # A step the message names that the engine did not declare counts only when the agent's own report raised
-            # that step: the engine's prose reads outside text (a report relays a pull request's body or a CI log), so
-            # a step nobody declared and the agent never named is no go-ahead (finding I1 of the architecture review)
-            raised = set(useronly.named_classes(answer))
-            named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
-            grants.orchestrator_sent(t, mid, named)
-        threads.enqueue(tid, "Decision: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
-                        orch_kind="continue", orch_reason=reason, **({"ref": dec_id} if dec_id else {}))
-    elif kind == "review":
-        with store.lock:
-            t["needs"] = ""
-        threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason,
-                        **({"ref": dec_id} if dec_id else {}),
-                        **({"reviewLevel": rv_level} if rv_level else {}),
-                        **({"reviewRecheck": gate["recheck"]} if gate.get("recheck") else {}))
+
+    if kind in ("continue", "review"):
+        flags: dict[str, Any] = {"ref": dec_id} if dec_id else {}
+        if kind == "continue":
+            text = "Decision: " + message + refused
+            flags.update(read_as=message, classes=declared,
+                         consent=lambda: grants.preview_said(t, policy.known(who), quote, store.state["messages"])[0] if said_yes else t)
+        else:
+            text = f"Independent {rv} review ({stamp})"
+            flags["review"] = rv
+            if rv_level:
+                flags["reviewLevel"] = rv_level
+            if gate.get("recheck"):
+                flags["reviewRecheck"] = gate["recheck"]
+        queued = threads.enqueue(tid, text, id=mid, by_orch=True, orch_kind=kind, orch_reason=reason,
+                                 eligible=fresh, on_admit=commit, **flags)
+        if not queued or queued.get("id") != mid:
+            outcome = "merged" if queued else "rejected"
+            store.log_decision({"thread": tid, "decision": "decision-" + outcome, "proposed": kind,
+                                "delivery": outcome, "inputs": entry["inputs"], **brakes.cost_fields(info)})
+            return outcome
     elif kind == "spawn":
-        store.save_and_push()                        # the probe runs; the parent waits for its result and gets nothing else
+        with store.lock:
+            commit()
+        store.save_and_push()
     else:
         with store.lock:
+            if not fresh():
+                return superseded()
+            commit()
             opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:3] if o.get("label") and o.get("text")]
             if kind == "pause":
                 t["needs"] = "paused: " + (ask or reason)
