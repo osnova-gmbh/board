@@ -17,23 +17,21 @@ import time
 import uuid
 from typing import Any
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # started with -I
+from board.engines.base import json_line, kill_child_tree
+
 REMOTE = re.compile(r"Created conversation ([0-9a-f-]{36}) \(backend=BACKEND_TYPE_REMOTE_AICODE\)")
 RESUME = re.compile(r"--conversation=([0-9a-f-]{36})")
 PROVIDER, CLI = "antigravity", "agy"
 
 
 def emit(event: dict[str, Any]) -> None:
-    print(json.dumps(event, ensure_ascii=False), flush=True)
+    print(json_line(event), flush=True)
 
 
 def finish(child: subprocess.Popen[str]) -> None:
-    if child.poll() is None:
-        child.terminate()                 # detach this native client, never claim this cancels remote work
-        try:
-            child.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=5)
+    kill_child_tree(child)
+    child.wait(timeout=5)
 
 
 class Terminal:
@@ -65,7 +63,13 @@ class Terminal:
 
     def close(self) -> None:
         if sys.platform == "win32":
-            self.proc.close(force=True)
+            try:
+                if self.proc.isalive():
+                    subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True, timeout=15)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            finally:
+                self.proc.close(force=True)
         else:
             finish(self.proc)
             os.close(self.fd)
@@ -153,7 +157,7 @@ class ACP:
         self.child = subprocess.Popen([cfg[CLI], "acp", "--stdio", "--log-file", str(log)], cwd=cfg["cwd"],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors,
                                       text=True, encoding="utf-8", errors="replace", env=env,
-                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                      start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if isinstance(self.child.stdin, io.TextIOWrapper):
             self.child.stdin.reconfigure(newline="")
         threading.Thread(target=self.read, daemon=True).start()
@@ -169,7 +173,7 @@ class ACP:
     def send(self, value: dict[str, Any]) -> None:
         if self.child.stdin is None:
             raise RuntimeError("Antigravity ACP has no input stream")
-        self.child.stdin.write(json.dumps({"jsonrpc": "2.0", **value}, ensure_ascii=False) + "\n")
+        self.child.stdin.write(json_line({"jsonrpc": "2.0", **value}) + "\n")
         self.child.stdin.flush()
 
     def next(self, end: float) -> dict[str, Any]:
@@ -252,10 +256,24 @@ class ACP:
             self.update(event)
 
     def close(self) -> None:
-        finish(self.child)
-        for stream in (self.child.stdin, self.child.stdout, self.errors):
+        if self.child.stdin:
+            try:
+                self.child.stdin.close()
+            except OSError:
+                pass
+        if self.child.poll() is None:
+            try:
+                self.child.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+        if self.child.poll() is None:
+            finish(self.child)
+        for stream in (self.child.stdout, self.errors):
             if stream:
-                stream.close()
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def turn(cfg: dict[str, Any], env: dict[str, str], marker: str) -> int:

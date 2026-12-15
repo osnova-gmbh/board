@@ -25,19 +25,19 @@ import re
 import time
 from typing import Any
 
-from . import config, stats, store, textrules, usage
+from . import config, quality, stats, store, textrules, usage
 
 BASELINES = "baselines"
 KINDS = ("work", "review", "orchestrator", "probe")     # and "engine": the decision engine's calls
 # which way is better, for the comparison: +1 more is better, -1 less is better
-BETTER = {"spend": -1, "spendPerDay": -1, "spendPerThread": -1, "spendPerFinished": -1, "workSpend": -1,
+BETTER = {**quality.BETTER, "spend": -1, "spendPerDay": -1, "spendPerThread": -1, "spendPerFinished": -1, "workSpend": -1,
           "threadsPerDay": 1, "finishedPerDay": 1, "decisionsPerThread": -1, "runsPerThread": -1,
           "turnsPerThread": -1, "reworkShare": -1, "reviewsPerThread": -1, "reviewCost": -1,
           "reviewCostPerDay": -1, "reviewsNothingShare": -1, "reviewsPassedShare": 1,
           # a larger share of reviews finding must-fix items, or real defects that then needed a fix: worse work
           "reviewsMustFixShare": -1, "reviewsSignificantShare": -1}
 # the numbers a comparison sets side by side: rates and shares, so periods of different length compare
-COMPARED = ("spendPerDay", "spendPerThread", "spendPerFinished", "threadsPerDay", "finishedPerDay",
+COMPARED = (*quality.BETTER, "spendPerDay", "spendPerThread", "spendPerFinished", "threadsPerDay", "finishedPerDay",
             "decisionsPerThread", "runsPerThread", "turnsPerThread", "reworkShare", "reviewsPerThread",
             "reviewCostPerDay", "reviewsPassedShare", "reviewsNothingShare", "reviewsMustFixShare",
             "reviewsSignificantShare", "reviewsSignificant", "reviewsMustFix")
@@ -225,6 +225,7 @@ def period(lo: float, hi: float, data: dict[str, Any] | None = None) -> dict[str
     for r in inside:
         for m, v in (r.get("spendBy") or {}).items():
             spend_model[m] = spend_model.get(m, 0.0) + float(v or 0)
+    total.update(quality.summary(lo=lo, hi=hi))
     total["spendByModel"] = {m: round(v, 2) for m, v in sorted(spend_model.items(), key=lambda x: -x[1])}
     return {"from": _iso(lo), "to": _iso(hi), "days": round(days, 2), "total": total, "by": by, "reviewers": rev_rows,
             "noSpend": sum(1 for r in inside if "spend" not in r)}

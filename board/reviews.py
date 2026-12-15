@@ -1,4 +1,6 @@
 """Independent reviews at decision points: when to offer which, and the temporary review threads that run them."""
+import hashlib
+import json
 import pathlib
 import re
 import threading
@@ -8,7 +10,6 @@ from . import (agents, config, continuity, decisions, engines, events, fence, gr
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
-SKILLS = pathlib.Path.home() / ".agents" / "skills"
 REVIEWS = {
     "security":     {"label": "check security",        "skill": "audit-security",
                      "focus": "auth, secrets and credentials, permissions, injection, network exposure, unsafe defaults"},
@@ -20,6 +21,10 @@ REVIEWS = {
                      "focus": "the thread may be going in circles: is the current approach right, what should change"},
 }
 CLAUDE_MODEL = re.compile(r"(?i)^(opus|sonnet|haiku|fable|claude-[\w.-]+)(\[1m\])?$")     # what claude --model takes
+
+
+def skill_path(kind: str) -> pathlib.Path:
+    return pathlib.Path.home() / ".agents" / "skills" / REVIEWS[kind]["skill"] / "SKILL.md"
 
 
 def claude_effort(effort):
@@ -79,23 +84,21 @@ def review_candidates(reviewed="", skip=()):
     return [e for e in order if e != own] + [e for e in order if e == own]
 
 
+def work_engine(t):
+    # Codex and Antigravity can also be cloud runs.
+    return continuity.account(str(t.get("engine") or FIRST))
+
+
 def reviewer_engine(t=None):
-    """Which engine runs an independent review: board-settings.json "review_engine" (claude | codex | pi) when this
-    PC can run it, else the engine of the board's own runs; never the engine whose work it reviews (t's, a cloud
-    thread's being Claude) when another can run here (continuity.review_engine). An engine whose account is out
-    (a usage limit until its reset) is passed over: the next one that can run it takes the review."""
+    """Honor a preferred reviewer within the available independent engines."""
     want = config.setting("review_engine", "")
-    if not (want in agents.ENGINES and not agents.engine_missing(want)):
+    if want not in REVIEW_ENGINES or agents.engine_missing(want):
         want = agents.agents_engine()
-    if want not in REVIEW_ENGINES:
-        want = agents.agents_engine()
-    reviewed = "" if t is None else "cloud" if t.get("cloud") else str(t.get("engine") or FIRST)
-    got = want if t is None else continuity.review_engine(reviewed, want)
-    if got not in REVIEW_ENGINES:
-        got = want
-    if not review_ready(got):
-        got = (review_candidates(reviewed) or [got])[0]
-    return got
+    own = work_engine(t) if t is not None else ""
+    ready = review_candidates(own)
+    if want in ready and want != own:
+        return want
+    return next(iter(ready), want if want in REVIEW_ENGINES else FIRST)
 
 
 MAX_BROKEN = 5          # broken-off reviews of one thread that stay out of the review count; after that they count
@@ -123,7 +126,7 @@ def engine_fallback(tid, rt, msg, sig, eng):
     if old not in tried:
         tried.append(old)
     parent = store.state["threads"].get(rt.get("reviewOf") or "") or rt
-    new = next(iter(review_candidates("cloud" if parent.get("cloud") else str(parent.get("engine") or FIRST), skip=tried)), "")
+    new = next(iter(review_candidates(work_engine(parent), skip=tried)), "")
     rt["engineTries"] = tried
     if not new:
         return False
@@ -147,53 +150,94 @@ def review_option(kind):
     return {"label": r["label"], "text": f"Independent {kind} review ({time.strftime('%H:%M')})", "review": kind, "rec": False}
 
 
-def spawn_review(tid, msg, kind):
-    """A review asked for a thread runs in a temporary review thread of its own, never in the thread or in ORCH:
-    independent, and the reviewed thread can keep working meanwhile. The verdict goes back when it's done."""
-    def existing():
-        return next((k for k, v in store.state["threads"].items() if v.get("kind") == "review" and v.get("reviewOf") == tid
-                        and v.get("reviewKind") == kind and not v.get("reviewDone")), None)
+_created = threading.Condition(store.lock)
+_creating: set[str] = set()
 
+
+def spawn_review(tid, msg, kind):
+    """Measure outside the lock. Reserve a snapshot until new_thread publishes the child before launch."""
     with store.lock:
         t = store.state["threads"][tid]
-        open_rv = existing()
-    if open_rv:
-        rtid = open_rv                          # the same review is already running: don't start a second one
-    else:
-        # what this review looks at: an ok verdict counts for this work and these changes only (reviewgate.record)
-        seen = reviewgate.snapshot(tid, t)
-        engine, level = reviewer_engine(t), msg.get("reviewLevel") or ""
-        # every review runs on the review model (reviewgate.tier): the board's own before "accept as done" with its
-        # effort, one the user or the orchestrator asked for with the thread's effort (12 Dec: six reviews started
-        # outside the gate ran on the CLI's default model)
-        pick = reviewgate.tier(engine, "deep", t)
-        model = pick["model"]
-        effort = pick["effort"] if level else (t.get("effort") or pick["effort"])
-        repo = t.get("repo") or usage.repo_of(t["cwd"]).removeprefix("folder: ")
-        title = f"{kind} review of {tid} — {t.get('title') or tid} ({repo})"
-        with store.lock:
-            # Snapshot and repo discovery may be slow. Recheck before inserting.
-            open_rv = existing()
-            rtid = open_rv or threads.new_thread(title, f"independent {kind} review of {tid}: {t.get('title', '')}",
-                          t["cwd"], f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})",
-                          f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
-                          msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
-                          kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen,
-                          **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
-                          model=model, effort=effort,
-                          tier=agents.tier_of(t), steering=False, engine=engine)
-    with store.lock:
-        msg.update(state="answered", answeredAt=store.now(), reviewThread=rtid,
-                   answer=f"the {kind} review runs independently in {rtid}; its verdict comes back here.")
+    seen = reviewgate.snapshot(tid, t)
+    repo = seen.get("repo") or t.get("repo") or usage.repo_of(t["cwd"]).removeprefix("folder: ")
+    work = seen.get("work") or tid
+    key = json.dumps([repo, work, seen["snapshot_digest"], kind])
+    level = msg.get("reviewLevel") or ""
+    engine = reviewer_engine(t)
+    pick = reviewgate.tier(engine, "deep", t)
+    wait = [{"pr": pr, "is": "green"} for pr in seen.get("waitForGreen", [])] if kind == "security" else []
+
+    def attach(child):
+        msg.update(state="answered", answeredAt=store.now(), reviewThread=child,
+                   answer=f"the {kind} review runs independently in {child}; its verdict comes back here.")
         t["options"] = [o for o in (t.get("options") or []) if o.get("review") != kind]
-        # waiting for its own review is not "needs you": nothing to decide until the verdict is back
-        t["waitingReview"] = rtid
-        if msg.get("reviewLevel") and not open_rv:
-            reviewgate.started(t, kind)         # the board's own review before "accept as done": counted on start
-        # also when its only ask is "accept as done": that waits for the verdict too (11 Dec: T123 sat in "needs
-        # you" with accept buttons while T126 reviewed it)
+        t["waitingReview"] = child
         if t.get("run") != "running" and (textrules.is_none(t.get("needs")) or t.get("complete")):
             t["status"] = "working"
+
+    with _created:
+        _created.wait_for(lambda: key not in _creating)
+        claims = store.state.setdefault("reviewClaims", {})
+        child = claims.get(key)
+        rt = store.state["threads"].get(child)
+        if not rt or rt.get("reviewClaim") != key:
+            # Also recognize a review started before claims were introduced.
+            child = next((k for k, v in store.state["threads"].items()
+                          if v.get("reviewOf") == tid and v.get("reviewKind") == kind
+                          and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
+            rt = store.state["threads"].get(child)
+        if rt and rt.get("reviewPassed") and not (t.get("reviewFix") or {}).get(kind):
+            msg.update(state="answered", answeredAt=store.now(), reviewThread=child, answer=f"{kind} already passed in {child}.")
+        elif rt and (rt.get("reviewReturning") or (not rt.get("reviewDone") and rt.get("status") != "done")):
+            attach(child)
+        elif level and reviewgate.starts(t) >= reviewgate.MAX_REVIEWS:
+            reviewgate.mark_limit(t, kind)
+            msg.update(state="answered", answeredAt=store.now(), answer="Review limit reached.")
+            t.update(status="need", needs="Review limit reached. Decide how to proceed.")
+            child = ""
+        else:
+            child = None
+            _creating.add(key)
+            if level:
+                reviewgate.started(t, kind)
+    if child is not None:
+        store.save_and_push()
+        return child
+
+    published = False
+
+    def publish(rtid):
+        nonlocal published
+        published = True
+        # Called under store.lock, before the reviewer can return a verdict.
+        claims[key] = rtid
+        t.setdefault("latestReview", {})[kind] = rtid
+        attach(rtid)
+        _creating.remove(key)
+        _created.notify_all()
+        return f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})"
+
+    try:
+        rtid = threads.new_thread(
+            f"{kind} review of {tid} — {t.get('title') or tid} ({repo})",
+            f"independent {kind} review of {tid}: {t.get('title', '')}", t["cwd"], publish,
+            f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
+            msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
+            kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen,
+            reviewClaim=key, start_when=wait,
+            **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
+            model=pick["model"], effort=pick["effort"] if level else (t.get("effort") or pick["effort"]),
+            tier=agents.tier_of(t), steering=False, engine=engine)
+        with _created:
+            if not published:
+                publish(rtid)
+    finally:
+        with _created:
+            if not published:
+                _creating.remove(key)
+                if level:
+                    t["gateStarts"] = reviewgate.starts(t) - 1
+                _created.notify_all()
     store.log_decision({"thread": tid, "decision": "review-thread", "review": kind, "child": rtid})
     store.save_and_push()
     return rtid
@@ -202,6 +246,8 @@ def spawn_review(tid, msg, kind):
 def review_handback(rtid, t, msg):
     """The review thread's run ended: close it (it was temporary) and say what goes back. Called under the lock."""
     s = textrules.parse_summary(msg.get("answer") or "")
+    s["answer_id"] = msg.get("id")
+    t["reviewReturning"] = True
     t["reviewDone"], t["complete"], t["status"], t["options"] = True, True, "done", []
     return t.get("reviewOf"), s
 
@@ -210,12 +256,26 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
     """The verdict reaches the reviewed thread: must-fix items go to it for fixing (the orchestrator's call by
     authority rule 4), a decision that is only the user's goes to the user, an ok verdict is just recorded there."""
     with store.lock:
-        seen = (store.state["threads"].get(rtid) or {}).get("reviewSeen")    # what the review saw when it started
+        rt = store.state["threads"].get(rtid)
+        seen = (rt or {}).get("reviewSeen")
         pt = store.state["threads"].get(parent)
         if not pt:
             return
         pm = next((m for m in reversed(store.state["messages"]) if m["thread"] == parent and m.get("reviewThread") == rtid), None)
         verdict, must, ask = (s.get("verdict") or "").lower(), (s.get("must_fix") or "").strip(), (s.get("needs") or "").strip()
+        if rt is not None:
+            rt.pop("reviewReturning", None)
+            answer_id = s.get("answer_id")
+            if not answer_id and not failed:
+                answer_id = hashlib.sha256(json.dumps([answer, verdict, must, ask]).encode()).hexdigest()
+            delivered = rt.setdefault("reviewDeliveries", [])
+            if (answer_id in delivered or str(rt.get("reviewVerdict", "")).startswith("stop")
+                    or pt.get("latestReview", {}).get(kind, rtid) != rtid):
+                return
+            if answer_id:
+                delivered.append(answer_id)
+            rt["reviewVerdict"] = verdict
+            rt["reviewDone"] = True
         if pm:
             pm["answer"] = (f"{rtid} ({kind} review) " + ("broke off without a verdict." if failed else "reported:\n\n" + answer))
             pm["answeredAt"] = store.now()
@@ -224,14 +284,14 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         # an ok verdict counts for the thread's latest work: "accept as done" may follow without this review again
         ok = not failed and reviewgate.record(parent, pt, kind, verdict, must, seen)
         # a review that broke off without a verdict (its engine failed) never ran: it stays out of the review limit
-        rt_now = store.state["threads"].get(rtid) or {}
         last = next((m for m in reversed(store.state["messages"]) if m["thread"] == rtid), None) or {}
-        if failed and rt_now.get("reviewLevel") and last.get("state") != "stopped":
+        level = str((rt or {}).get("reviewLevel") or "")
+        if rt is not None:
+            rt["reviewPassed"] = ok
+        if failed and level and last.get("state") != "stopped":
             reviewgate.refund(pt, MAX_BROKEN)
     # the review's outcome, for the stats (board/stats.py): how many must-fix and should-fix items it named, on which
     # level, and whether it broke off. Whether a fix followed is logged when the findings' run ends ("review-fixed").
-    with store.lock:
-        level = str((store.state["threads"].get(rtid) or {}).get("reviewLevel") or "")
     # every finding goes back by itself, should-fix too (the user, 13 Dec: never a "send the findings" button); a
     # "concerns" or "stop" verdict without the lines still sends what its report says. The reviewer's question for
     # the user rides along: the thread keeps it in its NEEDS YOU when it is really the user's.
@@ -437,7 +497,7 @@ def review_prompt(tid, msg, kind):
         + (f" or {prompts.protected()}" if prompts.protected() else "") + ";",
         "never print secrets; no new clones or worktrees. Docker only as test containers in your own",
         f"sandbox labelled board.thread={tid_run}, at most 1 CPU and 1 GB, removed afterwards; never touch other resources.",
-        f"Follow the skill in {SKILLS / r['skill'] / 'SKILL.md'} for a {kind} review. Focus: {r['focus']}.",
+        f"Follow the skill in {skill_path(kind)} for a {kind} review. Focus: {r['focus']}.",
         f"Why this review was asked: {msg.get('orch_reason') or 'a routine check'}",
         f"Thread {tid}: {t.get('title', '')}. Goal: {t.get('goal', '')}. Where: {t.get('where') or t.get('cwd', '')}.",
         what_to_review(store.state["threads"][tid_run], kind),

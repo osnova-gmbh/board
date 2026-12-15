@@ -32,6 +32,7 @@ SUPPORTED = sys.platform == "win32" or sys.platform.startswith("linux")
 UNKNOWN = "?"          # an agent, but which thread's can't be said: refused wherever an agent is
 MARK = "BOARD_AGENT_RUN"
 _jobs: dict[int, str] = {}           # Windows: job handle -> thread id, for every run this board started
+_job_roots: dict[int, int] = {}  # job -> original runner pid
 _jobs_lock = threading.Lock()
 _mark: dict[str, str] = {}           # data folder -> this board's part of the mark
 
@@ -113,7 +114,7 @@ def _win_started(pid: int) -> int | None:
         return None
     try:
         times = [wintypes.FILETIME() for _ in range(4)]
-        if not k32.GetProcessTimes(h, *(ctypes.byref(t) for t in times)):
+        if not k32.GetProcessTimes(wintypes.HANDLE(h), *(ctypes.byref(t) for t in times)):
             return None
         return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
     finally:
@@ -290,8 +291,9 @@ def contain(proc: Any, tid: str) -> None:
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateJobObjectW.restype = wintypes.HANDLE
     handle = getattr(proc, "_handle", None)
+    job = None
     try:
-        job = k32.CreateJobObjectW(None, None)
+        job = k32.CreateJobObjectW(None, None) if handle else None
         if job and handle:
 
             class Basic(ctypes.Structure):
@@ -311,14 +313,36 @@ def contain(proc: Any, tid: str) -> None:
             if k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(handle))):
                 with _jobs_lock:
                     _jobs[int(job)] = tid
-            else:
-                k32.CloseHandle(wintypes.HANDLE(job))
+                    _job_roots[int(job)] = proc.pid
+                    job = None  # tracked until empty or terminated
     except Exception as e:                                                   # never in the way of the run itself
         print(f"couldn't put run {tid} into a job: {type(e).__name__}", flush=True)
     finally:
+        if job:
+            k32.CloseHandle(wintypes.HANDLE(job))
         if handle:
             if ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(int(handle))):
                 print(f"couldn't let run {tid} go after its start", flush=True)
+
+
+def terminate_job(pid: int) -> bool:
+    """Stop our runner's Windows job, including detached descendants."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    with _jobs_lock:
+        job = next((h for h in reversed(_job_roots) if _job_roots[h] == pid), None)
+        if job is None:
+            return False
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = wintypes.HANDLE(job)
+        try:
+            return bool(k32.TerminateJobObject(handle, 1))
+        finally:
+            k32.CloseHandle(handle)
+            _jobs.pop(job, None)
+            del _job_roots[job]
 
 
 def _win_job_of(pid: int) -> str | None:
@@ -345,6 +369,7 @@ def _win_job_of(pid: int) -> str | None:
                         int.from_bytes(bytes(acct[40:44]), "little") == 0:
                     k32.CloseHandle(wintypes.HANDLE(job))           # nothing of that run lives any more
                     del _jobs[job]
+                    _job_roots.pop(job, None)
         return found
     finally:
         k32.CloseHandle(h)

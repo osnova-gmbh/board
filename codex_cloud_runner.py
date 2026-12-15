@@ -15,11 +15,14 @@ import sys
 import threading
 from typing import Any
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # started with -I
+from board.engines.base import json_line, kill_child_tree
+
 PROVIDER = "codex"
 
 
 def emit(event: dict[str, Any]) -> None:
-    print(json.dumps(event, ensure_ascii=False), flush=True)
+    print(json_line(event), flush=True)
 
 
 def arguments(cfg: dict[str, Any]) -> list[str]:
@@ -64,15 +67,14 @@ def _lines(stream: Any, lines: queue.Queue[str | None]) -> None:
 def _interrupt(child: subprocess.Popen[str]) -> None:
     if child.poll() is not None:
         return
-    try:
-        if os.name == "nt":
-            child.terminate()            # no console control channel: stops the watcher, not a promised cloud cancel
-        else:
-            child.send_signal(signal.SIGINT)
-        child.wait(timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        child.kill()
-        child.wait(timeout=5)
+    if os.name != "nt":
+        try:
+            os.killpg(child.pid, signal.SIGINT)
+            child.wait(timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    kill_child_tree(child)
+    child.wait(timeout=5)
 
 
 def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, bool]:
@@ -115,13 +117,13 @@ def run(cfg: dict[str, Any]) -> int:
     with error_file.open("w", encoding="utf-8") as errors:
         child = subprocess.Popen(arguments(cfg), cwd=str(cfg["cwd"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                  stderr=errors, text=True, encoding="utf-8", errors="replace", env=env,
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                 start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         try:
             if child.stdin is None:
                 raise OSError("Codex has no input stream")
             if isinstance(child.stdin, io.TextIOWrapper):
                 child.stdin.reconfigure(newline="")   # Windows must not rewrite the user's LF bytes to CRLF
-            child.stdin.write(str(cfg["text"]))
+            child.stdin.write(str(cfg["text"]).encode("utf-8", "replace").decode())
             child.stdin.close()
             ended, reported_error = _relay(child, cfg)
             result = child.wait(timeout=10)
