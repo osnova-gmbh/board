@@ -233,7 +233,7 @@ class ParkedTab(unittest.TestCase):
         self.assertNotIn('data-f="parked"', HTML)
         self.assertNotIn('id="n-parked"', HTML)
         self.assertNotIn(">waiting<", HTML)
-        self.assertIn('<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>', PAGE)
+        self.assertIn('<span class="pill ${esc(t.status)}">${esc(t.status!=="done"&&t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>', PAGE)
         self.assertNotIn('TAB_NOTE={parked', PAGE)
         self.assertEqual(run("console.log(JSON.stringify(Object.keys(TAB_NOTE)));"), [])
 
