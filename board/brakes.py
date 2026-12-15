@@ -84,6 +84,14 @@ def user_spoke_at(tid: str, msgs: list[Message]) -> str:
     return store.last_user_message(tid, msgs).get("at", "")
 
 
+def after_user(d: dict[str, Any], user: Message) -> bool:
+    """Break ties by message identity. Backdated runs cannot reset a later brake."""
+    stamp, since = d.get("at") or "", user.get("at") or ""
+    if stamp == since and "userMessageId" in d:
+        return bool(d["userMessageId"] == user.get("id"))
+    return stamp >= since
+
+
 def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The automatic continues that count toward the streak brake: those logged after the user last wrote and after the
     thread last rested on that brake (a rest ends the streak: after it the board goes on by itself, and counts again).
@@ -96,8 +104,7 @@ def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) 
             last = i
     user = store.last_user_message(tid, msgs)
     return [d for d in decs[last + 1:] if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
-            and (d["userMessageId"] == user.get("id") if "userMessageId" in d
-                 else (d.get("at") or "") >= user.get("at", ""))]
+            and after_user(d, user)]
 
 
 def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: float) -> tuple[str, str] | None:

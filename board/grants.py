@@ -201,6 +201,10 @@ def _said_in(t: Thread, want: str, msgs: list[Message]) -> Message | None:
 
 def _positive_step(sent: str, words: str, c: str) -> bool:
     """The quote must name the step and the surrounding sentence must authorize it."""
+    if c == "publish":
+        # Explicit approval can name the release without a destination ("release ... to ...").
+        sent = re.sub(r"\bapprove releasing\b", "approve publishing", sent)
+        words = re.sub(r"\bapprove releasing\b", "approve publishing", words)
     if c not in useronly.go_ahead_classes(sent):
         return False
     if c in useronly.go_ahead_classes(words):

@@ -166,7 +166,7 @@ _CHECK = (r"\b(?:tests?|testing|pytest|unittest|jest|vitest|checks?|ci|lint(?:er
           r"type ?checks?|builds?|suite)\b")
 _LINK = r"(?:\s*[:=-]\s*|\s+)(?:(?:all|are|is|have|has|were|was|still|now)\s+)*"
 POSITIVE = re.compile(rf"(?i)(?:{_CHECK}{_LINK}(?:pass(?:ed|es)?|green|clean|succeeded|successful|ok)"
-                      r"|\b[1-9]\d* passed)\b")
+                      r"|\bmain (?:is )?green|\b[1-9]\d* passed)\b")
 INCOMPLETE = re.compile(
     rf"(?i)(?:{_CHECK}{_LINK}(?:not|pending|running|skipped|queued|in progress|unknown|cancelled|red|fail(?:ed|ing|s)?)"
     rf"|\b(?:pending|running|skipped|failed|failing|red) {_CHECK})\b")
@@ -699,7 +699,7 @@ def judge(diff: dict[str, Any], report: str, size_word: str = "") -> dict[str, A
            + ("" if first else ", no quality review needed" if (cf or not measured) else ", no code changed"))
     return {"size": size, "hint": hint, "files": diff.get("files", 0) if measured else 0,
             "lines": diff.get("lines", 0) if measured else 0, "code_files": cf, "code_lines": cl, "green": green,
-            "red": bool(m), "sensitive": bool(found), "risks": [r for r, _ in found], "reviews": reviews, "why": why,
+            "red": bool(m), "checks_pending": bool(INCOMPLETE.search(report or "")), "sensitive": bool(found), "risks": [r for r, _ in found], "reviews": reviews, "why": why,
             "sig": diff.get("sig", "") if measured else "",
             "where": diff.get("where", "") if measured else "", "measure": diff if measured else {}}
 
@@ -884,7 +884,7 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         return {"review": kind, "level": "deep", "why": d["why"], "mode": d["mode"],
                 **({"recheck": d["recheck"]} if d.get("recheck") else {}), "assessment": a}
     # A pass (including one borrowed from another thread) is not evidence that checks finished.
-    if not a["green"] and (a["code_files"] or a["measure"].get("ci") or a["red"]):
+    if not a["green"] and (a["code_files"] or a["measure"].get("ci") or a["checks_pending"]):
         return {"checks_required": "Checks have not been confirmed green. Run or wait for the checks, "
                                   "resolve failures and report the final results.", "assessment": a}
     return {"assessment": a}

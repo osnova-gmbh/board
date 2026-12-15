@@ -363,8 +363,8 @@ def park_no_ground(tid: str, t: Thread, d: Decision, msgs: list[Message]) -> str
 
 def sent_on_before(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> bool:
     """The board already sent this thread's agent on in place of a park since the user last wrote: once is enough."""
-    since = brakes.user_spoke_at(tid, msgs)
-    return any(x.get("unparked") and (x.get("at") or "") >= since for x in decs)
+    user = store.last_user_message(tid, msgs)
+    return any(x.get("unparked") and brakes.after_user(x, user) for x in decs)
 
 
 def sent_on(d: Decision, left: str) -> Decision:
@@ -794,8 +794,8 @@ def hand_over(tid: str, t: Thread, msg: Message, item: str, why: str) -> str:
 
 def approach_reviewed(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> bool:
     """An approach review was already asked for since the user last wrote: no progress after it is not asked again."""
-    since = brakes.user_spoke_at(tid, msgs)
-    return any(d.get("decision") == "review" and d.get("review") == "approach" and (d.get("at") or "") >= since for d in decs)
+    user = store.last_user_message(tid, msgs)
+    return any(d.get("decision") == "review" and d.get("review") == "approach" and brakes.after_user(d, user) for d in decs)
 
 
 def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
@@ -1367,6 +1367,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         with store.lock:
             if not fresh():
                 return superseded()
+            if gate.get("stop"):
+                reviewgate.mark_limit(t, str(gate.get("kind") or ""))
             store.log_decision(entry)
             t.pop("deciding", None)
             limits.handoff(tid, t, msg, item, f"the orchestrator's {'pause' if kind == 'pause' else 'wait'}: "
