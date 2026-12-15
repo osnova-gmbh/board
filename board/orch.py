@@ -14,19 +14,24 @@ def flush_events(now_s: float | None = None) -> str | None:
     with store.lock:
         box = events.events_box()
         o = store.state["threads"].get("ORCH")
-        if not box["pending"] or not o:
+        pending = box.get("pending")
+        if not isinstance(pending, list) or not isinstance(o, dict) or not o:
             return None
-        if min(e["at"] + events.level_delay(e.get("level")) for e in box["pending"]) > now_s:
+        box["pending"] = [e for e in pending if isinstance(e, dict) and isinstance(e.get("at"), (int, float))]
+        if not box["pending"]:
+            return None
+        if min(e["at"] + events.level_delay(str(e.get("level"))) for e in box["pending"]) > now_s:
             return None                                  # nothing is due yet
-        if "ORCH" in store.procs or o.get("run") == "running" or any(m["thread"] == "ORCH" and m["state"] == "queued" for m in store.state["messages"]):
+        if "ORCH" in store.procs or o.get("run") == "running" or any(isinstance(m, dict) and m.get("thread") == "ORCH" and m.get("state") == "queued" for m in store.state["messages"]):
             return None                                  # never interrupt ORCH; events keep merging meanwhile
-        evs = sorted(box["pending"], key=lambda e: (events.level_delay(e.get("level")), e["at"]))
+        evs = sorted(box["pending"], key=lambda e: (events.level_delay(str(e.get("level"))), e["at"]))
         mk = fence.new_marker()
         text = f"Events (board, {time.strftime('%H:%M', time.localtime(now_s))}). {fence.RULE}\n" + fence.block("The events", " · ".join(
-            f"[{e.get('level', '?')}] {e.get('thread', '?')} {events.EVENT_WORDS.get(e.get('decision', ''), str(e.get('decision') or 'event'))}: {e.get('line', '')}" for e in evs), mk)
-        text += "".join("\n\n" + fence.block("More on an event", e["detail"], mk) for e in evs if e.get("detail"))
+            f"[{e.get('level', '?')}] {e.get('thread', '?')} {events.EVENT_WORDS.get(str(e.get('decision', '')), str(e.get('decision') or 'event'))}: {e.get('line', '')}" for e in evs), mk)
+        text += "".join("\n\n" + fence.block("More on an event", str(e["detail"]), mk) for e in evs if e.get("detail"))
         box["pending"] = []
-        box["sent"] = [x for x in box.get("sent", []) if x >= now_s - 86400] + [now_s]
+        sent = box.get("sent")
+        box["sent"] = [x for x in (sent if isinstance(sent, list) else []) if isinstance(x, (int, float)) and x >= now_s - 86400] + [now_s]
     store.log_decision({"thread": "ORCH", "decision": "events", "message": textrules.short(text, 600), "count": len(evs),
                   "levels": [e.get("level") for e in evs]})
     done = list(dict.fromkeys(str(e["batch"]) for e in evs if e.get("batch")))
@@ -69,7 +74,7 @@ def drop_restated(o: dict[str, Any]) -> list[str]:
 def thread_sig(tid: str) -> tuple[str, str, str]:
     """What a thread is doing now: its status, its NEEDS line and its latest message. Called under the lock."""
     t = store.state["threads"].get(tid) or {}
-    last = next((m["id"] for m in reversed(store.state["messages"]) if m["thread"] == tid and not m.get("review")), "")
+    last = next((str(m["id"]) for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("id") and m.get("thread") == tid and not m.get("review")), "")
     return (t.get("status", ""), t.get("needs", ""), last)
 
 
@@ -165,12 +170,16 @@ def thread_now(tid: str) -> str:
     """One line on where a thread stands right now by the board's own check, sorted as the page sorts its tabs: for
     the re-ask prompt and for the note every message to ORCH carries (board_view). Called under the lock."""
     t = store.state["threads"].get(tid) or {}
-    cur = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
+    cur = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") == "running"), None)
     if t.get("status") == "done":
         return f"{tid}: closed (done)."
-    card = next((p for p in store.state["permissions"] if p.get("thread") == tid and p.get("state") == "waiting"), None)
+    perms = store.state.get("permissions")
+    card = next((p for p in (perms if isinstance(perms, list) else [])
+                 if isinstance(p, dict) and p.get("thread") == tid and p.get("state") == "waiting"), None)
     if card:                                  # its run is open but stands still until the user answers the card
-        step = textrules.short(" ".join(str((card.get("input") or {}).get("command") or card.get("tool") or "").split()), 160)
+        data = card.get("input")
+        data = data if isinstance(data, dict) else {}
+        step = textrules.short(" ".join(str(data.get("command") or card.get("tool") or "").split()), 160)
         return f"{tid}: NOT finished; it waits for the user: a permission card on its own row asks to allow: {step}"
     if t.get("run") == "running" and cur:
         return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
@@ -220,7 +229,7 @@ def thread_now(tid: str) -> str:
         aside = (f" The user put it aside until {time.strftime(day, time.localtime(until))}: don't push it and don't "
                  "ask about it before then.")
     park = t.get("parked") or {}
-    if park and textrules.is_none(t.get("needs")):
+    if isinstance(park, dict) and park and textrules.is_none(t.get("needs")):
         why = " ".join(str(park.get("why") or "").split())
         note = textrules.short(park.get("note"), 220).rstrip(". ") or "what its last report lists as open"
         return (f"{tid}: NOT finished; it waits and asks nothing. It waits for: {note}"

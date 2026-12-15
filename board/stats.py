@@ -90,9 +90,9 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
     """Everything the metrics need, as plain lists with epoch times."""
     if state is None:
         with store.lock:
-            state = {"threads": json.loads(json.dumps(store.state.get("threads") or {})),
-                     "messages": json.loads(json.dumps(store.state.get("messages") or [])),
-                     "permissions": json.loads(json.dumps(store.state.get("permissions") or []))}
+            state = {"threads": {k: t.copy() for k, t in store.state["threads"].items() if isinstance(t, dict)},
+                     "messages": [m.copy() for m in store.state.get("messages", []) if isinstance(m, dict)],
+                     "permissions": [p.copy() for p in store.state.get("permissions", []) if isinstance(p, dict)]}
         msgs = _messages(state)
     else:
         msgs = list(state.get("messages") or [])

@@ -17,6 +17,7 @@ import pathlib
 import posixpath
 import re
 import time
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 # the board's own folder; the command hook runs this file from a copy (board/agents.py runtime) and names the folder
@@ -473,8 +474,10 @@ REPO_STEPS: dict[str, dict[str, Any]] = {
                  "`gh pr view <number> --json headRefOid`; a red or pending check, or a newer head, still needs the user. "
                  "The head must contain the current main, or at least be apart from it: when main moved on and "
                  "changed a file your pull request changes (the board refuses the merge and says so), merge main into "
-                 "your branch, push, wait for green on the new head, then merge; a head that is only behind, with no "
-                 "file in common, merges as it is. The board refuses a merge of a head that is not green",
+                 "your branch, push, wait for green on the new head, then merge. Also update if more than ten commits "
+                 "behind while touching static/board.js, static/board.css, static/index.html, board/web.py, board/store.py "
+                 "or board/payload.py. When main is red, the head must contain main and pass every failing main job. "
+                 "The board refuses a merge of a head that is not green",
         "classes": ("merge-pr", "skip-checks"),
     },
 }
@@ -735,11 +738,14 @@ RED_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "
 # head is green and contains the current base branch, or is apart from it (13 Dec: no file it changes changed on the
 # base since it branched, and GitHub can merge it cleanly; _disjoint_from_base)
 MERGE_REFUSED = {
+    "main-red": "The board refuses this merge: main CI is currently red; merge main into this branch and confirm green checks before merging.",
+    "main-jobs": "The board refuses this merge: main CI is currently red. Run and pass all failing main jobs on this head before merging.",
+    "stale": "The board refuses this merge: a high-conflict file is more than 10 commits behind {base}. "
+             "Merge {base} into this branch or rebase, then confirm green checks.",
     "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, and a "
               "file it changes was changed on {base} too (or GitHub cannot merge the two cleanly), so its green checks "
               "say nothing about {base} after the merge. Merge {base} into your branch, wait for green, then merge "
-              "(push the merge commit first, and pin the merge to the new head). A head that is only behind, with no "
-              "file in common, merges as it is.",
+              "(push the merge commit first, and pin the merge to the new head).",
     "red": "The board refuses this merge: a check of this head failed. Fix it, merge {base} into your branch, wait "
            "for green, then merge.",
     "pending": "The board refuses this merge: the checks of this head have not all finished green yet. Merge {base} "
@@ -832,6 +838,50 @@ def _gh_json(args: list[str], cwd: str) -> Any:
     return got
 
 
+def _main_ci_state(repo: str) -> dict[str, Any]:
+    """Shared with ciwatch because the verified standalone hook cannot import the board package."""
+    unknown = {"state": "unknown", "failing_jobs": [], "head_sha": ""}
+    try:
+        memo = _GH_MEMO.get()
+        remaining = memo["deadline"] - time.monotonic() if memo is not None else 8
+        if remaining <= 0:
+            return unknown
+        # Resolve main and its latest job attempts in one request, without fetching logs.
+        data = _ghcalls().json_call("merge-check", ["api", f"repos/{repo}/commits/main/check-runs?filter=latest&per_page=100"],
+                                    timeout=min(remaining, 3), ttl=15)
+        runs = data["check_runs"]
+        if not runs or data.get("total_count", len(runs)) != len(runs):
+            return unknown
+        sha = runs[0]["head_sha"]
+        if not sha or any(r["head_sha"] != sha or not r["name"] for r in runs):
+            return unknown
+        jobs = {r["name"] for r in runs if str(r.get("conclusion")).upper() in RED_CHECKS}
+        green = all(str(r.get("conclusion")).upper() in GREEN for r in runs)
+        state = "red" if jobs else "green" if green else "pending"
+        return {"state": state, "failing_jobs": sorted(jobs), "head_sha": sha}
+    except Exception:
+        return unknown
+
+
+# The board registers its watcher. The standalone runtime only ships policy and ghcalls.
+MAIN_CI_STATE: Callable[[str], dict[str, Any]] = _main_ci_state
+
+
+def _merge_main_ci(repo: str) -> dict[str, Any]:
+    """Replay the preflight answer under the board lock, even if the short GitHub cache has expired."""
+    memo = _GH_MEMO.get()
+    key = ("main-ci", repo)
+    if memo is not None and key in memo:
+        return dict(memo[key])
+    result = MAIN_CI_STATE(repo)
+    if memo is not None:
+        memo[key] = result
+    return result
+
+
+HIGH_CONFLICT = {"static/board.js", "static/board.css", "static/index.html", "board/web.py", "board/store.py", "board/payload.py"}
+
+
 def _paths(files: Any) -> set[str] | None:
     """The paths (new and old name) of a compare's files, or None when the list may be cut short (GitHub shows at
     most 300 files of a compare) or is not a list."""
@@ -874,6 +924,9 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
       behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so) and
                 a file it changes was changed on the base since it branched, or GitHub cannot merge it cleanly (a
                 head that is behind but apart from the base's changes counts as up to date: _disjoint_from_base)
+      stale     high-conflict files more than ten commits behind
+      main-red  behind a failing main
+      main-jobs missing successful reruns of jobs failing on main
       red       a check of the head failed
       pending   a check still runs, or none ran
       moved     closed or merged, or its head is another commit
@@ -899,7 +952,12 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     cmp = _gh_json(["api", f"repos/{repo}/compare/{base}...{head}"], cwd)
     if not isinstance(cmp, dict) or not isinstance(cmp.get("behind_by"), int):
         return ("behind" if behind else "unknown"), base
+    main = _merge_main_ci(repo) if base == "main" else {}
+    if main.get("state") == "red" and cmp["behind_by"] != 0:
+        return "main-red", base
     if behind or cmp["behind_by"] > 0:
+        if cmp["behind_by"] > 10 and HIGH_CONFLICT.intersection(_paths(cmp.get("files")) or ()):
+            return "stale", base
         if data.get("mergeable") != "MERGEABLE" or not _disjoint_from_base(cmp, repo, base, cwd):
             return "behind", base
     checks = latest_checks(data.get("statusCheckRollup"))
@@ -907,6 +965,13 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
         return "pending", base
     if any(c.get("conclusion") in RED_CHECKS or c.get("state") in RED_CHECKS for c in checks):
         return "red", base
+    if main.get("state") == "red":
+        if not all((c.get("conclusion") or c.get("state")) == "SUCCESS" for c in checks):
+            return "pending", base
+        passed = {c.get("name") for c in checks if c.get("conclusion") == "SUCCESS"}
+        if not main.get("failing_jobs") or not passed.issuperset(main["failing_jobs"]):
+            return "main-jobs", base
+        return "green", base
     ok = all(c.get("conclusion") in GREEN or c.get("state") in GREEN for c in checks)
     ran = any(c.get("conclusion") == "SUCCESS" or c.get("state") == "SUCCESS" for c in checks)
     return ("green" if ok and ran else "pending"), base         # only skipped or neutral checks: nothing ran
