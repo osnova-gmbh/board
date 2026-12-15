@@ -70,11 +70,12 @@ def plan_run(ctx: RunContext) -> RunPlan:
         # exec --cloud takes its first prompt on stdin and has no chat-name flag.
         # Only put the user's own task in plain text. A row can also be named by an agent.
         task = threads.title_from(ctx.message.get("text", ""))
-        title = threads.title_from(thread.get("title", "")) or task or ctx.tid
+        title = threads.title_from(thread.get("title", ""))
         external = ctx.tid == "ORCH" or any(ctx.message.get(k) for k in ("from_agent", "by_orch", "review", "auto"))
-        if external or title not in (task, ctx.tid):
-            title = fence.block("Thread title", title, fence.new_marker())
-        text = title + "\n\n" + text
+        heading = ctx.tid if external else task or ctx.tid
+        if title and title != heading:
+            text = fence.block("Thread title", title, fence.new_marker()) + "\n\n" + text
+        text = heading + "\n\n" + text
     folder = config.DATA / "runs" / f"{ctx.tid}-{ctx.run_id}"
     folder.mkdir(parents=True, exist_ok=True)
     exe = executable()
