@@ -24,6 +24,7 @@ def put(tid: str, t: Thread, why: str, by: str, stop: bool = False) -> int:
     orchestrator's, an agent's, the board's) go away, and the user's stay queued until the hold ends. Returns how many
     went. Under the lock."""
     why = " ".join(str(why or "").split())[:200] or "on hold"
+    store.invalidate_decision(t)
     t["hold"] = {"why": why, "by": by, "at": store.now(), "stop": bool(stop)}
     t.pop("deciding", None)
     dropped = 0

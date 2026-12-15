@@ -222,9 +222,9 @@ class GoAheads(Base):
         self.assertNotIn("goAheads", self.t, "none of these gave anything")
         # the yes in the same message still counts, and so does a yes with limits behind it
         self.assertEqual(grants.user_said(self.t, ["merge-pr"], "merge Core #209 with a merge commit", ban), ["merge-pr"])
-        yes = [self.said("Explicit yes: update s-1a2b3c4d5 to archive 0a1b2c3d4e5f over the SSH tunnel only, following "
+        yes = [self.said("Explicit yes: update production to archive 0a1b2c3d4e5f over the SSH tunnel only, following "
                          "the 8-step plan. No public exposure, no push, merge or publish.")]
-        self.assertEqual(grants.user_said(self.t, ["production"], "update s-1a2b3c4d5 to archive 0a1b2c3d4e5f", yes),
+        self.assertEqual(grants.user_said(self.t, ["production"], "update production to archive 0a1b2c3d4e5f", yes),
                          ["production"])
 
     def test_at_start_a_yes_that_stands_on_put_off_words_is_taken_back(self):

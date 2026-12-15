@@ -682,6 +682,7 @@ class H(BaseHTTPRequestHandler):
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
                         or status.waiting_review(t) or status.asks_user(tid, t)):
                     continue
+                store.invalidate_decision(t)
                 t.update(status="done", complete=False, updated=store.now())
                 t.pop("snoozeUntil", None)
                 t.pop("parked", None)
@@ -708,6 +709,7 @@ class H(BaseHTTPRequestHandler):
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
         with store.lock:
+            store.invalidate_decision(t)
             t["status"], t["complete"], t["updated"] = to, False, store.now()
             t.pop("snoozeUntil", None)
             t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
@@ -1670,7 +1672,7 @@ class H(BaseHTTPRequestHandler):
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._flags() or None, engine=engine, model=model,
-                                     on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     on_created=made, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             if lane == "intake":

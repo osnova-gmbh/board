@@ -132,12 +132,26 @@ BRAKE_RESTS_MAX = 6     # brake rests since the user last wrote: after the 6th t
 CAPPED_RESTS = ("brake", "stuck", "engine")
 
 
+def _user_id(tid: str) -> str:
+    user = store.last_user_message(tid, store.state["messages"])
+    return str(user.get("id") or user.get("at") or "")
+
+
 def rests_in_a_row(tid: str, kind: str) -> int:
     """How often the thread already rested on this ground in a row: for a brake, every brake rest since the user
     last wrote (the thread decides and spends between them); for the engine, every rest since its last real decision."""
+    t = store.state["threads"].get(tid, {})
+    if kind == "brake" and "brakeRests" in t:
+        saved = t["brakeRests"]
+        # A delayed answer may be appended after the rest for a message sent before it.
+        same_series = saved["user"] == _user_id(tid) or brakes.user_spoke_at(tid, store.state["messages"]) < saved["at"]
+        return int(saved["count"]) if same_series else 0
+    if kind in t.get("decisionRests", {}):
+        return int(t["decisionRests"][kind])
+    # Seed old threads from the available journal once. Further rests survive log rotation.
     since = brakes.user_spoke_at(tid, store.state["messages"]) if kind == "brake" else ""
     n = 0
-    for d in reversed(store.recent_decisions(tid, n=200)):
+    for d in reversed(store.recent_decisions(tid, n=store.INDEX_KEEP)):
         if since and (d.get("at") or "") < since:
             break
         if d.get("decision") == "rest" and d.get("rest") == kind:
@@ -164,6 +178,10 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
                              "why it keeps looping, then continue, redirect or stop it", f"too many {kind} rests in a row",
                 from_agent=False)
         return
+    if kind == "brake":
+        t["brakeRests"] = {"user": _user_id(tid), "count": before + 1, "at": store.now()}
+    elif kind in CAPPED_RESTS:
+        t.setdefault("decisionRests", {})[kind] = before + 1
     urgent = before + 1 >= ESCALATE_AFTER
     again = (t.get("lastDecision") or {}).get("rest") == kind and not urgent
     t["limit"] = {"until": _stamp(until_s), "when": "", "msg": msg.get("id"), "what": what, "at": store.now(),
@@ -243,12 +261,7 @@ def broke_off_again(tid: str, t: Thread, msg: Message, times: int, why_text: str
 
 def engine_rest_secs(tid: str) -> float:
     """How long a thread whose decision engine failed rests: longer each time it failed again in a row."""
-    n = 0
-    for d in reversed(store.recent_decisions(tid, n=60)):
-        if d.get("decision") == "rest" and d.get("rest") == "engine":
-            n += 1
-        elif d.get("decision") in ("continue", "review", "ask-user", "complete", "park", "pause", "spawn"):
-            break
+    n = rests_in_a_row(tid, "engine")
     return ENGINE_REST_SECS[min(n, len(ENGINE_REST_SECS) - 1)]
 
 
@@ -266,6 +279,8 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         # what is queued behind the message waits its turn; anything else after it means somebody went on
         moved_on = (at < 0 or any(m.get("state") != "queued" for m in mine[at + 1:]) or t.get("status") == "done"
                     or t.get("held") or mine[at].get("state") != ("answered" if lim.get("what") == "decision" else "failed"))
+        if at >= 0 and mine[at].get("review") and mine[at].get("reviewRevision", 0) != t.get("decisionRevision", 0):
+            moved_on = True
         if moved_on:
             t.pop("limit", None)
         elif tid not in store.procs and str(lim.get("until") or "") <= now:
@@ -293,6 +308,7 @@ def resume_due(now: str | None = None) -> list[str]:
                 for key in ("limit", "answer", "answeredAt", "cost", "live"):
                     msg.pop(key, None)
                 msg["state"] = "queued"
+            revision = t.get("decisionRevision", 0)
             tries = int(msg.get("retryTry") or 0) + 1       # a run that broke off: which try the next one is
         over = (f"the rest is over ({REST_WORDS.get(lim['rest'], lim['rest'])}): the board goes on" if lim.get("rest")
                 else "the usage limit's reset time has come: the board goes on")
@@ -307,12 +323,29 @@ def resume_due(now: str | None = None) -> list[str]:
         elif lim.get("what") == "run":
             runs.start_run(tid, msg)
             moved.append(tid)
-        elif decisions.redecide_waiting("the rest is over" if lim.get("rest") else "the usage limit has reset", only=[tid]):
-            moved.append(tid)
         else:
-            with store.lock:                         # something else is going on in the thread just now: look again soon
-                if tid in store.state["threads"]:
-                    store.state["threads"][tid]["limit"] = dict(lim, until=_stamp(time.time() + AGAIN_SECS))
-    if waiting and not moved:
+            reason = "the rest is over" if lim.get("rest") else "the usage limit has reset"
+            review_id = msg["id"] if msg.get("review") else None
+            picked = (decisions.redecide_waiting(reason, only=[tid], review_msg_id=review_id)
+                      if review_id else decisions.redecide_waiting(reason, only=[tid]))
+            if picked:
+                moved.append(tid)
+                continue
+            with store.lock:
+                # A concurrent action supersedes this retry. Never overwrite its new timer or question.
+                latest = next((m for m in reversed(store.state["messages"])
+                               if m["thread"] == tid and m.get("state") != "deleted"), None)
+                if (store.state["threads"].get(tid) is not t or t.get("limit") or t.get("hold") or t.get("held")
+                        or t.get("status") == "done" or t.get("waitFor") or status.asks_user(tid, t)
+                        or (review_id and (latest is not msg or t.get("decisionRevision", 0) != revision))):
+                    continue
+                attempts = int(lim.get("attempts", 0)) + 1
+                if review_id and attempts >= BRAKE_RESTS_MAX:
+                    handoff(tid, t, msg, "The review verdict could not be decided after repeated attempts.",
+                            "review decision retries exhausted", from_agent=False)
+                else:
+                    t["limit"] = dict(lim, until=_stamp(time.time() + AGAIN_SECS), attempts=attempts)
+    if waiting:
         store.save_and_push()
+        flush_rest_events()
     return moved
