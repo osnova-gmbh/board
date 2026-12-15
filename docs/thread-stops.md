@@ -603,3 +603,31 @@ The pre-queue base check subsequently observed main advancing to `b1ec3bd`
 (including PR 566's table grouping polish). That base was also merged cleanly;
 its browser assertion that grouping is hidden in stats remains intact alongside
 T615's HTTP/restart cases. Revalidate this combined head before queue submission.
+
+### T606 prerequisite integrated
+
+T606 PR 548 merged to main as `c42ba7d531ded7ca03b2249ffcfd33e8b302852e`;
+its main run 49659456773 passed. T615 integrates that actual main commit before
+landing. The payload merge conflict is resolved by preserving T606's authoritative
+`t.tab = status.board_tab(...)` and adding `t.effective` independently afterward.
+T606's four tabs, intake-message visibility, handoff retries/escalation and T614's
+resume/grouping behavior remain unchanged by the projection. The proposal's
+three-category `Effective.state` is observational metadata, not the UI tab;
+future reader cutover remains a separate policy change.
+
+A clean detached checkout of the merged main independently replayed the same
+60 scenarios. Only cases 24–26 changed: the existing handoff is now a handoff
+round item instead of an ordinary idle wait. `stop_replay_t606.json` records those
+three intended T606 deltas and their main SHA; every orchestrator line and the
+other 57 snapshots retain the original independent baseline. Tests require this
+exact delta set before checking the projection's zero additional consumer drift.
+Page-payload tests preserve T606's `tab` field. Real desktop/phone HTTP/restart
+cases assert all seeded stops stay in T606's waiting tab while retaining their
+projected blocker/owner and persisted legacy fields. Real HTTP round tests cover
+three ignored handoffs resurfacing and then escalating under T606's own rules.
+No T615 expiry, escalation, setter migration or new UI behavior is introduced.
+
+Owner-board dependency-record access is separately unverified: the cloud has no
+configured remote Board URL and its local fallback refuses connections. A local
+synthetic wait probe is not a saved condition on the actual T615 thread. Only an
+authenticated owner-board POST and readback can satisfy that audit requirement.

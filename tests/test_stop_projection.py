@@ -96,6 +96,13 @@ def legacy_read(t, now):
 def test_replay_preserves_consumers_and_disk(monkeypatch):
     # Golden results were recorded from origin/main aa80bb7, without the projection.
     fixtures = json.loads((pathlib.Path(__file__).parent / "fixtures" / "stop_replay.json").read_text())
+    # Apply only the independently recorded T606 handoff-round deltas.
+    delta = json.loads((pathlib.Path(__file__).parent / "fixtures" / "stop_replay_t606.json").read_text())
+    assert {row["case"] for row in delta["overrides"]} == {24, 25, 26}
+    for row in delta["overrides"]:
+        assert row["legacy"]["orch"] == fixtures[row["case"]]["legacy"]["orch"]
+        assert row["legacy"]["rounds"][0][0] == "handoff"
+        fixtures[row["case"]]["legacy"] = row["legacy"]
     # Golden wording uses UTC; keep replay independent of the host timezone.
     monkeypatch.setattr(orch.time, "localtime", time.gmtime)
     for case in fixtures:
@@ -120,25 +127,25 @@ def test_replay_preserves_consumers_and_disk(monkeypatch):
         assert disk.read_bytes() == original
 
 
-@pytest.mark.parametrize(("thread", "messages", "permissions", "kind"), [
-    ({"run": "running"}, [], [], "activity"),
-    ({"deciding": True}, [], [], "activity"),
-    ({"needAfterSummary": "m1"}, [], [], "activity"),
-    ({}, [{"id": "m1", "thread": "T2", "state": "queued"}], [], "activity"),
-    ({}, [{"id": "m1", "thread": "T2", "state": "running"}], [], "activity"),
-    ({"held": True}, [{"id": "m1", "thread": "T2", "state": "held"}], [], "start"),
-    ({"run": "running"}, [], [{"id": "p1", "thread": "T2", "state": "waiting"}], "permission"),
-    ({}, [], [{"id": "p1", "thread": "OTHER", "state": "waiting"}], "idle"),
-    ({}, [], [{"id": "p1", "thread": "T2", "state": "allowed"}], "idle"),
-    ({"status": "done", "run": "running"}, [], [], ""),
+@pytest.mark.parametrize(("thread", "messages", "permissions", "kind", "tab"), [
+    ({"run": "running"}, [], [], "activity", "working"),
+    ({"deciding": True}, [], [], "activity", "working"),
+    ({"needAfterSummary": "m1"}, [], [], "activity", "need"),
+    ({}, [{"id": "m1", "thread": "T2", "state": "queued"}], [], "activity", "working"),
+    ({}, [{"id": "m1", "thread": "T2", "state": "running"}], [], "activity", "working"),
+    ({"held": True}, [{"id": "m1", "thread": "T2", "state": "held"}], [], "start", "waiting"),
+    ({"run": "running"}, [], [{"id": "p1", "thread": "T2", "state": "waiting"}], "permission", "need"),
+    ({}, [], [{"id": "p1", "thread": "OTHER", "state": "waiting"}], "idle", "need"),
+    ({}, [], [{"id": "p1", "thread": "T2", "state": "allowed"}], "idle", "need"),
+    ({"status": "done", "run": "running"}, [], [], "", "working"),
 ])
-def test_page_projection_preserves_legacy_payload(thread, messages, permissions, kind):
+def test_page_projection_preserves_legacy_payload(thread, messages, permissions, kind, tab):
     state = {"threads": {"T2": {"id": "T2", **thread}}, "messages": messages, "permissions": permissions}
     original = copy.deepcopy(state)
     page = payload.page_state(state)
     effective = page["threads"]["T2"].pop("effective")
     assert effective["kind"] == kind
-    assert page == {"threads": {"T2": {**state["threads"]["T2"], "olderCount": 0, "autoAllowed": 0}},
+    assert page == {"threads": {"T2": {**state["threads"]["T2"], "olderCount": 0, "autoAllowed": 0, "tab": tab}},
                     "messages": messages, "permissions": [p for p in permissions if p["state"] == "waiting"],
                     "batches": {}, "alwaysAllowed": {}}
     assert state == original

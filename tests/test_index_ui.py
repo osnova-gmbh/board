@@ -148,13 +148,13 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T14", "status": "need", "deciding": True}), "working")
         self.assertEqual(self.tab({"id": "T14", "status": "done", "run": "running"}), "working")
 
-    def test_waiting_to_start_is_working_until_blocked(self):
+    def test_waiting_to_start_is_waiting_until_blocked(self):
         # nothing is asked of the user while its condition can still happen; a blocked one asks (start or discard)
-        self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"}}), "working")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"}}), "waiting")
         self.assertEqual(self.tab({"id": "T14", "status": "need",
                                    "startWhen": {"text": "T13 is done", "blocked": "T13 was discarded"}}), "need")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"},
-                                   "hold": {"by": "user", "why": "later"}}), "need")
+                                   "hold": {"by": "user", "why": "later"}}), "waiting")
 
     def test_a_row_that_says_deciding_is_working(self):
         # 11 Dec: rows reading "the orchestrator is deciding this…" sat in "needs you"; they are working, whatever
@@ -165,22 +165,22 @@ class WorkingTab(unittest.TestCase):
         self.assertFalse(run("console.log(JSON.stringify(orchAsked({id:'T14',status:'need',needs:DECIDING_NOTE,"
                              "lastDecision:{kind:'ask-user',at:'2026-12-11T00:00:00Z'}})));"))
 
-    def test_an_item_handed_to_the_orchestrator_is_working(self):
+    def test_an_item_handed_to_the_orchestrator_is_waiting(self):
         ho = {"item": "check for Docker containers labelled for this work", "why": "no Docker in this session"}
         self.assertEqual(self.tab({"id": "T14", "status": "need", "handoff": ho, "parked": {"note": "x", "on": "orchestrator"}}),
-                         "working")
+                         "waiting")
 
     def test_a_wait_on_something_outside_the_board_is_not_needs_you(self):
         outside = {"note": "the customer's answers", "on": "outside", "why": "it waits for something outside the thread"}
-        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside}), "working")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside}), "waiting")
         put_off = dict(outside, on="you")
-        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": put_off, "needs": "Not finished: x"}), "need")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": put_off, "needs": "Not finished: x"}), "waiting")
 
-    def test_a_resting_thread_is_working(self):
+    def test_a_resting_thread_is_waiting(self):
         # a brake or a failing engine makes the thread rest; the board goes on by itself: not "needs you"
         rest = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake", "why": "brake: 40 decisions"}
         self.assertEqual(self.tab({"id": "T14", "status": "need", "limit": rest, "parked": {"note": "x", "on": "board"}}),
-                         "working")
+                         "waiting")
 
     def test_answer_without_summary_is_working(self):
         msgs = [{"thread": "T14", "state": "answered", "answer": "long raw report"}]
@@ -276,20 +276,20 @@ class ParkedTab(unittest.TestCase):
         return run(f"const t={json.dumps(thread)}, at=(t.parked||{{}}).at;"
                    "console.log(JSON.stringify([parkLine(t), at?esc(untilText(at)):'']));")
 
-    def test_there_is_no_waiting_tab_a_parked_thread_needs_you(self):
-        # three tabs only: working, needs you, done (the user, 5 Dec: "waiting" makes no sense)
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"}}), "need")
+    def test_a_parked_thread_is_waiting(self):
+        # Parked threads remain visible in waiting until they resume or close.
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"}}), "waiting")
         self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "x"},
-                                   "needs": "Not finished: x. Start it with a button, or move it to done if that is enough."}), "need")
+                                   "needs": "Not finished: x. Start it with a button, or move it to done if that is enough."}), "waiting")
 
     def test_running_complete_closed_and_limit_threads(self):
         mark = {"note": "waits for the supplier"}
         self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "run": "running"}), "working")
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "complete": True}), "need")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "complete": True}), "waiting")
         self.assertEqual(self.tab({"id": "T2", "status": "done", "parked": mark}), "done")
         self.assertEqual(self.tab({"id": "T2", "status": "need"}), "need")
         # waiting for the usage limit to reset: the board resumes it by itself, so it is working
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x"}}), "working")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x"}}), "waiting")
         self.assertEqual(self.tab({"id": "T2", "status": "done", "limit": {"until": "x"}}), "done")
 
     def test_the_row_says_what_it_waits_for_once(self):
@@ -298,10 +298,11 @@ class ParkedTab(unittest.TestCase):
         self.assertEqual(self.note({"parked": {"note": "the paid run"}, "left": "the paid run"}), plain)   # LEFT is on the row already
         self.assertEqual(self.note({"parked": {"note": ""}}), plain)
 
-    def test_no_waiting_tab_count_or_pill_on_the_page(self):
+    def test_waiting_tab_reuses_existing_tab_controls(self):
         self.assertNotIn('data-f="parked"', HTML)
         self.assertNotIn('id="n-parked"', HTML)
-        self.assertNotIn(">waiting<", HTML)
+        self.assertIn('data-f="waiting"', HTML)
+        self.assertIn('id="n-waiting"', HTML)
         self.assertNotIn('TAB_NOTE={parked', PAGE)
         self.assertEqual(run("console.log(JSON.stringify(Object.keys(TAB_NOTE)));"), [])
 
@@ -1336,7 +1337,7 @@ class Screens(unittest.TestCase):
             "console.log(JSON.stringify([tabOf(S.threads.Z1), f.map(s=>s.tid), f.filter(s=>s.zz).map(s=>[s.tid,s.state,s.acts.map(a=>a.label)]),"
             " scrHtml({...f.find(s=>s.tid==='Z1')},0,1,'')]));")
         tab, order, snoozed_cards, html = got
-        self.assertEqual(tab, "working")                                  # not under "needs you" in the table
+        self.assertEqual(tab, "waiting")                                  # not under "needs you" in the table
         self.assertEqual(order[0], "ORCH")
         self.assertEqual(order[-2:], ["Z3", "Z1"])                        # after every other card, newest first
         self.assertNotIn("Z2", order)                                     # snoozed and working: waits for nobody
@@ -1398,7 +1399,7 @@ class Screens(unittest.TestCase):
                               "Nothing is needed from you: the orchestrator lifts the hold.", ["continue here"]])
         self.assertEqual(c2, ["held by you", "you stopped every agent",
                               "Nothing starts it until you write to it or press continue here.", ["continue here"]])
-        self.assertEqual((tab1, tab2), ("working", "need"))              # the orchestrator's hold is not under "needs you"
+        self.assertEqual((tab1, tab2), ("waiting", "waiting"))              # the orchestrator's hold is not under "needs you"
 
     def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
         self.assertIn('let view="screens"', PAGE)
@@ -1946,6 +1947,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             self.skipTest("node is not installed")
 
     def after_send(self, status, fail=False, view="chat"):
+        run_state = "running" if status == "working" else "idle"
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
             "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
@@ -1953,7 +1955,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             f"const view='{view}';",
             "const setTimeout=()=>{};",
             "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
-            f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'idle'}}}};",
+            f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'{run_state}'}}}};",
             const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), afunc("send"),
             "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
         ])
@@ -2003,7 +2005,7 @@ class BatchGroups(unittest.TestCase):
                                 grouped=False))
 
     def test_header_names_the_topic_and_the_whole_batchs_progress(self):
-        self.assertEqual("1 of 5 done · 1 to accept · 1 working · 1 needs you · 1 waiting to start",
+        self.assertEqual("1 of 5 done · 1 to accept · 1 working · 1 needs you · 1 waiting",
                          self.go(self.THREADS, "batchLine('b1')"))
         head = self.go(self.THREADS, "batchHead('b1')")
         self.assertIn('data-batch-toggle="b1"', head)
