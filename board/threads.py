@@ -213,13 +213,19 @@ def conversation_file(ccid):
     return None
 
 
-def history(t, limit=40):
-    """User and assistant TEXT from the thread's conversation, before the board started driving it:
-    no tool calls or results, no <system-reminder> blocks. Later turns are already on the board."""
-    p = conversation_file(t.get("ccid"))
-    if not p:
-        return []
+def history_page(t, before="", limit=40):
+    """One newest-first timeline, with an exclusive (timestamp, id) cursor.
+
+    Disk reads happen outside store.lock. Board records own turns after the first
+    board message in each conversation; session text supplies the preceding turns.
+    """
+    import base64
+    import hashlib
+    import copy
+
+    limit = max(1, min(100, int(limit)))
     with store.lock:
+<<<<<<< HEAD
         board_start = min((m["at"] for m in store.state["messages"] if m["thread"] == t["id"]), default=None)
     out = []
     size = p.stat().st_size
@@ -244,6 +250,78 @@ def history(t, limit=40):
                 continue
             out.append({"role": e["type"], "at": ts, "text": text[:6000]})
     return out[-limit:]
+=======
+        t = copy.deepcopy(t)
+        live = copy.deepcopy(store.state["messages"])
+        permissions = copy.deepcopy([p for p in store.state["permissions"] if p.get("thread") == t["id"]])
+    records = {}
+    starts = {}
+    ccids = list(dict.fromkeys([*(t.get("oldCcids") or []), t.get("ccid")]))
+    for folder in (config.DATA / "archive", config.STATE_FILE.with_name("archive-messages")):
+        if not folder.exists():
+            continue
+        for path in sorted(folder.glob("*.json")):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            msgs = data if isinstance(data, list) else data.get("messages", [])
+            relevant = [m for m in msgs if isinstance(m, dict) and m.get("thread") == t["id"]]
+            if isinstance(data, dict) and data.get("thread") == t["id"] and data.get("ccid"):
+                cid = data["ccid"]
+                ccids.append(cid)
+                if relevant:
+                    starts[cid] = min(m.get("at", "") for m in relevant)
+            for m in relevant:
+                records[str(m["id"])] = m
+    for m in live:
+        if m.get("thread") == t["id"]:
+            records[str(m["id"])] = m
+    current = [m.get("at", "") for m in live if m.get("thread") == t["id"]]
+    if current and t.get("ccid"):
+        starts[t["ccid"]] = min(current)
+    for cid in dict.fromkeys(ccids):
+        path = conversation_file(cid)
+        if not path:
+            continue
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
+                    continue
+                at = (e.get("timestamp") or "")[:19] + "Z"
+                if cid in starts and at >= starts[cid]:
+                    continue
+                c = (e.get("message") or {}).get("content")
+                parts = [c] if isinstance(c, str) else [x.get("text", "") for x in (c or [])
+                                                         if isinstance(x, dict) and x.get("type") == "text"]
+                text = REMINDER.sub("", "\n".join(parts)).strip()
+                if not text or text.startswith(("<command-", "<local-command", "[Request interrupted")):
+                    continue
+                ident = "conversation:" + str(e.get("uuid") or hashlib.sha256(
+                    (str(cid) + line).encode()).hexdigest())
+                records[ident] = {"id": ident, "thread": t["id"], "at": at, "state": "answered",
+                                  "text": text if e["type"] == "user" else "",
+                                  "answer": text if e["type"] == "assistant" else ""}
+    key = lambda m: (str(m.get("at", "")), str(m["id"]))
+    boundary = None
+    if before:
+        try:
+            boundary = tuple(json.loads(base64.urlsafe_b64decode(before.encode())))
+            if len(boundary) != 2 or not all(isinstance(x, str) for x in boundary):
+                raise ValueError("invalid history cursor")
+        except Exception as ex:
+            raise ValueError("invalid history cursor") from ex
+    ordered = sorted((m for m in records.values() if m.get("state") != "deleted"
+                      and (boundary is None or key(m) < boundary)), key=key, reverse=True)
+    page = ordered[:limit]
+    cursor = base64.urlsafe_b64encode(json.dumps(key(page[-1])).encode()).decode() if len(ordered) > limit else None
+    return {"thread": t["id"], "messages": page, "permissions": permissions, "next": cursor}
+
+
+def history(t, limit=40):
+    """Compatibility for callers displaying conversation text."""
+    return history_page(t, limit=limit)["messages"]
 
 
 # the buttons of a thread an older board made held (proposed by an agent); new threads are never held
