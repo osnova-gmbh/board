@@ -3111,6 +3111,8 @@ def _rights_changed(command: str, depth: int, remaining: list[int], seen: set[st
             if words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]) and not any(
                     not re.fullmatch(r"[A-Za-z_]\w*=.*", w) for w in words):
                 continue                                 # only an assignment (BOARD_POLICY=../policy.json): the next part decides
+            if prog == "-replace" and re.match(r"(?i)^\(get-content\s", piece) and not RIGHTS_FILES.search(_QUOTED.sub("", piece)) and "$(" not in piece:
+                continue
             # Unknown programs can write a quoted filename too.
             return True
     return False
