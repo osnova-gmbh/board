@@ -199,15 +199,15 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
               now_s: float | None = None) -> str:
     """Exclusive page category, mirrored by tabOf in board.js for live clock changes.
 
-    Legacy held proposals never started. Holds set by the user need their action;
-    orchestrator holds, parked threads and automatic retries are idle waits.
+    Legacy held proposals never started. All holds, parked threads and automatic
+    retries are idle waits, including holds set by the user.
     Stored status=working alone is not evidence that any work is running.
     """
     now_s = time.time() if now_s is None else now_s
     snoozed = store.ts(t.get("snoozeUntil")) > now_s
     tid = t.get("id")
     if any(p.get("thread") == tid and p.get("state") == "waiting" for p in permissions):
-        return "waiting" if snoozed else "need"
+        return "waiting" if snoozed or (t.get("hold") and t.get("status") != "done") else "need"
     hold = t.get("hold") if t.get("status") != "done" else None
     summary = False
     for m in reversed(messages):
@@ -225,7 +225,7 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
         return "done"
     if snoozed:
         return "waiting"
-    if (hold and hold.get("by") == "user") or (t.get("startWhen") or {}).get("blocked"):
+    if not hold and (t.get("startWhen") or {}).get("blocked"):
         return "need"
     if hold or any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "parked", "limit", "waitingReview", "waitingProbe")):
         return "waiting"

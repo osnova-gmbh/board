@@ -105,11 +105,13 @@ class ForgottenHandoff(Base):
         second = rounds.run_round(force=True)
         self.assertIn("still unresolved", second)
         self.assertTrue(t["handoff"])
+        self.assertIn("still unresolved", rounds.run_round(force=True))
+        self.assertTrue(t["handoff"])
         self.assertIsNone(rounds.run_round(force=True))
         self.assertNotIn("handoff", t)
         self.assertNotIn("parked", t)
         self.assertEqual(t["status"], "need")
-        self.assertIn("two review rounds", t["needs"])
+        self.assertIn("three review rounds", t["needs"])
         self.assertTrue(rounds.status.asks_user("T01", t))
         self.assertNotIn("T01", rounds.box()["seen"])
         self.assertIsNone(rounds.run_round(force=True))
@@ -130,6 +132,8 @@ class ForgottenHandoff(Base):
         store.state.clear()
         store.state.update(saved)
         rounds.run_round(force=True)
+        self.assertIn("handoff", store.state["threads"]["T01"])
+        rounds.run_round(force=True)
         self.assertNotIn("handoff", store.state["threads"]["T01"])
 
     def test_legacy_and_deleted_round_references_resurface(self):
@@ -146,8 +150,10 @@ class ForgottenHandoff(Base):
         rounds.run_round(force=True)
         rounds.run_round(force=True)
         rounds.run_round(force=True)
+        self.assertTrue(t["handoff"])
+        rounds.run_round(force=True)
         self.assertNotIn("handoff", t)
-        self.assertIn("two review rounds", t["needs"])
+        self.assertIn("three review rounds", t["needs"])
 
     def test_missing_round_message_does_not_suppress_handoff(self):
         t = self.thread("T01", handoff={"item": "deploy"})
@@ -191,10 +197,11 @@ class TabClassification(Base):
             ({"parked": {"note": "vendor"}}, [], [], "waiting"),
             ({"held": True}, [{"state": "held"}], [], "waiting"),
             ({"hold": {"by": "orch"}}, [{"state": "queued"}], [], "waiting"),
-            ({"hold": {"by": "user"}}, [{"state": "queued"}], [], "need"),
+            ({"hold": {"by": "user"}}, [{"state": "queued"}], [], "waiting"),
             ({"snoozeUntil": "2099-01-01T00:00:00Z"}, [], [], "waiting"),
             ({"snoozeUntil": "2000-01-01T00:00:00Z"}, [], [], "need"),
             ({"run": "running"}, [], [{"state": "waiting"}], "need"),
+            ({"hold": {"by": "user"}}, [], [{"state": "waiting"}], "waiting"),
             ({"run": "running", "snoozeUntil": "2099-01-01T00:00:00Z"}, [], [{"state": "waiting"}], "waiting"),
             ({"status": "done", "handoff": {"item": "old"}}, [], [], "done"),
             ({}, [{"state": "answered", "answer": "ok", "answeredAt": stamp()}], [], "working"),

@@ -154,7 +154,7 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T14", "status": "need",
                                    "startWhen": {"text": "T13 is done", "blocked": "T13 was discarded"}}), "need")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"},
-                                   "hold": {"by": "user", "why": "later"}}), "need")
+                                   "hold": {"by": "user", "why": "later"}}), "waiting")
 
     def test_a_row_that_says_deciding_is_working(self):
         # 11 Dec: rows reading "the orchestrator is deciding this…" sat in "needs you"; they are working, whatever
@@ -1399,7 +1399,7 @@ class Screens(unittest.TestCase):
                               "Nothing is needed from you: the orchestrator lifts the hold.", ["continue here"]])
         self.assertEqual(c2, ["held by you", "you stopped every agent",
                               "Nothing starts it until you write to it or press continue here.", ["continue here"]])
-        self.assertEqual((tab1, tab2), ("waiting", "need"))              # the orchestrator's hold is not under "needs you"
+        self.assertEqual((tab1, tab2), ("waiting", "waiting"))              # the orchestrator's hold is not under "needs you"
 
     def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
         self.assertIn('let view="screens"', PAGE)

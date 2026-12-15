@@ -92,11 +92,15 @@ def capture(page, screenshots, filename, view):
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 
 
-def check_waiting_tabs(page):
+def check_waiting_tabs(page, screenshots):
     # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
     state = page.request.get("/api/state").json()
     expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
                 for key in ("need", "working", "waiting", "done")}
+    assert "T512" in expected["waiting"]
+    resume = page.get_by_role("button", name="resume held", exact=True)
+    expect(resume).to_be_hidden()
+    expect(page.locator(".toolbar #resume-held")).to_have_count(0)
     assert expected["waiting"]
     assert page.locator(".tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
     for key, tids in expected.items():
@@ -105,10 +109,36 @@ def check_waiting_tabs(page):
         assert rows.first.get_attribute("data-t") == "ORCH"
         assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
         expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
+        if key == "waiting":
+            expect(resume).to_be_visible()
+            capture(page, screenshots, "09_desktop_1440_waiting.png", "waiting")
+        else:
+            expect(resume).to_be_hidden()
     total = sum(len(tids) for tids in expected.values())
     expect(page.locator("#n-all")).to_have_text(str(total))
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
+    page.locator('[data-f="waiting"]').click()
+    sent = []
+
+    def resume_boundary(route):
+        # Observe the real UI command; release through HTTP while replacing only agent launch.
+        body = route.request.post_data_json
+        sent.append(body)
+        response = page.request.post("/api/threads/release", headers={"Origin": route.request.headers["origin"]},
+                                     data={"thread": body["thread"]})
+        assert response.ok
+        route.fulfill(json={"ok": True})
+
+    page.route("**/api/send", resume_boundary)
+    try:
+        resume.click()
+        expect(resume).to_be_hidden()
+        assert sent == [{"thread": "T512", "text": "The hold is lifted: continue where you stopped."}]
+        state = page.request.get("/api/state").json()
+        assert "hold" not in state["threads"]["T512"]
+    finally:
+        page.unroute("**/api/send", resume_boundary)
     page.locator('[data-f="need"]').click()
 
 
@@ -267,6 +297,7 @@ def test_board(tmp_path):
     state = json.loads(path.read_text(encoding="utf-8"))
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
     threads = state["threads"]
+    threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
     for tid in ("T509", "T507"):
         threads[tid]["batch"] = "b1"
     threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
@@ -325,7 +356,7 @@ def test_board(tmp_path):
                     check_accept_layout(page)
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
-                    check_waiting_tabs(page)
+                    check_waiting_tabs(page, screenshots)
                     check_grouping(page, screenshots)
                     check_threads(page, zombie, screenshots)
                     check_controls(page, screenshots)
