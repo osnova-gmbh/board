@@ -1,6 +1,6 @@
 ---
 name: plan-board-recovery
-description: Plan Board recovery from verified findings with rollback anchors, severity priorities, conflict-free cloud waves and explicit live-verification criteria.
+description: Plan Board recovery from verified findings with rollback anchors, severity priorities, conflict-free cloud waves and explicit live-verification criteria. Use when turning verified Board findings into rollback anchors, severity rankings, and conflict-free cloud recovery waves.
 ---
 
 # Recovery plan

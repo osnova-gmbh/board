@@ -57,7 +57,7 @@ class RowButtons(unittest.TestCase):
         h = self.render(thread("T123", [("Accept as done", "The repository rules work and its review fix are "
                                          "done: close this thread."), ("check quality", "Run a quality review")],
                                complete=True))
-        self.assertEqual(len(re.findall(r"(?i)>accept as done<", h)), 1, h)
+        self.assertEqual(len(re.findall(r"(?i)>accept<", h)), 1, h)
         self.assertIn('data-act-status="done" data-thread="T123"', h)
         self.assertRegex(h, r'data-act-opt="1" data-thread="T123"[^>]*>check quality<')
         self.assertNotIn('data-act-opt="0"', h)

@@ -1,6 +1,6 @@
 ---
 name: verify-board-live
-description: Verify a real running Board end to end using Playwright desktop/mobile screenshots, full interaction video, vision critique, live API, restart and queue checks.
+description: Verify a real running Board end to end using Playwright desktop/mobile screenshots, full interaction video, vision critique, live API, restart and queue checks. Use when running live end-to-end UAT, Playwright visual checks, or restart and merge-queue verification on Board.
 ---
 
 # Live verification
