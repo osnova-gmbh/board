@@ -1,6 +1,6 @@
 # Deferred conditions and structured outcomes
 
-The existing JSON shapes for `start_when` and `/api/threads/wait` (`until`) remain valid. Conditions are validated by Pydantic v2 using their existing selector (`thread`, `pr`, `run`, `at`, or `user_message`); state files need no migration. Existing scheduler metadata is preserved by the scheduler, while API validation ignores old clients' extra annotations.
+The existing JSON shapes for `start_when` and `/api/threads/wait` (`until`) remain valid. The existing selector is normalized before the Pydantic v2 discriminated adapter runs (including on Pydantic 2.0/2.1). Conditions use their existing selector (`thread`, `pr`, `run`, `at`, or `user_message`); state files need no migration. Existing scheduler metadata is preserved by the scheduler, while API validation ignores old clients' extra annotations.
 
 Set `"timezone": "Europe/Berlin"` in `board-settings.json` to interpret wall times on a remote board. An empty or absent setting uses host local time. Legacy numeric ISO dates such as `{"at": 20260101}` are stringified as before and interpreted as wall dates, not epoch timestamps; invalid numeric dates remain invalid. Each time condition may override it:
 
@@ -27,4 +27,4 @@ Or use `OUTCOME: kind=build label="branch A" verdict=pass`. Quote JSON arrays/ob
 }
 ```
 
-Field matches are combined with AND; `data` matches the specified top-level keys, and `artifacts` matches the complete ordered list. `outcome: "A"` abbreviates `outcome: {"label":"A"}`. The ordinary thread state requirement (`is`, default `done`) must also hold. A branch with `otherwise: "discard"` is discarded when the upstream thread is accepted as done with a different or missing result. While upstream work is unfinished, both branches keep waiting. Waits on existing threads use the same predicates and report impossible results through their existing wake behavior.
+Field matches are combined with AND; `data` matches the specified top-level keys, and `artifacts` matches the complete ordered list. `outcome: "A"` abbreviates `outcome: {"label":"A"}`. Rows include the outcome predicate so alternatives remain distinguishable. The ordinary thread state requirement (`is`, default `done`) must also hold. Reviews and probes that close themselves count as done, including when resolving a mismatched outcome into a block or discard. A branch with `otherwise: "discard"` is discarded when the upstream thread is accepted as done with a different or missing result. While upstream work is unfinished, both branches keep waiting. Waits on existing threads use the same predicates and report impossible results through their existing wake behavior.

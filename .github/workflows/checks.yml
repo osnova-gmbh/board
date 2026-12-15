@@ -75,6 +75,22 @@ jobs:
           name: board-uat
           path: uat-artifacts/
 
+  pydantic-compat:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pydantic: ['2.0', '2.0.3', '2.1.0']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Assert isolated Pydantic version and test legacy APIs
+        run: >-
+          uv run --isolated --no-project --python 3.11
+          --with "pydantic==${{ matrix.pydantic }}" --with pytest --with tzdata
+          python -c "import sys, pydantic, pytest; print('Pydantic:', pydantic.__version__); assert pydantic.__version__ == sys.argv[1]; sys.exit(pytest.main(['tests/test_start_when.py', 'tests/test_waits.py', '-q', '-p', 'no:cacheprovider']))"
+          "${{ matrix.pydantic }}"
+
   tests-ubuntu-shard:
     name: tests-ubuntu-shard (${{ matrix.shard }}/2)
     strategy:

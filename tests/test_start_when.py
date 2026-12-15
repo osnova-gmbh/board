@@ -894,7 +894,7 @@ class Branches(Base):
 
 class TypedConditions(Base):
     def test_explicit_timezones_and_roundtrip(self):
-        from board.startwhen_models import CONDITION, TimeCondition, condition_dict
+        from board.startwhen_models import TimeCondition, condition_dict, parse_condition
         for wall, zone, expected in (
             ("2026-01-12T09:00", "Europe/Berlin", "2026-01-12T08:00:00Z"),
             ("2026-07-12T09:00", "Europe/Berlin", "2026-07-12T07:00:00Z"),
@@ -907,7 +907,7 @@ class TypedConditions(Base):
             with self.subTest(wall=wall, zone=zone):
                 c = TimeCondition(at=wall, tz=zone)
                 self.assertEqual(c.at, expected)
-                self.assertEqual(condition_dict(CONDITION.validate_json(c.model_dump_json())), c.model_dump())
+                self.assertEqual(condition_dict(parse_condition(json.loads(c.model_dump_json()))), c.model_dump())
                 self.assertIn(zone, startwhen.words(c.model_dump()))
 
     def test_board_default_and_bad_zones(self):
@@ -981,6 +981,68 @@ class TypedConditions(Base):
         self.assertEqual(startwhen.due(), [tid])
 
 
+class OutcomeReadiness(Base):
+    def test_self_closing_review_and_probe_outcomes_start_discard_or_block(self):
+        for kind in ("review", "probe"):
+            with self.subTest(kind=kind):
+                store.state["threads"]["T02"].update(kind=kind, status="done", complete=True)
+                store.state["messages"].append({"thread": "T02", "state": "answered", "answer": "OUTCOME: A"})
+                accepted, _ = self.new({"thread": "T02", "outcome": "A"})
+                discarded, _ = self.new({"thread": "T02", "outcome": "B"})
+                blocked, _ = self.new({"thread": "T02", "outcome": "C"})
+                code, out = orch_call("/api/threads/start-when", {
+                    "thread": discarded, "action": "change", "start_when": {"thread": "T02", "outcome": "B"},
+                    "otherwise": "discard"})
+                self.assertEqual(code, 200, out)
+                self.assertEqual(startwhen.due(), [accepted])
+                self.assertTrue(store.state["threads"][discarded]["discarded"])
+                self.assertFalse(self.runs_of(discarded))
+                self.assertIn("different outcome", store.state["threads"][blocked]["startWhen"]["blocked"])
+                self.assertFalse(self.runs_of(blocked))
+                # Settle the ask branch before the next kind is exercised.
+                self.assertTrue(startwhen.discard(blocked, "user"))
+
+    def test_ordinary_work_still_requires_acceptance_before_discard(self):
+        store.state["threads"]["T02"].update(kind="work", status="done", complete=True)
+        store.state["messages"].append({"thread": "T02", "state": "answered", "answer": "OUTCOME: A"})
+        tid, _ = self.new({"thread": "T02", "outcome": "B"})
+        code, out = orch_call("/api/threads/start-when", {
+            "thread": tid, "action": "change", "start_when": {"thread": "T02", "outcome": "B"},
+            "otherwise": "discard"})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(startwhen.due(), [])
+        self.assertIn("startWhen", store.state["threads"][tid])
+        self.assertNotIn("discarded", store.state["threads"][tid])
+        store.state["threads"]["T02"]["complete"] = False
+        self.assertEqual(startwhen.due(), [])
+        self.assertTrue(store.state["threads"][tid]["discarded"])
+
+    def test_row_and_wait_text_show_the_outcome_predicate_and_changes(self):
+        tid, out = self.new({"thread": "T02", "outcome": "A"})
+        self.assertEqual(out["waiting"], 'T02 is done with outcome {"label": "A"}')
+        code, out = orch_call("/api/threads/start-when", {
+            "thread": tid, "action": "change", "start_when": {"thread": "T02", "outcome": "B"}})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["waiting"], 'T02 is done with outcome {"label": "B"}')
+        self.assertEqual(store.state["threads"][tid]["startWhen"]["text"], out["waiting"])
+        code, out = orch_call("/api/threads/wait", {"thread": "T03", "until": {
+            "thread": "T02", "outcome": {"all_of": [{"label": "A"}, {"not": {"verdict": "fail"}}]}}})
+        self.assertEqual(code, 200, out)
+        self.assertIn('"all_of"', out["waiting"])
+        self.assertIn('"label": "A"', out["waiting"])
+        self.assertIn('"not": {"verdict": "fail"}', out["waiting"])
+
+    def test_every_legacy_selector_reaches_its_strict_typed_condition(self):
+        for wire in ({"thread": "T02"}, {"pr": "a/b#1"}, {"run": "a/b/123"},
+                     {"at": "2026-07-12T09:00Z"}, {"user_message": "ORCH"}):
+            with self.subTest(condition=wire):
+                tid, _ = self.new(wire)
+                self.assertIn("startWhen", store.state["threads"][tid])
+        for invalid in ({"thread": "T02", "pr": "a/b#1"}, {"pr": 123}, {"run": 123},
+                        {"thread": "T02", "is": "invalid"}):
+            self.assertTrue(startwhen.check(invalid)[1])
+
+
 class TimeCompatibility(Base):
     def setUp(self):
         super().setUp()
@@ -1010,7 +1072,7 @@ class TimeCompatibility(Base):
         return tid, (created, changed, waited)
 
     def test_numeric_date_api_validation_persistence_and_utc_scheduling(self):
-        from board.startwhen_models import CONDITION, condition_dict
+        from board.startwhen_models import condition_dict, parse_condition
         tid, _ = self.set_through_apis({"at": 20260101})
         expected = {"at": "2025-12-31T23:00:00Z", "tz": "Europe/Berlin"}
         self.assertEqual(startwhen.parse_at(20260101), expected["at"])
@@ -1018,7 +1080,7 @@ class TimeCompatibility(Base):
         for t, key in ((tid, "startWhen"), ("T03", "waitFor")):
             stored = store.state["threads"][t][key]["conds"][0]
             self.assertEqual(stored, expected)
-            self.assertEqual(condition_dict(CONDITION.validate_json(json.dumps(stored))), expected)
+            self.assertEqual(condition_dict(parse_condition(json.loads(json.dumps(stored)))), expected)
         boundary = store.ts(expected["at"])
         self.assertEqual(startwhen.due(boundary - 1), [])
         self.assertEqual(startwhen.due(boundary), [tid])
@@ -1048,7 +1110,7 @@ class TimeCompatibility(Base):
 
     def test_zero_offsets_survive_apis_disk_and_berlin_display(self):
         from board import waits
-        from board.startwhen_models import CONDITION, condition_dict
+        from board.startwhen_models import condition_dict, parse_condition
         for condition, display in (({"at": "2026-07-12T09:00Z"}, "Z"),
                                    ({"at": "2026-07-12T09:00+00:00"}, "+00:00"),
                                    ({"at": "2026-07-12T09:00", "tz": "Z"}, "Z"),
@@ -1062,7 +1124,7 @@ class TimeCompatibility(Base):
                 for t, key in ((tid, "startWhen"), ("T03", "waitFor")):
                     stored = store.state["threads"][t][key]["conds"][0]
                     self.assertEqual(stored, expected)
-                    self.assertEqual(condition_dict(CONDITION.validate_json(json.dumps(stored))), expected)
+                    self.assertEqual(condition_dict(parse_condition(json.loads(json.dumps(stored)))), expected)
                     self.assertIn(f"09:00 ({display})", startwhen.words(stored))
                     self.assertIn(f"09:00 ({display})", waits._fact(stored))
                 boundary = store.ts(expected["at"])

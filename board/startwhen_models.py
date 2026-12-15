@@ -8,7 +8,7 @@ import shlex
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
 
 
 class WireModel(BaseModel):
@@ -218,8 +218,14 @@ def tag_condition(value: Any) -> Any:
 
 Condition = Annotated[
     ThreadCondition | PrCondition | RunCondition | TimeCondition | UserMessageCondition,
-    Field(discriminator="condition_type"), BeforeValidator(tag_condition)]
+    Field(discriminator="condition_type")]
 CONDITION = TypeAdapter(Condition)
+
+
+def parse_condition(value: Any, *, timezone: str | None = None) -> Condition:
+    # Normalize before invoking the tagged adapter: Pydantic 2.0/2.1 otherwise applies
+    # the discriminator before a union-level BeforeValidator and rejects the legacy wire shape.
+    return CONDITION.validate_python(tag_condition(value), context={"timezone": timezone})
 
 
 def condition_dict(condition: Any) -> dict[str, Any]:
