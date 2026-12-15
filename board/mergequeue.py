@@ -3,6 +3,7 @@ import os
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from . import config, policy
@@ -25,6 +26,13 @@ def _parse_bool(value: Any) -> bool | None:
         if normalized in _FALSE_VALUES:
             return False
     return None
+
+
+def _env_trunk_direct() -> bool | None:
+    raw = os.getenv("BOARD_TRUNK_DIRECT")
+    if raw is None or not raw.strip():
+        return None
+    return _parse_bool(raw) is True
 
 
 def _normalize_mode(value: str) -> str:
@@ -50,20 +58,14 @@ def _configured_trunk_direct(repo: str, settings: dict) -> bool:
         if isinstance(repos, dict):
             matched = next((v for k, v in repos.items() if k.lower() == repo.lower()), None)
             if matched is not None:
-                parsed = _parse_bool(matched)
-                return bool(matched) if parsed is None else parsed
-        default = raw.get("default", False)
-        parsed = _parse_bool(default)
-        return bool(default) if parsed is None else parsed
-    if raw is not None:
-        parsed = _parse_bool(raw)
-        return bool(raw) if parsed is None else parsed
-    return False
+                return _parse_bool(matched) is True
+        return _parse_bool(raw.get("default", False)) is True
+    return _parse_bool(raw) is True
 
 
 def trunk_direct_for(repo: str, settings: dict | None = None) -> bool:
     """Whether Trunk queueing for this repo should post `/trunk merge --direct`."""
-    env_override = _parse_bool(os.getenv("BOARD_TRUNK_DIRECT"))
+    env_override = _env_trunk_direct()
     if env_override is not None:
         return env_override
     settings = config.settings() if settings is None else settings
@@ -87,7 +89,7 @@ def mode_for(repo: str, settings: dict | None = None, pr_info: dict | None = Non
         checks = policy.latest_checks((pr_info or {}).get("statusCheckRollup"))
         mode = "trunk" if settings.get("trunk") or any(map(_trunk, checks)) else "direct"
     if mode in TRUNK_MODES:
-        env_override = _parse_bool(os.getenv("BOARD_TRUNK_DIRECT"))
+        env_override = _env_trunk_direct()
         direct = env_override if env_override is not None else (mode == "trunk-direct" or _configured_trunk_direct(repo, settings))
         return "trunk-direct" if direct else "trunk"
     return mode if mode == "github" else "direct"
@@ -97,11 +99,65 @@ def _is_trunk_merge_line(line: str) -> bool:
     return " ".join(line.split()) in _TRUNK_COMMANDS
 
 
+def _parse_ts(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _item_sha(item: dict) -> str:
+    return str(item.get("headRefOid") or item.get("head_sha") or item.get("commit_id") or "").strip().lower()
+
+
+def _comments_for_head(info: dict, head_sha: str) -> list[dict]:
+    target_sha = head_sha.strip().lower()
+    raw_commits = info.get("commits")
+    commits = raw_commits if isinstance(raw_commits, list) else []
+    head_ts: datetime | None = None
+    all_ts: list[datetime] = []
+    for commit in commits:
+        if not isinstance(commit, dict):
+            continue
+        ts = _parse_ts(commit.get("committedDate"))
+        if ts is not None:
+            all_ts.append(ts)
+            if str(commit.get("oid") or "").strip().lower() == target_sha:
+                head_ts = ts
+    since = max(all_ts) if (head_ts is not None and all_ts) else head_ts
+    scoped: list[dict] = []
+    for comment in info.get("comments") or []:
+        if not isinstance(comment, dict):
+            continue
+        sha = _item_sha(comment)
+        if sha:
+            if sha == target_sha:
+                scoped.append(comment)
+            continue
+        created = _parse_ts(comment.get("createdAt"))
+        if created is None:
+            if not comment.get("createdAt"):
+                scoped.append(comment)
+            continue
+        if since is not None and created >= since:
+            scoped.append(comment)
+    return scoped
+
+
 def already_queued_trunk(comments: list[dict], head_sha: str) -> bool:
     """Accept current-head check contexts and comments scoped to this head by the caller."""
+    target_sha = head_sha.strip().lower()
     for item in comments:
-        sha = item.get("headRefOid") or item.get("head_sha") or item.get("commit_id")
-        if sha and sha != head_sha:
+        sha = _item_sha(item)
+        if sha and sha != target_sha:
             continue
         if _trunk(item) and (item.get("status") or item.get("state")) in ("PENDING", "QUEUED", "IN_PROGRESS", "RUNNING"):
             return True
@@ -141,8 +197,7 @@ def land(repo: str, pr: int, sha: str, cwd: str, *, run: Callable, view: Callabl
             info = view(["pr", "view", *target, "--json", "headRefOid,comments,commits,statusCheckRollup"], cwd)
             if not isinstance(info, dict) or info.get("headRefOid") != sha or not isinstance(info.get("comments"), list):
                 return {**result, "reason": "Could not verify Trunk comments for the requested head"}
-            since = next((c.get("committedDate", "") for c in info.get("commits", []) if c.get("oid") == sha), "")
-            comments = [c for c in info["comments"] if not c.get("createdAt") or c["createdAt"] >= since]
+            comments = _comments_for_head(info, sha)
             checks = policy.latest_checks(info.get("statusCheckRollup"))
             if already_queued_trunk(comments + checks, sha):
                 return {**result, "ok": True, "queued": True, "already": True}
