@@ -256,10 +256,24 @@ class ACP:
             self.update(event)
 
     def close(self) -> None:
-        finish(self.child)
-        for stream in (self.child.stdin, self.child.stdout, self.errors):
+        if self.child.stdin:
+            try:
+                self.child.stdin.close()
+            except OSError:
+                pass
+        if self.child.poll() is None:
+            try:
+                self.child.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+        if self.child.poll() is None:
+            finish(self.child)
+        for stream in (self.child.stdout, self.errors):
             if stream:
-                stream.close()
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def turn(cfg: dict[str, Any], env: dict[str, str], marker: str) -> int:
