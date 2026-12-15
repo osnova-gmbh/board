@@ -527,8 +527,8 @@ class FileAndCliTools(HookCase):
     def test_additional_safe_reads_stay_fast_and_writes_still_ask(self):
         self.assert_decisions("", ["git worktree list", "git worktree list --porcelain", "git grep needle",
                                    "gh issue view 12", "curl -sI https://example.com", "curl -sI"])
-        self.assert_decisions("ask", ["git grep -Oless needle", "git grep --textconv needle",
-                                      "gh issue view 12 --web", "curl -sI https://example.com -o outside.txt",
+        self.assert_decisions("ask", ["git grep -Oless needle", "git grep --textconv needle", "git grep --open-f=cat needle",
+                                      "gh issue view 12 --web", "gh issue view 12 --web=true", "curl -sI https://example.com -o outside.txt",
                                       "curl -sI -X POST https://example.com", "curl -sI https://example.com; git frobnicate"])
 
     def test_safe_reads_keep_fast_passthrough(self):

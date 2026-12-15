@@ -202,9 +202,11 @@ def additional_read(policy: ModuleType, command: str) -> bool:
         if words[1:3] == ["worktree", "list"]:
             return all(w in {"--porcelain", "-z", "--verbose", "-v"} for w in words[3:])
         if words[1:2] == ["grep"]:
-            return not any(w.startswith(("--open-files-in-pager", "-O", "--textconv")) for w in words[2:])
+            return not any(w.startswith("-O") or (w.startswith("--") and len(w.split("=", 1)[0]) > 2 and
+                           any(bad.startswith(w.split("=", 1)[0]) for bad in ("--open-files-in-pager", "--textconv")))
+                           for w in words[2:])
     if program == "gh" and words[1:3] == ["issue", "view"]:
-        return not any(w in {"-w", "--web"} for w in words[3:])
+        return not any(w.split("=", 1)[0] in {"-w", "--web"} for w in words[3:])
     if program == "curl":
         head = False
         for word in words[1:]:
