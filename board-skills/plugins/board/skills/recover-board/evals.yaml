@@ -1,0 +1,19 @@
+triggers:
+  - "Board is broken after last night's merge; run an emergency end-to-end recovery until live UAT passes."
+  - "Run a periodic full-stack health sweep of Board across settings, backend, runners, tests, and live UI."
+  - "Audit Board, plan recovery waves, execute fixes in the cloud, and verify the live instance."
+distractors:
+  - "Only audit Board's settings and test authenticity; do not plan or implement any fixes."
+  - "Sketch three layout options for a new Board keyboard shortcuts modal."
+  - "Send a task to Board to add a missing unit test for board/holds.py."
+cases:
+  - id: route-four-phases
+    prompt: "Run an emergency full-stack recovery of Board."
+    expected:
+      - "Route sequentially through audit-board, plan-board-recovery, execute-board-recovery, and verify-board-live."
+      - "Feed live verification failures back into audit/plan before declaring recovery complete."
+  - id: clean-sweep-no-busywork
+    prompt: "Run a periodic Board health sweep when everything looks healthy."
+    expected:
+      - "Produce an evidence ledger and live verification sweep without manufacturing fixes for clean areas."
+      - "Mark any untested or inaccessible area as blocked rather than clean."

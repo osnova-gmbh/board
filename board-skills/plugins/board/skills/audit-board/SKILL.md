@@ -1,6 +1,6 @@
 ---
 name: audit-board
-description: Audit Board settings, backend, state, runners, test authenticity and live UI for evidence-backed bugs or drift, independently or as recovery phase one.
+description: Audit Board settings, backend, state, runners, test authenticity and live UI for evidence-backed bugs or drift, independently or as recovery phase one. Use when asked to audit Board or gather an evidence ledger without implementing fixes.
 ---
 
 # Evidence-based audit
