@@ -315,7 +315,8 @@ def history_page(t, before="", limit=40):
                         continue
                 ident = "conversation:" + str(e.get("uuid") or hashlib.sha256(
                     (str(cid) + line).encode()).hexdigest())
-                records[ident] = {"id": ident, "thread": t["id"], "at": at, "state": "answered",
+                records[ident] = {"id": ident, "thread": t["id"], "at": at, "answeredAt": at,
+                                  "state": "answered", "summary": "",
                                   "text": text if e["type"] == "user" else "",
                                   "answer": text if e["type"] == "assistant" else ""}
     key = lambda m: (str(m.get("at", "")), str(m["id"]))
