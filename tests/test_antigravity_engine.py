@@ -123,7 +123,7 @@ class StartingAgy(unittest.TestCase):
         self.assertIn("--disable-slash-commands", a)    # a message starting with /name is text, never an agy command
         self.assertNotIn("--dangerously-skip-permissions", a)
         self.assertNotIn("--conversation", a)
-        self.assertNotIn("--model", a)
+        self.assertEqual(a[a.index("--model") + 1], "gemini-4-neon")
         gate = pathlib.Path(a[a.index("--add-dir") + 1])
         self.assertTrue((gate / ".agents" / "hooks.json").is_file())
         self.assertTrue(str(gate).startswith(str(config.DATA / "runs")))   # never written into the thread's folder

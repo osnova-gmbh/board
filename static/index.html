@@ -39,7 +39,6 @@
         <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
         <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
         <button class="view-switch dash-open" id="dash-open" aria-pressed="false" title="stats: threads per day, their size, and the decisions that reached you">stats</button>
-        <button id="group-batches" class="btn new-thread" type="button" aria-pressed="false" title="Group multi-thread batches under collapsible headers">group</button>
         <button class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
         <button class="new-thread" id="accept-done" title="Close threads marked complete">Accept done</button>
       </div>
@@ -47,7 +46,7 @@
         <span class="upd-note" id="upd-note" hidden></span>
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
         <div role="menu" id="board-menu" hidden>
-          <button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>
+          <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
           <button role="menuitem" data-menu="rounds" title="the orchestrator looks over the threads that need attention and acts on them">review round: every 15 min</button>
           <button role="menuitem" data-menu="restart">restart board</button>
           <button role="menuitem" data-menu="update" id="menu-update" hidden>update now</button>
@@ -62,7 +61,7 @@
     <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
     <div class="table-container">
       <table>
-        <thead><tr><th>thread</th><th>goal · where it stands</th><th>next</th><th>action</th><th>updated</th></tr></thead>
+        <thead><tr><th>thread</th><th><span class="goal-heading">goal · where it stands<button id="group-batches" type="button" aria-pressed="false" aria-label="Group multi-thread batches" title="Group multi-thread batches"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h8"/></svg></button></span></th><th>next</th><th>action</th><th>updated</th></tr></thead>
         <tbody id="rows"><tr><td colspan="5"><div class="empty"><strong>loading the threads</strong><p>the orchestrator keeps this list current. it appears here as soon as the store answers.</p></div></td></tr></tbody>
       </table>
       <div id="thread-gap" aria-hidden="true" style="height:0;pointer-events:none"></div>
@@ -72,10 +71,25 @@
 </div>
 
 <dialog class="who marked" id="who" aria-labelledby="who-h">
-  <div class="who-head"><strong id="who-h">who decides</strong><button class="qb" id="who-x" aria-label="close" title="close">✕</button></div>
-  <p class="who-sum" id="who-sum"></p>
+  <div class="who-head"><strong id="who-h">Settings</strong><button class="qb" id="who-x" aria-label="close" title="close">✕</button></div>
+  <div class="settings-tabs" role="tablist" aria-label="Settings">
+    <button role="tab" id="tab-runs" aria-controls="settings-runs" aria-selected="true" data-settings-tab="Runs">Runs</button>
+    <button role="tab" id="tab-reviews" aria-controls="settings-reviews" aria-selected="false" data-settings-tab="Reviews">Reviews</button>
+    <button role="tab" id="tab-limits" aria-controls="settings-limits" aria-selected="false" data-settings-tab="Limits &amp; Safety">Limits &amp; Safety</button>
+    <button role="tab" id="tab-decisions" aria-controls="settings-decisions" aria-selected="false" data-settings-tab="Decisions">Decisions</button>
+  </div>
+  <div class="settings-content">
+    <section id="settings-runs" role="tabpanel" aria-labelledby="tab-runs"></section>
+    <section id="settings-reviews" role="tabpanel" aria-labelledby="tab-reviews" hidden></section>
+    <section id="settings-limits" role="tabpanel" aria-labelledby="tab-limits" hidden></section>
+    <section id="settings-decisions" role="tabpanel" aria-labelledby="tab-decisions" hidden>
+      <div id="settings-events"></div>
+      <p class="who-sum" id="who-sum"></p>
   <div class="who-body" id="who-body"></div>
   <div class="who-foot" id="who-foot" role="status"></div>
+    </section>
+  </div>
+  <div class="settings-footer"><span id="settings-status" role="status">Changes apply to the next run.</span><button class="button" id="settings-save">Save settings</button></div>
 </dialog>
 
 <dialog class="who marked nt" id="nt" aria-labelledby="nt-h">

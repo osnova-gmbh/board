@@ -33,7 +33,7 @@ CAPS: dict[str, Capabilities] = {c.name: c for c in (
     Capabilities("pi", "pi_sid", "pi", "steer_runner.py", work=True, own_runs=False, steerable=True, read_only=True,
                  compact=True, paid=True, review=True, system_prompt=True, native_skills=False),
     Capabilities("antigravity", "agy_sid", "antigravity", "steer_runner.py", work=True, own_runs=False, steerable=True,
-                 read_only=True, compact=False, paid=True, review=False, system_prompt=False, native_skills=False),
+                 read_only=True, compact=False, paid=False, review=True, system_prompt=False, native_skills=False),
     # a Claude Code session on claude.ai: no engine to pick for a thread (a thread is moved there), no steering
     Capabilities("cloud", "", "claude", "cloud_runner.py", work=False, own_runs=False, steerable=False, read_only=False,
                  compact=False, paid=False, review=False, system_prompt=False, native_skills=False),

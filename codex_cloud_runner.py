@@ -27,7 +27,7 @@ def emit(event: dict[str, Any]) -> None:
 
 def arguments(cfg: dict[str, Any]) -> list[str]:
     args = [str(cfg[PROVIDER]), *([] if cfg.get("standalone") else ["exec"]), "--cloud", "--json"]
-    if cfg.get("model"):
+    if not cfg.get("session") and cfg.get("model"):
         args += ["--model", str(cfg["model"])]
     if cfg.get("session"):
         args += ["resume", str(cfg["session"])]

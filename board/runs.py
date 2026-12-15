@@ -337,7 +337,10 @@ def _start_run(tid, msg):
     if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
         return start_compact(tid, msg)
     reviewer = store.state["threads"][tid].get("kind") == "review"
-    if msg.get("review") and not (reviewer and store.state["threads"][tid].get("engine") == engines.PI):
+    if reviewer and msg.get("review"):
+        reviews.place_review(tid)
+    if msg.get("review") and not (reviewer and (store.state["threads"][tid].get("cloud")
+                                              or store.state["threads"][tid].get("engine") in (engines.PI, engines.ANTIGRAVITY))):
         # an independent review runs in its own fresh agent, in its own thread. (A Pi reviewer runs below, as a Pi
         # thread does: its session and the board's gate; opening() gives it the review prompt)
         if reviewer:
@@ -1676,18 +1679,22 @@ def restart_board():
             if quiet.wait_quiet(10):
                 logging.warning("Restart deferred while board work is in progress")
                 return
-            with store.lock:  # no state change can slip between the final synchronous save and exit
-                _restart_board()
+            _restart_board()  # RESTARTING keeps new work out; never hold store.lock across subprocess I/O
         finally:
             quiet.RESTARTING.clear()
 
 
 def _restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
-    port. Windows closes contained jobs on exit. Surviving runs are re-attached at startup."""
+    port. Graceful restart detaches Windows jobs; crashes still kill contained runs.
+    Surviving runs are re-attached at startup."""
     store.save_and_push()
+    if store.background:
+        store.flush()
     runtime = config.DATA / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
+    # Keep the hidden console policy: DETACHED_PROCESS can make later children flash windows.
+    # Request job breakaway below, independently of console/process-group creation.
     flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0
     fd, path = tempfile.mkstemp(dir=runtime, prefix="session-")
     try:
@@ -1702,9 +1709,19 @@ def _restart_board():
             env["BOARD_ROLLBACK_SHA"] = selfupdate.ROLLBACK_SHA
             command = selfupdate.supervisor_command()
         with open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8") as log:
-            subprocess.Popen(command, cwd=str(config.HERE),
-                             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             creationflags=flags, close_fds=True, env=env)
+            peers.detach_for_restart()
+            try:
+                subprocess.Popen(command, cwd=str(config.HERE),
+                                 stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                 creationflags=flags | (0x01000000 if os.name == "nt" else 0),
+                                 close_fds=True, env=env)  # CREATE_BREAKAWAY_FROM_JOB when allowed
+            except OSError as exc:
+                if os.name != "nt" or getattr(exc, "winerror", None) != 5:
+                    raise
+                # An enclosing job may forbid breakaway. Our own run jobs are already detached.
+                subprocess.Popen(command, cwd=str(config.HERE),
+                                 stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                 creationflags=flags, close_fds=True, env=env)
     except Exception:
         pathlib.Path(path).unlink(missing_ok=True)
         raise
@@ -1712,6 +1729,7 @@ def _restart_board():
 
 
 def kill_tree(p):
+    """Explicit stop/cancellation: kill the full tree, including jobs detached for restart."""
     if os.name == "nt":
         contained = peers.terminate_job(p.pid)
         try:

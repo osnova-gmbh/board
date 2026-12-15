@@ -10,6 +10,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +22,7 @@ OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
 @contextmanager
-def server(data):
+def server(data, reset=True):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -28,8 +30,11 @@ def server(data):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     env.update(BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "settings.json"),
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
-               BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY="strict")
-    (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+               BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
+    if reset or not (data / "settings.json").exists():
+        (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+    if reset or not (data / "policy.json").exists():
+        (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
     log = data / "stderr.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
         try:
@@ -86,7 +91,10 @@ def capture(page, screenshots, filename, view):
 
 
 def check_grouping(page, screenshots):
-    toggle = page.locator("#group-batches")
+    toggle = page.locator("thead tr:first-child #group-batches")
+    expect(toggle).to_have_count(1)
+    expect(toggle).to_have_attribute("aria-label", "Group multi-thread batches")
+    expect(page.locator(".toolbar #group-batches")).to_have_count(0)
     headers = page.locator("tr.batch-head")
     members = page.locator("tr.in-batch")
     rows = page.locator("#rows tr[data-t]")
@@ -280,3 +288,171 @@ def test_board(tmp_path):
         "errors": errors,
     }
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_settings_four_tabs_persist(tmp_path, viewport_width):
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844},
+                                      record_video_dir=OUT / "settings-videos")
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+
+        def open_settings():
+            page.locator("#menu-btn").click()
+            expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
+            expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
+            expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+
+        page.goto(url)
+        open_settings()
+        expect(page.locator("#settings-local-count")).to_have_text("0 active local runs on this PC")
+        page.get_by_label("Local concurrency cap", exact=True).fill("7")
+        page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
+        page.get_by_role("tab", name="Reviews", exact=True).click()
+        page.get_by_label("Reviewer routing", exact=True).select_option("matrix")
+        routes = page.locator(".settings-route")
+        routes.nth(0).get_by_label("From engine", exact=True).select_option("claude")
+        routes.nth(0).get_by_label("To engine", exact=True).select_option("codex")
+        routes.nth(1).get_by_label("From engine", exact=True).select_option("codex")
+        routes.nth(1).get_by_label("To engine", exact=True).select_option("antigravity")
+        page.get_by_role("tab", name="Limits & Safety", exact=True).click()
+        page.locator('[data-preset=".env*"]').click()
+        page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
+        expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
+        page.get_by_label("the name of a production system", exact=True).fill("t669-production")
+        page.locator("[data-who-name-add]").click()
+        expect(page.locator("#who-foot")).to_contain_text("saved")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        saved = json.loads((tmp_path / "settings.json").read_text())
+        assert saved["local_runs_max"] == 7
+        assert saved["review_routing"]["matrix"]["claude"] == "codex"
+        policy = json.loads((tmp_path / "policy.json").read_text())
+        assert "t669-production" in policy["production_names"]
+        assert policy["never_touch"][0]["glob"] == "**/.env*"
+        page.reload()
+        open_settings()
+        expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        expect(page.get_by_label("Antigravity cloud project", exact=True)).to_have_value("board-t669")
+        page.get_by_role("tab", name="Reviews", exact=True).click()
+        expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
+        expect(page.locator(".settings-route").nth(0).get_by_label("From engine", exact=True)).to_have_value("claude")
+        expect(page.locator(".settings-route").nth(0).get_by_label("To engine", exact=True)).to_have_value("codex")
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("120")
+        expect(page.locator(".who-name")).to_contain_text("t669-production")
+        for width in (viewport_width,):
+            page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
+            for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
+                page.get_by_role("tab", name=tab, exact=True).click()
+                page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
+                assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+                capture(page, screenshots, f"settings-{width}-{slug}.png", f"Settings: {tab}")
+                if slug == "limits":
+                    page.locator("#settings-paths").scroll_into_view_if_needed()
+                    capture(page, screenshots, f"settings-{width}-paths.png", "Settings: Never Touch Paths")
+        page.get_by_role("tab", name="Limits & Safety", exact=True).click()
+        expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
+        page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
+        expect(page.locator("#settings-path-result")).to_have_text("No matching rule")
+        assert page.request.get(url + "/api/usage").json() == page.request.get(url + "/api/stats").json()["usage"]
+        assert not errors, errors
+        video = page.video.path()
+        context.close()
+        assert Path(video).is_file()
+        browser.close()
+
+    manifest_path = OUT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
+    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
+    manifest["videos"] = sorted(set([*manifest.get("videos", []), Path(video).relative_to(OUT.resolve()).as_posix()]))
+    from board import config
+    revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    manifest.setdefault("settings_verification", {})[str(viewport_width)] = {"revision": revision, "url": url,
+        "settings_file": str(tmp_path / "settings.json"), "policy_file": str(tmp_path / "policy.json"),
+        "browser_errors": errors, "video": Path(video).relative_to(OUT.resolve()).as_posix()}
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    # A fresh Board process must read the same settings and policy from disk.
+    with server(tmp_path, reset=False) as (restarted_url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": viewport_width, "height": 844})
+        page.goto(restarted_url)
+        open_settings()
+        expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        page.get_by_role("tab", name="Reviews", exact=True).click()
+        expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator(".who-name")).to_contain_text("t669-production")
+        browser.close()
+
+    manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_stop_projection_http_and_restart(tmp_path, viewport_width):
+    """The real state endpoint adds observations without persisting or releasing legacy stops."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    future = "2099-01-01T00:00:00Z"
+    patches = {
+        "T1": {"hold": {"by": "user", "why": "keep stopped", "at": stamp}},
+        "T2": {"hold": {"by": "orchestrator", "why": "judge", "at": stamp}},
+        "T3": {"handoff": {"item": "route work", "why": "external access", "at": stamp}},
+        "T4": {"waitFor": {"text": "the time arrives", "conds": [{"at": future}], "set": stamp}},
+        "T5": {"startWhen": {"text": "the time arrives", "conds": [{"at": future}], "set": stamp}},
+        "T6": {"snoozeUntil": future},
+        "T7": {"held": True},
+        "T8": {"parked": {"on": "outside", "note": "external report", "at": stamp}},
+        "T9": {"hold": {"by": "user", "why": "chain", "at": stamp},
+               "startWhen": {"text": "the time arrives", "conds": [{"at": future}], "set": stamp},
+               "waitFor": {"text": "external report", "conds": [{"at": future}], "set": stamp},
+               "parked": {"on": "outside", "note": "report", "at": stamp}},
+    }
+    expected = {"T1": ("hold", "user"), "T2": ("hold", "orchestrator"), "T3": ("needs", "orchestrator"),
+                "T4": ("wait", "board"), "T5": ("wait", "board"), "T6": ("hold", "user"),
+                "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
+    threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
+                     "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"threads": threads, "messages": [], "permissions": []}), encoding="utf-8")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        for restart in range(2):
+            with server(tmp_path, reset=restart == 0) as (url, _):
+                OUT.mkdir(parents=True, exist_ok=True)
+                baseline = json.loads(path.read_text(encoding="utf-8"))
+                ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
+                                          record_video_dir=OUT / "projection-videos")
+                page = ctx.new_page()
+                page.goto("/")
+                response = page.request.get("/api/state")
+                assert response.status == 200
+                state = response.json()
+                for tid, (blocker, owner) in expected.items():
+                    effective = state["threads"][tid]["effective"]
+                    assert (effective["blocker"], effective["owner"]) == (blocker, owner)
+                    for key in patches[tid]:
+                        assert state["threads"][tid][key] == baseline["threads"][tid][key]
+                disk = json.loads(path.read_text(encoding="utf-8"))
+                assert all("effective" not in t for t in disk["threads"].values())
+                for tid, patch in patches.items():
+                    assert all(disk["threads"][tid][key] == baseline["threads"][tid][key] for key in patch)
+                # Current main's tab behavior remains authoritative despite projected ownership.
+                page.locator('[data-f="working"]').click()
+                expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
+                expect(page.locator('#rows [data-t="T1"]')).to_have_count(0)
+                page.screenshot(path=OUT / f"projection-{viewport_width}-restart-{restart}.png")
+                assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
+                ctx.close()
+        browser.close()

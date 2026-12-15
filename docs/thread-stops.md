@@ -573,3 +573,28 @@ Steps 4–5 can now use this view as a comparison oracle. Before enabling policy
 values and owner escalation, migrate the legacy compatibility names, and explicitly approve any
 precedence changes when connecting browser/rounds/orchestrator readers. Introduce fake-clock
 wake/escalation tests before changing setters or collapsing them into `t.block`.
+
+### T615 queue repair and current-main integration
+
+The failed old-head check was `Trunk Merge Queue (main)` (check run 152908654433,
+head `6d6bf25f943b4dbee2961d27965c1e77e70d2513`). Trunk's bot reported:
+"This pull request could not start testing because there was a merge conflict."
+The check supplies no output, annotations or failing job log; no speculative
+Actions run exists for PR 554 at that attempt. GitHub independently reports the
+PR mergeable. Treat the bot's statement as a queue preparation failure, not proof
+of a Git conflict. The Trunk details URL is blocked by this cloud's network policy.
+
+Repair anchor: old feature head `6d6bf25`; fetched main `41de9fe`. Merging that main
+into the existing branch completed without Git conflicts. Both main's incremental
+`publish_thread` path and T615's outgoing projection are preserved. No expiry,
+escalation, reader cutover or `t.block` setter is introduced. New live browser
+coverage checks `/api/state`, persisted legacy fields, desktop/phone tab behavior
+and a real server restart with isolated data, screenshots and recorded video.
+
+Dependency ledger: T606's PR 548 (separate waiting tab and handoff rounds) remains
+open and absent from this main. T614's PR 549 merged as `964387b` and is included in
+the repair base; affected resume and table-header grouping behavior still require
+verification on the combined revision. Repair/landing of T615 alone does not
+satisfy T606's final integration prerequisite. Keep T615 waiting on T606 until the
+combined states, rounds and browser flows have been verified. This is one serial
+repair in T615's existing cloud checkout; no other thread or queue policy is changed.

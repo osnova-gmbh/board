@@ -235,9 +235,11 @@ def over_cap(engine: str, tid: str = "") -> str:
     """Why a paid engine may not take this thread ('' when it may): its cost cap for the thread or the day is reached."""
     if engine not in PAID:
         return ""
-    caps = ((settings().get("cost_caps_usd") or {}).get(engine) or {})
-    if not isinstance(caps, dict) or not caps:
+    caps = ((settings().get("cost_caps_usd") or {}).get(engine) or ({"per_thread": 5, "per_day": 20} if engine == engines.PI else {}))
+    if not isinstance(caps, dict):
         return ""
+    if engine == engines.PI:
+        caps = {"per_thread": 5, "per_day": 20, **caps}
     try:
         mine, day = spent(engine, tid)
     except Exception:

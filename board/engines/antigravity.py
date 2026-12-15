@@ -146,6 +146,10 @@ class Antigravity:
         """First Antigravity run of a thread a Claude, Codex or Pi agent worked on."""
         return agents.takeover(tid, thread, "antigravity")
 
+    def review_args(self, tid: str, t: dict[str, Any], run_id: str) -> list[str]:
+        """Use the normal hooked runner with plan mode enforced for independent reviews."""
+        return args(tid, {**t, "mode": "plan"}, run_id)
+
     def plan_run(self, ctx: RunContext) -> RunPlan:
         """agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every tool call
         passes the board's gate (pi_gate.py as agy's hook, from the run's own hook folder). agy takes no system prompt,
@@ -157,7 +161,7 @@ class Antigravity:
         text += MESSAGE_MARK + ctx.text
         rdir = config.DATA / "runs" / f"{tid}-{run_id}"
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
-        argv = args(tid, t, run_id)
+        argv = self.review_args(tid, t, run_id) if t.get("kind") == "review" else args(tid, t, run_id)
         # the hook folder is part of agy's workspace (--add-dir): without this its first file landed there (11 Dec)
         text += (f"\n\n(Your working folder is {t['cwd']}. The folder {argv[argv.index('--add-dir') + 1]} only holds "
                  "the board's check of your tool calls: never read or write anything there.)")
