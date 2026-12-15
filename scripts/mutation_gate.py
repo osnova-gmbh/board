@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import NamedTuple
@@ -61,10 +62,21 @@ MUTATIONS = [
 
 def check(root, tests):
     with tempfile.TemporaryDirectory() as data:
-        env = dict(os.environ, BOARD_POLICY="strict", BOARD_DATA=data, PYTHONDONTWRITEBYTECODE="1")
-        return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short",
-                               *["tests/test_" + t for t in tests]], cwd=root, env=env, text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        env = dict(os.environ, BOARD_POLICY="strict", BOARD_DATA=data, TMPDIR=data, PYTHONDONTWRITEBYTECODE="1")
+        report = Path(data) / "pytest.xml"
+        run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short",
+                              f"--junitxml={report}", *["tests/test_" + t for t in tests]], cwd=root, env=env,
+                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+        # A collection or fixture error must never earn a kill. Pytest also
+        # records unittest subtest failures here, independent of console format.
+        if report.exists():
+            results = ET.parse(report)  # noqa: S314 - local pytest output in a fresh private directory
+            if results.find(".//error") is None and results.find(".//skipped") is None:
+                if run.returncode == 0:
+                    return "PASSED", run.stdout
+                if run.returncode == 1 and results.find(".//failure") is not None:
+                    return "FAILED", run.stdout
+        return "ERROR", run.stdout
 
 
 def evaluate(source, mutation):
@@ -77,14 +89,14 @@ def evaluate(source, mutation):
             return dict(row, status="ERROR", detail="expected exactly one mutation site")
         path.write_text(original.replace(mutation.old, mutation.new), encoding="utf-8")
         try:
-            run = check(root, [mutation.test])
+            status, output = check(root, [mutation.test])
         except subprocess.TimeoutExpired:
             return dict(row, status="ERROR", detail="pytest timed out")
-        if run.returncode == 0:
+        if status == "PASSED":
             return dict(row, status="SURVIVED")
-        if run.returncode == 1 and "FAILED tests/" in run.stdout:
+        if status == "FAILED":
             return dict(row, status="KILLED")
-        return dict(row, status="ERROR", detail=run.stdout[-1200:])
+        return dict(row, status="ERROR", detail=output[-1200:])
 
 
 def main():
@@ -100,9 +112,9 @@ def main():
         subprocess.run(["git", "archive", "-o", str(archive), "HEAD"], cwd=ROOT, check=True)
         with tarfile.open(archive) as tar:
             tar.extractall(source, filter="data")
-        baseline = check(source, sorted({m.test for m in MUTATIONS}))
-        if baseline.returncode:
-            sys.exit("Unmodified HEAD failed:\n" + baseline.stdout)
+        baseline, output = check(source, sorted({m.test for m in MUTATIONS}))
+        if baseline != "PASSED":
+            sys.exit("Unmodified HEAD failed:\n" + output)
         with ThreadPoolExecutor(max_workers=4) as pool:
             rows = list(pool.map(lambda m: evaluate(source, m), MUTATIONS))
     killed = sum(r["status"] == "KILLED" for r in rows)
