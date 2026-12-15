@@ -11,8 +11,7 @@ A class the policy gives to the orchestrator or to the user needs a go-ahead bef
                        next, and the same question went round three times). Only a kind that is always the user's
                        per step (PER_STEP: production, shared history, money, messages to real people, keys and sign-ins) is spent when the run that
                        used it is over, or when nobody acted on it for a day: the next time needs a new yes. A no takes
-                       any of them back, and so does closing the thread. When the orchestrator sends the thread
-                       straight on with a per-step yes (a fix, a second try), it goes with it into that one further run.
+                       any of them back, and so does closing the thread. The orchestrator cannot renew a per-step yes.
                        One message gives its yes for a class once: pointing to the same words again books nothing new
                        (6 Dec: one sentence that asked for a check served as the yes for seven changes of a live system).
   by the orchestrator  the instruction that started the thread's current run names the step, or the orchestrator

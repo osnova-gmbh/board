@@ -90,6 +90,20 @@ class ExtendYes(unittest.TestCase):
                 self.assertNotIn(cls, grants.current(self.t))
                 self.assertEqual(permissions.always_kinds({"policy": {"classes": [cls]}}), [])
 
+    def test_mixed_always_card_grants_sensitive_kind_only_for_this_step(self):
+        permissions.card_answered({"thread": "T1", "run": "r1", "tool": "Bash", "state": "allowed",
+                                   "input": {"command": "npm publish"},
+                                   "policy": {"classes": ["publish", "production"]}}, True, always=True)
+        self.assertEqual(grants.current(self.t).get("production"), "user")
+        self.t["runId"] = "r2"
+        self.assertNotIn("production", grants.current(self.t))
+        self.assertEqual(grants.current(self.t).get("publish"), "user")
+
+    def test_ordinary_approval_does_not_expire_after_a_day(self):
+        grants.user_spoke(self.t, "Publish the package.", at="2020-01-01T00:00:00Z")
+        self.t["runId"] = "r99"
+        self.assertTrue(self.peek("npm publish")["allow"])
+
     def test_no_and_close_revoke_standing_approval(self):
         grants.user_spoke(self.t, "Publish the package.")
         self.assertTrue(self.peek("npm publish")["allow"])
