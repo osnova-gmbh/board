@@ -615,3 +615,111 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width):
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844})
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+        def open_settings():
+            page.locator("#menu-btn").click()
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+
+        page.goto(url)
+        open_settings()
+
+        # 1. Separate ORCH location vs Work threads location in Settings -> Runs.
+        work_loc = page.get_by_label("Work threads location", exact=True)
+        orch_loc = page.get_by_label("Orchestrator (ORCH) location", exact=True)
+        expect(work_loc).to_have_value("cloud")
+        expect(orch_loc).to_have_value("local")
+        work_loc.select_option("local")
+        orch_loc.select_option("cloud")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+
+        # Reload and confirm both persisted independently.
+        page.reload()
+        open_settings()
+        expect(page.get_by_label("Work threads location", exact=True)).to_have_value("local")
+        expect(page.get_by_label("Orchestrator (ORCH) location", exact=True)).to_have_value("cloud")
+
+        # 2. Decisions tab: 3-button preset selector switches granular settings and persists across reload.
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        restrict_btn = page.locator('[data-decision-preset="restrict"]')
+        approve_btn = page.locator('[data-decision-preset="approve"]')
+        yolo_btn = page.locator('[data-decision-preset="yolo"]')
+        expect(restrict_btn).to_be_visible()
+        expect(approve_btn).to_be_visible()
+        expect(yolo_btn).to_be_visible()
+        assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+
+        # Switch to "Approve for me"
+        approve_btn.click()
+        expect(approve_btn).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#setting-auto_accept_complete")).not_to_be_checked()
+        expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("0")
+        expect(page.locator('input[name="who-merge-pr"][value="orchestrator"]')).to_be_checked()
+        expect(page.locator('input[name="who-close-thread"][value="user"]')).to_be_checked()
+        capture(page, screenshots, f"decisions-presets-{viewport_width}-approve.png", "Decisions presets: Approve for me")
+
+        page.reload()
+        open_settings()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator('input[name="who-merge-pr"][value="orchestrator"]')).to_be_checked()
+
+        # Switch to "YOLO / Turbo"
+        page.locator('[data-decision-preset="yolo"]').click()
+        expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#setting-auto_accept_complete")).to_be_checked()
+        expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("0")
+        expect(page.locator('input[name="who-close-thread"][value="orchestrator"]')).to_be_checked()
+        capture(page, screenshots, f"decisions-presets-{viewport_width}-yolo.png", "Decisions presets: YOLO / Turbo")
+
+        # Granular edit on top of YOLO persists independently across reload.
+        page.locator("#setting-auto_accept_complete_after_minutes").fill("60")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+
+        page.reload()
+        open_settings()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator("#setting-auto_accept_complete")).to_be_checked()
+        expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("60")
+
+        # Switch to "Restrict everything"
+        page.locator('[data-decision-preset="restrict"]').click()
+        expect(page.locator('[data-decision-preset="restrict"]')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#setting-auto_accept_complete")).not_to_be_checked()
+        expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("0")
+        expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("300")
+        expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+        assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+
+        page.reload()
+        open_settings()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator('[data-decision-preset="restrict"]')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#setting-auto_accept_complete")).not_to_be_checked()
+        expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("300")
+        expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+
+        assert not errors, errors
+        context.close()
+        browser.close()
+    manifest_path = OUT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
+    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+

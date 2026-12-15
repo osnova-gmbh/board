@@ -51,6 +51,82 @@ PROBE_ENGINE: dict[str, Any] = {"engine": "claude", "steering": False}
 # these defaults only apply when that file is missing or broken.
 # env BOARD_SETTINGS / BOARD_AUTHORITY name other files (the tests: a path that doesn't exist, so the examples apply).
 _FOLDER = pathlib.Path(__file__).resolve().parent.parent
+DOTENV_FILE = _FOLDER / ".env"
+_ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\"}
+
+
+def _parse_dotenv_value(raw: str) -> str:
+    """Parse one .env value: quoted (single or double) or unquoted with optional inline # comment."""
+    val = raw.lstrip()
+    if not val:
+        return ""
+    if val[0] == "'":
+        end = val.find("'", 1)
+        return val[1:end] if end != -1 else val[1:].rstrip()
+    if val[0] == '"':
+        out: list[str] = []
+        i = 1
+        while i < len(val):
+            ch = val[i]
+            if ch == "\\" and i + 1 < len(val) and val[i + 1] in _ESCAPES:
+                out.append(_ESCAPES[val[i + 1]])
+                i += 2
+                continue
+            if ch == '"':
+                return "".join(out)
+            out.append(ch)
+            i += 1
+        return "".join(out)
+    # Unquoted: strip trailing inline comment preceded by whitespace.
+    for i, ch in enumerate(val):
+        if ch == "#" and i > 0 and val[i - 1].isspace():
+            val = val[:i]
+            break
+    return val.strip()
+
+
+def parse_dotenv(text: str) -> dict[str, str]:
+    """Stdlib-only .env parser. Skips comments/blank lines and handles optional `export` and quotes."""
+    parsed: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export") and len(stripped) > 6 and stripped[6].isspace():
+            stripped = stripped[6:].lstrip()
+        if "=" not in stripped:
+            continue
+        key, raw_val = stripped.split("=", 1)
+        key = key.strip()
+        if not _ENV_KEY.match(key):
+            continue
+        parsed[key] = _parse_dotenv_value(raw_val)
+    return parsed
+
+
+def load_dotenv(path: pathlib.Path | None = None, environ: Any = None) -> dict[str, str]:
+    """Load key=value pairs from repo-root .env without overwriting explicit OS environment variables.
+
+    Precedence: OS env vars -> .env file (if present) -> hardcoded defaults.
+    Returns only the keys actually applied.
+    """
+    target = os.environ if environ is None else environ
+    src = DOTENV_FILE if path is None else pathlib.Path(path)
+    try:
+        text = src.read_text(encoding="utf-8-sig")
+    except OSError:
+        return {}
+    loaded: dict[str, str] = {}
+    for key, val in parse_dotenv(text).items():
+        if key not in target:
+            target[key] = val
+            loaded[key] = val
+    return loaded
+
+
+load_dotenv()
+
 SETTINGS_FILE = pathlib.Path(os.environ.get("BOARD_SETTINGS") or _FOLDER / "board-settings.json")
 # The user's own files stay out of the repository: the repository ships *.example versions, copied on first start.
 AUTHORITY_FILE = pathlib.Path(os.environ.get("BOARD_AUTHORITY") or _FOLDER / "authority.md")
@@ -100,7 +176,10 @@ def setting(name: str, default: Any = None) -> Any:
       antigravity_model  the model Antigravity threads use (a slug `agy models` lists; "": agy's own default)
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
-      default_where    where a new thread runs when its request doesn't say: "cloud" (missing too) or "local" (cloud.place)
+      default_where    where a new work thread runs when its request doesn't say: "cloud" (missing too) or "local" (cloud.place)
+      orch_where       where ORCH runs: "local" (default) or "cloud", independent of default_where (cloud.orch_place)
+      auto_accept_complete  true to allow guarded auto-accept (immediate when auto_accept_complete_after_minutes is 0)
+      auto_accept_complete_after_minutes  minutes before guarded auto-accept closes a verified complete thread (0 = off unless auto_accept_complete is true)
       local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: use default)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)

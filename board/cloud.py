@@ -90,9 +90,15 @@ def handover(tid: str, t: dict[str, Any]) -> str:
 
 
 def default_where() -> str:
-    """Where a new thread runs when its request doesn't say (board-settings.json "default_where"): "cloud" unless the
+    """Where a new work thread runs when its request doesn't say (board-settings.json "default_where"): "cloud" unless the
     setting says "local". The user's call (13 Dec): the PC is overloaded and the lid goes shut, so work goes to the cloud."""
     return "local" if str(config.setting("default_where", "cloud") or "").strip().lower() == "local" else "cloud"
+
+
+def orch_where() -> str:
+    """Where ORCH runs (board-settings.json "orch_where"): "local" unless the setting says "cloud".
+    Independent of default_where so ORCH can run locally while work threads run in the cloud, or vice versa."""
+    return "cloud" if str(config.setting("orch_where", "local") or "").strip().lower() == "cloud" else "local"
 
 
 def _inside(path: str, base: pathlib.Path) -> bool:
@@ -121,6 +127,29 @@ def needs_this_pc(cwd: str, engine: str) -> str:
         from .engines import antigravity_cloud
         return antigravity_cloud.missing()
     return ""
+
+
+def orch_place(t: dict[str, Any]) -> tuple[bool, str]:
+    """Where ORCH runs: (True, '') in the cloud when orch_where is 'cloud' and its engine/repo support it, else (False, why).
+    Never hold store.lock while calling this: it may probe git remotes or cloud CLI readiness."""
+    if orch_where() != "cloud":
+        return False, "the board's setting orch_where is local"
+    actual = engine_of(t)
+    if actual not in (CLAUDE, CODEX, ANTIGRAVITY):
+        return False, f"the board has no subscription cloud runner for {actual}"
+    if not repos(t):
+        return False, "ORCH's folder has no GitHub remote the cloud can clone"
+    if actual == CODEX:
+        from .engines import codex_cloud
+        why = codex_cloud.missing()
+        if why:
+            return False, why
+    if actual == ANTIGRAVITY:
+        from .engines import antigravity_cloud
+        why = antigravity_cloud.missing()
+        if why:
+            return False, why
+    return True, ""
 
 
 def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
