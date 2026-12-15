@@ -88,7 +88,7 @@ Investigation of the pinned native source above found:
 - `exec/src/remote.rs::run_turn` prints only `thread.id` at startup and resumes with `exclude_turns: true`.
 - `cloud-client/src/activation.rs` exposes Git metadata but represents activated thread history as `turns: [(); 0]`.
 - `cloud-client/src/items.rs::CommandSummary` has real command, cwd, status and exit-code fields. However,
-  `app-server-client/src/cloud_backend/events.rs::thread_item_from_cloud` explicitly drops
+  `app-server-client/src/cloud_backend/events.rs::item_summary` explicitly drops
   `ItemSummary::CommandExecution(_)` with `return None`. This explains why the supported JSON stream can omit
   the evidence even though execution happened. A provider history API is not an ownership receipt in Board:
   the current runner neither fetches nor binds it to a Board run.
