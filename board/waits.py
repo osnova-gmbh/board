@@ -142,12 +142,15 @@ def _fact(c: dict[str, Any]) -> str:
     return f"you wrote in {c.get('user_message')}"
 
 
+_waking: set[str] = set()  # protected by store.lock while enqueue starts the run outside it
+
+
 def due(now_s: float | None = None) -> list[str]:
     """Called every round of the board's loop: wakes every waiting thread whose conditions all hold, or one of
     whose conditions can no longer happen. Returns the threads it woke."""
     now_s = time.time() if now_s is None else now_s
     startwhen.mark("waitFor", now_s)
-    wakes: list[tuple[str, str, str, dict[str, Any]]] = []
+    wakes: list[tuple[str, str, str, dict[str, Any], str]] = []
     with store.lock:
         for tid, t in store.state["threads"].items():
             w = wait_of(t)
@@ -159,30 +162,38 @@ def due(now_s: float | None = None) -> list[str]:
             if gone:
                 text = (f"Board: what you waited for can no longer happen: {gone}. Decide what to do now with that "
                         f"fact; what you had planned for after the wait was: {then}")
-                wakes.append((tid, text, "impossible: " + gone, w))
+                wakes.append((tid, text, "impossible: " + gone, w, ""))
             elif conds and all(c.get("met") for c in conds):
                 facts = "; ".join(_fact(c) for c in conds)
                 wakes.append((tid, f"Board: what you waited for has happened: {facts}. Continue: {then}",
-                              "holds: " + facts, dict(w, facts=facts)))
+                              "holds: " + facts, w, facts))
             else:
                 text_now = startwhen.plain(w)
                 if text_now != w.get("text"):
                     w["text"] = text_now
-            if wakes and wakes[-1][0] == tid:
-                t.pop("waitFor", None)               # taken off before the wake: it happens once
     woke = []
-    for tid, text, why, w in wakes:
+    for tid, text, why, w, facts in wakes:
         then = w.get("then") or ""
         with store.lock:
             t = store.state["threads"].get(tid)
-            users = bool(w.get("facts")) and bool(then) and bool(grants.missing(t, then))
+            if not t or wait_of(t) is not w or tid in _waking:
+                continue
+            users = bool(facts and then and grants.missing(t, then))
+            _waking.add(tid)
+        try:
+            if users:
+                ask_user(tid, facts, then)
+            elif threads.enqueue(tid, text, read_as=then, by_orch=True, orch_kind=WAKE_KIND,
+                                 orch_reason="the board woke it: " + why, wake=True) is None:
+                continue
+            with store.lock:
+                if wait_of(t) is w:
+                    t.pop("waitFor", None)
+        finally:
+            with store.lock:
+                _waking.discard(tid)
         store.log_decision({"thread": tid, "decision": "wait-woke", "source": "rule", "reason": why,
                             "conditions": w.get("conds"), "message": textrules.short(text, 400), "asked_user": users})
-        if users:
-            ask_user(tid, w["facts"], then)          # the next step is the user's: one question, now that it can be done
-        else:
-            threads.enqueue(tid, text, read_as=then, by_orch=True, orch_kind=WAKE_KIND,
-                            orch_reason="the board woke it: " + why, wake=True)
         woke.append(tid)
     if woke:
         store.save_and_push()

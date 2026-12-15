@@ -41,17 +41,24 @@ _STATS_TTL = 60.0
 
 
 def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[str, Any]:
-    usage.ensure_backfill()
-    cache_key = (period, by, tuple((d, tuple(filters[d])) for d in usage.DIMS), payload.feed.seq)
-    now_t = time.monotonic()
     with _STATS_LOCK:
+        usage.ensure_backfill()
+        # Run and decision logs are appended independently of state saves.
+        versions: list[tuple[int, int] | None] = []
+        for path in (usage.LEDGER, store.DECISIONS_LOG):
+            try:
+                st = path.stat()
+                versions.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                versions.append(None)
+        cache_key = (period, by, tuple((d, tuple(filters[d])) for d in usage.DIMS),
+                     payload.feed.stats_version, *versions)
         hit = _STATS_CACHE.get(cache_key)
-        if hit and now_t - hit[0] < _STATS_TTL:
+        if hit and time.monotonic() - hit[0] < _STATS_TTL:
             return hit[1]
-    out = usage.stats(period, by, filters)
-    out["metrics"] = stats.report(period, filters)
-    out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
-    with _STATS_LOCK:
+        out = usage.stats(period, by, filters)
+        out["metrics"] = stats.report(period, filters)
+        out["cleanup"] = cleanup.totals()
         if len(_STATS_CACHE) > 24:
             _STATS_CACHE.clear()
         _STATS_CACHE[cache_key] = (time.monotonic(), out)
@@ -537,6 +544,7 @@ class H(BaseHTTPRequestHandler):
                 view = payload.thread_view(store.state, tid)
             self._json(200, view)
         elif self.path == "/api/events":
+            self.request.settimeout(30)
             # the page's live updates: the whole page state once, then only what changed (board/payload.py). An
             # "event: ping" every 15 s lets the page see a connection that died without closing (sleep, a dead server)
             self.send_response(200)
@@ -548,9 +556,10 @@ class H(BaseHTTPRequestHandler):
                 q = payload.feed.subscribe(store.state)
             try:
                 while True:
-                    if q.qsize() > payload.BACKLOG:          # a page this far behind gets the whole page state again
-                        with store.lock:
-                            payload.feed.resync(q)
+                    with store.lock:
+                        if q not in payload.feed.listeners:
+                            self.close_connection = True
+                            break
                     try:
                         data = q.get(timeout=15)
                         self.wfile.write(f"data: {data}\n\n".encode())

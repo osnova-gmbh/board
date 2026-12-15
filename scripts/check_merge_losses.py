@@ -11,10 +11,10 @@ nobody saw it for hours. Two checks, each over <base>..<head>:
    than RATIO times as many lines out of as it puts in (at least MIN_REMOVED significant lines gone).
 2. Every merge commit in the branch, for each of its two sides: the lines that side added since the sides parted must
    still stand in the merge result (in the same file, or in any file the merge changed); a file a side changed that the
-   merge removed counts as lost. Reported when at least MIN_LINES are gone and at least SHARE of what the side added there.
+   merge removed counts as lost. Reported when at least MIN_LINES (5 for FRONTEND) are gone and at least SHARE of what the side added there.
 
-What the pull request names is not reported: a path (or the file's name) written in the pull request's text (env PR_BODY)
-or in the message of any of its commits is a change on purpose. Exit 1 when something is reported, 0 otherwise.
+To acknowledge a removal, put INTENTIONAL-REMOVAL: <repository path> on its own line in PR_BODY or a commit
+message, optionally followed by " — reason". Exit 1 when something is reported, 0 otherwise.
 """
 from __future__ import annotations
 
@@ -28,6 +28,8 @@ MIN_REMOVED = 40       # a file the pull request as a whole takes this many line
 RATIO = 3              # ... at least this many times as many as it puts in, is reported (a rewrite puts in what it takes out)
 MIN_DELETED = 20       # a file of at least this many lines that the pull request deletes
 MIN_LINES = 8          # a merge that loses fewer lines of a side's is conflict resolution, not a lost change
+FRONTEND = {"static/board.js", "static/board.css", "static/index.html"}
+FRONTEND_MIN_LINES = 5
 SHARE = 0.4            # ... and less than this part of what the side added in the file
 MIN_LEN = 6            # lines shorter than this once stripped (braces, blanks, "else:") say nothing
 
@@ -120,33 +122,37 @@ def merge_losses(merge: str) -> list[tuple[str, str, int, int]]:
             for line, n in collections.Counter(added).items():
                 if have[line] < n and anywhere[line] < n:
                     gone += n - max(have[line], anywhere[line])
-            if gone >= MIN_LINES and gone >= SHARE * len(added):
+            minimum = FRONTEND_MIN_LINES if path in FRONTEND else MIN_LINES
+            if gone >= minimum and gone >= SHARE * len(added):
                 found.append((name, path, gone, len(added)))
     return found
 
 
-def named(path: str, text: str) -> bool:
-    return path.lower() in text or path.rsplit("/", 1)[-1].lower() in text
+def intentional_removals(text: str) -> set[str]:
+    prefix = "INTENTIONAL-REMOVAL:"
+    return {line[len(prefix):].partition(" — ")[0].strip() for line in text.splitlines()
+            if line.startswith((prefix + " ", prefix + "\t"))}
 
 
 def main(argv: list[str]) -> int:
     base = argv[0] if argv else "origin/main"
     head = argv[1] if len(argv) > 1 else "HEAD"
-    said = (os.environ.get("PR_BODY", "") + "\n" + git("log", "--format=%B", f"{base}..{head}")).lower()
+    said = os.environ.get("PR_BODY", "") + "\n" + git("log", "--format=%B", f"{base}..{head}")
+    intentional = intentional_removals(said)
     bad = 0
     for path, how, gone, put in net_losses(base, head):
-        if not named(path, said):
+        if path not in intentional:
             print(f"the pull request {how} {path}: {gone} lines taken out, {put} put in")
             bad += 1
     for m in git("rev-list", "--merges", "--min-parents=2", "--max-parents=2", f"{base}..{head}").split():
         for side, path, gone, added in merge_losses(m):
-            if not named(path, said):
+            if path not in intentional:
                 what = f"{gone} of the {added} lines it added are gone" if gone else f"the file is gone ({added} lines added or changed)"
                 print(f"merge {m[:9]} lost what its {side} brought to {path}: {what}")
                 bad += 1
     if bad:
         print("\nKeep what other pull requests added: take the file's text from main and put your change on it. If the "
-              "removal is meant, write the file's path in the pull request's text or in a commit message that says why.")
+              "removal is meant, put INTENTIONAL-REMOVAL: <path> on its own line in the PR body or a commit message.")
     return 1 if bad else 0
 
 

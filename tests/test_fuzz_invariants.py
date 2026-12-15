@@ -11,13 +11,14 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 DATA = Path(tempfile.mkdtemp(prefix="board-fuzz-"))
 os.environ["BOARD_DATA"] = str(DATA)
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
-from board import config, events, fence, orch, payload, permissions, policy, store, textrules, web
+from board import config, events, fence, orch, payload, permissions, policy, status, store, textrules, web
 
 assert config.DATA == DATA
 ITERS = int(os.getenv("BOARD_FUZZ_ITERS", "80"))
@@ -185,3 +186,33 @@ def test_http(rng, monkeypatch, tmp_path):
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_corrupt_state_shapes(rng, monkeypatch):
+    monkeypatch.setattr(store, "log_decision", lambda entry: None)
+    monkeypatch.setattr(orch.threads, "enqueue", lambda *args, **kw: None)
+    for _ in range(ITERS):
+        bad = rng.choice([None, 42, True, ["broken"], "bad"])
+        t = dict(parked=bad, lastDecision=bad, options=[bad, {"label": "keep"}])
+        state = dict(threads={"T": t, "ORCH": {"run": "idle"}}, messages=[bad, {}, {"thread": "T"}],
+                     permissions=[], orchEvents={"pending": [bad, {}, {"at": "bad"}, {"at": 1, "line": "valid"}],
+                                                 "sent": [bad, {}, 99999]})
+        monkeypatch.setattr(store, "state", state)
+        assert "valid" in orch.flush_events(100000)
+        assert state["orchEvents"]["sent"] == [99999, 100000]
+        assert orch.thread_sig("T")[-1] == ""
+        assert orch.thread_now("T").startswith("T:")
+        state["permissions"].append(dict(thread="T", state="waiting", input=bad, tool="Read"))
+        assert "Read" in orch.thread_now("T")
+        assert not status.asks_user("T")
+        t.update(lastDecision={"kind": "ask-user"}, needs="Proceed?")
+        assert status.asks_user("T")
+        assert status.first_task("T") == ""
+        assert status.fallback_options(t)[0]["label"] == "keep"
+        assert not payload.repeat(state["messages"], "T", "go")
+        for threads in (bad, {"T": bad}):
+            assert payload.page_state(dict(state, threads=threads, permissions=42))["threads"] == {}
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
