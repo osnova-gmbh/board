@@ -271,7 +271,7 @@ def recheck_said(t: Thread, msgs: list[Message]) -> list[str]:
 
 
 def card_allowed(t: Thread, classes: list[str], run: str) -> None:
-    """The user allowed a permission card that named these classes: their yes for this run. Under the lock."""
+    """The user allowed these classes: a standing yes, except for PER_STEP kinds in this run. Under the lock."""
     classes = [c for c in classes if c in policy.BY_ID]
     _give(t, classes, "you allowed it on a card", used=run or run_now(t))
     left = [r for r in refused(t) if not set(r.get("classes") or []) & set(classes)]

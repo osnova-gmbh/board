@@ -153,15 +153,15 @@ class GoAheads(Base):
         self.assertEqual(grants.current(self.t), {})
 
     def test_a_yes_for_a_kind_of_the_users_stands_for_the_whole_goal(self):
-        grants.user_spoke(self.t, "Deploy the fix to production.")
-        grants.used(self.t, ["production"], "r1")
-        self.assertEqual(grants.current(self.t).get("production"), "user")
+        grants.user_spoke(self.t, "Publish the package.")
+        grants.used(self.t, ["publish"], "r1")
+        self.assertEqual(grants.current(self.t).get("publish"), "user")
         self.t["runId"] = "r2"
-        self.assertEqual(grants.current(self.t).get("production"), "user", "a further step of that kind: no new yes")
-        self.assertEqual(grants.missing(self.t, "Deploy the fix to production again."), {})
-        self.assertEqual(grants.untouched(self.t).get("production"), "user", "the engine's question is answered with it")
+        self.assertEqual(grants.current(self.t).get("publish"), "user", "a further step of that kind: no new yes")
+        self.assertEqual(grants.missing(self.t, "Publish the package again."), {})
+        self.assertEqual(grants.untouched(self.t).get("publish"), "user", "the engine's question is answered with it")
         grants.closed(self.t)
-        self.assertNotIn("production", grants.current(self.t))
+        self.assertNotIn("publish", grants.current(self.t))
 
     def test_a_yes_for_money_messages_to_people_or_keys_is_spent_after_the_run_that_used_it(self):
         for cls in ("spend-big", "real-people", "change-credentials"):
@@ -175,13 +175,13 @@ class GoAheads(Base):
                 self.assertNotIn(cls, grants.current(self.t), "the next run needs a new yes")
                 self.assertNotIn(cls, grants.untouched(self.t))
 
-    def test_the_orchestrator_can_send_the_thread_on_with_the_same_step(self):
+    def test_the_orchestrator_cannot_extend_a_production_yes(self):
         grants.user_spoke(self.t, "Deploy the fix to production.")
         grants.used(self.t, ["production"], "r1")
-        self.assertEqual(grants.missing(self.t, "Fix the config and deploy to production again."), {})
+        self.assertIn("production", grants.missing(self.t, "Fix the config and deploy to production again."))
         grants.renew(self.t, ["production"])
         self.t["runId"] = "r2"
-        self.assertEqual(grants.current(self.t).get("production"), "user")
+        self.assertNotIn("production", grants.current(self.t))
 
     def test_a_yes_for_a_class_of_the_orchestrators_stays(self):
         grants.user_spoke(self.t, "Merge PR #12 into main.")
@@ -267,11 +267,10 @@ class GoAheads(Base):
         self.assertEqual(grants.current(self.t), {})
 
     def test_a_card_the_user_allowed_covers_the_rest_of_the_goal_but_for_money_and_people(self):
-        grants.card_allowed(self.t, ["production", "real-people"], "r1")
-        self.assertEqual(grants.current(self.t), {"production": "user", "real-people": "user", "deploy-test": "user",
-                                                  "production-read": "user"})
+        grants.card_allowed(self.t, ["publish", "real-people"], "r1")
+        self.assertEqual(grants.current(self.t), {"publish": "user", "real-people": "user"})
         self.t["runId"] = "r2"
-        self.assertEqual(grants.current(self.t).get("production"), "user")
+        self.assertEqual(grants.current(self.t).get("publish"), "user")
         self.assertNotIn("real-people", grants.current(self.t))
 
     def test_closing_the_thread_ends_every_go_ahead(self):
@@ -312,16 +311,15 @@ class PermissionPath(Base):
         self.t["goAheads"] = {"orch": {"classes": ["production"], "run": "r1"}}
         self.assertEqual(permissions.take(self.request(PROD)), "card")
 
-    def test_the_users_yes_covers_every_command_of_the_step_and_the_next_run_too(self):
+    def test_the_users_production_yes_covers_the_step_but_requires_a_new_yes_next_run(self):
         grants.user_spoke(self.t, "Deploy the new image to the invoice processor in production.")
         self.assertEqual(permissions.take(self.request(PROD, rid="a" * 12)), "allow")
         self.assertEqual(permissions.take(self.request("ssh deploy@prod-box 'docker compose pull && docker compose up -d'",
                                                        rid="b" * 12)), "allow")
         self.assertEqual(permissions.take(self.request("ssh deploy@prod-box 'docker compose logs --tail 50; rm -f /tmp/old.tar'",
                                                        rid="7" * 12)), "allow")
-        self.t["runId"] = "r2"                       # a further step of the same kind, in a later run: the yes stands
-        self.assertEqual(permissions.take(self.request(PROD, run="r2", rid="c" * 12)), "allow")
-        self.assertEqual(self.perm()["by"], "policy")
+        self.t["runId"] = "r2"                       # another production step needs a new yes
+        self.assertEqual(permissions.take(self.request(PROD, run="r2", rid="c" * 12)), "card")
 
     def test_a_remote_command_is_one_step_with_everything_it_runs_there(self):
         v = policy.command_verdict("ssh root@203.0.113.9 'cd /srv/app && NODE_ENV=production npm run build'")

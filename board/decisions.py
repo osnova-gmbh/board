@@ -177,7 +177,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "checks and whether it touches a sensitive area): when the goal is reached, decide complete, not review.",
         "Go-aheads in force for this thread: " + (have or "none")
         + " (a yes covers every step of its kind in this thread until its goal is reached: also a further step, another"
-        " system, a fix, a second try. Only money, messages to real people and keys or sign-ins are the user's one step"
+        " system, a fix, a second try. Production changes, shared history rewrites, money, messages to real people and keys or sign-ins are the user's one step"
         " at a time: a yes for one of those is used up after the run that carried it out)",
         *(["Used up, so a further step of that kind needs the user's yes again (ask once, naming the step): " + gone]
           if gone else []),
@@ -623,7 +623,13 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                         d = cast(Decision, {**last, "ground": ON_REPORT}) if sent_on_before(tid, msgs, decs) else \
                             sent_on(last, textrules.waits_note(msg.get("answer") or "", textrules.not_finished(msg.get("answer") or "")))
                     elif brakes.norm_kind(last.get("decision")) == "ask-user":
-                        d = own_choice(last)   # asked twice about something the policy leaves to the orchestrator
+                        if str(still).startswith(SAID_YES):
+                            d = cast(Decision, {"decision": "continue", "classes": last.get("classes", ""),
+                                "reason": str(still), "message": "Your existing approval covers further steps of these "
+                                "kinds toward this thread's goal. Resolve the next step and check the result: "
+                                + str(last.get("ask_user") or "Continue the current goal.")})
+                        else:
+                            d = own_choice(last)   # the policy leaves the choice to the orchestrator
                     else:
                         d = last               # the instruction as it stands: apply_decision holds what is the user's
                     info = {} if failed2 else info2
@@ -814,7 +820,7 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
     # answered with it. Only a kind that is always the user's per step (money, real people, keys: grants.PER_STEP) is
     # spent once a run acted on it, and then the question goes to the user
     have = grants.untouched(t)
-    if steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
+    if (not again or all(c not in grants.PER_STEP for c in steps)) and steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
         return (SAID_YES + ", ".join(steps) + ") and that yes covers further steps of that kind in this thread: send the "
                 "agent on with the step")
     no = refused_now(t, theirs)
