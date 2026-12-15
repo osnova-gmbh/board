@@ -9,6 +9,7 @@ import json
 import pathlib
 import re
 import threading
+from datetime import datetime
 from collections.abc import Iterable
 from typing import Any
 from . import config, policy
@@ -32,13 +33,20 @@ def _read(f: pathlib.Path) -> list[str]:
         data = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
+    if isinstance(data, dict):
+        data = data.get("branches", [])
     return [b for b in data if isinstance(b, str)] if isinstance(data, list) else []
 
 
 def _write(f: pathlib.Path, names: list[str]) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(names[-MAX:], indent=0), encoding="utf-8")
+    try:
+        previous = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = {}
+    data = dict(previous, branches=names[-MAX:]) if isinstance(previous, dict) else names[-MAX:]
+    tmp.write_text(json.dumps(data, indent=0), encoding="utf-8")
     tmp.replace(f)
 
 
@@ -102,3 +110,60 @@ def record(tid: str, command: str) -> None:
                 _write(f, now + new)
     except Exception:
         pass
+
+
+def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: str) -> bool:
+    """Attribute a same-repository PR using GitHub facts, never the agent's claimed author/date.
+
+    GitHub exposes no branch creation time. Require *all* PR commits to postdate the
+    thread instead; old branches with old commits therefore fail closed.
+    """
+    from . import cloud, store
+    branch = str(info.get("headRefName") or "")
+    if (not thread.get("cloud") or cloud.provider(thread) not in ("codex", "antigravity")
+            or info.get("isCrossRepository") is not False
+            or re.match(r"^(?:main|master|staging|production|prod|release.*)$", branch, re.I)
+            or not branch):
+        return False
+    try:
+        created = datetime.fromisoformat(str(thread["created"]).replace("Z", "+00:00"))
+        dates = [info["createdAt"], *[c["committedDate"] for c in info["commits"]]]
+        if len(dates) < 2 or any(datetime.fromisoformat(d.replace("Z", "+00:00")) <= created for d in dates):
+            return False
+    except (KeyError, TypeError, ValueError):
+        return False
+    slug = re.search(r"(?:^|/)" + re.escape(tid) + r"(?:$|[-_/])", branch, re.I)
+    author = str((info.get("author") or {}).get("login") or "")
+    if not slug and not (login and author.casefold() == login.casefold()):
+        return False
+    f = _file(tid)
+    if f is None:
+        return False
+    basis = {"repo": repo, "pr": pr, "branch": branch, "head": info.get("headRefOid"),
+             "basis": "thread-slug" if slug else "authenticated-author", "author": author,
+             "thread_created": thread["created"], "pr_created": info["createdAt"], "commit_dates": dates[1:]}
+    with _lock:
+        if any(branch in _read(other) for other in _folder().glob("*.json") if other != f):
+            return False
+        names = _read(f)
+        if branch not in names:
+            names.append(branch)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            old = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        evidence = old.get("attributions", []) if isinstance(old, dict) else []
+        if basis not in evidence:
+            evidence.append(basis)
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"branches": names[-MAX:], "attributions": evidence[-MAX:]}, indent=2), encoding="utf-8")
+        tmp.replace(f)
+    store.log_decision({"thread": tid, "decision": "cloud-branch-attributed", "source": "rule", **basis})
+    return True
+
+
+def claimed_elsewhere(tid: str, branch: str) -> bool:
+    """Existing claims also protect branches already cached by this thread."""
+    with _lock:
+        return any(branch in _read(f) for f in _folder().glob("*.json") if f != _file(tid))

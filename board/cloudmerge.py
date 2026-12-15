@@ -26,7 +26,7 @@ from typing import Any
 from . import mergequeue, ownbranches, policy, store
 
 REQUEST = re.compile(r"(?im)^[\s>*_`-]*MERGE REQUEST:\s*([\w.-]+/[\w.-]+)\s*#\s*(\d{1,7})\s+([0-9a-f]{40})\b")
-PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release(?:[/-].*)?)$", re.I)
+PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
 
 
@@ -69,7 +69,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
                 "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
     info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
-                 "state,headRefName,headRefOid,isCrossRepository,baseRefName,statusCheckRollup"], cwd)
+                 "state,headRefName,headRefOid,isCrossRepository,baseRefName,statusCheckRollup,createdAt,author,commits"], cwd)
     if not isinstance(info, dict):
         return f"the board could not read pull request #{pr} of {repo} from GitHub; ask again in a minute", ""
     # only into the repository's default branch: a green pull request into staging or a release branch is the user's
@@ -82,7 +82,12 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return (f"pull request #{pr} goes into {info.get('baseRefName') or '(unknown)'}, not into {default}: the board "
                 f"merges only into {default}; the user or the orchestrator merges this one"), ""
     branch = str(info.get("headRefName") or "")
-    if info.get("isCrossRepository") or PROTECTED.match(branch) or branch not in ownbranches.of(tid):
+    owned = branch in ownbranches.of(tid)
+    if not owned and not info.get("isCrossRepository") and not PROTECTED.match(branch):
+        user = VIEW(["api", "user"], cwd)
+        login = str(user.get("login") or "") if isinstance(user, dict) else ""
+        owned = ownbranches.verify_cloud(tid, t, repo, pr, info, login)
+    if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""
     if info.get("state") != "OPEN":
