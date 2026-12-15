@@ -115,10 +115,15 @@
     if(!/^https?:/i.test(u)&&/^ [^\n`]*?(?<![A-Za-z]:)\\/.test(all.slice(off+m.length).split("\n")[0])) return m;
     return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" title="${u}">${u}</a>`)+rest; });
   // tiny markdown: only **bold**, [text](http-link or path) and bare links; everything else stays plain, escaped text
-  const md=s=>linkBare(esc(s).split(location.origin+"/#").map((part,i,a)=>i===0?part:a[i-1].endsWith("(")?location.origin+"/#"+part:part.replace(/^([A-Za-z0-9]+)/,(m,id)=>`[${id}](${location.origin}/#${id})`)).join("").replace(/\*\*([^*\n]+?)\*\*/g,"<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s"<>]+)\)/g,(m,t,u)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${t}</a>`:`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`).replace(/\[([^\]\n]+)\]\(((?:[A-Za-z]:[\\\/]|\\\\)[^)\n"<>]+)\)/g,(m,t,u)=>`<a href="#" class="loc" data-open="${u}" title="${u}">${t}</a>`));
+  const md=s=>{
+    // Keep explicit link destinations intact. Only code tokens get wrappers, never generated HTML.
+    const tokens=String(s??"").split(/(`[^`\n]+`|\[[^\]\n]+\]\((?:https?:\/\/|[A-Za-z]:[\\\/]|\\\\)[^)\n]+\))/g);
+    const plain=text=>linkBare(esc(text).split(location.origin+"/#").map((part,i,a)=>i===0?part:a[i-1].endsWith("(")?location.origin+"/#"+part:part.replace(/^([A-Za-z0-9]+)/,(m,id)=>`[${id}](${location.origin}/#${id})`)).join("").replace(/\*\*([^*\n]+?)\*\*/g,"<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s"<>]+)\)/g,(m,t,u)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${t}</a>`:`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`).replace(/\[([^\]\n]+)\]\(((?:[A-Za-z]:[\\\/]|\\\\)[^)\n"<>]+)\)/g,(m,t,u)=>`<a href="#" class="loc" data-open="${u}" title="${u}">${t}</a>`));
+    return tokens.map((text,i)=>i%2&&text.startsWith("`")?'<code class="ic">'+linkBare(esc(text.slice(1,-1)))+'</code>':plain(text)).join("");
+  };
 
   // block markdown: ``` code fences, | tables |, `inline code`; everything else goes through md()
-  const inl=t=>md(t).replace(/`([^`\n]+)`/g,"<code class=\"ic\">$1</code>");
+  const inl=t=>md(t);
   function mdb(src){
     const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
     const flush=()=>{ if(para.length){ out.push(`<div class="md-p">${inl(para.join("\n"))}</div>`); para=[]; } };
@@ -191,11 +196,24 @@
     const what=kinds?"always allow "+kinds:d.always;
     return `<button class="button" data-perm="${esc(p.id)}" data-allow="1" data-always="1" title="${esc(what)} in this thread">${esc(what)} here</button>`
       +`<button class="button" data-perm="${esc(p.id)}" data-allow="1" data-always="1" data-scope="all" title="${esc(what)} in every thread">… in every thread</button>`; }
-  function waitingPerms(tid){ return S.permissions.filter(p=>p.thread===tid && p.state==="waiting"); }
+  // applyPush replaces changed collections. Reuse each index until its source changes.
+  function waitingPerms(tid){
+    if(waitingPerms.source!==S.permissions){
+      const by=new Map(), deciding=new Set();
+      for(const p of S.permissions){
+        if(p.state==="deciding") deciding.add(p.thread);
+        if(p.state!=="waiting") continue;
+        if(!by.has(p.thread)) by.set(p.thread,[]);
+        by.get(p.thread).push(p);
+      }
+      Object.assign(waitingPerms,{source:S.permissions,by,deciding});
+    }
+    return waitingPerms.by.get(tid)||[];
+  }
   // why a step comes to you: the policy's own words for it (p.policy.why), shown on its card above the buttons
   const permWhy=p=>String(((p||{}).policy||{}).why||"").trim();
   // a step the orchestrator is still deciding (state "deciding") is no card: the thread only says that it is being checked
-  const checking=tid=>(S.permissions||[]).some(p=>p.thread===tid&&p.state==="deciding");
+  const checking=tid=>{ waitingPerms(tid); return waitingPerms.deciding.has(tid); };
   // your standing no (t.refused, by: "your no"): the server still refuses such a step by itself until you write to the
   // thread, but the page draws no note for it (11 Dec: "your no stands: <command>…" under answers read as nonsense)
   // a request answered without you, in a thread's history: a step whose card nobody answered in time (by: "no answer").
@@ -259,6 +277,8 @@
       const perms=waitingPerms(t.id);
       const d0 = perms.length ? describe(perms[0]) : null;
       const you = perms.length ? d0.what : (t.status==="done"||nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" when done, or while the orchestrator decides or the answer is summarized
+      const next=you||(t.status==="done"?"":t.startWhen?.blocked||t.waitFor?.text||t.slotWait?.text||t.startWhen?.text||
+        (parked(t)&&parkOwn(t))||(t.left&&!nothing(t.left)?t.left:""));
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
       const withOrch = !isOrch(t) && t.run!=="running" && t.status!=="done" && (!!t.handoff || (t.parked && t.parked.on==="orchestrator"));
       const nowRaw = (t.done||t.now||"");
@@ -269,7 +289,7 @@
       const dTitle = displayTitle(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.status!=="done"&&t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
+      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.status!=="done"&&t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
@@ -288,7 +308,18 @@
   // its threads sit together, in their order, under one header with the topic and the whole batch's progress; the
   // header folds them away. a batch that is all done starts folded. standalone threads stay as they are
   const idOrder=(a,b)=>String(a.id).localeCompare(String(b.id),undefined,{numeric:true});
-  const batchMembers=bid=>Object.values(S.threads).filter(t=>t.batch===bid&&!isOrch(t)&&t.kind!=="probe").sort(idOrder);
+  const batchMembers=bid=>{
+    if(batchMembers.source!==S.threads){
+      const by=new Map();
+      for(const t of Object.values(S.threads)){
+        if(!t.batch||isOrch(t)||t.kind==="probe") continue;
+        if(!by.has(t.batch)) by.set(t.batch,[]);
+        by.get(t.batch).push(t);
+      }
+      Object.assign(batchMembers,{source:S.threads,by});
+    }
+    return batchMembers.by.get(bid)||[];
+  };
   // the batch a row is grouped under ("" for none): a batch needs a known record and two threads; a probe goes with its parent
   const batchOf=t=>{ if(!t) return ""; if(t.kind==="probe") return t.spawned_by&&S.threads[t.spawned_by]?batchOf(S.threads[t.spawned_by]):"";
     return t.batch&&S.batches&&S.batches[t.batch]&&batchMembers(t.batch).length>1?t.batch:""; };
@@ -304,12 +335,15 @@
   const folded=bid=>{ if(bid in batchFold) return !!batchFold[bid]; const p=batchProgress(bid); return p.n>0&&p.done===p.n; };
   function foldBatch(bid){ batchFold[bid]=!folded(bid); try{ localStorage.setItem("batchFold",JSON.stringify(batchFold)); }catch(e){} }
   function groupRows(list){
-    const out=[], seen=new Set();
+    const out=[], seen=new Set(), visible=new Set(list.map(t=>t.id)), probes=new Map();
+    for(const t of list) if(t.kind==="probe"){
+      if(!probes.has(t.spawned_by)) probes.set(t.spawned_by,[]);
+      probes.get(t.spawned_by).push(t);
+    }
     list.forEach(t=>{ const bid=batchOf(t); if(!bid){ out.push(t); return; } if(seen.has(bid)) return; seen.add(bid);
       out.push({head:bid});
       if(folded(bid)) return;
-      list.filter(x=>x.kind!=="probe"&&batchOf(x)===bid).sort(idOrder).forEach(x=>{ out.push(x);
-        list.filter(c=>c.kind==="probe"&&c.spawned_by===x.id).forEach(c=>out.push(c)); }); });
+      batchMembers(bid).filter(x=>visible.has(x.id)).sort(idOrder).forEach(x=>out.push(x,...(probes.get(x.id)||[]))); });
     return out; }
   function batchHead(bid){ const b=(S.batches||{})[bid]||{}, open=!folded(bid);
     return `<tr class="batch-head" data-batch="${esc(bid)}"><td colspan="5"><button class="batch-toggle" data-batch-toggle="${esc(bid)}" aria-expanded="${open}" title="${open?"fold":"show"} this topic's threads"><span class="batch-caret" aria-hidden="true">${open?"▾":"▸"}</span><span class="batch-topic">${esc(b.topic||"batch "+bid)}</span><span class="batch-prog">${esc(batchLine(bid))}</span></button></td></tr>`; }
@@ -365,7 +399,12 @@
     const list=threads.filter(t=>isOrch(t)||filter==="all"||tabOf(t)===filter).sort((a,b)=>rank(a)-rank(b) || (a.pinned&&b.pinned ? String(a.pinned).localeCompare(String(b.pinned)) : 0));
     // probes sit right under their parent (when the parent is in the list); otherwise where they are
     const ids=new Set(list.map(t=>t.id)), out=[];
-    const under=p=>list.filter(t=>t.kind==="probe"&&t.spawned_by===p.id);
+    const probes=new Map();
+    for(const t of list) if(t.kind==="probe"){
+      if(!probes.has(t.spawned_by)) probes.set(t.spawned_by,[]);
+      probes.get(t.spawned_by).push(t);
+    }
+    const under=p=>probes.get(p.id)||[];
     list.forEach(t=>{ if(t.kind==="probe"&&ids.has(t.spawned_by)) return; out.push(t); under(t).forEach(c=>out.push(c)); });
     return out; }
 
@@ -379,7 +418,7 @@
   // a thread's earlier messages, fetched when you ask for them (GET /api/messages): {messages, permissions}. the live
   // updates carry only the latest of each thread's messages (board/payload.py); what was fetched stays while the
   // thread is open and is never wiped by an update
-  const fetched={}, loadingOlder=new Set(), olderAutoTried=new Set();
+  const fetched={}, loadingOlder=new Map(), olderAutoTried=new Set();
   // a thread's messages as the chat shows them: the fetched ones (each in its newest form from the live updates; one
   // that waited or ran then and is no longer in the updates has moved on, and goes), then the newer ones
   function threadMsgs(tid){ const now=S.messages.filter(m=>m.thread===tid&&m.state!=="deleted"), f=fetched[tid];
@@ -394,13 +433,20 @@
   function msgById(id){ let m=S.messages.find(x=>x.id===id); if(m) return m;
     for(const f of Object.values(fetched)){ m=(f.messages||[]).find(x=>x.id===id); if(m) return m; } return null; }
   // "earlier messages": the thread's whole history, then PAGE more of it above what you see (your place stays)
-  async function loadOlder(tid,btn){ if(loadingOlder.has(tid)) return; loadingOlder.add(tid); if(btn){ btn.disabled=true; btn.textContent="loading…"; }
+  async function loadOlder(tid,btn){ if(loadingOlder.has(tid)) return; const request={}; loadingOlder.set(tid,request); if(btn){ btn.disabled=true; btn.textContent="loading…"; }
     try{ const r=await fetchWithin("/api/messages?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT); const j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error(r.status===404?(S.threads[tid]?OLD_SERVER:"no such thread"):(j.error||"failed"));
+      if(loadingOlder.get(tid)!==request) return;
       fetched[tid]={messages:j.messages||[],permissions:j.permissions||[]};
       loadingOlder.delete(tid);
-      if(sel===tid){ const all=threadMsgs(tid), i=convFirst?all.findIndex(m=>m.id===convFirst):-1; convFirst=(all[Math.max(0,(i<0?all.length:i)-PAGE)]||{}).id||null; if(i>=0) convGrow=true; renderPanel(); } }
-    catch(e){ loadingOlder.delete(tid); status(e.timeout?"the board didn't answer: try again.":e.message,true); if(btn&&btn.isConnected){ btn.disabled=false; btn.textContent="earlier messages"; } else if(sel===tid) renderPanel(); } }
+      if(sel===tid){ const all=threadMsgs(tid), i=convFirst?all.findIndex(m=>m.id===convFirst):-1; convFirst=(all[Math.max(0,(i<0?all.length:i)-PAGE)]||{}).id||null; if(i>=0) convGrow=true; renderPanel(); }
+      if(view==="screens"&&(sel===tid||scrPin===tid)) scrRender(true); }
+    catch(e){ if(loadingOlder.get(tid)!==request) return; loadingOlder.delete(tid); status(e.timeout?"the board didn't answer: try again.":e.message,true); if(btn&&btn.isConnected){ btn.disabled=false; btn.textContent="earlier messages"; } else if(sel===tid) renderPanel(); } }
+  async function clearHistory(tid){
+    await post("/api/clear",{thread:tid},SLOW_WAIT);
+    loadingOlder.delete(tid); delete fetched[tid]; olderAutoTried.delete(tid);
+    clearAttachments(tid); scrRender(true);
+  }
   // the height of the text box's bar, for the page to leave room for it where it is pinned to the window's bottom
   { const foot=$("panel-foot"); if(foot&&window.ResizeObserver) new ResizeObserver(()=>document.documentElement.style.setProperty("--foot-h",foot.offsetHeight+"px")).observe(foot); }
   // the text typed per thread (swapDraft), kept in this tab across a reload (a restart from the menu reloads the page)
@@ -426,7 +472,16 @@
     key.disabled = !connected || !t || t.driver!=="board" || (!running && !hasConv);
     if(!t){ $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
-    const sw=t.id!==convSel; if(sw){ convFirst=null; Object.keys(fetched).forEach(k=>{ if(k!==t.id) delete fetched[k]; }); if(typeof olderAutoTried!=="undefined") olderAutoTried.clear(); }   // earlier messages stay while the thread is open
+    const sw=t.id!==convSel;
+    if(sw){
+      convFirst=null;
+      // The hidden chat never reaches the scroll code that normally records the selection.
+      if(view==="screens") convSel=t.id;
+      const keep=id=>id===t.id||(view==="screens"&&id===scrPin);
+      for(const id of Object.keys(fetched)) if(!keep(id)) delete fetched[id];
+      for(const id of olderAutoTried) if(!keep(id)) olderAutoTried.delete(id);
+      for(const id of loadingOlder.keys()) if(!keep(id)) loadingOlder.delete(id);
+    }
     const all=threadMsgs(t.id), olderN=fetched[t.id]?0:(t.olderCount||0);
     let from=convFirst?all.findIndex(m=>m.id===convFirst):-1;
     if(from<0){ from=Math.max(0,all.length-PAGE); convFirst=all[from]?all[from].id:null; }
@@ -607,7 +662,7 @@
     const since=m.answeredAt||m.at||"", after=S.messages.filter(x=>x.thread===m.thread&&ownMsg(x)&&(x.at||"")>=since&&x.id!==m.id);
     if((opts||[]).some(o=>after.some(x=>sameAsk(x.text,o.text||o.label)))) return "answered";
     const tg=optTargets(opts);
-    if(tg.length && tg.every(id=>S.messages.some(x=>x.thread===id&&(x.at||"")>since))) return "answered in "+tg.join(", ");
+    if(tg.length && tg.every(id=>S.threads[id]?.status==="done"||S.messages.some(x=>x.thread===id&&(x.at||"")>since))) return "answered in "+tg.join(", ");
     return newer ? "superseded" : after.length ? "answered" : "";
   }
   // the orchestrator's buttons that a thread's own row already asks (same thread, same ask), or that repeat an earlier
@@ -725,7 +780,9 @@
   const newsDue=(seen)=>NEWS.find(n=>!seen.includes(n.id)&&n.when());
   function showNews(){ if(note&&Date.now()<note.until) return;   // never over what a click just said
     let seen=[]; try{ seen=JSON.parse(localStorage.getItem(NEWS_KEY)||"[]"); }catch(e){}
-    const n=newsDue(seen); if(!n) return;
+    const n=newsDue(seen);
+    if(NEWS.every(item=>seen.includes(item.id)||item===n)) clearInterval(newsTimer);
+    if(!n) return;
     try{ localStorage.setItem(NEWS_KEY,JSON.stringify(seen.concat(n.id))); }catch(e){}
     status(n.text,false,12000); }
 
@@ -792,7 +849,7 @@
       if(it.dataset.menu==="rounds"){
         // on/off and the interval: a small form in the menu's note
         const c=roundsCfg();
-        note.innerHTML=`<label><input type="checkbox" id="rounds-on"${c.on?" checked":""}> on</label> every <input type="number" id="rounds-every" min="5" max="1440" value="${c.every}" style="width:4.5em"> min <button class="button" id="rounds-save">save</button>`;
+        note.innerHTML=`<label><input type="checkbox" id="rounds-on"${c.on?" checked":""}> on</label> every <input type="number" id="rounds-every" min="5" max="1440" value="${esc(c.every)}" style="width:4.5em"> min <button class="button" id="rounds-save">save</button>`;
         note.hidden=false;
         $("rounds-save").addEventListener("click",async ev=>{ ev.stopPropagation();
           try{ const j=await post("/api/orch-rounds",{on:$("rounds-on").checked, every_min:$("rounds-every").value});
@@ -1014,7 +1071,7 @@
   const OUT_KEY="board.outbox"; let outbox=[];
   try{ outbox=JSON.parse(localStorage.getItem(OUT_KEY)||"[]"); }catch(e){}
   function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox)); }catch(e){} }
-  function queueOffline(tid,text){ outbox.push({tid,text,at:new Date().toISOString()}); saveOut(); if(sel===tid){ $("msg").value=""; delete drafts[tid]; saveDrafts(); } if(pendingAtt[tid]){ pendingAtt[tid]=[]; renderTray(); } status("",false); renderPanel(); }
+  function queueOffline(tid,text,items){ outbox.push({tid,text,at:new Date().toISOString()}); saveOut(); if(sel===tid){ $("msg").value=""; delete drafts[tid]; saveDrafts(); } clearAttachments(tid,items); status("",false); renderPanel(); }
   let flushing=false;
   async function flushOutbox(){
     if(flushing||!outbox.length||!connected) return; flushing=true;
@@ -1033,6 +1090,15 @@
   }
   // pending attachments per thread, shown as thumbnails above the box until the message is sent
   const pendingAtt={};
+  function removeAttachment(list,a){
+    const i=list.indexOf(a); if(i<0) return;
+    list.splice(i,1);
+    if(a.preview){ URL.revokeObjectURL(a.preview); delete a.preview; }
+  }
+  function clearAttachments(tid,items=[...(pendingAtt[tid]||[])]){
+    for(const a of items) removeAttachment(pendingAtt[tid],a);
+    renderTray();
+  }
   function renderTray(){
     const tray=$("att-tray"), list=(sel&&pendingAtt[sel])||[];
     tray.hidden=!list.length;
@@ -1052,12 +1118,12 @@
           .catch(e=>{ throw e.timeout?new Error("the board didn't answer within a minute: attach it again"):e; });
         const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"upload failed");
         Object.assign(a,{path:j.path,url:j.url,busy:false});
-      }catch(e){ list.splice(list.indexOf(a),1); status(a.name+": "+e.message,true); }
+      }catch(e){ removeAttachment(list,a); status(a.name+": "+e.message,true); }
       renderTray();
     }
     $("msg").focus();
   }
-  document.addEventListener("click",e=>{ const x=e.target.closest("[data-att-x]"); if(!x) return; const list=pendingAtt[sel]||[]; list.splice(+x.dataset.attX,1); renderTray(); });
+  document.addEventListener("click",e=>{ const x=e.target.closest("[data-att-x]"); if(!x) return; const list=pendingAtt[sel]||[]; removeAttachment(list,list[+x.dataset.attX]); renderTray(); });
   document.addEventListener("paste",e=>{ if(e.target.id!=="msg") return; const files=[...(e.clipboardData&&e.clipboardData.files||[])]; if(files.length){ e.preventDefault(); uploadFiles(files); } });
   document.addEventListener("dragover",e=>{ if(e.target.closest&&e.target.closest(".panel")&&[...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); document.querySelector(".composer").classList.add("drop"); } });
   document.addEventListener("dragleave",e=>{ if(!e.relatedTarget) document.querySelector(".composer").classList.remove("drop"); });
@@ -1077,24 +1143,24 @@
     if(!sel) return;
     if(sending){ status("still sending your last message: a moment.",true); return; }   // what you typed stays in the box
     const typed=fromBox?$("msg").value:null;
-    const atts=fromBox?(pendingAtt[sel]||[]):[];
+    const atts=fromBox?[...(pendingAtt[sel]||[])]:[];
     if(atts.some(a=>a.busy)){ status("wait a moment: the attachment is still uploading",true); return; }
     const sentAtts=atts.length;
     if(sentAtts) text=(text?text+"\n":"")+atts.map(a=>"[attached: "+a.path+"]").join("\n");
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
-    if(!connected){ queueOffline(sel,text); return; }
+    if(!connected){ queueOffline(sel,text,atts); return; }
     const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
     try{
       let j;
       try{ j=await post("/api/send",{thread:tid,text,by:"you"}); }
-      catch(e){ if(e instanceof TypeError){ queueOffline(tid,text); return; } throw e; }   // network failure, not a refusal
+      catch(e){ if(e instanceof TypeError){ queueOffline(tid,text,atts); return; } throw e; }   // network failure, not a refusal
       // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
       // way stay (11 Dec: they were wiped)
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
-      if(sentAtts){ pendingAtt[tid]=[]; renderTray(); } $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
-      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
+      if(sentAtts) clearAttachments(tid,atts); $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       scrWritten(tid,text);
+      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
@@ -1160,7 +1226,7 @@
       form.onsubmit=async e=>{ e.preventDefault(); if(starting) return; starting=true; go.disabled=true; say("starting…",false);
         try{ const body=newThreadBody(Object.fromEntries(new FormData(form)));
           const j=await post("/api/threads/new",body,SLOW_WAIT); if(body.cwd) try{ localStorage.setItem(NT_FOLDER,body.cwd); }catch{}
-          form.reset(); dlg.close(); sel=j.thread; render(); }
+          form.reset(); dlg.close(); selectThread(j.thread); }
         catch(err){ say(err.message,true); } finally{ starting=false; go.disabled=false; } }; } }
   // a thread's row: right-click offers "rename" (only the title changes), and, while it's idle, another agent for it
   function rowMenu(e,tid){
@@ -1208,20 +1274,23 @@
     ctx.style.left=Math.min(e.clientX,innerWidth-r.width-8)+"px"; ctx.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
     ctx.querySelector("[data-fork]").onclick=async()=>{ const src=sel, st=S.threads[src]; closeCtx();
       // made at once, in parallel: it doesn't wait behind anything that is running
-      try{ const j=await post("/api/threads/from-text",{source:src,text},SLOW_WAIT); sel=j.thread; render(); }
+      try{ const j=await post("/api/threads/from-text",{source:src,text},SLOW_WAIT); selectThread(j.thread); }
       catch(err){ if(!/not found/.test(err.message)){ status(err.message,true); return; }
         // older board server without the endpoint: hand it to the orchestrator instead
-        try{ await post("/api/send",{thread:"ORCH",text:"make a thread from this: "+text+String.fromCharCode(10,10)+"(from "+src+": "+((st&&st.title)||"")+" · "+location.origin+"/#"+src+")"}); sel="ORCH"; render(); }catch(e2){ status(e2.message,true); } } };
+        try{ await post("/api/send",{thread:"ORCH",text:"make a thread from this: "+text+String.fromCharCode(10,10)+"(from "+src+": "+((st&&st.title)||"")+" · "+location.origin+"/#"+src+")"}); selectThread("ORCH"); }catch(e2){ status(e2.message,true); } } };
   });
   document.addEventListener("keydown",e=>{ if(e.key!=="Escape") return; closeCtx(); if(snoozeOpen){ snoozeOpen=null; renderTable(); scrRender(true); } });
   // close only on the user's own scrolling (wheel / resize), not on the board's own scrollTop updates
   window.addEventListener("wheel",closeCtx,{passive:true});
   window.addEventListener("resize",closeCtx);
   document.addEventListener("selectionchange",()=>{ if(convPending&&!ctx&&!selInConv()) renderPanel(); });
-  function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; render(); } }
+  function selectThread(tid){ sel=tid;
+    if(view==="screens"){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; }
+    render(); }
+  function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ selectThread(h); } }
   window.addEventListener("hashchange",goHash);
 
-  document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ sel=g.dataset.goto; render(); } });
+  document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
   document.addEventListener("click",async e=>{
     if(ctx&&!e.target.closest(".ctx")) closeCtx();
     const cp=e.target.closest("[data-copy]"); if(cp){ e.stopPropagation(); const m=msgById(cp.dataset.copy); if(!m) return;
@@ -1240,12 +1309,12 @@
       try{ await post("/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
     const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
-      if(sel!==t.id){ sel=t.id; render(); } sendOpt(t.id,o.text||o.label); return; }
+      if(sel!==t.id){ selectThread(t.id); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
     const rd=e.target.closest("[data-redecide]"); if(rd){ e.stopPropagation(); const id=rd.dataset.redecide; rd.disabled=true;
       try{ const j=await post("/api/redecide",{threads:[id]}); if(!(j.redeciding||[]).includes(id)){ rd.disabled=false; status("the orchestrator has nothing to decide again in "+id+" right now.",true); } }
       catch(err){ rd.disabled=false; status(err.status===404?OLD_SERVER:err.message,true); } return; }
-    const go=e.target.closest("a[data-go]"); if(go){ e.preventDefault(); if(S.threads[go.dataset.go]){ sel=go.dataset.go; render(); } return; }
+    const go=e.target.closest("a[data-go]"); if(go){ e.preventDefault(); if(S.threads[go.dataset.go]){ selectThread(go.dataset.go); } return; }
     const lo=e.target.closest("a[data-open]"); if(lo){ e.preventDefault(); e.stopPropagation(); post("/api/open",{path:lo.dataset.open}).catch(err=>status(err.message,true)); return; }
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
@@ -1276,7 +1345,7 @@
     if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
     const cb=e.target.closest("#cleankey"); if(cb){ const t=S.threads[sel]; if(!t) return;
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
-      cb.disabled=true; try{ await post("/api/clear",{thread:t.id},SLOW_WAIT); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
+      cb.disabled=true; try{ await clearHistory(t.id); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const cmb=e.target.closest("#compactkey"); if(cmb){ const t=S.threads[sel]; if(!t) return; cmb.disabled=true;
       try{ const j=await post("/api/compact",{thread:t.id},SLOW_WAIT); status(j.already?"a compact is already queued.":j.queued?"compact queued: it runs when the current run ends.":t.id==="ORCH"?"compacting the orchestrator's conversation hard…":"compacting "+t.id+"'s conversation…"); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
     const k=e.target.closest("#runkey"); if(k){ const t=S.threads[sel]; if(!t) return; k.disabled=true;
@@ -1362,7 +1431,12 @@
   // the newest by when it was answered, not by its place in the list: the intake run answers a later message while an earlier
   // one still runs, so the earlier one (listed first) is answered last, and its answer is the newest (13 Dec: the card kept
   // the later-listed, older answer under the thread's newer subtitle and buttons)
-  const scrLast=tid=>{ let best=null; for(const m of S.messages){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
+  const scrLast=tid=>{
+    const t=S.threads[tid], lazy=t?.status==="done"&&t.olderCount;
+    if(lazy&&view==="screens"&&(scrPin===tid||sel===tid)&&!fetched[tid]&&!olderAutoTried.has(tid)){
+      olderAutoTried.add(tid); loadOlder(tid);
+    }
+    let best=null; for(const m of lazy?threadMsgs(tid):S.messages){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
     if(!best||String(m.answeredAt||m.at||"")>=String(best.answeredAt||best.at||"")) best=m; } return best; };
   // the summary's body as the card's lines: at most three, each cut at about n characters
   const scrBody=(s,n=240)=>String(s||"").split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3)
@@ -1534,7 +1608,7 @@
     // the panel's own key: an icon, always called "screens"; pressed while the screens show
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
     if(!on) return;
-    if(!force&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
+    if(!force&&!scrFresh&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
     const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
     // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
     // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)
@@ -1553,6 +1627,7 @@
       const c=el.firstElementChild; if(c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
+    if(scrFresh&&scrPin&&!S.threads[scrPin]) return;   // the create response can arrive before its SSE update
     if(dataAt&&!n) return scrDrop();   // no cards at all: straight to the orchestrator
     if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
     else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey), keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0;   // a leftover offset is never carried over
@@ -1665,15 +1740,16 @@
   // a live update (board/payload.py, Feed) applied to the page's state: the whole page state ({full:true}), or only
   // what changed: threads set or gone, messages and permissions set (by id) and, when entries went or moved, their order
   function applyPush(S,d){
-    if(d.full) return {threads:d.threads||{},messages:d.messages||[],permissions:d.permissions||[],alwaysAllowed:d.alwaysAllowed||{}};
+    if(d.full) return {threads:d.threads||{},messages:d.messages||[],permissions:d.permissions||[],alwaysAllowed:d.alwaysAllowed||{},batches:d.batches||{}};
     // an older board sends the whole state every time
-    if(Array.isArray(d.messages)) return {threads:d.threads||{},messages:d.messages,permissions:d.permissions||[],alwaysAllowed:d.alwaysAllowed||{}};
+    if(Array.isArray(d.messages)) return {threads:d.threads||{},messages:d.messages,permissions:d.permissions||[],alwaysAllowed:d.alwaysAllowed||{},batches:d.batches||{}};
     let out={...S};
     if(d.threads){ const th={...S.threads}; Object.entries(d.threads.set||{}).forEach(([k,v])=>{ th[k]=v; }); (d.threads.del||[]).forEach(k=>{ delete th[k]; }); out.threads=th; }
     for(const k of ["messages","permissions"]){ const p=d[k]; if(!p) continue;
       const by=new Map((S[k]||[]).map(x=>[String(x.id),x])), added=[];
       (p.set||[]).forEach(x=>{ const i=String(x.id); if(!by.has(i)) added.push(i); by.set(i,x); });
       out[k]=p.order ? p.order.map(i=>by.get(String(i))).filter(Boolean) : (S[k]||[]).map(x=>by.get(String(x.id))).concat(added.map(i=>by.get(i))); }
+    if("batches" in d) out.batches=d.batches||{};
     if("alwaysAllowed" in d) out.alwaysAllowed=d.alwaysAllowed||{};
     return out; }
   // one redraw per frame however many updates come in (several agents writing at once sent many a second)
@@ -1685,20 +1761,21 @@
   let es=null, heard=0;
   function connect(){
     if(es) es.close();
-    es=new EventSource("/api/events"); heard=Date.now();
+    heldEvs=[]; clearTimeout(heldTimer); heldTimer=null;
+    es=new EventSource("/api/events"); const mine=es; heard=Date.now();
     es.onopen=()=>{ connected=true; heard=Date.now(); $("notice").hidden=true; tick(); flushOutbox(); };
     const land=ev=>{ heard=Date.now(); let d; try{ d=JSON.parse(ev.data); }catch(e){ return; }
       const first=!dataAt;
+      if(d.full){ loadingOlder.clear(); olderAutoTried.clear(); for(const id of Object.keys(fetched)) delete fetched[id]; }
       S=applyPush(S,d); dataAt=Date.now();
-      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
+      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first) render(); else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;
-    es.onmessage=ev=>holdWhilePressed(ev,landNow);
+    es.onmessage=ev=>{ if(es===mine) holdWhilePressed(ev,land); };
     es.addEventListener("ping",()=>{ heard=Date.now(); if(!connected){ connected=true; tick(); } });
-    const mine=es;
     es.onerror=()=>{ if(es!==mine) return; connected=false; tick(); renderPanel();
-      fetch("/api/state",{cache:"no-store"}).then(r=>{ if(r.status===401||r.status===403) location.reload(); }).catch(()=>{});
+      fetchWithin("/api/page-sig",{cache:"no-store"},POST_WAIT).then(r=>{ if(r.status===401||r.status===403) location.reload(); }).catch(()=>{});
       if(mine.readyState===2) setTimeout(()=>{ if(es===mine) connect(); },2000); };
   }
   let landNow=()=>{};
@@ -1795,7 +1872,7 @@ ${note}`; }
   function cmpTable(rows){ if(!rows.length) return "";
     return `<table class="cmp-tab"><thead><tr><th>metric</th><th>this period</th><th>baseline</th><th>change</th></tr></thead><tbody>${rows.map(r=>{ const def=CMP_ROWS.find(x=>x[0]===r.metric)||[r.metric,r.metric,""];
       const ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
-      return `<tr><td>${esc(def[1])}</td><td>${cmpFmt(r.now,def[2])}${r.estimated?` <span class="dash-note" title="reviews from before the board recorded whether a fix followed: guessed from the thread's next run">(${r.estimated} estimated)</span>`:""}</td><td>${cmpFmt(r.baseline,def[2])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("")}</tbody></table>`; }
+      return `<tr><td>${esc(def[1])}</td><td>${cmpFmt(r.now,def[2])}${r.estimated?` <span class="dash-note" title="reviews from before the board recorded whether a fix followed: guessed from the thread's next run">(${r.estimated} estimated)</span>`:""}</td><td>${cmpFmt(r.baseline,def[2])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+esc(r.verdict):""}</td></tr>`; }).join("")}</tbody></table>`; }
   function cmpBy(p,cmpRows){ const by=p.by||[]; if(!by.length) return "";
     const base=(g,k)=>{ const m=(cmpRows||[]).find(x=>x.model===g.model&&x.effort===g.effort), r=m&&(m.rows||[]).find(x=>x.metric===k);
       return r&&r.baseline!=null?r:null; };
@@ -1892,6 +1969,6 @@ ${note}`; }
     }catch(e){}
   }
   checkPage(); setInterval(checkPage,4000);
-  setInterval(()=>{ if(connected) showNews(); },3000);
+  const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
   connect(); tick();
 })();
