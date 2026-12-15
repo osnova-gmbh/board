@@ -96,7 +96,14 @@
       +(small?`<div class="row-since clamp"${said?` title="${esc(said)}"`:""}>${esc(small)}</div>`:""); };
   // a snooze that runs out brings the thread back without a reload
   let snoozeSeen=""; setInterval(()=>{ const k=threads.map(t=>snoozed(t)?"1":"0").join(""); if(k!==snoozeSeen){ snoozeSeen=k; renderTable(); } },30000);
-  // live view: only the last few lines of what the agent is doing
+  // live view: only the last few lines of what the agent is doing; strip raw PowerShell wrapper paths so ORCH stays readable
+  const cleanDoing=s=>{ s=String(s||"").replace(/^running:\s*/i,"").trim();
+    if(/["']?[A-Za-z]:\\[^"']*?(?:pwsh|powershell)(?:\.exe)?["']?\s+-NoProfile/i.test(s)) return "running PowerShell check…";
+    return s; };
+  const displayTitle=t=>{ if(!t) return ""; const raw=String(t.title||t.id||"");
+    const m=raw.match(/^((?:deep\s+)?(?:quality|security|approach)\s+review\s+of\s+(T\d+))$/i);
+    if(m){ const p=(S.threads||{})[m[2].toUpperCase()]; if(p&&p.title) return `${raw} — ${p.title}`; }
+    return raw; };
   const lastLines=(s,n)=>{ const l=String(s||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean); return (l.length>n?"…\n":"")+l.slice(-n).join("\n"); };
   const isOrch=t=>!!t&&t.id==="ORCH";
   const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
@@ -168,7 +175,7 @@
   const decKey=d=>[d.at||"",d.kind||"",d.short||""].join("|");
   // the decision in the page's words: what the server calls "park" (not finished, the board can't take it further)
   // asks you, like any thread in "needs you"; one the board gave back ("park-returned") says so
-  const decWords=d=>d.kind==="park-returned" ? "not put aside: no ground" : d.kind==="park"||d.words==="parked" ? "asks you" : (d.words||d.kind);
+  const decWords=d=>d.kind==="park-returned" ? "not put aside: no ground" : (d.handoff||d.words==="with the orchestrator") ? "with the orchestrator" : d.kind==="park"||d.words==="parked" ? "asks you" : (d.words||d.kind);
   const shortWhy=(r,n=120)=>{ r=String(r||"").replace(/\s+/g," ").trim(); if(r.length<=n) return r; const s=r.slice(0,n), e=Math.max(s.lastIndexOf(". "),s.lastIndexOf("; ")), sp=s.lastIndexOf(" ");
     return s.slice(0, e>=40 ? e+1 : sp>=40 ? sp : n).trim()+"…"; };
   function decLine(t){ const d=t.lastDecision; if(!d||isOrch(t)) return "";
@@ -240,6 +247,7 @@
     const c={need:0,working:0,parked:0,done:0};
     threads.filter(t=>!isOrch(t)&&!onHold(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
     $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; if($("n-parked")) $("n-parked").textContent=c.parked||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
+    const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`Accept done (${readyN})`:"Accept done"; accBtn.disabled=!readyN; }
     document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
@@ -250,15 +258,18 @@
       if(t.head) return batchHead(t.head);
       const perms=waitingPerms(t.id);
       const d0 = perms.length ? describe(perms[0]) : null;
-      const you = perms.length ? d0.what : (nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" while the orchestrator decides or the answer is summarized
+      const you = perms.length ? d0.what : (t.status==="done"||nothing(t.needs)||deciding(t)||summarizing(t)||(t.startWhen&&t.startWhen.blocked)?"":t.needs);   // a blocked start says so on its own line   // not "you" when done, or while the orchestrator decides or the answer is summarized
       const youWhy = perms.length ? permWhy(perms[0]) : "";   // why this step is yours to decide
-      const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (t.done||t.now);
+      const withOrch = !isOrch(t) && t.run!=="running" && t.status!=="done" && (!!t.handoff || (t.parked && t.parked.on==="orchestrator"));
+      const nowRaw = (t.done||t.now||"");
+      const nowText = perms.length ? "waiting for your answer on the step below" : t.run==="running" ? (!perms.length&&checking(t.id) ? "the orchestrator is checking a step…" : "working now…") : (withOrch && /press play to continue/i.test(nowRaw) ? "handed to the orchestrator for review" : nowRaw);
       const {acts,again}=rowActs(t,perms);
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
+      const dTitle = displayTitle(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${grouped(t)?" in-batch":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name">${esc(t.title)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
+      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
@@ -455,7 +466,7 @@
     const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const lead=m.state==="merged"&&m.mergedInto?msgById(m.mergedInto):null;
-      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? "running since "+hm(m.startedAt) : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
+      const st = m.state==="intake" ? (t.run==="running" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : "stopped") : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? (t.run==="running" ? "running since "+hm(m.startedAt) : "stopped") : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
         if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
         else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
@@ -478,9 +489,9 @@
           ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
           : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
       }
-      if((m.state==="running"||m.state==="intake") && m.live){
+      if((m.state==="running"||m.state==="intake") && m.live && t.run==="running"){
         const {words,doing}=liveParts(m.live);
-        html.push(`<div class="message"><span class="who">${esc(answerBy(t,m))} · ${m.state==="intake"?"intake run, working":"working"}</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(doing.slice(2).replace(/^running: /,""))}</div>`:""}</div>`);
+        html.push(`<div class="message"><span class="who">${esc(answerBy(t,m))} · ${m.state==="intake"?"intake run, working":"working"}</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(cleanDoing(doing.slice(2)))}</div>`:""}</div>`);
       }
       if(m.answer){
         const full=mdb(stripSummary(m.answer)||m.answer);
@@ -1369,11 +1380,12 @@
   // one card: which thread, a short title, its sentences and its buttons, each with the request it sends ("local":
   // done on the page). the key names the request: a new request in the same thread is a new card
   function scrOf(t){
-    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:t.title||"", on:onBoard, orch:isOrch(t), zz:snoozed(t)?t.snoozeUntil:""};
+    const dTitle=typeof displayTitle==="function"?displayTitle(t):String(t.title||"");
+    const p=waitingPerms(t.id)[0], onBoard=t.driver==="board", base={tid:t.id, name:dTitle, on:onBoard, orch:isOrch(t), zz:snoozed(t)?t.snoozeUntil:""};
     const chat={label:"open the chat", local:"chat", title:"the whole conversation, in the panel"};
     // the card's headline is the chat's own title of the thread's latest answer (the summary's title), else the
     // thread's title: never a status word. where it stands goes in the small line above it
-    const m=scrLast(t.id), head=(m&&m.title)||t.title||t.id;
+    const m=scrLast(t.id), head=(m&&m.title)||dTitle||t.id;
     if(p){ const d=describe(p);
       return {...base, key:t.id+"|p:"+p.id, at:p.at||t.updated||"", kind:"perm", tag:"permission needed", title:head,
         sub:scrLine(d.what), lines:[scrLine(permWhy(p))].filter(Boolean), code:d.detail||"", full:"", fullHead:"",
@@ -1539,9 +1551,9 @@
     else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey), keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0;   // a leftover offset is never carried over
       if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+keep))>1) feed.scrollLeft=a.offsetLeft+keep; }
     scrPos(); scrAlign(); }
-  // where you are in the deck, and how many cards still need you (the gray ones are answered or gone)
-  const scrPosText=(i,n,open)=>!n?"":Math.min(i+1,n)+" / "+n+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you"));
-  function scrPos(){ const el=$("scr-pos"); if(el) el.textContent=scrPosText(scrIndex(),scrList.length,scrList.filter(s=>s.state==="open"&&!s.head).length); }
+  // where you are in the deck, and how many cards still need you (matching the "needs you" tab; snoozed shown separately)
+  const scrPosText=(i,n,open,snz)=>!n?"":Math.min(i+1,n)+" / "+n+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you")+(snz?` · ${snz} snoozed`:""));
+  function scrPos(){ const el=$("scr-pos"); if(el){ const open=scrList.filter(s=>s.state==="open"&&!s.head&&!s.zz).length, snz=scrList.filter(s=>s.state==="open"&&!s.head&&!!s.zz).length; el.textContent=scrPosText(scrIndex(),scrList.length,open,snz); } }
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
   // stay: words written in the text box. the card stays in view with what you sent on it (past the last card the
@@ -1731,8 +1743,8 @@ ${statCard(m,"threadsPerDay","threads per day",true,`${f(n.threadsPerHour)} per 
 ${statCard(m,"decisionsPerThread","your decisions per thread",false,`${f(n.decisionsPerHour)} per hour · ${f(n.decisionsPerWorkHour)} per hour of agent work · ${n.decisions} in the last 7 days`,true)}
 </div>
 <div class="st-row">
-${statCard(m,"turnsPerThread","turns per thread",true,"agent runs per thread")}
-${statCard(m,"tokensPerThread","tokens per thread",true,"new input and output, cache reads left out")}
+${statCard(m,"turnsPerThread","turns per thread",false,"agent runs per thread")}
+${statCard(m,"tokensPerThread","tokens per thread",false,"new input and output, cache reads left out")}
 ${statCard(m,"complexity","complexity",true,`${size}${n.threads?` · ${n.complexityEstimated?`estimated for ${n.complexityEstimated} of ${n.threads}, the orchestrator's size for ${n.threads-n.complexityEstimated}`:`the orchestrator's size for all ${n.threads}`}`:""}`)}
 ${statCard(m,"prsMerged","pull requests merged",true,`${n.prsOpened} opened · as the threads' answers name them`)}
 ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.reviewsMustFix} found must-fix`:""}`)}

@@ -1,4 +1,5 @@
 """The HTTP side: the board page, the API routes (class H) and server-sent events. Only on 127.0.0.1."""
+import gzip
 import hashlib
 import hmac
 import json
@@ -34,6 +35,7 @@ HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other H
 # test board beside the real one) would otherwise overwrite each other's and sign each other's page out.
 COOKIE = f"board_session_{config.PORT}"
 COOKIE_MAX_AGE = 365 * 86400
+_STATS_CACHE: dict[Any, tuple[float, dict[str, Any]]] = {}
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
@@ -148,9 +150,15 @@ class H(BaseHTTPRequestHandler):
         return self._json(code, {"error": why})
 
     def _json(self, code, obj):
-        body = json.dumps(obj).encode()
+        body = json.dumps(obj, separators=(",", ":")).encode()
+        use_gzip = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=4)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -410,10 +418,20 @@ class H(BaseHTTPRequestHandler):
             pq = parse_qs(url.query)
             try:
                 usage.ensure_backfill()
-                period, filters = (pq.get("period") or ["week"])[0], {d: pq.get(d) or [] for d in usage.DIMS}
-                out = usage.stats(period, (pq.get("by") or ["engine"])[0], filters)
-                out["metrics"] = stats.report(period, filters)
-                out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
+                period, by = (pq.get("period") or ["week"])[0], (pq.get("by") or ["engine"])[0]
+                filters = {d: pq.get(d) or [] for d in usage.DIMS}
+                cache_key = (period, by, tuple((d, tuple(filters[d])) for d in usage.DIMS), payload.feed.seq)
+                now_t = time.monotonic()
+                hit = _STATS_CACHE.get(cache_key)
+                if hit and now_t - hit[0] < 15.0:
+                    out = hit[1]
+                else:
+                    out = usage.stats(period, by, filters)
+                    out["metrics"] = stats.report(period, filters)
+                    out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
+                    if len(_STATS_CACHE) > 24:
+                        _STATS_CACHE.clear()
+                    _STATS_CACHE[cache_key] = (now_t, out)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
