@@ -14,7 +14,7 @@ A finished run's live text is left out (the page shows it only while the run goe
 
 Live updates send only what changed (Feed): the page gets the whole page state once when it connects
 ({"full": true, ...}), then per change {"threads": {"set": {id: thread}, "del": [ids]}, "messages": {"set": [...],
-"order": [ids]}, "permissions": {...}, "alwaysAllowed": {...}}, each part only when something in it changed; "order"
+"order": [ids]}, "permissions": {...}, "alwaysAllowed": {...}, "batches": {...}}, each part only when something in it changed; "order"
 comes when entries came, went or moved. The page applies every update in order (applyPush in static/board.js).
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ from typing import Any
 
 ORCH_KEEP = 20
 ACTIVE = ("queued", "running", "steering", "pending", "held")
-KEYS = ("threads", "messages", "permissions", "alwaysAllowed")    # the parts of the state the page reads
+KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # the parts of the state the page reads
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
 BACKLOG = 200            # a stalled page reconnects for a fresh snapshot after this many updates
@@ -116,6 +116,7 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
     return {"threads": threads,
             "messages": [_msg(m) for m in messages if isinstance(m, dict) and id(m) in sent],
             "permissions": perms,
+            "batches": state.get("batches") if isinstance(state.get("batches"), dict) else {},
             "alwaysAllowed": state.get("alwaysAllowed") or {}}
 
 
@@ -141,6 +142,7 @@ class Feed:
         self.perms: dict[str, str] = {}
         self.porder: list[str] = []
         self.allowed = "{}"
+        self.batches = "{}"
         self.stats_version = 0
         self.seq = 0
         self.ready = False
@@ -188,6 +190,10 @@ class Feed:
         if al != self.allowed:
             out.append(f'"alwaysAllowed":{al}')
             self.allowed = al
+        batches = _dumps(page["batches"])
+        if batches != self.batches:
+            out.append(f'"batches":{batches}')
+            self.batches = batches
         self.ready = True
         if not out:
             return ""
@@ -200,7 +206,7 @@ class Feed:
                 + ",".join(f"{json.dumps(i)}:{t}" for i, t in self.threads.items())
                 + '},"messages":[' + ",".join(self.messages[i] for i in self.morder)
                 + '],"permissions":[' + ",".join(self.perms[i] for i in self.porder)
-                + f'],"alwaysAllowed":{self.allowed}}}')
+                + f'],"batches":{self.batches},"alwaysAllowed":{self.allowed}}}')
 
     def publish(self, state: dict[str, Any], *, live_only: bool = False) -> None:
         """After a change (store.save_and_push, under store.lock): what changed goes to every open page."""

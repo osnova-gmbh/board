@@ -2,7 +2,7 @@ body{margin:0}
 
 /* layout: two-pane frame — sticky chat panel left (the selected thread), thread table right. single light look by choice. */
 :root{
-  --table:#f4f2eb; --paper:#fbfaf5; --ink:#292d27; --muted:#74776d; --line:#d9d9cd; --row:#e0e3d6; --head:#727c64; --rule:#939d84;
+  --table:#f4f2eb; --paper:#fbfaf5; --ink:#292d27; --muted:#595c53; --line:#d9d9cd; --row:#e0e3d6; --head:#555f49; --rule:#939d84;
   --green:#3b5948; --green-dark:#2f493a; --wash:#e7ecdf; --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277;
   --orange:#ad5c3a; --orange-dark:#8f4527; --warn-bg:#f5e8df; --warn-line:#d9b29e; --warn-ink:#87432c; --mark:#565c4b; --field:#f4f3ed; --user:#5c6653;
   --sans:"Poppins","Segoe UI",system-ui,sans-serif; --mono:"IBM Plex Mono","Cascadia Mono",Consolas,monospace; --brandf:Consolas,"IBM Plex Mono",monospace;
@@ -173,7 +173,14 @@ td:nth-child(4) .number{white-space:normal}
 .empty p{margin:0 auto;font-size:12px;line-height:1.8;max-width:350px}
 .table-footer{display:flex;justify-content:space-between;gap:15px;padding:16px 0;font:400 10px var(--mono);color:var(--muted);flex-wrap:wrap}
 @media (max-width:1120px){.frame{grid-template-columns:284px minmax(0,1fr);gap:14px}.panel{padding:21px 18px 9px}.tabs{gap:8px 5px}.tab{padding:10px 3px 12px;font-size:12px}.tab[aria-selected="true"]{font-size:14px;padding:8px 10px 10px}.view-switch,.new-thread{min-height:36px;padding:0 8px;font-size:12px}.board-menu>button{min-height:36px;min-width:36px;font-size:16px}}
+.row-next-mobile{display:none}
 @media (max-width:820px){
+  .row-next-mobile{display:block;margin-top:4px;font-size:12px;overflow-wrap:anywhere}
+  .table-container th:nth-child(1){width:54px!important}
+  .table-container th:nth-child(2){width:auto!important}
+  .table-container th:nth-child(4){width:26%!important}
+  .table-container th:nth-child(5){width:60px!important}
+  .table-container .col-grip{display:none}
   /* narrow: the panel comes first and fills the screen; the thread list is secondary, below it */
   .frame{display:flex;flex-direction:column;gap:20px;padding-block:12px}
   .panel{position:static;height:calc(100dvh - 24px - var(--foot-h,150px));min-height:160px}
@@ -388,7 +395,7 @@ body.in-screens .brand{margin-bottom:8px}
 .screens[hidden]{display:none}
 .scr-feed{flex:1;min-height:0;position:relative;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none}
 .scr-feed::-webkit-scrollbar{display:none}
-.scr-feed:focus-visible{outline:none}
+.scr-feed:focus-visible{outline:2px solid var(--green-dark);outline-offset:-2px}
 .scr{flex:0 0 100%;width:100%;min-width:0;height:100%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;flex-direction:column;gap:10px;padding:4px 0 6px;box-sizing:border-box}
 .scr-c{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
 .scr-top{display:flex;align-items:center;gap:8px;min-width:0;font:400 11px var(--mono);color:var(--muted)}
