@@ -1,4 +1,5 @@
 """Validate the project skill documents and actual folder discovery."""
+import ast
 import importlib.util
 import re
 from pathlib import Path
@@ -9,7 +10,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SKILLS = ROOT / ".agents" / "skills"
 EXPECTED = {"design-board", "recover-board", "audit-board", "plan-board-recovery",
-            "execute-board-recovery", "verify-board-live"}
+            "execute-board-recovery", "verify-board-live", "dispatch-from-board"}
 DOCUMENTS = sorted(SKILLS.glob("*/SKILL.md"))
 
 
@@ -36,6 +37,60 @@ def test_skill_metadata_and_links(document):
             assert (document.parent / target.split("#")[0]).is_file(), target
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     assert f"]({document.relative_to(ROOT).as_posix()})" in agents
+
+
+def test_dispatch_from_board_skill_contract():
+    document = SKILLS / "dispatch-from-board" / "SKILL.md"
+    content = document.read_text(encoding="utf-8")
+    sections = content.split("---\n", 2)
+    assert sections[0] == "" and len(sections) == 3
+    metadata = yaml.safe_load(sections[1])
+    assert metadata["name"] == "dispatch-from-board"
+    description = metadata["description"].lower()
+    for trigger in ("dispatch", "dispatch from board", "dispatch through board", "send to board"):
+        assert trigger in description, f"missing trigger in description: {trigger}"
+
+    body = sections[2]
+    required_refs = (
+        "BOARD_URL",
+        "http://127.0.0.1:7820",
+        "data/runtime/port",
+        "GET /api/update",
+        "GET /api/engines",
+        "board_session_",
+        "http.cookiejar.CookieJar",
+        "Origin: <BOARD_URL>",
+        "Content-Type: application/json",
+        "POST /api/threads/new",
+        "`title`",
+        "`goal`",
+        "`cwd`",
+        "`first_message`",
+        "`engine`",
+        "`model`",
+        "`cloud`",
+        "`cloud_model`",
+        "`size`",
+        "`research`",
+        "`start_when`",
+        "MERGE REQUEST: <owner>/<repo>#<pr> <40-char-sha>",
+        "GET /api/state",
+        "POST /api/send",
+        '"by": "you"',
+        "urllib.request",
+        "update-skills",
+        "~/.agents/skills/",
+    )
+    for ref in required_refs:
+        assert ref in body, f"missing required contract reference: {ref}"
+
+    py_blocks = re.findall(r"```python\n(.*?)```", body, flags=re.DOTALL)
+    assert py_blocks, "expected a stdlib Python snippet in dispatch-from-board SKILL.md"
+    for block in py_blocks:
+        ast.parse(block)
+
+    agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "[dispatch-from-board](.agents/skills/dispatch-from-board/SKILL.md)" in agents
 
 
 def test_claude_delegates_to_agents():

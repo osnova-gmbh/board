@@ -38,6 +38,9 @@ for the user to name them. Read the linked SKILL.md before starting that work.
 - [verify-board-live](.agents/skills/verify-board-live/SKILL.md): real-instance
   end-to-end UAT, desktop/mobile captures and video, visual critique and API,
   restart and queue verification.
+- [dispatch-from-board](.agents/skills/dispatch-from-board/SKILL.md): dispatch,
+  dispatch from board, dispatch through board, or send to board via direct local
+  or remote Board HTTP API (`POST /api/threads/new`, `GET /api/state`, `POST /api/send`).
 
 Children run independently when only their phase is requested. Recovery UI work
 also loads design-board and respects its owner-selection gate.
