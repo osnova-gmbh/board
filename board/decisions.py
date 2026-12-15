@@ -9,6 +9,7 @@ from . import (brakes, buttons, config, decider, events, grants, limits, orders,
                store, textrules, threads, useronly)
 from . import holds, startwhen
 from . import classifier
+from . import quiet
 from . import waits as thread_waits
 from .shapes import Thread, Message, Summary, Decision, Option
 
@@ -476,7 +477,13 @@ def on_hold(tid: str, msg: Message) -> bool:
 
 def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
     """The decision engine: exactly one decision for a finished run. Returns the decision kind (or None/'superseded',
-    or 'engine-failed' when every engine attempt failed)."""
+    or 'engine-failed' when every engine attempt failed). Marked as a decision being made while it runs (quiet.py):
+    a self-update waits for it, a restart the user asks for does not (it is made again at start)."""
+    with quiet.doing("decide", tid):
+        return _decide_next(tid, msg, summ)
+
+
+def _decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
     if on_hold(tid, msg):
         return "held"
     with store.lock:

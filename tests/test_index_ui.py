@@ -1855,8 +1855,10 @@ class Dashboard(unittest.TestCase):
         self.assertIn("if(kept&&kept.on)", boot)
         self.assertIn("dashKeep();", PAGE[PAGE.index("function dashShow("):PAGE.index("function dashShow(") + 600])
 
-if __name__ == "__main__":
-    unittest.main()
+class RestartControls(unittest.TestCase):
+    def test_no_top_bar_restart_controls(self):
+        for control in ("upd-line", "upd-now", "upd-hold"):
+            self.assertNotIn(control, PAGE)
 
 
 class ReplyFromNeedsYou(unittest.TestCase):
@@ -1948,3 +1950,7 @@ class BatchGroups(unittest.TestCase):
         self.assertIn("if(t.head) return batchHead(t.head);", PAGE)
         self.assertIn('const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }', PAGE)
         self.assertRegex(CSS, r"tr\.batch-head td\{")
+
+
+if __name__ == "__main__":
+    unittest.main()

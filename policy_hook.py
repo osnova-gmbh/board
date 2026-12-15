@@ -89,8 +89,11 @@ def board_approves(event: dict, command: str) -> str:
         return ""
     body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command},
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
-    end = time.monotonic() + PEEK_WAIT
-    for attempt in range(2):
+    # During a restart the old board returns 503, then the port is briefly closed.
+    # Keep the existing deadline and two HTTP attempts. A closed port took no request.
+    end = time.monotonic() + min(PEEK_WAIT, deadline())
+    attempts = 0
+    while attempts < 2:
         c = None
         try:
             remaining = end - time.monotonic()
@@ -100,10 +103,16 @@ def board_approves(event: dict, command: str) -> str:
             c.request("POST", "/api/perm/peek", body=body, headers={"Host": f"127.0.0.1:{port}",
                       "Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"})
             r = c.getresponse()
+            if r.status == 503 and not attempts:
+                attempts += 1
+                time.sleep(min(0.75, max(0, end - time.monotonic())))
+                continue
             ans = json.loads(r.read()) if r.status == 200 else {}
             break
+        except ConnectionRefusedError:
+            time.sleep(min(0.1, max(0, end - time.monotonic())))
         except (OSError, http.client.HTTPException, ValueError):
-            continue
+            attempts += 1
         finally:
             if c is not None:
                 c.close()

@@ -4,8 +4,12 @@ so a change to static/ alone needs no restart.
 
 Nothing here disrupts the user:
 - only a fast-forward (git pull --ff-only), only on main with a clean working tree; never a merge or a reset;
-- updates are batched: new commits settle a few minutes first (a burst of merges is one update), and updates are at
-  least MIN_GAP apart;
+- restarts are batched (13 Dec: 8+ restarts in a day, 10-21 merges an hour): all merges since the last restart go in
+  one restart, at most once per `self_update.gap_min` minutes (Settings page, default 60; BOARD_UPDATE_GAP_S overrides it
+  in seconds), after new commits settle a few minutes (a burst of merges is one update). A pull that needs no restart
+  (only the page, docs, tests) is taken at any time;
+- a hold saved through /api/update-hold persists across restarts. It delays automatic restarts only;
+- the restart waits for the board's own short work (board/quiet.py: a save being written, a start, a decision);
 - never while the user is active on the page (QUIET after the last click or key): the page shows a quiet "update
   ready" instead. A card waiting, a decision being made or a run without a process id never holds it: they are in
   the state and come back after the restart (runs.restart_notes, 13 Dec T460);
@@ -14,9 +18,7 @@ Nothing here disrupts the user:
 - an update whose commits touch the code that decides who may do what (AUTHORITY_FILES: web.py, grants.py, useronly.py,
   policy.py, permissions.py) is an authority fix: "update when quiet" is the wrong priority for it, since until it is
   in force the board runs the old rule. It skips the settle time and the gap between updates, and the user's activity
-  holds it for AUTHORITY_WAIT (10 minutes from when it was first seen) at most; what is mid-flight (a decision, a
-  card, a run without a pid) still holds it. The board raises it as an event to the orchestrator, once per commit,
-  and the page says it on the orchestrator's row, with the reason an update is held or waiting;
+  holds it for AUTHORITY_WAIT (10 minutes from when it was first seen) at most. The board raises an event for the orchestrator once per commit;
 - main's own checks must not be red on the new commit (when gh can tell).
 
 Every update, and every hold with its reason, is logged in data/updates.jsonl. BOARD_SELF_UPDATE=0 turns it off. A board with its own
@@ -34,24 +36,30 @@ import threading
 import time
 from typing import Any
 
-from . import config, store
+from . import config, quiet, store
 
 REPO: pathlib.Path = config.HERE                     # tests point this at a throwaway clone
 LOG: pathlib.Path = config.DATA / "updates.jsonl"
 BRANCH = "main"
 CHECK_EVERY = float(os.environ.get("BOARD_UPDATE_CHECK_S") or 300)     # s between looks at origin/main
 SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after main last moved: a burst is one update
-MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 1800)          # s between two updates
+# s between two restarts (all merges meanwhile go in one): the Settings page's self_update.gap_min overrides it
+MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 3600)
 QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
+# s an update waits for the board to be quiet (a decision under way): then it goes, the decision is made again at start
+QUIET_WAIT_MAX = float(os.environ.get("BOARD_UPDATE_QUIET_WAIT_S") or 900)
 AUTHORITY_WAIT = float(os.environ.get("BOARD_UPDATE_AUTHORITY_WAIT_S") or 600)   # s an authority fix may wait for the user
 AUTHORITY_FILES = ("web.py", "grants.py", "useronly.py", "policy.py", "permissions.py")   # in board/
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
 NO_RESTART = ("static/", "docs/", "tests/", ".github/")
 
+HOLD: pathlib.Path = config.DATA / "update-hold.json"   # the user's hold of the restart, kept across restarts
+
 _lock = threading.Lock()
 _last_active = 0.0                                   # time.time() of the page's last click or key (seen())
 _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "current", "why": "", "logged": "",
-                      "busy": False, "authority": [], "behind": 0, "raised": ""}
+                      "busy": False, "authority": [], "behind": 0, "raised": "",
+                      "restart": False, "changes": 0}
 
 
 def enabled() -> bool:
@@ -106,8 +114,50 @@ def log(entry: dict[str, Any]) -> None:
         print("updates log:", type(e).__name__, e, flush=True)
 
 
+def restart_every() -> float:
+    """Seconds between two restarts: the Settings page's "least time between updates" (self_update.gap_min, read
+    fresh), else MIN_GAP (an hour). All merges meanwhile go in one restart."""
+    settings = config.setting("self_update", {})
+    minutes = settings.get("gap_min") if isinstance(settings, dict) else None
+    if os.environ.get("BOARD_UPDATE_GAP_S") or isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes < 0:
+        return MIN_GAP
+    return float(minutes) * 60
+
+
+def held() -> bool:
+    """The user holds the restart: no restart by the board itself until they release it."""
+    try:
+        return bool(json.loads(HOLD.read_text(encoding="utf-8")).get("held"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def set_hold(on: bool) -> None:
+    """POST /api/update-hold, and "restart now" (which lets go of it). Written to a file so a hold outlives a restart."""
+    if not on:
+        HOLD.unlink(missing_ok=True)
+        return
+    HOLD.parent.mkdir(parents=True, exist_ok=True)
+    tmp = HOLD.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"held": True, "at": store.now()}), encoding="utf-8")
+    os.replace(tmp, HOLD)
+
+
+def changes(old: str, new: str) -> int:
+    """The merged pull requests from old to new: the commits on main's first-parent line (a merge commit or a squashed
+    pull request each count once; the commits inside a merged branch don't)."""
+    if not old or not new or old == new:
+        return 0
+    rc, out = _git("rev-list", "--first-parent", "--count", f"{old}..{new}", timeout=20)
+    try:
+        return int(out) if rc == 0 else 0
+    except ValueError:
+        return 0
+
+
 def last_applied() -> float:
-    """When the last update was applied (from the log, so the gap holds across restarts), 0 if never."""
+    """When the board last restarted for an update (from the log, so the gap holds across restarts), 0 if never. A
+    pull without a restart doesn't count: it costs nothing, so it doesn't push the next restart back."""
     try:
         lines = LOG.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -117,7 +167,7 @@ def last_applied() -> float:
             e = json.loads(line)
         except ValueError:
             continue
-        if e.get("event") in ("applied", "restart") and e.get("ts"):
+        if (e.get("event") == "restart" or (e.get("event") == "applied" and e.get("restart"))) and e.get("ts"):
             return float(e.get("ts") or 0)
     return 0.0
 
@@ -265,6 +315,8 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
     """The status the page shows; a hold is logged once per (target, reason). A held update with authority code is
     raised to the orchestrator (once per commit)."""
     _s["state"], _s["why"] = state, why
+    if state in ("current", "restarting", "off"):
+        _s["restart"], _s["changes"] = False, 0
     if state == "held" and target and _s["authority"]:
         raise_event(target, _s["authority"], state, why)
     key = f"{target}|{state}|{why}"
@@ -335,6 +387,16 @@ def tick(now: float | None = None, force: bool = False) -> str:
     if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
         _s["target"], _s["seenAt"] = target, now
     restart = needs_restart(running, target)
+    _s["restart"], _s["changes"] = restart, changes(running, target)
+    if head != target and not needs_restart(head, target):
+        # only the page, docs or tests moved since the folder's commit: taken at once, whatever the restart waits for
+        # (the page is served from the last commit, so the user sees it without a restart)
+        st = apply(head, target, False, now, force)
+        if st != "current" or not restart:
+            return st
+        head = target                                 # the restart the code that runs still needs waits as before
+        _s["target"] = target                         # kept, so the next look comes back to it
+        _s["restart"], _s["changes"] = True, changes(running, target)
     if restart and not force:
         old_sig, new_sig = signatures(running, target)
         if not old_sig or not new_sig or old_sig != new_sig:
@@ -344,13 +406,17 @@ def tick(now: float | None = None, force: bool = False) -> str:
             return "held"
     if not force:
         auth = _s["authority"]
+        gap = restart_every()
+        if held():                                    # the user's hold: even an authority fix waits for their word
+            _set("ready", "you hold the restart: release it, or restart now")
+            return "ready"
         if auth:                                      # an authority fix jumps the queue: no settle, no gap
             raise_event(target, auth, "waiting", "not applied yet")
         elif now - _s["seenAt"] < SETTLE:
             _set("ready", "main moved a moment ago: waiting for more merges")
             return "ready"
-        elif now - last_applied() < MIN_GAP:
-            _set("ready", f"updates are at least {int(MIN_GAP // 60)} min apart")
+        elif now - last_applied() < gap:
+            _set("ready", f"restarts are at least {int(gap // 60)} min apart: every merge until then goes in one")
             return "ready"
         if now - _last_active < QUIET and not (auth and now - _s["seenAt"] >= AUTHORITY_WAIT):
             if auth:
@@ -360,6 +426,16 @@ def tick(now: float | None = None, force: bool = False) -> str:
             else:
                 _set("ready", "you are using the page: it updates once you leave it a while")
             return "ready"
+        waiting = quiet.blockers(auto=True)            # the board's own short work: a save, a start, a decision
+        if not waiting:
+            _s["unquietSince"] = 0.0
+        elif now - (_s.get("unquietSince") or now) < QUIET_WAIT_MAX:
+            _s["unquietSince"] = _s.get("unquietSince") or now
+            _set("ready", "waiting for the board to be quiet: " + "; ".join(waiting))
+            return "ready"
+        # past QUIET_WAIT_MAX: what is still under way is a decision (re-made at start, store.redecideAtStart and
+        # steps.resume); saves, starts and answers get their own short wait in runs.restart_board
+        _s["unquietSince"] = 0.0
     if head == target:                                # nothing to pull: only the restart that loads the code
         _s["target"], _s["logged"] = "", ""
         return restart_now(running, head, now, "the folder is newer than the code that runs")
@@ -409,7 +485,7 @@ def run_once(force: bool = False) -> str:
         return str(_s["state"])
     try:
         due = _s.get("restartDue")
-        if due and START and due != START:
+        if due and START and due != START and not held() and not quiet.blockers(auto=True):
             _s["restartDue"] = ""
             return restart_now(START, due, why="pulled earlier; the restart waited")
         return tick(force=force)
@@ -420,13 +496,26 @@ def run_once(force: bool = False) -> str:
         _lock.release()
 
 
+def restart_at() -> float:
+    """When the board plans to restart for the update that waits (epoch s), 0 when none is planned (nothing waits, or
+    the user holds it, or it is held for the user): the latest of the last restart + the gap (restart_every), the commit seen +
+    SETTLE, and the page's last click or key + QUIET. The board's own short work may push it a little later."""
+    if _s["state"] != "ready" or not _s.get("restart") or held():
+        return 0.0
+    return max(last_applied() + restart_every(), float(_s.get("seenAt") or 0) + SETTLE, _last_active + QUIET)
+
+
 def view() -> dict[str, Any]:
-    """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
+    """GET /api/update: the commit the board runs, the folder's, what the next update waits for, and when the board
+    plans to restart with how many merged pull requests."""
     folder, on = _rev("HEAD"), enabled()
+    at = restart_at() if on else 0.0
     why = _s["why"] if on else ("turned off (BOARD_SELF_UPDATE=0)" if os.environ.get("BOARD_SELF_UPDATE") == "0"
                                 else "this board keeps its data outside its folder, so it leaves the folder alone")
     return {"running": START[:7], "folder": folder[:7], "state": _s["state"] if on else "off", "why": why,
             "target": str(_s.get("target") or "")[:7], "enabled": on,
+            "restartAt": int(at), "restartAtText": time.strftime("%H:%M", time.localtime(at)) if at else "",
+            "changes": int(_s.get("changes") or 0) if on and _s.get("restart") else 0, "held": held(),
             "behind": int(_s.get("behind") or 0) if on else 0,
             "authority": [f[6:] for f in (_s.get("authority") or [])] if on else [],
             "authorityWaitMin": int(AUTHORITY_WAIT // 60),
