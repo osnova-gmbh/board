@@ -128,6 +128,7 @@ def cli_programs(policy: ModuleType, command: str) -> set[str]:
             bare = policy._bare(part, wide=True)
             programs.add(policy._prog(policy._words(bare)))
             try:
+                programs.add(policy._prog(shlex.split(part)))
                 programs.add(policy._prog(shlex.split(bare)))
             except ValueError:
                 pass                        # the policy spelling still catches an unterminated CLI command
