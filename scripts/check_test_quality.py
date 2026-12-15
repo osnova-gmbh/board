@@ -145,7 +145,7 @@ def main():
         if added:
             for node in ast.walk(tree):
                 check = assertion(node)
-                if check is not None and isinstance(node, ast.stmt) and any(
+                if check is not None and isinstance(node, (ast.stmt, ast.expr)) and any(
                     i in added for i in range(node.lineno, (node.end_lineno or node.lineno) + 1)
                 ):
                     added_checks.append(check)
