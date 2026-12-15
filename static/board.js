@@ -891,6 +891,9 @@
     return [run,next].filter(Boolean).join(" · "); }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
+    const notice=$("notice");
+    notice.textContent=u.saveProblem||"";
+    notice.hidden=!u.saveProblem;
     v.textContent=updateText(u);
     const pend=u.state==="ready"||u.state==="held";
     n.hidden=!pend; n.textContent=u.state==="held"?"update held":"update ready"; n.title=pend?u.why:"";
@@ -1763,7 +1766,7 @@
     if(es) es.close();
     heldEvs=[]; clearTimeout(heldTimer); heldTimer=null;
     es=new EventSource("/api/events"); const mine=es; heard=Date.now();
-    es.onopen=()=>{ connected=true; heard=Date.now(); $("notice").hidden=true; tick(); flushOutbox(); };
+    es.onopen=()=>{ connected=true; heard=Date.now(); tick(); flushOutbox(); };
     const land=ev=>{ heard=Date.now(); let d; try{ d=JSON.parse(ev.data); }catch(e){ return; }
       const first=!dataAt;
       if(d.full){ loadingOlder.clear(); olderAutoTried.clear(); for(const id of Object.keys(fetched)) delete fetched[id]; }
@@ -1951,6 +1954,8 @@ ${note}`; }
   const sigOf=s=>{ let x=0; for(let i=0;i<s.length;i++) x=(x*31+s.charCodeAt(i))|0; return s.length+":"+x; };
   const PAGE_FILES=["/","/static/board.js","/static/board.css"];
   async function checkPage(){
+    if(checkPageBusy) return;
+    checkPageBusy=true;
     try{
       // a file that doesn't answer (being written, server restarting) skips this round instead of reloading into a broken page.
       // the board says in one short line whether the page's files changed (GET /api/page-sig); only an older board without
@@ -1963,11 +1968,13 @@ ${note}`; }
       if(pageSig===null){ pageSig=sig; return; }
       if(sig===pageSig) return;
       const busy=$("msg").value.trim()||$("q-edit")||ctx||selInConv()||($("who")||{}).open||($("nt")||{}).open;
-      if(busy) return;
+      if(busy||(typeof pendingAtt!=="undefined"&&Object.values(pendingAtt).some(list=>list.length))
+          ||(typeof sending!=="undefined"&&sending)||(typeof optOnWay!=="undefined"&&optOnWay.size)) return;
       if(sel) history.replaceState(null,"","#"+sel);   // come back to the same thread
       location.reload();
-    }catch(e){}
+    }catch(e){} finally{ checkPageBusy=false; }
   }
+  let checkPageBusy=false;
   checkPage(); setInterval(checkPage,4000);
   const newsTimer=setInterval(()=>{ if(connected) showNews(); },3000);
   connect(); tick();

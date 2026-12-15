@@ -1,31 +1,21 @@
-"""The board keeps itself current: after pull requests merge to main, its folder is fast-forwarded and the board restarts
-through its own restart path, so new Python code loads. The page is served from the last commit (board/pagefiles.py),
-so a change to static/ alone needs no restart.
-
-Nothing here disrupts the user:
-- only a fast-forward (git pull --ff-only), only on main with a clean working tree; never a merge or a reset;
-- updates are batched: new commits settle a few minutes first (a burst of merges is one update), and updates are at
-  least MIN_GAP apart;
-- never while a thread is being decided, a permission card waits for its answer, or a run has no process id
-  (runs.restart_blockers), and never while the user is active on the page (QUIET after the last click or key). Then
-  the page shows a quiet "update ready" instead;
-- an update whose policy check gives another policy.signature() than the running code would make the first start
-  decide every waiting thread again (decisions.policy_changed): it is held for the user ("update now" in the menu);
-- main's own checks must not be red on the new commit (when gh can tell).
-
-Every update, and every hold with its reason, is logged in data/updates.jsonl. BOARD_SELF_UPDATE=0 turns it off. A board with its own
-BOARD_DATA leaves its folder alone (BOARD_SELF_UPDATE=1 turns it on there)."""
+"""Opt-in board updates. Check a detached copy before fast-forwarding clean main.
+A separate process watches a restarted release so startup crashes can be rolled back.
+"""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import pathlib
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from typing import Any
 
 from . import config, store
@@ -47,17 +37,7 @@ _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "cur
 
 
 def enabled() -> bool:
-    """On for the board that keeps its data in its own folder's data/ (the one the user works with). A second board
-    started from the same folder with its own BOARD_DATA (a test, a replay) never moves that folder: it fast-forwarded
-    the live board's folder and logged it in its own data, while the live board went on with its old code (13 Dec).
-    BOARD_SELF_UPDATE=1 turns it on for such a board, 0 off for any."""
-    flag = os.environ.get("BOARD_SELF_UPDATE", "")
-    if flag in ("0", "1"):
-        return flag == "1"
-    try:
-        return config.DATA.resolve() == (config.HERE / "data").resolve()
-    except OSError:
-        return False
+    return os.environ.get("BOARD_SELF_UPDATE") == "1"
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:
@@ -159,11 +139,11 @@ def on_github() -> bool:
 
 
 def main_checks(commit: str) -> str:
-    """"red", "pending", "unknown" or "" (passed) for main's own checks on that commit. "" also where nobody can
-    ask (no gh, an origin that isn't on GitHub). "unknown": gh gave no answer (GitHub's limit, no network): a commit
-    nobody vouched for is not taken (13 Dec: taken during a limit, it turned red a few minutes later)."""
-    if not shutil.which("gh") or not on_github():
+    """Return an empty string for passing checks or a non-GitHub origin."""
+    if not on_github():
         return ""
+    if not shutil.which("gh"):
+        return "unknown"
     from . import ghcalls                            # counted, and held back while GitHub's limit is low
     # every look while an update waits (each few seconds) asks this: one answer a minute at most, finished or not (a
     # re-run can turn a green result red or a red one green, so nothing finished is kept longer)
@@ -222,17 +202,15 @@ def needs_restart(old: str, new: str) -> bool:
 
 def busy() -> list[str]:
     """What a restart would cut into: a thread being decided, a card waiting for its answer, a run without a pid."""
-    from . import runs                                # runs imports most of the board
+    from . import intake, runs
     why = list(runs.restart_blockers())
     with store.lock:
         cards = [p.get("thread") for p in store.state.get("permissions") or []
                  if isinstance(p, dict) and p.get("state") in ("waiting", "deciding")]
-        steps = [s for s in (store.state.get("steps") or {}).values() if isinstance(s, dict) and s.get("state") == "deciding"] \
-            if isinstance(store.state.get("steps"), dict) else []
+        if intake.running() is not None:
+            why.append("the orchestrator is handling intake")
     if cards:
         why.append(f"a card waits for its answer ({', '.join(sorted(set(map(str, cards))))})")
-    if steps:
-        why.append("the orchestrator is deciding a step")
     return why
 
 
@@ -294,6 +272,9 @@ def tick(now: float | None = None, force: bool = False) -> str:
             _set("waiting", "GitHub can't say right now whether main's checks passed" if checks == "unknown"
                  else "main's checks are still running on the new commit")
             return "waiting"
+    if rejected(target):
+        _set("held", "this commit failed its health check", target)
+        return "held"
     if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
         _s["target"], _s["seenAt"] = target, now
     restart = needs_restart(running, target)
@@ -325,7 +306,281 @@ def tick(now: float | None = None, force: bool = False) -> str:
     return apply(head, target, restart, now, force)
 
 
+ROLLBACK_SHA = ""
+CANARY_SECONDS = 10.0
+HEALTH_TIMEOUT = 10.0
+PROBATION = 60.0
+_blacklist: set[str] = set()
+
+
+def rejected(target: str) -> bool:
+    """Remember bad releases across process restarts, including a rollback."""
+    if target not in _blacklist:
+        try:
+            with LOG.open(encoding="utf-8") as f:
+                for line in f:
+                    with suppress(ValueError):
+                        row = json.loads(line)
+                        if isinstance(row, dict):
+                            if row.get("event") == "canary-failed":
+                                _blacklist.add(str(row.get("new")))
+                            elif row.get("event") == "auto-rollback":
+                                _blacklist.add(str(row.get("old")))
+        except OSError:
+            pass
+    return target in _blacklist
+
+
+def _remaining(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("health check timed out")
+    return left
+
+
+def _expire(sock: socket.socket) -> None:
+    # Socket timeouts alone reset with every byte. Bound even a response that trickles in.
+    with suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+
+
+def _get(port: int, path: str, deadline: float, cookie: str = "") -> tuple[bytes, str]:
+    """Only speak to loopback. Never follow a redirect off the board."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=_remaining(deadline))
+    timer = None
+    try:
+        conn.connect()
+        timer = threading.Timer(_remaining(deadline), _expire, args=(conn.sock,))
+        timer.start()
+        conn.request("GET", path, headers={"Cookie": cookie} if cookie else {})
+        with conn.getresponse() as r:
+            if path == "/" and not cookie and r.status in (302, 303) and r.getheader("Location") == "/":
+                cookie = (r.getheader("Set-Cookie") or "").split(";")[0]
+                if not cookie:
+                    raise ValueError("no board cookie")
+                return _get(port, path, deadline, cookie)
+            if r.status != 200:
+                raise ValueError(f"{path}: HTTP {r.status}")
+            if path == "/api/events":
+                for line in r:
+                    _remaining(deadline)
+                    if line.startswith(b"data:"):
+                        return line[5:], cookie
+                raise ValueError("missing first event")
+            return r.read(), cookie
+    finally:
+        if timer:
+            timer.cancel()
+        conn.close()
+
+
+def _probe(port: int, deadline: float) -> None:
+    body, cookie = _get(port, "/", deadline)
+    html = body.decode("utf-8")
+    if not html or any(x in html for x in ("\xe2\u20ac", "\xc2\xb7", "\xc3\xa9", "\ufffd")):
+        raise ValueError("invalid page text")
+    _get(port, "/static/board.js", deadline, cookie)
+    state = json.loads(_get(port, "/api/state", deadline, cookie)[0])
+    if not isinstance(state, dict) or "threads" not in state:
+        raise ValueError("missing threads")
+    json.loads(_get(port, "/api/stats", deadline, cookie)[0])
+    event_end = min(deadline, time.monotonic() + 3)
+    event = json.loads(_get(port, "/api/events", event_end, cookie)[0])
+    _remaining(event_end)
+    if not isinstance(event, dict) or event.get("full") is not True:
+        raise ValueError("missing full state event")
+
+
+def _stop_canary(proc: subprocess.Popen[bytes]) -> None:
+    if os.name == "nt":
+        with suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=5)
+    else:
+        with suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait(timeout=5)
+
+
+def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
+    deadline = time.monotonic() + timeout_s
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-canary-")).resolve()
+    wt, data, err = tmp / "wt", tmp / "data", tmp / "stderr"
+    proc = None
+    try:
+        rc, why = _git("worktree", "add", "--detach", str(wt), target_sha, timeout=_remaining(deadline))
+        if rc:
+            return False, f"worktree: {why[:200]}"
+        data.mkdir()
+        if config.STATE_FILE.is_file():
+            shutil.copyfile(config.STATE_FILE, data / "state.json")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env = dict(os.environ, BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_CANARY="1",
+                   BOARD_SELF_UPDATE="0", BOARD_NO_BROWSER="1", BOARD_CLEANUP="0")
+        for key in ("BOARD_SESSION", "BOARD_SESSION_FILE", "BOARD_ROLLBACK_SHA", "BOARD_PAGE_FROM_DISK"):
+            env.pop(key, None)
+        with err.open("wb") as stream:
+            proc = subprocess.Popen([sys.executable, "-I", str(wt / "server.py")], env=env, cwd=wt,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stream,
+                                    start_new_session=os.name != "nt")
+        until = time.monotonic() + CANARY_SECONDS
+        while proc.poll() is None:
+            try:
+                _probe(port, deadline)
+                break
+            except ConnectionRefusedError:
+                time.sleep(min(.05, _remaining(deadline)))
+        else:
+            raise RuntimeError(f"server exited ({proc.returncode})")
+        while time.monotonic() < until:
+            if proc.poll() is not None:
+                raise RuntimeError(f"server exited ({proc.returncode})")
+            time.sleep(min(.1, _remaining(deadline), max(0, until - time.monotonic())))
+        _remaining(deadline)
+        if proc.poll() is not None:
+            raise RuntimeError("server exited during probes")
+        stderr = err.read_text(encoding="utf-8", errors="replace")
+        for marker in ("Traceback", "KeyError", "SyntaxError", "ImportError"):
+            if marker in stderr:
+                return False, f"server stderr: {marker}"
+        return True, ""
+    except Exception as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+        if err.exists():
+            with suppress(OSError):
+                lines = err.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+                if lines:
+                    reason += " " + lines[-1][:160]
+        return False, reason
+    finally:
+        try:
+            if proc is not None:
+                _stop_canary(proc)
+        finally:
+            removed = False
+            try:
+                removed = _git("worktree", "remove", "--force", str(wt))[0] == 0
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+                if removed:
+                    _git("worktree", "prune")
+                else:
+                    _git("worktree", "prune", "--expire", "now")
+
+
+def mark_lkg() -> bool:
+    """Only promote the release we actually observed serving."""
+    return bool(START and START == _rev("HEAD")
+                and _git("symbolic-ref", "--short", "-q", "HEAD") == (0, BRANCH)
+                and _git("status", "--porcelain", "--untracked-files=no") == (0, "")
+                and _git("tag", "-f", "lkg-live", START)[0] == 0)
+
+
+def rollback_to(sha: str) -> bool:
+    """Never reset a moved branch or discard local edits during probation."""
+    old = _rev("HEAD")
+    if (not sha or old != START or old == sha or _rev(sha) != sha
+            or _git("symbolic-ref", "--short", "-q", "HEAD") != (0, BRANCH)
+            or _git("status", "--porcelain", "--untracked-files=no") != (0, "")
+            or _git("merge-base", "--is-ancestor", sha, old)[0]):
+        return False
+    if _git("reset", "--hard", sha)[0]:
+        return False
+    _blacklist.add(old)
+    log({"event": "auto-rollback", "old": old, "new": sha})
+    return True
+
+
+def supervisor_command() -> list[str]:
+    """The monitor owns the child, so even an import error before app.main is observable."""
+    code = "import sys; sys.path.insert(0, sys.argv[1]); from board import selfupdate; selfupdate.supervise()"
+    return [sys.executable, "-I", "-c", code, str(REPO)]
+
+
+def _launch(supervised: bool = False) -> tuple[subprocess.Popen[bytes], pathlib.Path]:
+    # config consumed the previous one-use session file on import. Hand it on without exposing the cookie in argv.
+    fd, path = tempfile.mkstemp(dir=config.DATA / "runtime", prefix="session-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(config.SESSION)
+        env = dict(os.environ, BOARD_SESSION_FILE=path)
+        if supervised:
+            env["BOARD_SUPERVISED"] = "1"
+        return subprocess.Popen([sys.executable, "-I", str(REPO / "server.py")], env=env), pathlib.Path(path)
+    except Exception:
+        pathlib.Path(path).unlink(missing_ok=True)
+        raise
+
+
+def _healthy(proc: subprocess.Popen[bytes] | None = None) -> bool:
+    end = time.monotonic() + PROBATION
+    last_ok = time.monotonic()
+    checked = False
+    while proc is None or proc.poll() is None:
+        try:
+            deadline = min(last_ok + HEALTH_TIMEOUT, time.monotonic() + 5)
+            if not checked or time.monotonic() >= end:
+                _probe(config.PORT, deadline)
+                checked = True
+            else:
+                cookie = f"board_session_{config.PORT}={config.SESSION}"
+                state = json.loads(_get(config.PORT, "/api/state", deadline, cookie)[0])
+                if not isinstance(state, dict) or "threads" not in state:
+                    raise ValueError("missing threads")
+            _remaining(deadline)
+            last_ok = time.monotonic()
+            if last_ok >= end:
+                return proc is None or proc.poll() is None
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            if time.monotonic() - last_ok >= HEALTH_TIMEOUT:
+                return False
+        time.sleep(1)
+    return False
+
+
+def supervise() -> None:
+    sha = os.environ.pop("BOARD_ROLLBACK_SHA")
+    mark_start()
+    try:
+        child, handoff = _launch(supervised=True)
+    except OSError as exc:
+        log({"event": "launch-failed", "why": str(exc)})
+    else:
+        try:
+            if _healthy(child):
+                mark_lkg()
+                return
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+        finally:
+            handoff.unlink(missing_ok=True)
+    if rollback_to(sha):
+        _launch()
+    else:
+        log({"event": "rollback-blocked", "old": START, "new": sha})
+
+
 def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str:
+    global START
+    if rejected(target):
+        _set("held", "this commit failed its health check", target)
+        return "held"
+    ok, reason = canary_check(target)
+    if not ok:
+        from . import events
+        _blacklist.add(target)
+        _set("held", f"canary failed: {reason}", target)
+        log({"event": "canary-failed", "old": head, "new": target, "why": reason})
+        events.record_event("BOARD", "blocked", f"Update {target[:12]} failed its canary: {reason}", level="now")
+        return "held"
+    if (_rev("HEAD") != head or _git("symbolic-ref", "--short", "-q", "HEAD") != (0, BRANCH)
+            or _git("status", "--porcelain", "--untracked-files=no") != (0, "")):
+        _set("held", "the folder changed during the canary", target, True)
+        return "held"
     # the fetched commit itself, fast-forward only: a second pull would read FETCH_HEAD, which another git command
     # in the same folder may be writing at that moment ("Cannot fast-forward to multiple branches", 13 Dec)
     rc, out = _git("merge", "--ff-only", "-q", target, timeout=120)
@@ -337,6 +592,7 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
          **({"note": "git reported an error, but the folder reached the new commit: " + out[:200]} if rc != 0 else {})})
     _s["target"], _s["logged"] = "", ""
     if not restart:
+        START = new  # A vetted page-only release is compatible with the loaded Python.
         _set("current")
         return "current"
     why = busy()                                      # a decision may have started during the pull
@@ -348,7 +604,10 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
 
 
 def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> str:
+    global ROLLBACK_SHA
     from . import runs
+    previous = _rev("refs/tags/lkg-live")
+    ROLLBACK_SHA = previous if previous and previous != new and not _git("merge-base", "--is-ancestor", previous, new)[0] else START or old
     log({"event": "restart", "ts": time.time() if now is None else now, "old": START or old, "new": new,
          **({"why": why} if why else {})})
     _set("restarting")
@@ -358,6 +617,10 @@ def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> 
 
 def loop() -> None:
     """The board's own thread for this (a fetch can take seconds: the board's loop of watches doesn't wait for it)."""
+    if os.environ.pop("BOARD_SUPERVISED", "") == "1":
+        time.sleep(PROBATION)  # the external monitor owns health checks and promotion for this restart
+    elif enabled() and _healthy():
+        mark_lkg()
     while True:
         time.sleep(30)
         run_once()
@@ -384,8 +647,7 @@ def run_once(force: bool = False) -> str:
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
     folder, on = _rev("HEAD"), enabled()
-    why = _s["why"] if on else ("turned off" if os.environ.get("BOARD_SELF_UPDATE") == "0"
-                                else "this board keeps its data outside its folder, so it leaves the folder alone")
+    why = _s["why"] if on else "turned off"
     return {"running": START[:7], "folder": folder[:7], "state": _s["state"] if on else "off", "why": why,
             "target": str(_s.get("target") or "")[:7], "enabled": on,
             "saveProblem": store.save_problem()}     # state.json can't be saved: the page's header says so

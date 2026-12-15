@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from typing import Any
-from . import config, orders, payload as page_payload, peers
+from . import config, orders, payload as page_payload, peers, quiet
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -52,7 +52,8 @@ def load() -> dict[str, Any]:
     return {"threads": {}, "messages": [], "permissions": [], "alwaysAllowed": {}}
 
 
-state = load()
+CANARY = os.environ.get("BOARD_CANARY") == "1"
+state = {"threads": {}, "messages": [], "permissions": []} if CANARY else load()
 
 
 def check_settings(t: dict) -> None:
@@ -104,19 +105,79 @@ for _m in state["messages"]:              # messages "steered" into a run that i
         else:
             # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
             _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
+
+
+def _alive(pid: int) -> bool | None:
+    """Is there a process pid? None when this system can't say (then it may be there)."""
+    if sys.platform == "win32":
+        import ctypes
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        h = k32.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None if ctypes.GetLastError() == 5 else False  # type: ignore[attr-defined]  # 5: access denied
+        try:
+            code = ctypes.c_ulong()
+            return code.value == 259 if k32.GetExitCodeProcess(h, ctypes.byref(code)) else None   # 259: STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, ValueError, OverflowError):
+        return None
+
+
+def gone(t: dict[str, Any]) -> bool:
+    """The run's process is surely gone: its number now belongs to another process (it started at another time), or
+    no process has it. Anything the system can't say counts as still there (13 Dec: a run set idle on an unsure check
+    was continued as cut off, a second run beside the live one). A run whose start time was never saved and whose
+    process is gone is not "gone" here: it is re-attached and its log read to its end, as before."""
+    pid, was = t.get("pid"), t.get("pidStarted")
+    if not was or not isinstance(pid, int):
+        return False
+    now_started = peers.started(pid)
+    if now_started is not None:
+        return now_started != was
+    return _alive(pid) is False
+
+
+CUT_OFF_ANSWER = "the run ended while the board was down."
+
+
+def _find_pidless_run(tid: str, known: set[int]) -> tuple[int, str, str] | None:
+    from . import adopt
+    return adopt.find_run(tid, skip=known)
+
+
 REATTACH = []
+_known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
         m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
-        if t.get("pid") and t.get("log") and m and not (t.get("pidStarted") and peers.started(t["pid"]) != t["pidStarted"]):
+        if m and not t.get("pid"):
+            # its start was under way when the board stopped: its process id was never saved. A process of it that
+            # runs is found by its mark (board/adopt.py) and re-attached; never continued beside it as cut off
+            got = _find_pidless_run(tid, _known)
+            if got:
+                t["pid"], t["log"], t["runId"] = got
+                t["pidStarted"] = peers.started(got[0])
+                _known.add(got[0])
+        if m and t.get("pid") and t.get("log") and not gone(t):
             REATTACH.append((tid, m, t["pid"], t["log"]))
         else:
             t["run"] = "idle"
             if m:                                # its process ended while no board was there to read it: the board
                 m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
-                         answer="the run ended while the board was down.")
+                         answer=CUT_OFF_ANSWER)
                 t["cutOff"] = m["id"]
 _live = {r[0] for r in REATTACH}
+if isinstance(state.get("logCarry"), dict):   # the reading places of runs that are not re-attached: of no use any more
+    for _tid in [k for k in state["logCarry"] if k not in _live]:
+        state["logCarry"].pop(_tid, None)
 for _t in state["threads"].values():      # a decision that was being made when the board stopped: decided again at
     if _t.pop("deciding", None):          # start (app.redecide_cut_off); this line shows only if that can't take it
         _t["needs"] = _t.get("asked") or ""   # decided again at start (app.redecide_cut_off): nothing is asked
@@ -146,6 +207,8 @@ for _p in state["permissions"]:          # questions from runs that no longer ex
 def clear_expired_snoozes() -> bool:
     """A snooze that has run out leaves no snoozeUntil behind, so nothing sorts or shows the thread as snoozed (T58).
     Called under the lock (or before the server starts). True if anything changed."""
+    if CANARY:
+        return False
     cut = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     gone = [t for t in state["threads"].values() if "snoozeUntil" in t and not (str(t.get("snoozeUntil") or "") > cut)]
     for t in gone:
@@ -203,7 +266,10 @@ _save_generation = 0
 _live_only = ContextVar("live_only", default=False)
 
 
+@quiet.doing("save", "state.json")
 def save_and_push():
+    if CANARY:
+        return
     global _save_generation
     with lock:
         expired = clear_expired_snoozes()
