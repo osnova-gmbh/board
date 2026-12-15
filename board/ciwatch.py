@@ -55,6 +55,15 @@ def _json(args: list[str]) -> Any:
         return None
 
 
+def main_ci_state(repo: str) -> dict[str, Any]:
+    """Current main check runs, cached briefly by ghcalls. Also used by the standalone policy hook."""
+    return policy._main_ci_state(repo)
+
+
+# Keep policy independent of the watcher's imports in the standalone command hook.
+policy.MAIN_CI_STATE = lambda repo: main_ci_state(repo)
+
+
 def main_runs(repo: str) -> list[dict[str, Any]] | None:
     """The newest run on main of each workflow that was not cancelled: [{"id", "status", "conclusion", "sha", "title", "url", "workflow"}];
     None when gh could not tell. Each workflow on its own: a green run of another workflow (pages, a schedule) says
