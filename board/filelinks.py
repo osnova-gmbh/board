@@ -115,7 +115,7 @@ def _thread(tid: str) -> dict[str, Any] | None:
 def folders(t: dict[str, Any]) -> list[pathlib.Path]:
     """The thread's own folders on disk: its folder (cwd), when it is there and no network path."""
     cwd = str(t.get("cwd") or "")
-    if not cwd or config.is_unc(cwd):
+    if not cwd or config.is_unc(cwd) or not pathlib.Path(cwd).is_absolute():
         return []
     try:
         p = pathlib.Path(cwd).resolve()
@@ -158,7 +158,7 @@ def refs(tid: str) -> list[str]:
         own = ownbranches.newest(tid, BRANCHES)
     except Exception:
         own = []
-    return list(dict.fromkeys([*own, "main"]))
+    return list(dict.fromkeys([b for b in own if b not in (".", "..", "main")] + ["main"]))
 
 
 def tree(repo: str, ref: str) -> dict[str, str] | None:
@@ -254,7 +254,7 @@ def find(tid: str, given: Any, github: bool = True) -> Hit | None:
         return None
     s, line = split_line(s)
     s = s.replace(chr(92), "/")
-    if (":" in _DRIVE.sub("", s) or "%" in s or secret(s)
+    if (".." in s.split("/") or ":" in _DRIVE.sub("", s) or "%" in s or secret(s)
             or any(part != "." and part.endswith((" ", ".")) for part in s.split("/"))
             or any(ord(c) < 32 for c in s)):
         return None
@@ -262,6 +262,12 @@ def find(tid: str, given: Any, github: bool = True) -> Hit | None:
     if not t:
         return None
     roots = folders(t)
+    if not roots and _DRIVE.match(s) and os.name != "nt":
+        # The board may host a cloud thread whose recorded cwd is on Windows.
+        base = str(t.get("cwd") or "").replace(chr(92), "/").rstrip("/") + "/"
+        if not s.lower().startswith(base.lower()):
+            return None
+        s = s[len(base):]
     hit, rel = _on_disk(s, roots)
     if hit:
         hit.line = line
@@ -306,6 +312,11 @@ def _text(raw: bytes) -> tuple[str, bool] | None:
 
 def read(tid: str, given: Any) -> tuple[int, dict[str, Any]]:
     """(status, answer) for the reader: {"rel", "name", "where", "kind": "markdown"|"text", "text", "line", "cut"}."""
+    # Re-check origin and extra repositories even when discovery was cached.
+    with _lock:
+        for key in list(_repos):
+            if key[0] == tid:
+                _repos.pop(key)
     hit = find(tid, given)
     if not hit:
         return 404, {"error": "that file isn't in this thread's folder or repositories (or it is one the board never shows)"}
@@ -324,7 +335,11 @@ def read(tid: str, given: Any) -> tuple[int, dict[str, Any]]:
         blob = ghcalls.json_call("filelinks", ["api", f"repos/{hit.repo}/git/blobs/{hit.blob}"], timeout=30)
         if not isinstance(blob, dict) or blob.get("encoding") != "base64":
             return 502, {"error": "GitHub didn't give the file"}
-        raw = base64.b64decode(blob["content"][:2 * MAX_BYTES].replace(chr(10), "").strip()[:(MAX_BYTES // 3 + 1) * 4])
+        try:
+            encoded = "".join(blob["content"][:2 * MAX_BYTES].split())
+            raw = base64.b64decode(encoded[:(MAX_BYTES // 3 + 1) * 4], validate=True)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return 502, {"error": "invalid GitHub response"}
     got = _text(raw)
     if got is None:
         return 415, {"error": "that is not a text file"}
