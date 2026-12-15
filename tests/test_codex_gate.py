@@ -391,6 +391,20 @@ class TheBoardAnswersTheSandbox(unittest.TestCase):
         answers, _, _ = self.run_runner([display(c) for c in scripts], approved=[(c, 5) for c in scripts])
         self.assertEqual(answers, {0: "accept", 1: "accept"})
 
+    def test_t609_worktree_receipt_matches_windows_display_and_cwd_once(self):
+        script = ('git worktree add -b feat/sync-cogit-skills-from-foundation-skillplane '
+                  '"$env:TEMP\\cogit-foundation-sync-wt" origin/main')
+        display = json.dumps(TEST_SHELL) + ' -NoProfile -Command ' + json.dumps(script)
+        cwd = "C:/COGIT/cogit-core/cogit-foundation/"
+        approved_cwd = "C:\\cogit\\cogit-core\\cogit-foundation"
+        commands = [{"command": display, "cwd": "C:/other"},
+                    {"command": display + ' extra', "cwd": cwd},
+                    {"command": display.replace('origin/main', 'origin/evil'), "cwd": cwd},
+                    {"command": display, "cwd": cwd},
+                    {"command": display, "cwd": cwd}]
+        answers, _, _ = self.run_runner(commands, approved=[(script, 0, approved_cwd)])
+        self.assertEqual(answers, {0: "decline", 1: "decline", 2: "decline", 3: "accept", 4: "decline"})
+
     def test_a_script_substring_or_an_added_operation_is_never_an_approval(self):
         commands = ['echo "git status"', 'git status; git push', 'pwsh.exe -Command "git status; git push"',
                     'pwsh.exe -Command "git status" extra', 'python -c "git status"', 'git sta']
@@ -446,6 +460,26 @@ class TheCheckRecordsWhatItLetsThrough(unittest.TestCase):
         out = start_hook(cmd, event("Bash", {"command": "git status"}), dict(os.environ, BOARD_PI_GATE="{not json"))
         self.assertIn("deny", out.stdout)
         self.assertEqual(self.lines(), [])
+
+    def test_a_fresh_disk_receipt_authorizes_the_exact_worktree_script(self):
+        def module(name, filename):
+            spec = importlib.util.spec_from_file_location(name, HERE / filename)
+            result = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(result)
+            return result
+        gate = module("receipt_writer", "pi_gate.py")
+        runner = module("receipt_reader", "codex_runner.py")
+        runner.cfg = {"alive": str(self.folder / "alive")}
+        script = ('git worktree add -b feat/sync-cogit-skills-from-foundation-skillplane '
+                  '"$env:TEMP\\cogit-foundation-sync-wt" origin/main')
+        cwd = "C:\\cogit\\cogit-core\\cogit-foundation"
+        rules = json.loads(self.gate["env"]["BOARD_PI_GATE"])["rules"]
+        gate.codex_approved(rules, script, cwd)
+        display = json.dumps(TEST_SHELL) + ' -Command ' + json.dumps(script)
+        with mock.patch.dict(os.environ, LOCALAPPDATA=str(TMP / "trusted")):
+            self.assertFalse(runner.board_approved(display + ' extra', cwd))
+            self.assertTrue(runner.board_approved(display, "c:/COGIT/cogit-core/cogit-foundation"))
+            self.assertFalse(runner.board_approved(display, cwd))
 
     def test_actual_tool_workdir_reaches_the_permission_bridge(self):
         spec = importlib.util.spec_from_file_location("pi_gate_context", HERE / "pi_gate.py")
