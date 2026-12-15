@@ -12,6 +12,10 @@ Node 24.22.3. Ruff's S and B families provide the security and bugbear pass.
 - Narrowed repeated dictionary/list lookups using a single checked value, declared
   the network-path sentinel in agy_paths as list[str] | None, and typed script
   accumulators and AST statement spans. AST end_lineno may be absent.
+- An additional Windows-target mypy pass found 12 platform API errors in six
+  files. POSIX process/session calls now use sys.platform guards that mypy can
+  narrow, and CI checks both default and win32 targets. Runtime platform choices
+  remain equivalent on the supported Linux, macOS and Windows systems.
 - Kept the concrete adapter classes in the runner registry's type, narrowed
   engine-specific calls, checked pipe availability, and restricted Windows API
   access to Windows. Dynamic module attributes are assigned through __dict__.

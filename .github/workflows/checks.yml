@@ -50,7 +50,9 @@ jobs:
       - name: ruff
         run: uvx ruff check .
       - name: mypy
-        run: uvx mypy
+        run: |
+          uvx mypy
+          uvx mypy --platform win32
 
   ui-gate:
     needs: lint

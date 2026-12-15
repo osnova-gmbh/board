@@ -1735,7 +1735,7 @@ def _restart_board():
 
 def kill_tree(p):
     """Explicit stop/cancellation: kill the full tree, including jobs detached for restart."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         contained = peers.terminate_job(p.pid)
         try:
             if subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, timeout=15).returncode == 0:

@@ -41,7 +41,7 @@ def emit(ev):
 def kill_tree(proc):
     """Stop the app-server and its sandbox helpers, including a timed-out trust probe."""
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             if proc.poll() is None:
                 subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], timeout=10,
                                capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
