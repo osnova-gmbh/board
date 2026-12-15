@@ -252,7 +252,7 @@ def history_page(t, before="", limit=40):
     return out[-limit:]
 =======
         t = copy.deepcopy(t)
-        live = copy.deepcopy(store.state["messages"])
+        live = copy.deepcopy([m for m in store.state["messages"] if m.get("thread") == t["id"]])
         permissions = copy.deepcopy([p for p in store.state["permissions"] if p.get("thread") == t["id"]])
     records = {}
     starts = {}
@@ -277,6 +277,7 @@ def history_page(t, before="", limit=40):
     current = [m.get("at", "") for m in live if m.get("thread") == t["id"]]
     if current and t.get("ccid"):
         starts[t["ccid"]] = min(current)
+    board_start = min((m.get("at", "") for m in records.values()), default=None)
     for cid in dict.fromkeys(ccids):
         path = conversation_file(cid)
         if not path:
@@ -298,7 +299,7 @@ def history_page(t, before="", limit=40):
                     continue
                 # Board prompts frame the user's words and append a message id. The
                 # answer is mirrored verbatim. Keep other conversation-only text.
-                if cid in starts and at >= starts[cid]:
+                if board_start and at >= starts.get(cid, board_start):
                     mirrored = False
                     for m in records.values():
                         if str(m.get("id", "")).startswith("conversation:"):

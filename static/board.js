@@ -1283,6 +1283,7 @@
   // the chat shows the last PAGE messages; scrolling to the top loads PAGE more. convSel: the thread the chat shows now
   const PAGE=20; let convSel=null, convFirst=null, convMore=false, convGrow=false, jumpAt=0;
   $("conv").addEventListener("scroll",()=>{ if($("conv").scrollTop<80) older(); },{passive:true});
+  $("conv").addEventListener("touchmove",()=>{ if($("conv").scrollTop<80) older(); },{passive:true});
   $("conv").addEventListener("wheel",e=>{ if(e.deltaY<0 && $("conv").scrollTop<80) older(); },{passive:true});   // already at the very top: no scroll event
   // your own scrolling in the chat (wheel, touch, scrollbar drag, keys) holds back redraws for a moment
   ["wheel","touchmove","pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,e=>{ const c=$("conv"); if(!c||!c.contains(e.target)) return; if(ev==="keydown"&&!/^(Arrow|Page|Home|End| )/.test(e.key)) return; if(ev==="pointerdown"&&!(e.target===c&&e.clientX>c.getBoundingClientRect().left+c.clientWidth)) return; userScrollAt=Date.now(); },{passive:true,capture:true}));
