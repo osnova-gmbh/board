@@ -220,6 +220,7 @@ def check_controls(page, screenshots):
     page.locator("#dash-open").click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
+    expect(page.locator("#group-batches")).to_be_hidden()
     expect(page.locator("#accept-done")).to_be_hidden()
     for label in ("turns per thread", "tokens per thread"):
         trend = grid.locator(".st-card").filter(has_text=label).locator(".st-trend.bad:not(.good)")
