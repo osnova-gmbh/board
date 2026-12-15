@@ -283,8 +283,7 @@ class File(unittest.TestCase):
                                             "orchestrator")
         self.assertEqual(why, "")
         self.assertEqual((rule["repo"], rule["allow"], rule["note"], rule["added_by"]),
-                         ("osnova-gmbh/board", ["admin-merge"], "merge green PRs", "the orchestrator"))
-        self.assertEqual(rule["added_actor"], "orchestrator")
+                         ("osnova-gmbh/board", ["admin-merge"], "merge green PRs", "the user, via the orchestrator"))
         self.assertTrue(rule["added_at"].startswith("20"))
         saved = json.loads(self.file.read_text(encoding="utf-8"))
         self.assertEqual(saved["repo_rules"][0]["repo"], "osnova-gmbh/board")
@@ -296,8 +295,7 @@ class File(unittest.TestCase):
         self.assertIn("has a rule already", policy.change_repo_rule({"action": "add", "repo": "OSNOVA-GMBH/board"}, "user")[1])
         edited, why = policy.change_repo_rule({"action": "edit", "id": rule["id"], "note": "only merge commits"}, "user")
         self.assertEqual((why, edited["note"], edited["changed_by"], edited["added_by"]),
-                         ("", "only merge commits", "the user", "the orchestrator"))
-        self.assertEqual((edited["changed_actor"], edited["added_actor"]), ("user", "orchestrator"))
+                         ("", "only merge commits", "the user", "the user, via the orchestrator"))
         self.assertEqual(policy.change_repo_rule({"action": "remove", "id": rule["id"]}, "user")[1], "")
         self.assertEqual(policy.load()["repo_rules"], [])
 
@@ -351,11 +349,11 @@ class File(unittest.TestCase):
         """Gap: "added_by" came from the request body, so the orchestrator could record a rule as the user's own."""
         rule = policy.change_repo_rule({"action": "add", "repo": "osnova-gmbh/board", "added_by": "the user"},
                                        "orchestrator")[0]
-        self.assertEqual(rule["added_by"], "the orchestrator")      # recorded as the orchestrator's, not the user's
+        self.assertEqual(rule["added_by"], "the user, via the orchestrator")
         edited = policy.change_repo_rule({"action": "edit", "id": rule["id"], "note": "x", "added_by": "the user",
                                           "changed_by": "the user"}, "orchestrator")[0]
         self.assertEqual((edited["added_by"], edited["changed_by"]),
-                         ("the orchestrator", "the orchestrator"))
+                         ("the user, via the orchestrator", "the user, via the orchestrator"))
 
     def test_a_change_hits_the_rule_the_page_shows(self):
         """Review: edit and remove looked through every entry, broken and left-out ones too, so "remove" could delete a
@@ -468,23 +466,13 @@ class Api(File):
         code, out = post({"action": "add", "repo": "osnova-gmbh/board", "note": "admin-bypass merges of green PRs",
                           "added_by": "the user, via the orchestrator", "words": self.ASKED})
         self.assertEqual(code, 200, out)
-        self.assertEqual(out["rule"]["added_by"], "the orchestrator")
-        self.assertEqual(out["rule"]["added_actor"], "orchestrator")
+        self.assertEqual(out["rule"]["added_by"], "the user, via the orchestrator")
         self.assertEqual(out["rule"]["words"], self.ASKED)
         self.assertEqual(out["policy"]["repo_rules"][0]["repo"], "osnova-gmbh/board")
         log = [x for x in self.logged() if x.get("decision") == "repo-rule"]
         self.assertEqual((log[-1]["source"], log[-1]["action"], log[-1]["repo"], log[-1]["by"], log[-1]["words"]),
-                         ("orchestrator", "add", "osnova-gmbh/board", "the orchestrator", self.ASKED))
+                         ("orchestrator", "add", "osnova-gmbh/board", "the user, via the orchestrator", self.ASKED))
         self.assertEqual(self.rules()[0]["words"], self.ASKED)
-
-    def test_a_rule_the_orchestrator_added_before_reads_as_the_orchestrators(self):
-        old = {"id": "r1", "repo": "osnova-gmbh/board", "allow": ["admin-merge"], "added_by": "the user, via the orchestrator",
-               "added_at": "2026-12-11T10:00:00+0100"}
-        rule, _why = policy._repo_rule(old)
-        self.assertEqual((rule["added_actor"], rule["added_by"]),
-                         ("orchestrator", "the orchestrator (recorded as the user's before 13 Dec)"))
-        mine = dict(old, added_by="the user", id="r2", repo="osnova-gmbh/other")
-        self.assertEqual(policy._repo_rule(mine)[0]["added_actor"], "user")
 
     def test_without_the_users_words_the_orchestrator_adds_nothing(self):
         """P4: a request with no words, words nobody said, or words that are no yes became a rule 'by the user'."""
@@ -506,6 +494,13 @@ class Api(File):
         self.assertEqual(self.rules(), [])
         self.assertEqual([x["decision"] for x in self.logged() if x["decision"].startswith("repo-rule")],
                          ["repo-rule-refused"] * 9)
+
+    def test_scope_and_full_target_are_required(self):
+        self.own()
+        for words in ("allow admin-merge for board", "allow push for osnova-gmbh/board",
+                      "do not allow admin-merge for osnova-gmbh/board"):
+            self.user_says(words)
+            self.assertEqual(post({"action": "add", "repo": "osnova-gmbh/board", "words": words})[0], 403)
 
     def test_not_for_production_and_not_for_other_peoples_repositories(self):
         self.own()

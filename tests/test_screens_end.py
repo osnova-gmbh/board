@@ -17,6 +17,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import browser_fixture
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_index_ui import NODE, PAGE, ROOT, func, const
 from test_open_questions import BROWSER, NO_SANDBOX
 
@@ -25,7 +28,7 @@ SWIPE = re.search(r'feed\.addEventListener\("scroll",\(\)=>\{ scrScrollAt=.*?\},
 HELPERS = "\n".join([
     "const $=id=>document.getElementById(id); const isOrch=t=>!!t&&t.id==='ORCH'; const VIEW_KEY='board.view';",
     "let S={threads:{ORCH:{id:'ORCH'},T1:{id:'T1'},T2:{id:'T2'},T3:{id:'T3'}}}, sel='T1', view='screens', dataAt=1,",
-    "  scrList=[{tid:'ORCH'},{tid:'T1'},{tid:'T2'},{tid:'T3'}], scrFresh=false, scrPin=null, convSel=null, scrScrollAt=0, scrHistory=false;",
+    "  scrList=[{tid:'ORCH'},{tid:'T1'},{tid:'T2'},{tid:'T3'}], scrFresh=false, scrPin=null, convSel=null, scrScrollAt=0;",
     "const render=()=>{}, renderPanel=()=>{}, renderTable=()=>{}, markSel=()=>{}, scrPos=()=>{}, scrAlign=()=>{}, scrWatch=()=>{};",
     "function scrRender(){ $('screens').hidden=view!=='screens'; }",
     func("scrIndex"), func("scrFollow"), func("scrGo"), func("setView"), func("scrDrop"),
@@ -62,10 +65,8 @@ class ScreensEndDropToOrch(unittest.TestCase):
             page = pathlib.Path(d) / "deck.html"
             page.write_text(PAGE_HTML % ((ROOT / "static" / "board.css").as_uri(), "orchestrator →", HELPERS, SWIPE.group(0)),
                             encoding="utf-8")
-            r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
-                                f"--user-data-dir={pathlib.Path(d) / 'p'}", "--window-size=390,800",
-                                "--virtual-time-budget=15000", "--dump-dom", page.as_uri()],
-                               capture_output=True, text=True, encoding="utf-8", timeout=90)
+            r = browser_fixture.render(page, [BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
+                                f"--user-data-dir={pathlib.Path(d) / 'p'}", "--window-size=390,800"])
         if os.name != "nt" and "<html" not in r.stdout:
             self.skipTest("the browser on this machine gave no page at all: it does not run headless here")
         m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)

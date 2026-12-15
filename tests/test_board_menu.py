@@ -1,4 +1,4 @@
-"""Settings menu: restart the board (never refused: what is under way comes back after it), stop every running agent at once.
+"""Settings menu: restart the board only when it's safe, stop every running agent at once.
 Run:  python -I tests\\test_board_menu.py
 """
 import os
@@ -39,22 +39,22 @@ class OrchestratorRow(unittest.TestCase):
         self.assertEqual(store.state["threads"]["ORCH"], {"id": "ORCH", "cwd": "elsewhere", "ccid": "abc"})
 
 
-class RestartNotes(unittest.TestCase):
+class RestartBlockers(unittest.TestCase):
     def setUp(self):
         self._state = store.state
 
     def tearDown(self):
         store.state = self._state
 
-    def test_nothing_to_say_when_nothing_decides_and_every_run_has_a_pid(self):
+    def test_safe_when_nothing_decides_and_every_run_has_a_pid(self):
         store.state = {"threads": {"T1": {"run": "running", "pid": 42}, "T2": {"run": "idle"}}, "messages": []}
-        self.assertEqual(runs.restart_notes(), [])
+        self.assertEqual(runs.restart_blockers(), [])
 
-    def test_deciding_or_pidless_run_is_said_and_comes_back(self):
+    def test_deciding_or_pidless_run_blocks(self):
         store.state = {"threads": {"T1": {"deciding": True}, "T2": {"run": "running"}}, "messages": []}
-        why = " ".join(runs.restart_notes())
+        why = " ".join(runs.restart_blockers())
         self.assertIn("deciding T1", why)
-        self.assertIn("T2 has no process id yet", why)
+        self.assertIn("T2 run without a process id", why)
 
 
 class StopRun(unittest.TestCase):
@@ -88,13 +88,9 @@ class MenuIsProtected(unittest.TestCase):
         self.assertIn('data-menu="restart"', PAGE)
         self.assertIn('data-menu="stop-all"', PAGE)
 
-    def test_settings_come_first_in_the_menu_then_who_decides(self):
-        # T463: "settings" (how the board runs) is the menu's first item; "who decides" (policies) the second
+    def test_who_decides_comes_first_in_the_menu(self):
         self.assertIn('<button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>', PAGE)
-        items = [PAGE.index(f'data-menu="{m}"') for m in ("settings", "who", "restart")]
-        self.assertEqual(items, sorted(items))
-        self.assertEqual(PAGE.index('role="menuitem"'), PAGE.index('<button role="menuitem" data-menu="settings"') + len('<button '))
-        self.assertIn('<dialog class="who marked rs" id="rs"', PAGE)
+        self.assertLess(PAGE.index('data-menu="who"'), PAGE.index('data-menu="restart"'))
         self.assertIn('if(it.dataset.menu==="who"){', PAGE)
         self.assertIn('<dialog class="who marked" id="who"', PAGE)
 
@@ -206,12 +202,12 @@ class OrchQuestionsKeepTheirButtons(unittest.TestCase):
 
 class QuietWindowsAndStaticFiles(unittest.TestCase):
     def test_board_and_agents_start_with_a_hidden_console(self):
-        src = (HERE / "board" / "orchestration" / "runs.py").read_text(encoding="utf-8")
+        src = (HERE / "board" / "runs.py").read_text(encoding="utf-8")
         self.assertNotIn("0x00000008", src)          # DETACHED_PROCESS: no console, so every child flashed a window
         self.assertIn("config.NO_WINDOW", src)
 
     def test_only_the_page_files_and_the_icon_are_served(self):
-        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/detach.js", "/static/favicon.svg",
+        self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/favicon.svg",
                                            "/static/favicon.ico", "/favicon.ico"})
         for _, (name, _ctype) in web.STATIC.items():
             self.assertTrue((HERE / "static" / name).is_file())
@@ -225,7 +221,7 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertIn('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg', page)   # inline: no request, no restart
         self.assertNotIn("fill='#", page)                     # a bare # would end the data URI early
         self.assertIn('<link rel="icon" href="/static/favicon.ico"', page)
-        self.assertIn("<title>board</title>", (HERE / "board" / "surface" / "web.py").read_text(encoding="utf-8"))
+        self.assertIn("<title>board</title>", (HERE / "board" / "web.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

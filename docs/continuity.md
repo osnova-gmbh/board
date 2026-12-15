@@ -98,7 +98,7 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   finds Claude out, every other thread skips Claude for new runs until `until`, without trying it first. A run that
   finds the account working again clears the entry.
 - **Skipping:** an engine that is out, missing on this PC (`agents.engine_missing`), or over its cost cap is skipped.
-  If no engine is left, the thread waits for the earliest reset (today's `limits.wait_for_reset`).
+  If no engine is left, the thread waits for the earliest reset (today's `limits.hold`).
 - **Cost caps.** Pi (DeepSeek through OpenRouter) and Antigravity bill per token. The board already records each
   run's cost in `data/usage.jsonl` (`usage.record_end`). Before a paid engine takes a thread, the board adds up that
   engine's cost for the thread and for the day. Reaching a cap counts as a `quota` for that engine. Caps are in USD
@@ -266,7 +266,7 @@ Checked by `tests/test_continuity.py`, `tests/continuity_on_state_copy.py` (a co
 after the reset), and `tests/real_failover_once.py` (a real Codex run continues a thread Claude's limit cut off,
 and the board reads the file Codex wrote).
 
-`tests/continuity_e2e.py` (a recorded run: [continuity-e2e-run.md](continuity-e2e-run.md)) runs it all on second boards (own port and data folder, one fresh board per scenario)
+`tests/continuity_e2e.py` runs it all on second boards (own port and data folder, one fresh board per scenario)
 with a stand-in Claude CLI (`tests/fixtures/continuity/fake_claude.py`) that prints the lines Claude Code prints at
 the limit: a local thread moves to Pi (a real, cheap run), gets the hand-over note and finishes there, comes back
 after the reset and its next message runs on Claude with the note; a cloud thread does the same, at the start and in

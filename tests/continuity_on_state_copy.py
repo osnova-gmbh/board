@@ -4,7 +4,6 @@ error; the page's state, the stats and the return watch must work on the result.
 recorded, not run. The live board's files are only read.
 Run:  python -I tests\\continuity_on_state_copy.py [path to state.json]   (default: the board's data/state.json)
 """
-import atexit
 import json
 import os
 import pathlib
@@ -15,7 +14,6 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent.parent
 SRC = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else HERE.parent.parent / "data" / "state.json")
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-continuity-copy-"))
-atexit.register(shutil.rmtree, TMP, True)        # the folder goes when the script ends
 shutil.copy(SRC, TMP / "state.json")
 os.environ["BOARD_DATA"] = str(TMP)
 sys.path.insert(0, str(HERE))
@@ -57,7 +55,7 @@ def main() -> int:
             continue
         if t.get("engine") != "claude":
             moved += 1
-        elif "limit" not in t and not t.get("hold"):
+        elif "limit" not in t and not t.get("hold") and not t.get("held"):
             errors.append(f"{tid}: neither moved nor waiting")
     with store.lock:
         page = payload.page_state(store.state)

@@ -8,13 +8,9 @@ import subprocess
 import sys
 from typing import Any
 
-from . import agents
-
-
-from .. import config
+from .. import agents, config
 from .base import RunContext, RunPlan
 from . import gate as launcher
-from .events import Event, read as read_events
 from .caps import CAPS
 from .wording import SIGNATURES as _WORDING
 
@@ -61,7 +57,7 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
         args += ["--model", model]
     if not MODEL_EFFORT.search(model):
         # a slug that ends in its effort ("gemini-4-hydrogen-low") takes no --effort: agy refuses the two together
-        args += ["--effort", EFFORT.get(agents.effort_of("", t), "high")]
+        args += ["--effort", EFFORT.get(str(t.get("effort") or "high"), "high")]
     if agents.read_only(t):
         args += ["--mode", "plan"]                         # it only reads and plans
     else:
@@ -116,20 +112,32 @@ MESSAGE_MARK = "\n\nThe user's message:\n"       # where the rules end and the m
 class Antigravity:
     caps = CAPS["antigravity"]
 
-    def read(self, ev: Any) -> list[Event]:
-        if isinstance(ev, dict) and ev.get("type") == "board.session" and ev.get("engine") == self.caps.name:
-            sid = str(ev.get("id") or "")
-            return [Event("session", text=sid, data={
-                "slot": "sessionB", "field": self.caps.sid_field, "value": sid[:80], "engine": self.caps.name,
-                "guard": True, "save": True, "facts": ev})]
-        return read_events(ev)
-
     def missing(self) -> str:
         """Why agy can't run on this PC ('' when it can): its program isn't found, or is one the board won't start."""
         agy = config.agy_command()
         if not agy:
             return "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
         return config.refused_exe(agy)
+
+    def ask(self, prompt: str, cwd: str, *, summary_thread: str) -> tuple[str, dict[str, Any]]:
+        """One print-mode turn in an empty folder, without tool permissions."""
+        from .. import usage
+        cmd = [config.agy_command(), "--input-format", "stream-json", "--output-format", "stream-json",
+               "--disable-slash-commands", "--mode", "plan", "--settings",
+               json.dumps({"permissions": {"deny": ["*"]}}), "-p="]
+        usage.record_call("summary", usage.facts_of(cmd), cwd, summary_thread)
+        line = json.dumps({"event": "user", "message": {"content": prompt}})
+        result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,
+                                text=True, encoding="utf-8", errors="replace")
+        for raw in result.stdout.splitlines():
+            if not raw.strip():
+                continue
+            ev = json.loads(raw)
+            if ev.get("event") == "result":
+                body = ev.get("result") or {}
+                if body.get("status", "SUCCESS") == "SUCCESS":
+                    return str(body.get("response") or ""), {}
+        return "", {"error": "Antigravity gave no answer"}
 
     def transcript(self, sid: str | None) -> str:
         return transcript(sid)

@@ -9,14 +9,18 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import browser_fixture
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CSS = (ROOT / "static" / "board.css").read_text(encoding="utf-8")
 PAGE = (ROOT / "static" / "board.js").read_text(encoding="utf-8")
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or shutil.which("google-chrome") or ""]
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or ""]
 # off Windows the browser is a test runner's Chromium, which has no sandbox it could use for a local test page
 NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
 
@@ -64,9 +68,8 @@ class ButtonRowInABrowser(unittest.TestCase):
                 '<script>const r=document.getElementById("x").getBoundingClientRect();'
                 'document.title="W"+Math.round(r.width)+"H"+Math.round(r.height);</script></body></html>',
                 encoding="utf-8")
-            out = subprocess.run([browser, "--headless=new", "--disable-gpu", *NO_SANDBOX,
-                                  f"--user-data-dir={pathlib.Path(d) / 'profile'}", "--dump-dom", page.as_uri()],
-                                 capture_output=True, text=True, timeout=60).stdout
+            out = browser_fixture.render(page, [browser, "--headless=new", "--disable-gpu", *NO_SANDBOX,
+                                  f"--user-data-dir={pathlib.Path(d) / 'profile'}"]).stdout
         if os.name != "nt" and "<html" not in out:
             self.skipTest("the browser on this machine gave no page at all: it does not run headless here")
         m = re.search(r"<title>W(\d+)H(\d+)</title>", out)

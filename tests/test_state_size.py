@@ -41,14 +41,12 @@ class LiveText(unittest.TestCase):
             store.listeners.remove(q)
         self.assertEqual([m["id"] for m in store.state["messages"] if "live" in m], ["a", "b"])
         # the page gets what it shows (board/payload.py): the running message's live text, and the fresh answer's
-        # (its summary is still being written); disk gets the state without any live text (a restart rebuilds it: a
-        # re-attached run reads its log again), compact
+        # (its summary is still being written); disk gets the whole state, compact
         sent = {m["id"]: m for m in json.loads(q.put.call_args.args[0])["messages"]["set"]}
         self.assertEqual(sent["a"]["live"], "x")
         from board import payload
         self.assertEqual(payload._msg(store.state["messages"][1]).get("live"), "x")   # b, should the page get it
-        no_live = dict(store.state, messages=[{k: v for k, v in m.items() if k != "live"} for m in store.state["messages"]])
-        self.assertEqual(config.STATE_FILE.read_text(encoding="utf-8"), json.dumps(no_live))
+        self.assertEqual(config.STATE_FILE.read_text(encoding="utf-8"), json.dumps(store.state))
 
 
 if __name__ == "__main__":

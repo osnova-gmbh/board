@@ -15,3 +15,5 @@ policy.json
 BUGS.md
 prompts/decision-engine-REPORT.md
 .worktrees/
+.cloud-clients/
+.scratch/

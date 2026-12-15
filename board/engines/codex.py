@@ -1,11 +1,6 @@
 """Codex (`codex exec`, or `codex app-server` through codex_runner.py when the thread is steerable). Every Codex run
 the board starts has the board's command check: Codex's own hook (hooks.PreToolUse, set with -c for this run only) starts
-pi_gate.py --codex before every shell command and patch (agents.codex_gate).
-
-This driver plans what the board starts for a thread's run and a compaction. The command line of a plain `codex exec`
-(agents.codex_exec_args) and the gate's options (agents.codex_gate) still live in agents.py: reviews and the decision
-engine build a Codex command line there too, and they move with the one-shot calls. Codex's own approval layers (the
-sandbox, the automatic reviewer) are the open part of docs/engines.md, section 3."""
+pi_gate.py --codex before every shell command and patch (agents.codex_gate)."""
 import json
 import threading
 import time
@@ -16,11 +11,8 @@ import shutil
 import sys
 from typing import Any
 
-from . import agents
-
-from .. import config
+from .. import agents, config
 from .base import RunContext, RunPlan
-from .events import Event, read as read_events
 from .caps import CAPS
 from . import wording
 from .wording import SIGNATURES as _WORDING
@@ -31,14 +23,6 @@ MESSAGE_MARK = "\n\nThe user's message:\n"
 
 class Codex:
     caps = CAPS["codex"]
-
-    def read(self, ev: Any) -> list[Event]:
-        if isinstance(ev, dict) and ev.get("type") == "thread.started":
-            sid = ev.get("thread_id")
-            return [Event("session", text=str(sid or ""), data={
-                "slot": "sessionA", "field": self.caps.sid_field, "value": sid, "engine": self.caps.name,
-                "guard": False, "save": False, "facts": None})]
-        return read_events(ev)
 
     def missing(self) -> str:
         """Why Codex can't run on this PC ('' when it can): its program isn't found, or is one the board won't start."""
@@ -137,10 +121,11 @@ class Codex:
     def _config(t: dict[str, Any], text: str, rdir: pathlib.Path, **more: Any) -> dict[str, Any]:
         """The runner's run.json: codex_runner.py reads it."""
         return {"codex": agents.find_codex(), "cwd": t["cwd"], "sid": t.get("codex_sid"), "model": config.codex_model(t),
-                "effort": agents.codex_effort(agents.thread_codex_effort(t, config.codex_model(t))), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
+                "effort": agents.thread_codex_effort(t, config.codex_model(t)), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
                 "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), **more}
 
-    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
+    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
+            summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
         """One read-only call (the decision engine's): read-only sandbox. Returns (final text, info)."""
         from .. import textrules, usage      # (here: these import the board's runs, which import the drivers)
         model = (model or config.codex_model())
@@ -151,12 +136,11 @@ class Codex:
         for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(k, None)
         final, info, t0 = "", {}, time.time()
-        spent = usage.TokenCount(fresh=True)               # what the call used, for the run ledger
         try:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
             r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=900, env=env, input=prompt)
+                               timeout=180 if summary_thread is not None else 900, env=env, input=prompt)
             for line in r.stdout.splitlines():
                 try:
                     ev = json.loads(line)
@@ -167,7 +151,6 @@ class Codex:
                     final = it["text"]
                 if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
                     info["usage"] = ev["usage"]
-                    spent.see(ev)
                 if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
                     info["cost_usd"] = ev["total_cost_usd"]
                 if ev.get("type") == "thread.started" and ev.get("thread_id"):
@@ -183,8 +166,7 @@ class Codex:
                     info["error"] = f"codex exited with code {r.returncode}"
         except Exception as e:
             info["error"] = type(e).__name__
-        usage.record_call("decider", facts, cwd)
-        usage.record_call_use("decider", facts, spent)
+        usage.record_call("summary" if summary_thread is not None else "decider", facts, cwd, summary_thread or "")
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 
@@ -237,7 +219,7 @@ class Codex:
         thread, t: the reviewed one)."""
         agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
         return [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
-                "-c", f"model_reasoning_effort={agents.codex_effort(effort)}", "-c", f"service_tier={agents.tier_of(rt)}",
+                "-c", f"model_reasoning_effort={effort}", "-c", f"service_tier={agents.tier_of(rt)}",
                 "--skip-git-repo-check", "-s", "workspace-write", "-C", t["cwd"], prompt]
 
 

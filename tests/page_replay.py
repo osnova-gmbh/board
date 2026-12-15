@@ -6,7 +6,6 @@ Usage:  python -I tests\\page_replay.py [state.json] [--shots DIR]
    state.json: default data/state.json of the board this file belongs to (read, never written).
    --shots DIR: also writes screenshots at desktop (1440x900) and phone (390x844) width into DIR.
 Prints JSON: {"tabs": {"need": [...], "working": [...], "done": n}, "rows": {tid: {"tab", "line"}}}."""
-import atexit
 import json
 import os
 import pathlib
@@ -15,9 +14,12 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import browser_fixture
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BROWSERS = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or shutil.which("google-chrome") or "",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", shutil.which("chromium") or "",
             shutil.which("chromium-browser") or "", shutil.which("google-chrome") or ""]
 BROWSER = next((b for b in BROWSERS if b and pathlib.Path(b).is_file()), "")
 NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
@@ -48,9 +50,7 @@ setTimeout(()=>probe(25),%d);
 
 def page_html(state: dict, filt: str = "need") -> str:
     sys.path.insert(0, str(ROOT))
-    if not os.environ.get("BOARD_DATA"):
-        os.environ["BOARD_DATA"] = tempfile.mkdtemp(prefix="board-page-replay-")
-        atexit.register(shutil.rmtree, os.environ["BOARD_DATA"], True)        # the folder goes when the script ends
+    os.environ.setdefault("BOARD_DATA", tempfile.mkdtemp(prefix="board-page-replay-"))
     from board import payload
     page = payload.page_state(state)
     html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
@@ -101,10 +101,9 @@ def card_fit(state: dict, width: int, height: int = 844) -> dict:
         page = pathlib.Path(d) / "page.html"
         page.write_text(page_html(state).replace("</body>", "<script>" + FIT % 2500 + "</script></body>"), encoding="utf-8")
         frame = viewport(d, page, width, height)
-        r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
-                            "--allow-file-access-from-files", f"--user-data-dir={pathlib.Path(d) / 'p'}",
-                            "--virtual-time-budget=8000", f"--window-size={max(width, 600)},{height}", "--dump-dom",
-                            frame.as_uri()], capture_output=True, text=True, encoding="utf-8", timeout=180)
+        r = browser_fixture.render(frame, [BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
+                            f"--user-data-dir={pathlib.Path(d) / 'p'}",
+                             f"--window-size={max(width, 600)},{height}"])
     import html as _h
     import re
     m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
@@ -124,8 +123,8 @@ def run(state: dict, shots: str = "", filt: str = "need") -> dict:
         page.write_text(page_html(state, filt), encoding="utf-8")
         base = [BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX, "--allow-file-access-from-files",
                 f"--user-data-dir={pathlib.Path(d) / 'p'}", "--virtual-time-budget=6000"]
-        r = subprocess.run([*base, "--window-size=1440,900", "--dump-dom", page.as_uri()],
-                           capture_output=True, text=True, encoding="utf-8", timeout=180)
+        r = browser_fixture.render(page, [*base[:base.index("--allow-file-access-from-files")],
+                                          f"--user-data-dir={pathlib.Path(d) / 'p'}", "--window-size=1440,900"])
         if shots:
             out = pathlib.Path(shots).resolve()
             out.mkdir(parents=True, exist_ok=True)

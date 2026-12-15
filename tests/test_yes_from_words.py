@@ -404,7 +404,7 @@ class TheEngine(Base):
         self.assertEqual(self.decide(), "ask-user")
         self.assertEqual(self.started, [], "nothing was sent to the agent")
         self.assertEqual(len(self.engine_calls), 2, "the engine got its instruction back once")
-        self.assertEqual(self.decisions(), ["step-returned", "ask-user"])
+        self.assertEqual(self.decisions(), ["hold-returned", "ask-user"])
         self.assertEqual(self.t["askedClasses"], ["production"])
         self.assertNotIn("goAheads", self.t)
 

@@ -241,7 +241,7 @@ class PermissionAnswers(Server):
         self.assertEqual(store.state["permissions"][-1]["state"], "waiting")
         self.assertEqual(json.loads(self.req("GET", "/api/perm/answer?id=abc123def456&proof=secret-proof")[1]), {"answered": False})
         self.assertEqual(self.req("GET", "/api/perm/answer?id=abc123def456&proof=wrong")[0], 403)
-        self.assertEqual(self.req("GET", "/api/perm/answer?id=nope&proof=secret-proof")[0], 404)   # unknown: asked again
+        self.assertEqual(self.req("GET", "/api/perm/answer?id=nope&proof=secret-proof")[0], 403)
         st, _, _ = self.req("POST", "/api/permission", {"id": "abc123def456", "allow": False, "message": "not now"}, cookie=config.SESSION)
         self.assertEqual(st, 200)
         ans = json.loads(self.req("GET", "/api/perm/answer?id=abc123def456&proof=secret-proof")[1])
@@ -328,6 +328,15 @@ class HeldThreads(Server):
         st, out, _ = self.req("POST", "/api/threads/new", body, cookie=cookie)
         return st, json.loads(out)
 
+    def held_by_an_older_board(self):
+        _, out = self.new(cookie=config.SESSION)
+        tid = out["thread"]
+        self.started.clear()
+        m = next(m for m in store.state["messages"] if m["thread"] == tid)
+        m["state"] = "held"
+        store.state["threads"][tid].update(held=True, status="need", options=[dict(o) for o in threads.HELD_OPTIONS])
+        return tid, m
+
     def test_agent_thread_runs_at_once(self):
         st, out = self.new()
         self.assertEqual(st, 200)
@@ -344,6 +353,27 @@ class HeldThreads(Server):
         # the orchestrator can send it its next message
         self.assertEqual(self.req("POST", "/api/send", {"thread": tid, "text": "Go on."})[0], 200)
 
+    def test_an_older_held_thread_starts_only_on_the_users_click(self):
+        tid, m = self.held_by_an_older_board()
+        # an agent can't start it, nor send it anything else
+        self.assertEqual(self.req("POST", "/api/send", {"thread": tid, "text": web.HELD_START})[0], 403)
+        self.assertEqual(self.req("POST", "/api/send", {"thread": tid, "text": "Go on."})[0], 409)
+        self.assertEqual(self.started, [])
+        st, _, _ = self.req("POST", "/api/send", {"thread": tid, "text": web.HELD_START, "by": "you"}, cookie=config.SESSION)
+        self.assertEqual(st, 200)
+        self.assertEqual([x[0] for x in self.started], [tid])
+        self.assertIs(self.started[0][1], m)
+        self.assertEqual(m["state"], "queued")
+        self.assertNotIn("held", store.state["threads"][tid])
+
+    def test_discard(self):
+        tid, _m = self.held_by_an_older_board()
+        st, _, _ = self.req("POST", "/api/send", {"thread": tid, "text": web.HELD_DISCARD, "by": "you"}, cookie=config.SESSION)
+        self.assertEqual(st, 200)
+        self.assertEqual(self.started, [])
+        self.assertEqual(store.state["threads"][tid]["status"], "done")
+        self.assertEqual(next(m for m in store.state["messages"] if m["thread"] == tid)["state"], "deleted")
+
     def test_the_user_starts_at_once(self):
         st, out = self.new(cookie=config.SESSION)
         self.assertEqual(st, 200)
@@ -352,7 +382,7 @@ class HeldThreads(Server):
 
     def test_start_text_on_an_ordinary_thread_is_just_a_message(self):
         self.thread("T1")
-        st, _, _ = self.req("POST", "/api/send", {"thread": "T1", "text": "Board: start this thread.", "by": "you"}, cookie=config.SESSION)
+        st, _, _ = self.req("POST", "/api/send", {"thread": "T1", "text": web.HELD_START, "by": "you"}, cookie=config.SESSION)
         self.assertEqual(st, 200)
         self.assertEqual(len(self.started), 1)
 
@@ -399,7 +429,7 @@ class PromptsOnStdin(unittest.TestCase):
 
     def test_engine_and_summary_prompts_go_on_stdin(self):
         for mod in ("decider", "summaries", "reviews"):
-            src = (HERE / "board" / "orchestration" / f"{mod}.py").read_text(encoding="utf-8")
+            src = (HERE / "board" / f"{mod}.py").read_text(encoding="utf-8")
             self.assertNotIn('config.CLAUDE, "-p", prompt', src, mod)
 
 

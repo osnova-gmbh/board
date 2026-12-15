@@ -168,8 +168,7 @@ class WhatTheUserSeesAndTheOtherRoutes(Base):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         self.assertIn("m.relay?`you, through your assistant session (${esc(m.relay)})`", js)
         # and only after an agent's message is told apart: an agent's message never shows as "you"
-        self.assertLess(js.index(':"agent"):m.relay?'), js.index("you, through your assistant session"))
-        self.assertNotIn("an agent (not you)", js)   # 14 Dec: just "agent", as in the chat
+        self.assertLess(js.index('"an agent (not you)"'), js.index("you, through your assistant session"))
 
     def test_a_relayed_follow_ups_call_may_change_an_existing_digest_like_the_users(self):
         digest = {"found": "f", "recommends": "r", "costs": "c", "actions": [{"id": "1", "title": "t", "goal": "g",

@@ -13,6 +13,8 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import run_tmp
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-self-cleanup-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -363,16 +365,16 @@ class Stop(unittest.TestCase):
 
     def test_a_number_that_went_to_another_process_is_not_stopped(self):
         killed = []
-        saved = (cleanup.subprocess.run, cleanup.os.kill, peers.started)
+        saved = (cleanup.subprocess.run, cleanup.os.kill, cleanup.peers.started)
         saved_alive = cleanup._alive
         try:
             cleanup._alive = lambda pid: True
-            peers.started = lambda pid: 222
+            cleanup.peers.started = lambda pid: 222
             cleanup.subprocess.run = lambda *a, **kw: killed.append(a)
             cleanup.os.kill = lambda pid, sig: killed.append((pid, sig))
             self.assertFalse(cleanup._stop(424242, started=111))
         finally:
-            cleanup.subprocess.run, cleanup.os.kill, peers.started = saved
+            cleanup.subprocess.run, cleanup.os.kill, cleanup.peers.started = saved
             cleanup._alive = saved_alive
         self.assertEqual(killed, [])
 
@@ -457,7 +459,7 @@ class Marks(unittest.TestCase):
 
 class TheTestRunItself(unittest.TestCase):
     def test_this_run_puts_its_temp_files_in_one_folder_removed_at_the_end(self):
-        import conftest
+        import run_tmp as conftest
         self.assertEqual(pathlib.Path(tempfile.gettempdir()), conftest.RUN_TMP)
         self.assertTrue(conftest.RUN_TMP.name.startswith("board-testrun-"))
         self.assertTrue(TMP.is_relative_to(conftest.RUN_TMP))

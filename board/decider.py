@@ -1,8 +1,182 @@
-"""Compatibility import for :mod:`board.orchestration.decider`."""
-from typing import TYPE_CHECKING as _TYPE_CHECKING
-from .core.compat import alias as _alias
+"""Calling the decision engine: one read-only Codex or Claude run, with retries and the Claude fallback."""
+import os
+import subprocess
+from typing import Any
+from collections.abc import Callable
+from . import agents, brakes, config, continuity, limits, store, textrules
+from .engines import claude, codex, oneshot, pi
+from .shapes import Message, Decision
 
-if _TYPE_CHECKING:
-    from .orchestration.decider import *  # noqa: F403
+# The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
+# `git status` runs the repository's core.fsmonitor program. Its git facts come from git_facts() in the prompt.
+ENGINE_READ_TOOLS = oneshot.ENGINE_READ_TOOLS
 
-_alias(__name__, "board.orchestration.decider")
+
+def git_facts(cwd: str) -> str:
+    """The branch and the last commits of the thread's folder, for the engine's prompt, read by the board with every
+    program-running option off. Only commands that read stored commits: `git status` and `git diff` look at the working
+    files and can run the repository's clean filters (from .gitattributes), which no -c option can switch off by name.
+    '' when it isn't a repository."""
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    out: list[str] = []
+    for args in (["rev-parse", "--abbrev-ref", "HEAD"],
+                 ["log", "--oneline", "--no-decorate", "--no-show-signature", "--no-textconv", "-8"]):
+        try:
+            r = subprocess.run(["git", "-C", cwd, *config.GIT_SAFE, *args], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=20, stdin=subprocess.DEVNULL, env=env)
+        except Exception:
+            return ""
+        if r.returncode:
+            return "" if not out else "\n".join(out)
+        out.append(f"$ git {args[0]}\n{(r.stdout or '').strip()[:1500] or '(nothing)'}")
+    return "\n".join(out)
+
+
+def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """One read-only Codex (or Claude) run. Returns (final text, info). Tests replace ENGINE with a fake."""
+    if limited := known_limit():
+        return "", limited
+    if agents.agents_engine() == "claude":
+        return run_engine_claude(prompt, cwd)
+    return run_engine_codex(prompt, cwd)
+
+
+def known_limit() -> dict[str, Any]:
+    """Do not spend a command's approval timeout on an account already known to be at its limit."""
+    engine = agents.agents_engine()
+    with store.lock:
+        out = (store.state.get("accounts") or {}).get(continuity.account(engine)) or {}
+        if continuity.enabled() and out.get("kind") == "limit" and continuity.is_out(engine):
+            return {"usage_limit": out.get("when") or "unknown time", "error": "usage limit", "skipped": True}
+    return {}
+
+
+def effort() -> str:
+    """The decider's effort (the Settings page, board-settings.json "effort"."decider"): low unless changed."""
+    return config.per_kind("effort", "decider", "low")
+
+
+def model_claude() -> str:
+    """The decider's model on Claude (the Settings page, "models"."decider"): Sonnet unless changed."""
+    return agents.claude_spelled(config.per_kind("models", "decider", "")) or "claude-sonnet-5-5"
+
+
+pi_thinking = oneshot.thinking
+pi_reply = oneshot.reply
+
+
+def run_engine_codex(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """The decider on Codex: read-only sandbox, low effort (board/engines/codex.py)."""
+    return codex.ENGINE.ask(prompt, cwd, effort=effort())
+
+
+def run_engine_claude(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """The decider on Claude: read-only tools, no saved session, no MCP servers (board/engines/claude.py)."""
+    return claude.ENGINE.ask(prompt, cwd, effort=effort(), model=model_claude())
+
+
+def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """The decider on Pi (DeepSeek through OpenRouter by default): one print-mode run, read-only tools (board/engines/pi.py)."""
+    return pi.ENGINE.ask(prompt, cwd, effort=effort())
+
+
+ENGINE = run_engine
+# when Codex hits its usage limit, the decision is asked once more on Claude (read-only tools); None turns that off
+ENGINE_FALLBACK: Callable[[str, str], tuple[str, dict[str, Any]]] | None = run_engine_claude
+# the other engines the decider can fall back to by the user's "decider" order (board-settings.json "continuity")
+FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {"codex": run_engine_codex, "pi": run_engine_pi}
+
+
+def engine_failure(text: str, info: dict[str, Any]) -> str:
+    """Why one engine call failed ('' when it gave a usable reply). Only the call failing counts: a valid reply the
+    board later rejects (no reason, generic text, user-only, ...) is a real decision and is not retried."""
+    if info.get("usage_limit"):
+        return "usage limit"
+    if not (text or "").strip():
+        return info.get("error") or "empty reply"
+    if not brakes.norm_kind(textrules.parse_decision(text).get("decision")):
+        return "no valid DECISION line"
+    return ""
+
+
+def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], inputs: dict[str, Any],
+                         failure: Callable[[str, dict[str, Any]], str] = engine_failure) -> tuple[str, dict[str, Any]]:
+    """The same read-only failover for course and command decisions. A valid no is never retried.
+    Each caller validates its own reply protocol; a STEP reply must not be checked for a DECISION line."""
+    failed = agents.agents_engine()
+    when = str(info.get("usage_limit") or "")
+    when = "" if when == "unknown time" else when
+    with store.lock:
+        if continuity.enabled():
+            continuity.mark_out({"engine": failed, "kind": "limit", "when": when,
+                                 "until": limits.until(when) if when else ""}, tid)
+        chain = continuity.decider_chain(failed)
+    for name in chain:
+        runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)
+        if runner is None:
+            continue
+        try:
+            text2, info2 = runner(prompt, cwd)
+        except Exception as e:
+            text2, info2 = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
+        info2 = dict(info2 or {}, fallback_from=f"{failed} usage limit")
+        why2 = failure(text2, info2)
+        store.log_decision({"thread": tid, "decision": "engine-fallback", "engine": name, "ok": not why2,
+                            "error": why2, "engine_secs": info2.get("secs"), **brakes.cost_fields(info2), "inputs": inputs})
+        if not why2:
+            return text2, dict(info2, cost_logged=True, reply=(text2 or "").strip()[:1500])
+        info = dict(info, fallback_error=why2)
+    return "", info
+
+
+def superseded_by_user(tid: str, msg: Message, req_at: str) -> bool:
+    """The thread started running, or the user wrote to it (or queued a message), since the engine was asked."""
+    with store.lock:
+        return tid in store.procs or any(m["thread"] == tid and m["at"] >= req_at and not m.get("by_orch") and m is not msg
+                                   and m.get("state") != "deleted" for m in store.state["messages"]) \
+            or any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])
+
+
+def wait_unless_superseded(tid: str, msg: Message, req_at: str, secs: float) -> bool:
+    """Wait secs before the next engine attempt; True as soon as the user or a run takes over the thread."""
+    waited = 0.0
+    while True:
+        if superseded_by_user(tid, msg, req_at):
+            return True
+        if waited >= secs:
+            return False
+        step = min(5.0, secs - waited)
+        config.SLEEP(step)
+        waited += step
+
+
+def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tuple[Decision, dict[str, Any], str, int]:
+    """Ask the engine for one decision, retrying after ENGINE_RETRY_WAITS when the call itself fails.
+    Returns (decision, info, failure, attempts): failure is '' on success, 'superseded' when the user or a run took
+    over during a wait, else the last error. The usage limit is not retried: asking again can't help until it resets."""
+    info: dict[str, Any] = {}
+    why, attempt = "", 0
+    for attempt in range(1, len(config.ENGINE_RETRY_WAITS) + 2):
+        if attempt > 1 and wait_unless_superseded(tid, msg, req_at, config.ENGINE_RETRY_WAITS[attempt - 2]):
+            return textrules.parse_decision(""), info, "superseded", attempt - 1
+        try:
+            text, info = ENGINE(prompt, cwd)
+        except Exception as e:
+            import traceback
+            with open(config.LOGS / "engine-errors.log", "a", encoding="utf-8") as f:
+                f.write(f"{store.now()} {tid} run {msg.get('id')} engine attempt {attempt}\n{traceback.format_exc()}\n")
+            text, info = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
+        info = info or {}
+        why = engine_failure(text, info)
+        if not why:
+            # (the reply as written is kept beside the decision: the log shows it when the board gives it back)
+            return textrules.parse_decision(text), dict(info, reply=(text or "").strip()[:1500]), "", attempt
+        store.log_decision({"thread": tid, "decision": "engine-retry", "attempt": attempt, "error": why,
+                      "usage_limit": info.get("usage_limit", ""), "engine_secs": info.get("secs"),
+                      **brakes.cost_fields(info), "inputs": {"run": msg.get("id")}})   # a failed try can cost too
+        if why == "usage limit":
+            text2, info = fallback_after_limit(tid, prompt, cwd, info, {"run": msg.get("id")})
+            if text2:
+                return textrules.parse_decision(text2), info, "", attempt + 1
+            break
+    return textrules.parse_decision(""), info, why, attempt

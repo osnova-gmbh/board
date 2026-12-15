@@ -52,7 +52,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what, **facts):
+    def _agent_refused(self, who, what):
         pass
 
     def _json(self, code, obj):
@@ -346,7 +346,7 @@ class Engine(Base):
         self.assertEqual(waits.parse_line("T154 finished and the moon"), [])
 
     def test_the_engine_is_told_to_prefer_a_wait(self):
-        prompt = (HERE / "board" / "orchestration" / "decisions.py").read_text(encoding="utf-8")
+        prompt = (HERE / "board" / "decisions.py").read_text(encoding="utf-8")
         self.assertIn("WAIT ON:", prompt)
         self.assertIn("prefer this to a plain park", prompt)
 

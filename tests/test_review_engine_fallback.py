@@ -210,7 +210,6 @@ class ReviewLimit(unittest.TestCase):
     def test_reviews_that_keep_breaking_off_still_end_at_the_limit(self):
         for _ in range(reviews.MAX_BROKEN + 3):
             self.work["gateStarts"] = 3
-            self.rv.pop("delivered", None)            # each one a fresh review (one answer is delivered once)
             reviews.deliver_review("T1", "T2", "quality", {}, "", True)
         self.assertEqual(self.work["reviewsBroken"], reviews.MAX_BROKEN)
         self.assertEqual(reviewgate.starts(self.work), 3)

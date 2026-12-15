@@ -10,12 +10,12 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BOARD_DATA", tempfile.mkdtemp(prefix="board-test-"))
-from board import agents
+from board import agents, engines
 from board.engines import claude
 
 
 def hook_of(version):
-    with mock.patch.object(claude.ENGINE, "version", lambda: version):
+    with mock.patch.object(engines.get("claude"), "version", lambda: version):
         return json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
 
 
@@ -37,26 +37,26 @@ class OnFailure(unittest.TestCase):
         self.assertTrue(all("onFailure" not in e["hooks"][0] for e in hook_of(None)))
 
     def test_no_hook_no_field(self):
-        with mock.patch.object(claude.ENGINE, "version", lambda: (2, 1, 346)):
+        with mock.patch.object(engines.get("claude"), "version", lambda: (2, 1, 346)):
             self.assertNotIn("hooks", json.loads(agents.claude_settings(hook=False)))
 
     def test_the_version_is_read_from_the_program(self):
         claude._version.clear()
         out = subprocess.CompletedProcess([], 0, stdout="2.1.346 (Claude Code)\n")
-        with mock.patch.object(claude.subprocess, "run", return_value=out) as run:
-            self.assertEqual(claude.ENGINE.version(), (2, 1, 346))
-            claude.ENGINE.version()
+        with mock.patch.object(agents.subprocess, "run", return_value=out) as run:
+            self.assertEqual(agents.claude_version(), (2, 1, 346))
+            agents.claude_version()
         self.assertEqual(run.call_count, 1, "asked once")
-        with mock.patch.object(claude.time, "time", return_value=claude._version[claude.config.CLAUDE][0] + claude.VERSION_TTL + 1), \
-                mock.patch.object(claude.subprocess, "run",
+        with mock.patch.object(claude.time, "time", return_value=claude._version[agents.config.CLAUDE][0] + claude.VERSION_TTL + 1), \
+                mock.patch.object(agents.subprocess, "run",
                                   return_value=subprocess.CompletedProcess([], 0, stdout="2.1.400 (Claude Code)")):
-            self.assertEqual(claude.ENGINE.version(), (2, 1, 400), "an upgrade is seen after the TTL")
+            self.assertEqual(agents.claude_version(), (2, 1, 400), "an upgrade is seen after the TTL")
         claude._version.clear()
-        with mock.patch.object(claude.subprocess, "run", side_effect=FileNotFoundError):
-            self.assertIsNone(claude.ENGINE.version())
+        with mock.patch.object(agents.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(agents.claude_version())
         claude._version.clear()
-        with mock.patch.object(claude.subprocess, "run", side_effect=AttributeError):
-            self.assertIsNone(claude.ENGINE.version(), "a fake or broken run never stops a start")
+        with mock.patch.object(agents.subprocess, "run", side_effect=AttributeError):
+            self.assertIsNone(agents.claude_version(), "a fake or broken run never stops a start")
         claude._version.clear()
 
 

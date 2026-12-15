@@ -206,7 +206,7 @@ class AgentReads(unittest.TestCase):
             def _agent(self):
                 return "T5"
 
-            def _agent_refused(self, *a, **k):
+            def _agent_refused(self, *a):
                 pass
 
             def _json(self, code, obj):

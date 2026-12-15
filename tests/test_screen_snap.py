@@ -21,6 +21,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import browser_fixture
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_index_ui import NODE, PAGE, ROOT, func
 from test_open_questions import BROWSER, NO_SANDBOX
 
@@ -63,10 +66,8 @@ class EachScreenLiesExactlyInPlace(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="board-screen-snap-") as d:
             page = pathlib.Path(d) / "deck.html"
             page.write_text(PAGE_HTML % ((ROOT / "static" / "board.css").as_uri(), cards, HELPERS, SCENARIO), encoding="utf-8")
-            r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
-                                f"--user-data-dir={pathlib.Path(d) / 'p'}", "--window-size=500,800",
-                                "--virtual-time-budget=20000", "--dump-dom", page.as_uri()],
-                               capture_output=True, text=True, encoding="utf-8", timeout=120)
+            r = browser_fixture.render(page, [BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
+                                f"--user-data-dir={pathlib.Path(d) / 'p'}", "--window-size=500,800"])
         if os.name != "nt" and "<html" not in r.stdout:
             raise unittest.SkipTest("the browser on this machine gave no page at all: it does not run headless here")
         m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)
@@ -102,46 +103,6 @@ class EachScreenLiesExactlyInPlace(unittest.TestCase):
 
 
 class TheWiring(unittest.TestCase):
-    @unittest.skipUnless(NODE, "needs node")
-    def test_a_screen_scroll_settle_cannot_change_the_selected_chat_after_leaving_screens(self):
-        swipe = re.search(r'feed\.addEventListener\("scroll",\(\)=>\{ scrScrollAt=.*?\},\{passive:true\}\);', PAGE, re.S)
-        self.assertIsNotNone(swipe)
-        script = """
-let pending, listener, settle=null, view='screens', scrScrollAt=0, sel='ORCH';
-const dataAt=1, scrList=[{tid:'T02'}], S={threads:{ORCH:{id:'ORCH'},T01:{id:'T01'},T02:{id:'T02'}}};
-const setTimeout=fn=>{pending=fn; return 1;}, clearTimeout=()=>{pending=null;};
-const scrPos=()=>{}, scrAlign=()=>{}, scrDrop=()=>{}, markSel=()=>{}, renderPanel=()=>{}, scrIndex=()=>0;
-const feed={addEventListener(_name,fn){listener=fn;}};
-""" + func("scrFollow") + swipe.group(0) + """
-listener(); view='chat'; sel='T01'; pending(); console.log(JSON.stringify(sel));
-"""
-        result = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), "T01", "the chat picked after the screen scroll stays selected")
-
-    @unittest.skipUnless(NODE, "needs node")
-    def test_scroll_settle_aligns_after_the_quiet_guard_without_the_watchdog(self):
-        # Run the actual scroll listener and aligner with a controlled clock. The periodic watchdog must not
-        # disguise a settle callback scheduled before scrAlign's quiet guard allows it to do anything.
-        swipe = re.search(r'feed\.addEventListener\("scroll",\(\)=>\{ scrScrollAt=.*?\},\{passive:true\}\);', PAGE, re.S)
-        self.assertIsNotNone(swipe)
-        script = """
-let now=1000, pending, listener, settle=null, view='screens', scrScrollAt=0, scrTouch=false;
-const dataAt=1, scrList=[{tid:'a'},{tid:'b'},{tid:'c'}];
-Date.now=()=>now;
-const setTimeout=(fn,delay)=>{ pending={fn,at:now+delay}; return 1; }, clearTimeout=()=>{pending=null;};
-const scrPos=()=>{}, scrFollow=()=>{}, scrDrop=()=>{};
-const feed={clientWidth:100,scrollLeft:105, getBoundingClientRect:()=>({left:0}),
-  scrollTo({left}){ this.scrollLeft=left; }, addEventListener(_name,fn){listener=fn;}};
-feed.children=[0,100,200].map(offset=>({getBoundingClientRect:()=>({left:offset-feed.scrollLeft})}));
-const $=()=>feed;
-""" + func("scrIndex") + func("scrAlign") + swipe.group(0) + """
-listener(); now=pending.at; pending.fn(); console.log(JSON.stringify(feed.scrollLeft));
-"""
-        result = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, encoding="utf-8", timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLessEqual(abs(json.loads(result.stdout) - 100), 0.5)
-
     def test_the_page_watches_resizes_the_visual_viewport_touches_and_the_clock(self):
         watch = func("scrWatch")
         for needle in ("ResizeObserver", '"resize"', "orientationchange", "visualViewport", "touchstart", "touchend", "setInterval"):

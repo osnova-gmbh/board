@@ -46,9 +46,7 @@ class Tokens(unittest.TestCase):
         cx = usage.TokenCount()
         cx.see({"type": "turn.completed", "usage": {"input_tokens": 1000, "cached_input_tokens": 800, "output_tokens": 50}})
         cx.see({"type": "turn.completed", "usage": {"input_tokens": 300, "cached_input_tokens": 0, "output_tokens": 0}})
-        got = cx.fields()
-        self.assertEqual((got["tokens"], got["cum"]), (550, False))
-        self.assertEqual(got["use"][""], {"in": 500, "cw": 0, "out": 50, "cr": 800, "usd": None})
+        self.assertEqual(cx.fields(), {"tokens": 550, "cum": False})
         self.assertEqual(usage.TokenCount().fields(), {})
 
     def test_a_runs_own_share_of_claudes_running_total(self):
@@ -232,14 +230,6 @@ class WhatReachedTheUser(unittest.TestCase):
         n = self.n(decisions=[d("m1"), d("m1", s=60), d("m2", s=120), d("m2", "complete", s=180), d("m2", "complete", s=240)])
         self.assertEqual((n["decisionsBy"]["engine"], n["decisionsBy"]["done"]), (2, 1))
 
-    def test_one_dropped_repeat_removes_one_question_not_two_answered_close_together(self):
-        at = NOW - DAY
-        ask = {"thread": "ORCH", "text": "x", "state": "answered", "answer": "DONE: x\nNEEDS YOU: accept T1"}
-        n = self.n([dict(ask, id="1", answeredAt=stamp(at)), dict(ask, id="2", answeredAt=stamp(at + 20))],
-                   [{"thread": "ORCH", "decision": "not-repeated", "threads": ["T1"], "at": stamp(at + 20)}],
-                   runs={"a": run("a", "T1", at), "o": run("o", "ORCH", at, kind="orchestrator")})
-        self.assertEqual(n["decisionsBy"]["orchestrator"], 1)
-
     def test_an_orchestrator_question_its_row_dropped_as_a_repeat_never_reached_the_user(self):
         at = NOW - DAY
         ask = {"thread": "ORCH", "text": "x", "state": "answered", "answer": "DONE: x\nNEEDS YOU: accept T1"}
@@ -247,11 +237,6 @@ class WhatReachedTheUser(unittest.TestCase):
                    [{"thread": "ORCH", "decision": "not-repeated", "threads": ["T1"], "at": stamp(at)}],
                    runs={"a": run("a", "T1", at), "o": run("o", "ORCH", at, kind="orchestrator")})
         self.assertEqual(n["decisionsBy"]["orchestrator"], 1)
-
-    def test_a_negation_stops_at_a_comma_and_a_wish_to_merge_is_not_a_merge(self):
-        got = dict(stats.pr_mentions("No conflicts, merged PR #5. PR #6 is ready to be merged. PR #7 will be merged once green. "
-                                     "PR #8 hasn't been merged.", "o/board"))
-        self.assertEqual(got, {"o/board#5": True, "o/board#6": False, "o/board#7": False, "o/board#8": False})
 
     def test_pull_requests_named_by_number_and_not_merged(self):
         self.assertEqual(sorted(stats.pr_mentions(

@@ -14,8 +14,6 @@ Real model calls (a few cents per run); nothing touches the live board. Codex ru
 PC (OPENAI_API_KEY) in a throwaway CODEX_HOME.
 Run:  python -I tests\\real_codex_approval_once.py [approved] [refused] [exec-approved]
 """
-import shutil
-import atexit
 import json
 import os
 import pathlib
@@ -27,7 +25,6 @@ import time
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-codex-approval-"))
-atexit.register(shutil.rmtree, tmp, True)        # the folder goes when the script ends
 (tmp / "data").mkdir()
 (tmp / "policy.json").write_text(json.dumps({"preset": "hands-off"}), encoding="utf-8")
 (tmp / "codex-home").mkdir()

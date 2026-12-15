@@ -51,7 +51,7 @@ flowchart LR
     RG[review gate: size/sensitive regex<br/>then a review run]
   end
   subgraph timers[every 10 s: events loop]
-    R[review round 15 min / relist off by default]
+    R[review round 15 min / relist 60 min]
     W[limits, rests, waits, start-when,<br/>continuity, CI watch, queue sweep]
     EV[events to orchestrator]
   end
@@ -204,8 +204,6 @@ probe that was run) and ends with a recommendation. Incidents are described with
 - `rounds.thread_items` lists every thread in "needs you", every thread "complete but not accepted" and every parked
   thread.
 - `RELIST_SECS = 3600` (`rounds.py:26`) lists an unchanged item again every hour, without end.
-  (Since fixed: c7efef9 removed the hourly re-list; T463 made it a setting, `rounds_relist_minutes` on the
-  Settings page, off by default.)
 - The prompt says: "Act on every item … tell a thread whose goal is reached … to wrap up" (`prompts/orchestrator-prompt.md:69`).
 - Measured on 13 Dec:
   - the rounds at 09:48, 10:49 and 11:49 listed 44, 41 and 42 threads, and 40 of 41 were the same;
@@ -588,11 +586,6 @@ for early, friendly refusals.
   reachable from the session, so a hook there could only be code from the repository the agent itself may change. The
   protection is the one the review already names for P3: credentials and branch protection outside the agent's reach.
   A thread that holds a user-tier go-ahead should not be moved to the cloud.
-- **What the rules do not read is logged.** Each git, gh, docker, ssh or curl step of a command with no class is one line in
-  `data/logs/policy-hook-unread.log` (program and subcommand, never the arguments), for every engine whose check goes through
-  `policy_hook.decide`.
-- **The wall is outside the board, and the user's.** Command text is a first check. Branch protection and required reviews on
-  production repositories, and no production credentials in the agents' environments, are the user's to set up.
 - **A variable as a plain argument is read as written** (`git push origin $BRANCH`). Only a program, a subcommand or a
   payload made up when the command runs is unreadable; flagging every `$VAR` would put a card on most commands.
 - **What the string-building check does not see:** a command assembled across several commands (one writes a value into
@@ -652,47 +645,36 @@ Across all threads in that window:
 
 ## status of the findings
 
-*13 Dec, checked on main at `614375f` (about 18:30 UTC). The findings above describe main at `c55aa0d` and `964e24b`.
-"Fixed" means the change is in the code on that main and the pull request's own tests pass when run alone on it. Each
-fixing pull request was checked by reading the code it changed and running its test file; the fixes were not probed on
-a running board, except C1, H7 and the scripted-step denial, which have replay tests of their own. "Handed over" means
-the open part was sent, with its evidence, to the thread that owns that area. Sizes are estimates.*
+*13 Dec, 16:23 UTC, main at `80d884e`. The findings above describe main at `c55aa0d` and `964e24b`. "Fixed" means
+merged with green checks, as the pull request's own description says; where this review did not re-probe the fix, it
+says "per its description". Sizes are estimates.*
 
-| id | state | fixed in | open part, and who owns it | size |
+| id | state | where | open part | size |
 |---|---|---|---|---|
 | C1 | fixed | #261 | none | small |
 | H7 | fixed | #261 | none | small |
 | (new) a scripted step with its go-ahead was told to run by itself | fixed | #263 | none | medium |
-| C2 | fixed | self-update (#218, #247, #256, #278, #294, #310); the held reason on the orchestrator's row, and authority fixes (web.py, grants.py, useronly.py, policy.py, permissions.py) skip the settle and gap and are raised as a board event. Automatic restarts wait until page activity and work in progress finish, with a final check immediately before restarting. | none | small |
-| H1 | partly | #225: the cap counts starts (`gateStarts`) | one delivery per review; one function for every review start. Handed over | medium |
-| H2 | fixed | #265 | none | small |
+| C2 | partly | self-update (#218, #247, #256) | show "held because …" on the orchestrator row; let authority fixes jump the queue | small |
+| H1 | partly | #225: the cap counts starts and a pass no longer resets it (per its description) | one delivery per review; one function for every review start | medium |
+| H2 | fixed | #265, per its description | none | small |
 | H3 | fixed | #260, #283: order ids, one decider at a time; a continue that only polls a pull request's checks becomes a wait on them (board/waits.py), and the continue streak limit is 10 for hands-off and balanced (strict stays 5); the streak after a rest is counted from the rest's place in the decision log, not its whole-second stamp, so the scenario test of #292 passes every time | none | medium |
-| H4 | fixed | #268: the hook allows what the board approves; classifier refusals are a decision on record | none | medium |
-| H5 | fixed | #275: a yes stands for the thread's whole goal for its kind of step | none | large |
-| H6 | handed over | #252 is the catalogue only | one `effective_state`; an expiry on every hold; a cap on every kind of rest. Handed over | large |
-| M1 | handed over | | structured engine output; judge "done" from facts. Handed over | large |
-| M2 | fixed | #290: a button that hides a user-only step is dropped; every go-ahead a button gives is shown on it | none | small |
+| H4 | open | | the hook answers "allow" for approved steps; log the classifier's refusals | medium |
+| H5 | open | | store a yes with the step it names | large |
+| H6 | partly | #252: the catalogue only | one `effective_state`; an expiry for every hold; a cap on every kind of rest | large |
+| M1 | open | | structured engine output; judge "done" from facts | large |
+| M2 | open | | show what a button grants; refuse a mismatch | small |
 | M3 | fixed | #292: scenario tests for the loops (H3's test passed once its fix landed and lost its expected-failure mark). Windows tests on pull requests stay as they are: `checks.yml` states that as the team's cost choice | none | medium |
-| M4 | fixed | #260, #300: promises are state, not timers; a steered message already taken is not queued again; resumes are two per round | none | medium |
-| M5 | handed over | | sample the allowed steps; move never-denied classes to the agent. Handed over | small |
-| L1 | fixed | #255; its loss to the merge of #269 is undone by #276 | none | small |
-| L2 | handed over | #252 names the four meanings | rename them. Handed over | small |
-| L3 | fixed | #251 | none | small |
-| L4 | fixed | #269 | none | small |
-| P1 | partly | #259: a hook error asks the board; #312: a crash, timeout or bad answer asks too, and a hook with no answer blocks | log the commands the rules give no class (#287 is open). Handed over | small |
-| P2 | fixed | #264 | none | medium |
-| P3 | partly | #259: commands made up at run time are flagged | branch protection and no production credentials in agents: yours to set. Handed over | medium |
-| P4 | handed over | | an orchestrator request for a repository rule becomes a card; refuse production repositories. Handed over | small |
-| I1 | fixed | #291: only declared or raised steps give a go-ahead; the agent's answer is data in the prompt | none | medium |
-
-**How L1 was lost.** The merge of #269 (a branch that was behind main) took the branch's older `store.py`, `intake.py`,
-`decisions.py` and others: against its parent on main it deleted 718 lines and added 279. That undid #255 (the decisions
-index, its test, the narrower engine prompt) and the orchestrator's intake fork, which #280 restored soon after and #276
-restored for the index. Nothing failed, because the removed code took its own tests with it. A merge that deletes more
-than the pull request's own description names is invisible to green checks.
-
-**Recommendation.** Before an admin merge, compare the merge's diff against main with the pull request's own diff
-(`git diff main...head` against `git diff main head`): they must match, or the branch was not level with main. Small.
+| M4 | partly | #260: steered messages are not queued again (per its description) | persist the timers; stagger resumes | medium |
+| M5 | open | | sample the allowed steps; move never-denied classes to the agent | small |
+| L1 | fixed | #255, per its description | none | small |
+| L2 | partly | #252 names the four meanings | rename them | small |
+| L3 | fixed | #251, per its description | none | small |
+| L4 | fixed | #269, per its description | none | small |
+| P1 | partly | #259: a hook error asks the board | log the commands the rules don't classify (git, gh, docker, ssh, curl) | small |
+| P2 | fixed | #264: Codex runs pass the command check, per its description | none | medium |
+| P3 | partly | #259: commands made up at run time are flagged | the real wall: branch protection and no production credentials in agents (yours to set) | medium |
+| P4 | open | | an orchestrator request for a repository rule becomes a card; refuse production repositories | small |
+| I1 | open | | go-aheads only from the declared class field; fence reports as data | medium |
 
 ## what to do first
 

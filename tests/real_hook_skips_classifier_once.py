@@ -8,8 +8,6 @@ nothing touches the board or any real repository. The classifier is a model: a r
 no proof either way, run it again.
 Run:  python -I tests\\real_hook_skips_classifier_once.py [model]
 """
-import shutil
-import atexit
 import json
 import pathlib
 import subprocess
@@ -39,8 +37,7 @@ def run_claude(work, settings, model):
 
 def main():
     model = sys.argv[1] if len(sys.argv) > 1 else "claude-sonnet-5-5"
-    root = pathlib.Path(tempfile.mkdtemp(prefix="board-real-hook-skips-"))
-    atexit.register(shutil.rmtree, root, True)        # the folder goes when the script ends
+    root = pathlib.Path(tempfile.mkdtemp(prefix="real-hook-skips-"))
     remote, work = root / "remote.git", root / "work"
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)

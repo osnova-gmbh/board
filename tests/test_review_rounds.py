@@ -1,8 +1,7 @@
 """The orchestrator's review round (board/rounds.py): every 15 minutes (on by default; the settings menu switches it off
 or changes the interval) the board sends ORCH one event listing the threads that need attention, one line each with
-what is wrong and the thread's latest closing lines. Only what ORCH can move is listed. Nothing is sent when the list is
-empty, a thread unchanged since the round that listed it is not listed again (unless the settings page's
-"rounds_relist_minutes" asks for it; it is off by default), a round ORCH gave no usable answer to is sent again, and a
+what is wrong and the thread's latest closing lines. Nothing is sent when the list is empty, a thread unchanged since
+the round that listed it is not listed again for an hour, a round ORCH gave no usable answer to is sent again, and a
 round waits while ORCH runs or is on hold.
 Run:  python -I tests\\test_review_rounds.py
 """
@@ -44,7 +43,7 @@ class FakeRequest(web.H):
     def _agent(self):
         return self._who
 
-    def _agent_refused(self, who, what, **facts):
+    def _agent_refused(self, who, what):
         pass
 
     def _refuse(self, code, why):
@@ -337,11 +336,9 @@ class Setting(Base):
     def test_page_shows_the_last_round(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
-        # T463: the round's on/off and interval moved from its own menu item to the Settings page
-        self.assertNotIn('data-menu="rounds"', html)
-        self.assertIn('data-menu="settings"', html)
+        self.assertIn('data-menu="rounds"', html)
         self.assertIn("rounds-line", js)
-        self.assertIn('key.startsWith("state:rounds.")', js)
+        self.assertIn("/api/orch-rounds", js)
 
 
 class ReviewFixes(Base):

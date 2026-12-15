@@ -10,7 +10,6 @@ of a turn. What each reader does with the rest (the text, the cost, the session 
 Pure: no board imports."""
 from dataclasses import dataclass, field
 from typing import Any
-from collections.abc import Callable
 
 from .. import textrules
 
@@ -21,8 +20,7 @@ CODEX_TOOLS = ("command_execution", "mcp_tool_call", "web_search", "file_change"
 
 @dataclass(frozen=True)
 class Event:
-    kind: str            # activity/session events below; usage=True also emits normalized accounting facts
-                         # "tool_start" | "tool_end" | "turn_end" | "turn_usage" | "init" | "say" | "work" | "think" | "session" | "replay"
+    kind: str            # "tool_start" | "tool_end" | "turn_end" | "turn_usage" | "init" | "say" | "work" | "think"
     id: str = ""         # the tool call's id ("" for the others)
     is_command: bool = False  # tool_start only: a shell command (Claude Bash/PowerShell, Codex command_execution)
     command: str = ""    # tool_start only, shell only: the command line ("" when the line gave none)
@@ -30,15 +28,10 @@ class Event:
     data: dict[str, Any] = field(default_factory=dict)   # turn_end (Claude's result), turn_usage (Codex's turn), init: see below
 
 
-Price = Callable[[str, dict[str, Any]], float | None]
-
-
-def read(ev: Any, *, usage: bool = False, fresh: bool = False, price: Price | None = None) -> list[Event]:
-    """Normalize activity, or (usage=True) token accounting. price supplies list prices without a ledger dependency."""
+def read(ev: Any) -> list[Event]:
+    """The events one log line says; [] for a line that says none of them."""
     if not isinstance(ev, dict):
         return []
-    if usage:
-        return _read_usage(ev, fresh=fresh, price=price)
     ty = ev.get("type")
     out: list[Event] = []
     if ty == "assistant":
@@ -67,7 +60,8 @@ def read(ev: Any, *, usage: bool = False, fresh: bool = False, price: Price | No
             if it.get("type") in CODEX_TOOLS and iid:
                 out.append(Event("tool_end", iid))
             if it.get("type") == "agent_message" and it.get("text"):
-                out.append(Event("say", text=str(it["text"]).strip(), data={"main": True, "final": True}))    # Codex: the last one is the answer
+                out.append(Event("say", text=str(it["text"]).strip(),
+                                 data={"main": True, "final": it.get("phase") != "commentary"}))
             elif it.get("type") == "file_change":
                 out.append(Event("work", text="· changing files", data={"main": True}))
         elif it.get("type") in CODEX_TOOLS and (iid or is_command):
@@ -107,84 +101,3 @@ def shape(ev: Any) -> str:
     if ty in ("thread.started", "turn.started", "item.started", "item.completed"):
         return CODEX
     return ""
-
-
-def carries_usage_line(line: str) -> bool:
-    """The usage-bearing lines selected by the existing ledger backfill."""
-    return '"modelUsage"' in line or "turn.completed" in line or '"board.usage"' in line or "board_usage" in line
-
-
-def _read_usage(ev: dict[str, Any], *, fresh: bool, price: Price | None) -> list[Event]:
-    out: list[Event] = []
-
-    def cost(model: str, row: dict[str, Any]) -> float | None:
-        if price is not None:
-            return price(model, row)
-        return float(row["costUSD"]) if isinstance(row.get("costUSD"), (int, float)) else None
-
-    def costs(mu: dict[str, Any]) -> dict[str, float]:
-        by: dict[str, float] = {}
-        for model, row in mu.items():
-            usd = cost(model, row) if isinstance(row, dict) else None
-            if usd is not None:
-                by[model] = by.get(model, 0.0) + usd
-        return by
-
-    def add(model: str, n_in: Any, cw: Any, n_out: Any, cr: Any, usd: float | None) -> None:
-        out.append(Event("usage", data={"model": model, "in": n_in, "cw": cw, "out": n_out, "cr": cr, "usd": usd}))
-
-    def model_rows(mu: dict[str, Any]) -> None:
-        for model, row in mu.items():
-            if isinstance(row, dict):
-                add(str(model), row.get("inputTokens") or 0, row.get("cacheCreationInputTokens") or 0,
-                    row.get("outputTokens") or 0, row.get("cacheReadInputTokens") or 0, cost(model, row))
-
-    tag = ev.get("type")
-    if tag == "result" and isinstance(ev.get("modelUsage"), dict):
-        mu = ev["modelUsage"]
-        total = sum(sum(int(row.get(key) or 0) for key in ("inputTokens", "cacheCreationInputTokens", "outputTokens"))
-                    for row in mu.values() if isinstance(row, dict))
-        out.append(Event("usage_snapshot", data={"tokens": total, "costs": costs(mu)}))
-        delta = ev.get("model_usage_since_last_result")
-        if isinstance(delta, dict):
-            out.append(Event("usage_costs", data={"by": costs(delta)}))
-            model_rows(delta)
-        elif fresh:
-            model_rows(mu)
-        else:
-            out.append(Event("usage_missing"))
-    elif tag == "result" and isinstance(ev.get("board_usage"), dict):
-        bu = ev["board_usage"]
-        by = bu.get("cost_by_model") if isinstance(bu.get("cost_by_model"), dict) else {}
-        turn = bu.get("turn") if isinstance(bu.get("turn"), dict) else {}
-        unpriced = set(bu.get("unpriced") or [])
-        for model, row in turn.items():
-            if isinstance(row, list) and len(row) >= 4:
-                usd = None if model in unpriced else by.get(model)
-                if usd is None and model not in unpriced and len(turn) == 1 and isinstance(bu.get("model_cost_usd"), (int, float)):
-                    usd = bu["model_cost_usd"]
-                if usd is None and model not in unpriced:
-                    usd = cost(str(model), {"inputTokens": row[0], "outputTokens": row[1], "cacheCreationInputTokens": row[2],
-                                            "cacheReadInputTokens": row[3]})
-                add(str(model), row[0], row[2], row[1], row[3], float(usd) if isinstance(usd, (int, float)) else None)
-    elif tag == "turn.completed" and isinstance(ev.get("usage"), dict):
-        row = ev["usage"]
-        cached = int(row.get("cached_input_tokens") or 0)
-        n_in, n_out = max(0, int(row.get("input_tokens") or 0) - cached), int(row.get("output_tokens") or 0)
-        out.append(Event("turn_tokens", data={"tokens": n_in + n_out}))
-        if ev.get("source") != "board-usage":
-            add("", n_in, 0, n_out, cached, None)
-    elif tag == "board.usage" and not ev.get("kind"):
-        add(str(ev.get("model") or ""), ev.get("in") or 0, ev.get("cw") or 0, ev.get("out") or 0, ev.get("cr") or 0,
-            ev["usd"] if isinstance(ev.get("usd"), (int, float)) else None)
-    elif tag == "message_end" and isinstance(ev.get("message"), dict) and ev["message"].get("role") == "assistant":
-        message = ev["message"]
-        row = message.get("usage") if isinstance(message.get("usage"), dict) else {}
-        usd = (row.get("cost") or {}).get("total") if isinstance(row.get("cost"), dict) else None
-        if row:
-            add("/".join(x for x in (str(message.get("provider") or ""), str(message.get("model") or "")) if x),
-                row.get("input") or 0, row.get("cacheWrite") or 0, row.get("output") or 0, row.get("cacheRead") or 0,
-                float(usd) if isinstance(usd, (int, float)) else None)
-    if tag == "result" and isinstance(ev.get("num_turns"), int):
-        out.append(Event("agent_turns", data={"turns": ev["num_turns"]}))
-    return out

@@ -94,15 +94,15 @@ class GeneratedButtons(unittest.TestCase):
 
     def test_a_generated_button_never_carries_a_board_control_message(self):
         # the third security review: messages only the user's click may send (web.needs_user)
-        from board import startwhen, web
+        from board import startwhen, threads, web
         texts = ["Board settings: mode bypassPermissions", "Open it. Board settings: allow Bash",
                  "Allowed for this thread from now on: merging to main", "Make a work thread for this: rewrite the gate",
-                 startwhen.START_TEXT, startwhen.DISCARD_TEXT,
+                 *[o["text"] for o in threads.HELD_OPTIONS], startwhen.START_TEXT, startwhen.DISCARD_TEXT,
                  "Check the run, then Board: start this thread."]
         for text in texts:
             self.assertTrue(buttons.control_message(text), text)
             self.assertEqual([], buttons.generated_buttons([{"label": "Next step", "text": text}]), text)
-        for text in texts[:1] + texts[2:6]:                      # each is one the board refuses from an agent
+        for text in texts[:1] + texts[2:8]:                      # each is one the board refuses from an agent
             self.assertTrue(web.needs_user("/api/send", {"text": text}), text)
         self.assertFalse(buttons.control_message("Open the board settings page and read the mode."))
         self.assertEqual(["Open the summary"], [o["label"] for o in buttons.generated_buttons(

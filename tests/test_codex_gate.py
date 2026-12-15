@@ -225,9 +225,9 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
     """codex_runner.py against a stand-in app-server: a program named app-server in the run's folder, started by
     python in place of codex (the runner starts `<codex> app-server ...`)."""
 
-    def run_runner(self, touch: bool, gate=None):
+    def run_runner(self, touch: bool, gate=None, server=FAKE_SERVER):
         folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
-        (folder / "app-server").write_text(FAKE_SERVER, encoding="utf-8")
+        (folder / "app-server").write_text(server, encoding="utf-8")
         alive = folder / "alive"
         cfg = {"codex": sys.executable, "cwd": str(folder), "sid": "", "model": "", "effort": "high", "tier": "ultrafast",
                "dirs": [], "text": "go", "steer_dir": str(folder / "steer"), "stop_file": str(folder / "stop"),
@@ -238,6 +238,23 @@ class TheRunnerWatchesTheCheck(unittest.TestCase):
                               capture_output=True, text=True, timeout=60, cwd=str(folder))
         lines = [json.loads(x) for x in done.stdout.splitlines() if x.startswith("{")]
         return lines, json.loads((folder / "argv.json").read_text(encoding="utf-8")), done
+
+    @unittest.skipUnless(os.name == "posix", "uses POSIX file locks")
+    def test_child_lock_is_released_on_completion_and_stop(self):
+        import fcntl
+        for touch in (True, False):
+            with self.subTest(normal_exit=touch), tempfile.TemporaryDirectory() as d:
+                lock = pathlib.Path(d) / "helper"
+                helper = ("import fcntl,time; f=open(" + repr(str(lock)) + ", 'w'); "
+                          "fcntl.flock(f, fcntl.LOCK_EX); print('ready',flush=True); time.sleep(30)")
+                server = ("import subprocess,sys\n"
+                          f"child=subprocess.Popen([sys.executable,'-c',{helper!r}],stdout=subprocess.PIPE)\n"
+                          "assert child.stdout.readline().strip()==b'ready'\n" + FAKE_SERVER)
+                lines, _, result = self.run_runner(touch, server=server)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(lines[-1]["type"], "board.finished")
+                with lock.open() as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_the_gate_options_reach_the_app_server(self):
         _, argv, _ = self.run_runner(touch=True)
@@ -429,7 +446,7 @@ class TheCheckRecordsWhatItLetsThrough(unittest.TestCase):
         self.assertEqual(self.lines(), [])
 
     def test_actual_tool_workdir_reaches_the_permission_bridge(self):
-        spec = importlib.util.spec_from_file_location("pi_gate_context", HERE / "gates" / "pi_gate.py")
+        spec = importlib.util.spec_from_file_location("pi_gate_context", HERE / "pi_gate.py")
         gate = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gate)
         questions = []

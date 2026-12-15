@@ -4,8 +4,6 @@ branch; a real Claude Code agent runs the push. The board must book the step as 
 push must reach the remote, and no classifier refusal may be recorded. Uses real model calls (a few cents).
 Run:  python -I tests\\real_hook_allow_once.py [port]
 """
-import shutil
-import atexit
 import json
 import os
 import pathlib
@@ -39,8 +37,7 @@ def git(cwd, *args):
 
 
 def main():
-    root = pathlib.Path(tempfile.mkdtemp(prefix="board-real-hook-allow-"))
-    atexit.register(shutil.rmtree, root, True)        # the folder goes when the script ends
+    root = pathlib.Path(tempfile.mkdtemp(prefix="real-hook-allow-"))
     remote, work, data = root / "remote.git", root / "work", root / "data"
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
     subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)

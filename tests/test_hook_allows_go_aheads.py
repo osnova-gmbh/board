@@ -56,13 +56,13 @@ class HookAsksTheBoard(unittest.TestCase):
         self.policy = TMP / "hook-policy.json"
         self.policy.write_text(json.dumps(HANDS_OFF), encoding="utf-8")
 
-    def hook(self, command, answer, port=None, ids=True, env=None):
+    def hook(self, command, answer, port=None, ids=True):
         FakeBoard.answer = answer
         port = port or self.server.server_address[1]
         args = ["--board-home", str(HERE), "--board-port", str(port)] + (["--board-thread", "T1", "--board-run", "r1"] if ids else [])
         event = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(TMP)})
         got = subprocess.run([sys.executable, "-I", str(HOOK), *args], input=event, capture_output=True, text=True,
-                             env=dict(os.environ, BOARD_POLICY=str(self.policy), **(env or {})), timeout=60)
+                             env=dict(os.environ, BOARD_POLICY=str(self.policy)), timeout=60)
         return json.loads(got.stdout)["hookSpecificOutput"] if got.stdout.strip() else None
 
     def test_a_step_the_board_approves_is_an_explicit_allow(self):
@@ -79,9 +79,7 @@ class HookAsksTheBoard(unittest.TestCase):
         dead = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeBoard)
         port = dead.server_address[1]
         dead.server_close()
-        # (a board that can't be reached may be restarting: it is waited for, here only a second)
-        out = self.hook(PROD, {"allow": True}, port=port, env={"BOARD_PEEK_RESTART_WAIT": "1"})
-        self.assertEqual(out["permissionDecision"], "ask")
+        self.assertEqual(self.hook(PROD, {"allow": True}, port=port)["permissionDecision"], "ask")
 
     def test_without_the_thread_and_run_the_board_is_not_asked(self):
         self.assertEqual(self.hook(PROD, {"allow": True}, ids=False)["permissionDecision"], "ask")
@@ -158,7 +156,7 @@ class ClassifierRefusals(unittest.TestCase):
                                                        "input": {"command": "git push --force origin main"}}]}},
         {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "is_error": True, "content": TEXT}]}},
         {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu2", "name": "Bash", "input": {"command": "ls"}}]}},
-        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu2", "content": "a b c"}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu2", "content": TEXT, "is_error": False}]}},
         {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "tu3", "name": "Bash",
                                                        "input": {"command": "npm publish"}}]}},      # the board's own no
         {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu3", "is_error": True,
