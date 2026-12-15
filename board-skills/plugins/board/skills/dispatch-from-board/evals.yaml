@@ -1,31 +1,19 @@
-skill: dispatch-from-board
-description: Trigger evaluation cases for the dispatch-from-board skill.
+triggers:
+  - "Dispatch a cloud Claude thread through Board to fix the flaky browser test and open a PR."
+  - "Send to board: run a medium research thread on Codex comparing our merge queue retry policies."
+  - "Dispatch from board a follow-up task that waits until PR osnova-gmbh/board#99 is merged."
+  - "Dispatch a follow-up message to Board thread T412 and check its current status."
+distractors:
+  - "Design three sketch-first layout options for Board's new-thread modal."
+  - "Audit Board's settings and backend lock discipline without creating any threads or fixes."
+  - "Record desktop and mobile Playwright videos of the live Board server for release sign-off."
 cases:
-  - id: positive-dispatch-cloud-thread
-    prompt: "Dispatch a cloud Claude thread through Board to fix the flaky browser test and open a PR."
-    should_trigger: true
-    rationale: "Directly asks to dispatch a cloud thread through Board."
-  - id: positive-send-to-board
-    prompt: "Send to board: run a medium research thread on Codex comparing our merge queue retry policies."
-    should_trigger: true
-    rationale: "Explicit 'send to board' trigger with engine, size, and research flag."
-  - id: positive-dispatch-from-board-deferred
-    prompt: "Dispatch from board a follow-up task that waits until PR osnova-gmbh/board#99 is merged."
-    should_trigger: true
-    rationale: "Explicit 'dispatch from board' trigger using start_when conditional dispatch."
-  - id: positive-dispatch-status-followup
-    prompt: "Dispatch a follow-up message to Board thread T412 and check its current status."
-    should_trigger: true
-    rationale: "Checking /api/state and sending follow-ups via /api/send."
-  - id: distractor-ui-design
-    prompt: "Design three sketch-first layout options for Board's new-thread modal."
-    should_trigger: false
-    rationale: "Designing Board's UI belongs to design-board, not dispatching a thread."
-  - id: distractor-read-only-audit
-    prompt: "Audit Board's settings and backend lock discipline without creating any threads or fixes."
-    should_trigger: false
-    rationale: "Read-only system audit belongs to audit-board."
-  - id: distractor-live-uat
-    prompt: "Record desktop and mobile Playwright videos of the live Board server for release sign-off."
-    should_trigger: false
-    rationale: "Live UAT verification belongs to verify-board-live."
+  - id: remote-before-local-discovery
+    prompt: "Dispatch a small cloud fix through Board."
+    expected:
+      - "Check configured remote Board URL (BOARD_URL or remote config) before falling back to local 127.0.0.1:7820 or data/runtime/port."
+      - "Acquire board_session_<port> via GET /, verify /api/update and /api/engines, and POST /api/threads/new with Origin and cloud: true."
+  - id: status-and-followup
+    prompt: "Check Board thread T412 and send it a follow-up instruction."
+    expected:
+      - "Inspect GET /api/state and send the follow-up through POST /api/send with Origin and session cookie."

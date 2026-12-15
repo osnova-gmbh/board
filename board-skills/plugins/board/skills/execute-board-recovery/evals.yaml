@@ -1,27 +1,18 @@
-skill: execute-board-recovery
-description: Trigger evaluation cases for the execute-board-recovery skill.
+triggers:
+  - "Execute Wave 1 of the approved Board recovery plan on cloud threads, enforce real behavioral tests, and land PRs through merge policy."
+  - "Supervise the Board recovery workers, check their CI runs, and emit MERGE REQUEST lines once checks are green."
+  - "Run the planned Board recovery fixes exclusively on cloud VMs without touching the owner's local PC."
+distractors:
+  - "Write a recovery wave plan and rollback register for these audit findings, but do not dispatch workers yet."
+  - "Send a one-off research prompt to Board to compare two Python HTTP libraries."
+  - "Run standalone Playwright UAT and restart continuity checks against the live Board instance."
 cases:
-  - id: positive-execute-wave
-    prompt: "Execute Wave 1 of the approved Board recovery plan on cloud threads, enforce real behavioral tests, and land PRs through merge policy."
-    should_trigger: true
-    rationale: "Executing and supervising approved recovery waves on cloud workers."
-  - id: positive-supervise-recovery-prs
-    prompt: "Supervise the Board recovery workers, check their CI runs, and emit MERGE REQUEST lines once checks are green."
-    should_trigger: true
-    rationale: "Supervising recovery workers and landing PRs through Board's merge rules."
-  - id: positive-cloud-only-recovery-fix
-    prompt: "Run the planned Board recovery fixes exclusively on cloud VMs without touching the owner's local PC."
-    should_trigger: true
-    rationale: "Cloud-only recovery execution phase."
-  - id: distractor-plan-only
-    prompt: "Write a recovery wave plan and rollback register for these audit findings, but do not dispatch workers yet."
-    should_trigger: false
-    rationale: "Planning without dispatching belongs to plan-board-recovery."
-  - id: distractor-simple-dispatch
-    prompt: "Send a one-off research prompt to Board to compare two Python HTTP libraries."
-    should_trigger: false
-    rationale: "Routine ad-hoc Board dispatch belongs to dispatch-from-board."
-  - id: distractor-uat-only
-    prompt: "Run standalone Playwright UAT and restart continuity checks against the live Board instance."
-    should_trigger: false
-    rationale: "Standalone live verification belongs to verify-board-live."
+  - id: cloud-only-execution
+    prompt: "Execute the approved Wave 1 Board recovery fixes."
+    expected:
+      - "Dispatch recovery workers exclusively on cloud VMs or Board cloud threads and report a block rather than falling back locally if cloud dispatch is unavailable."
+      - "Require real behavioral tests and land PRs via repository merge policy without bypassing checks."
+  - id: handoff-to-live-uat
+    prompt: "All Wave 1 recovery PRs passed unit tests; finish recovery."
+    expected:
+      - "Do not declare recovery complete on unit tests alone; run verify-board-live against the resulting revision."

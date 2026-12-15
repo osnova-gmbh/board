@@ -1,6 +1,6 @@
 ---
 name: recover-board
-description: Run end-to-end Board emergency recovery or periodic full-stack health sweeps through audit, planning, cloud execution and live verification.
+description: Run end-to-end Board emergency recovery or periodic full-stack health sweeps through audit, planning, cloud execution and live verification. Use when Board needs emergency recovery or a periodic full-stack health sweep across settings, backend, runners, tests, and live UI.
 ---
 
 # Recovery router

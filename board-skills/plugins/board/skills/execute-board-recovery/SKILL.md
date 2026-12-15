@@ -1,6 +1,6 @@
 ---
 name: execute-board-recovery
-description: Execute and supervise Board recovery waves exclusively on cloud VMs or Board cloud threads, require real behavior tests and land PRs through repository merge policy.
+description: Execute and supervise Board recovery waves exclusively on cloud VMs or Board cloud threads, require real behavior tests and land PRs through repository merge policy. Use when executing or supervising approved Board recovery waves in the cloud.
 ---
 
 # Execute cloud recovery

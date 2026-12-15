@@ -1,6 +1,8 @@
 # Board Skills Marketplace
 
-Installable skill marketplace for [Board](https://github.com/osnova-gmbh/board), structured to match the Foundation / `cogit-foundation` multi-client plugin marketplace layout (Claude, Codex, Cursor, and `skills` CLI).
+Installable skill marketplace for [Board](https://github.com/osnova-gmbh/board),
+structured and validated following [Foundation Skillplane](https://github.com/osnova-gmbh/foundation-skillplane)
+conventions for Claude Code, Codex, Cursor, Pi, and the universal Skills CLI.
 
 ## Included Skills (`plugins/board/skills/`)
 
@@ -14,58 +16,89 @@ Installable skill marketplace for [Board](https://github.com/osnova-gmbh/board),
 | [verify-board-live](./plugins/board/skills/verify-board-live/SKILL.md) | Real-instance Playwright desktop/mobile UAT, interaction video, vision critique, and API/restart/queue checks. |
 | [dispatch-from-board](./plugins/board/skills/dispatch-from-board/SKILL.md) | Discover a remote or local Board instance, authenticate, dispatch cloud threads, inspect state, and send follow-ups. |
 
-Each skill includes an `evals.yaml` with positive trigger prompts and negative distractors.
+Each skill ships a Foundation-format `evals.yaml` with `triggers`, `distractors`,
+and behavioral `cases`.
 
 ## Installation
 
+This package is authored in `board-skills/plugins/board/skills/` and installed
+into hosts rather than committed to repo-root `.agents/skills/` or
+`.claude/skills/` (both are git-ignored at the repository root).
+
+### Universal Skills CLI (`npx skills`) — Claude Code, Codex, and Pi
+
+Install project-locally from the `osnova-gmbh/board` repository root for all
+target hosts (pass `-g` only when you want a user-global installation):
+
+```sh
+npx --yes skills add ./board-skills/plugins/board/skills -s '*' -a claude-code -a codex -a pi -y
+```
+
+Or with the default host selection:
+
+```sh
+npx skills add ./board-skills/plugins/board/skills -s '*'
+```
+
+Or directly from GitHub:
+
+```sh
+npx skills add https://github.com/osnova-gmbh/board/tree/main/board-skills/plugins/board/skills -s '*'
+```
+
 ### Claude Code Plugin Marketplace
 
-Uses `.claude-plugin/marketplace.json` and `plugins/board/.claude-plugin/plugin.json`.
-
-From a local checkout of `osnova-gmbh/board`, register the `board-skills` subfolder as a marketplace and install the `board` plugin:
+Uses `.claude-plugin/marketplace.json` and `plugins/board/.claude-plugin/plugin.json`:
 
 ```text
 /plugin marketplace add ./board-skills
 /plugin install board@board-skills
 ```
 
-### Codex / Agents Plugin Marketplace
+### Codex Plugin Marketplace
 
-Uses `.agents/plugins/marketplace.json` and `plugins/board/plugin.json`.
+Uses `.agents/plugins/marketplace.json` and `plugins/board/plugin.json`. From
+inside `board-skills/`, add this folder as a local marketplace and enable
+**Board Skills** in Plugins:
 
-Point your Codex / OpenAI Agents plugin marketplace configuration at the `board-skills/` directory and install the `board` plugin (`board@board-skills`).
+```sh
+codex plugin marketplace add "$(pwd)"
+```
+
+On Windows PowerShell:
+
+```powershell
+codex plugin marketplace add (Get-Location).Path
+```
 
 ### Cursor Plugin Marketplace
 
-Uses `.cursor-plugin/marketplace.json`.
+Uses `.cursor-plugin/marketplace.json`. Add `board-skills/` as a Cursor plugin
+marketplace and install `board@board-skills`.
 
-Add the `board-skills/` directory as a Cursor plugin marketplace and install the `board` plugin (`board@board-skills`).
+## Host Invocation & Reload Rules
 
-### Universal `skills` CLI (`npx skills`)
+Installed copies do not automatically track edits to the source tree. After
+changing or updating skills (`npx skills update`, `update-skills`, or re-running
+`npx skills add ./board-skills/plugins/board/skills -s '*'`), **start a new
+agent session** so the host reloads skills.
 
-Install all skills directly from a local checkout (run from the `osnova-gmbh/board` repo root):
+| Host | Reads | Invoke a skill as | Notes |
+| --- | --- | --- | --- |
+| Claude Code | `.claude/skills` or plugin | Skill tool or `/<name>` | `claude -p` hides skills under `--tools ""`; pass `--tools Skill`. |
+| Codex | `.agents/skills` or local marketplace | `$<name>` | Local marketplace uses `.agents/plugins/marketplace.json`. |
+| Pi | `.agents/skills` in trusted projects | `/skill:<name>` | Trust the project first (accept the trust prompt or start with `pi -a`). |
+| Cursor | `.cursor-plugin/marketplace.json` | Cursor plugin skills | Installs the `board` plugin from `board-skills/`. |
 
-```sh
-npx skills add ./board-skills/plugins/board/skills -s '*'
-```
+## Verify Locally
 
-Or install directly from GitHub:
-
-```sh
-npx skills add https://github.com/osnova-gmbh/board/tree/main/board-skills/plugins/board/skills -s '*'
-```
-
-### Updating Installed Skills
-
-To pull the latest skill updates after changes land on `osnova-gmbh/board`:
-
-- **`skills` CLI**: run `npx skills update` (or your environment's `update-skills` helper/command, or re-run `npx skills add ./board-skills/plugins/board/skills -s '*'`).
-- **Claude / Codex / Cursor plugin marketplaces**: pull the latest `osnova-gmbh/board` checkout and refresh/update the `board@board-skills` plugin from the marketplace.
-
-### Optional: Loading Directly in Board's Folder Scanner
-
-Board's `skills.py` scans `BOARD_SKILL_ROOTS` (in addition to installed user skill folders). To expose these skills directly from a checkout without installing globally:
+Run the Foundation-aligned offline maintainer checks from `board-skills/` (or
+`python board-skills/tooling/check.py` from the repository root):
 
 ```sh
-export BOARD_SKILL_ROOTS="/path/to/board/board-skills/plugins/board/skills"
+python tooling/check.py
 ```
+
+This checks manifest identity agreement, skill frontmatter and trigger phrases,
+line budgets, reachable resource links, and `evals.yaml` fixture structure
+without model invocation.

@@ -1,27 +1,18 @@
-skill: plan-board-recovery
-description: Trigger evaluation cases for the plan-board-recovery skill.
+triggers:
+  - "From this Board audit ledger, create rollback anchors, severity rankings, and conflict-free cloud recovery waves."
+  - "Plan how to sequence these five Board fixes across cloud workers without file conflicts and define live pass/fail checks."
+  - "Draft a Board recovery plan with rollback anchors and PR scope before we dispatch any cloud workers."
+distractors:
+  - "Launch the Wave 1 cloud recovery threads now and supervise them until their PRs pass CI."
+  - "Audit Board's runner state and test authenticity to find current bugs."
+  - "Capture Playwright screenshots and video of the running Board to verify the release."
 cases:
-  - id: positive-wave-plan-from-ledger
-    prompt: "From this Board audit ledger, create rollback anchors, severity rankings, and conflict-free cloud recovery waves."
-    should_trigger: true
-    rationale: "Planning recovery waves and rollback anchors from verified findings."
-  - id: positive-serialize-shared-files
-    prompt: "Plan how to sequence these five Board fixes across cloud workers without file conflicts and define live pass/fail checks."
-    should_trigger: true
-    rationale: "Explicit recovery wave ownership matrix and acceptance criteria planning."
-  - id: positive-rollback-register
-    prompt: "Draft a Board recovery plan with rollback anchors and PR scope before we dispatch any cloud workers."
-    should_trigger: true
-    rationale: "Standalone planning request with rollback register before execution."
-  - id: distractor-execute-now
-    prompt: "Launch the Wave 1 cloud recovery threads now and supervise them until their PRs pass CI."
-    should_trigger: false
-    rationale: "Dispatching and supervising execution belongs to execute-board-recovery."
-  - id: distractor-run-audit
-    prompt: "Audit Board's runner state and test authenticity to find current bugs."
-    should_trigger: false
-    rationale: "Finding defects belongs to audit-board."
-  - id: distractor-live-verify
-    prompt: "Capture Playwright screenshots and video of the running Board to verify the release."
-    should_trigger: false
-    rationale: "End-to-end live verification belongs to verify-board-live."
+  - id: conflict-free-waves
+    prompt: "Turn these verified Board findings into an execution plan."
+    expected:
+      - "Record rollback anchors, severity priorities, disjoint file ownership per cloud wave, and explicit live pass/fail criteria."
+      - "Do not dispatch workers during planning."
+  - id: ui-approval-gate
+    prompt: "Plan a recovery wave that includes a Board navigation redesign."
+    expected:
+      - "Include design-board and explicit owner option selection as a dependency before production UI edits."

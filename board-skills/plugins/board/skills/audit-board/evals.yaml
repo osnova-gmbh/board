@@ -1,27 +1,18 @@
-skill: audit-board
-description: Trigger evaluation cases for the audit-board skill.
+triggers:
+  - "Audit Board's settings persistence, cloud runners, and lock handling for evidence-backed bugs without implementing fixes."
+  - "Check Board's test suite for mock-only coverage and verify which claims are backed by real HTTP, disk, or browser evidence."
+  - "Inspect the running Board UI at 1440px and 390px and log any visual or UX drift into an evidence ledger."
+distractors:
+  - "Turn this existing audit ledger into conflict-free cloud recovery waves with rollback anchors."
+  - "Dispatch cloud workers to implement the approved Wave 1 recovery fixes and open PRs."
+  - "Create three SVG and HTML options for a new Board permission card layout."
 cases:
-  - id: positive-settings-and-backend-audit
-    prompt: "Audit Board's settings persistence, cloud runners, and lock handling for evidence-backed bugs without implementing fixes."
-    should_trigger: true
-    rationale: "Standalone evidence-based audit of Board settings and backend."
-  - id: positive-test-authenticity-audit
-    prompt: "Check Board's test suite for mock-only coverage and verify which claims are backed by real HTTP, disk, or browser evidence."
-    should_trigger: true
-    rationale: "Test authenticity audit is one of audit-board's core scopes."
-  - id: positive-live-ui-drift-audit
-    prompt: "Inspect the running Board UI at 1440px and 390px and log any visual or UX drift into an evidence ledger."
-    should_trigger: true
-    rationale: "Read-only evidence ledger audit of Board's live UI."
-  - id: distractor-plan-waves
-    prompt: "Turn this existing audit ledger into conflict-free cloud recovery waves with rollback anchors."
-    should_trigger: false
-    rationale: "Wave planning from an existing ledger belongs to plan-board-recovery."
-  - id: distractor-execute-fixes
-    prompt: "Dispatch cloud workers to implement the approved Wave 1 recovery fixes and open PRs."
-    should_trigger: false
-    rationale: "Executing fixes belongs to execute-board-recovery."
-  - id: distractor-design-modal
-    prompt: "Create three SVG and HTML options for a new Board permission card layout."
-    should_trigger: false
-    rationale: "UI layout design belongs to design-board."
+  - id: standalone-read-only-audit
+    prompt: "Audit Board settings and backend runners for drift and bugs."
+    expected:
+      - "Record revision, runtime URL, and reproducible evidence across settings, backend/runners, test authenticity, and live UI."
+      - "Return the evidence ledger without implementing fixes."
+  - id: distinguish-clean-vs-blocked
+    prompt: "Audit Board's cloud runners when cloud credentials are unavailable."
+    expected:
+      - "Report inaccessible areas as blocked/unverified instead of clean and keep review engines read-only."
