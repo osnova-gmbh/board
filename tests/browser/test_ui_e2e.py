@@ -494,3 +494,62 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
 
     manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_stop_projection_http_and_restart(tmp_path, viewport_width):
+    """The real state endpoint adds observations without persisting or releasing legacy stops."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    future = "2099-01-01T00:00:00Z"
+    patches = {
+        "T1": {"hold": {"by": "user", "why": "keep stopped", "at": stamp}},
+        "T2": {"hold": {"by": "orchestrator", "why": "judge", "at": stamp}},
+        "T3": {"handoff": {"item": "route work", "why": "external access", "at": stamp}},
+        "T4": {"waitFor": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+        "T5": {"startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+        "T6": {"snoozeUntil": future},
+        "T7": {"held": True},
+        "T8": {"parked": {"on": "outside", "note": "external report", "at": stamp}},
+        "T9": {"hold": {"by": "user", "why": "chain", "at": stamp},
+               "startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp},
+               "waitFor": {"text": "external report", "conds": [{"at": future}], "set": stamp},
+               "parked": {"on": "outside", "note": "report", "at": stamp}},
+    }
+    expected = {"T1": ("hold", "user"), "T2": ("hold", "orchestrator"), "T3": ("needs", "orchestrator"),
+                "T4": ("wait", "board"), "T5": ("wait", "board"), "T6": ("hold", "user"),
+                "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
+    threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
+                     "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"threads": threads, "messages": [], "permissions": []}), encoding="utf-8")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        for restart in range(2):
+            with server(tmp_path, reset=restart == 0) as (url, _):
+                OUT.mkdir(parents=True, exist_ok=True)
+                baseline = json.loads(path.read_text(encoding="utf-8"))
+                ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
+                                          record_video_dir=OUT / "projection-videos")
+                page = ctx.new_page()
+                page.goto("/")
+                response = page.request.get("/api/state")
+                assert response.status == 200
+                state = response.json()
+                for tid, (blocker, owner) in expected.items():
+                    effective = state["threads"][tid]["effective"]
+                    assert (effective["blocker"], effective["owner"]) == (blocker, owner)
+                    assert state["threads"][tid]["tab"] == "waiting"
+                    for key in patches[tid]:
+                        assert state["threads"][tid][key] == baseline["threads"][tid][key]
+                disk = json.loads(path.read_text(encoding="utf-8"))
+                assert all("effective" not in t for t in disk["threads"].values())
+                for tid, patch in patches.items():
+                    assert all(disk["threads"][tid][key] == baseline["threads"][tid][key] for key in patch)
+                # Current main's tab behavior remains authoritative despite projected ownership.
+                page.locator('[data-f="waiting"]').click()
+                expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
+                expect(page.locator('#rows [data-t="T1"]')).to_have_count(1)
+                page.screenshot(path=OUT / f"projection-{viewport_width}-restart-{restart}.png")
+                assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
+                ctx.close()
+        browser.close()

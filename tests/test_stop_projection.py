@@ -1,0 +1,175 @@
+"""Deterministic legacy replay: the projection must not drive or mutate a thread."""
+import copy
+import itertools
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import time
+from dataclasses import FrozenInstanceError, asdict
+
+import pytest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-stops-"))
+os.environ["BOARD_DATA"] = str(TMP)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+for name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[name]
+from board import config, holds, orch, payload, rounds, startwhen, stops, store, waits
+assert config.DATA == TMP
+
+NOW = 1797206400  # 2026-12-14T00:00:00Z
+PAST = "2026-12-13T00:00:00Z"
+FUTURE = "2026-12-15T00:00:00Z"
+FLAGS = {
+    "hold": {"by": "orchestrator", "at": PAST, "why": "kept for judge"},
+    "parked": {"on": "outside", "at": PAST, "note": "external report"},
+    "handoff": {"item": "route the unresolved work", "at": PAST},
+    "waitFor": {"text": "T1 closes", "at": PAST},
+    "startWhen": {"text": "bootstrap passes", "at": PAST},
+    "snoozeUntil": FUTURE,
+    "held": True,
+}
+
+
+def test_all_legacy_flag_combinations_are_read_only():
+    for bits in itertools.product((False, True), repeat=len(FLAGS)):
+        t = {"status": "need", **{k: copy.deepcopy(v) for (k, v), on in zip(FLAGS.items(), bits, strict=True) if on}}
+        before = copy.deepcopy(t)
+        # Independent precedence matrix, including the historic four-stop chain.
+        for now in (NOW, NOW + 86400, NOW + 3 * 86400):
+            expected = next((block for key, block in (("handoff", "needs"), ("hold", "hold"),
+                             ("startWhen", "wait"), ("waitFor", "wait"), ("held", "needs"),
+                             ("snoozeUntil", "hold"), ("parked", "wait"))
+                             if t.get(key) and (key != "snoozeUntil" or now < NOW + 86400)), "needs")
+            value = stops.effective_state(t, now)
+            assert value.blocker == expected
+            assert value == stops.effective_state(t, now)
+            assert t == before
+            assert set(asdict(value)) == {"state", "blocker", "kind", "owner", "until", "since", "why"}
+
+
+@pytest.mark.parametrize(("t", "blocker", "kind", "owner"), [
+    ({"status": "done", **FLAGS}, "", "", ""),
+    ({"limit": {"rest": "stuck", "until": PAST}}, "rest", "stuck", "board"),
+    ({"limit": {"until": FUTURE}}, "rest", "usage-limit", "board"),
+    ({"hold": {"by": "user"}}, "hold", "hold", "user"),
+    ({"startWhen": {"text": "T1", "blocked": "T1 discarded"}}, "needs", "start", "user"),
+    ({"complete": True}, "needs", "accept", "user"),
+    ({"needs": "choose the account"}, "needs", "question", "user"),
+    ({"parked": {"on": "you", "note": "answer"}}, "needs", "park", "user"),
+    ({"parked": {"on": "report", "note": "review"}}, "needs", "park", "user"),
+    ({"waitingReview": "R1"}, "wait", "review", "board"),
+    ({"waitingProbe": "P1"}, "wait", "probe", "board"),
+    ({"handoff": {"item": "review"}, "reviewLimit": {"count": 3}}, "needs", "review-limit", "orchestrator"),
+    ({"hold": True, "waitFor": "invalid", "parked": []}, "needs", "idle", "user"),
+])
+def test_mapping(t, blocker, kind, owner):
+    value = stops.effective_state(t, NOW)
+    assert (value.blocker, value.kind, value.owner) == (blocker, kind, owner)
+
+
+@pytest.mark.parametrize("fact", ["running", "deciding", "summarizing", "queued", "permission"])
+def test_activity_and_card_precedence(fact):
+    facts = stops.Facts(**{fact: True}, watchdog_at=FUTURE)
+    value = stops.effective_state(FLAGS, NOW, facts)
+    assert value.kind == ("permission" if fact == "permission" else "activity")
+    assert stops.effective_state({"status": "done"}, NOW, facts).state == "done"
+    with pytest.raises(FrozenInstanceError):
+        value.kind = "changed"
+
+
+def test_no_new_expiry_policy():
+    t = {"hold": FLAGS["hold"]}
+    assert stops.effective_state(t, NOW).until == ""
+    assert stops.effective_state(t, NOW) == stops.effective_state(t, NOW + 30 * 86400)
+    for now, expected in ((NOW, "hold"), (NOW + 86400, "needs"), (NOW + 86401, "needs")):
+        assert stops.effective_state({"snoozeUntil": FUTURE}, now).blocker == expected
+    assert stops.effective_state({"limit": {"rest": "stuck", "until": PAST}}, NOW).blocker == "rest"
+
+
+def legacy_read(t, now):
+    return {"rounds": rounds.thread_items("T2", t, now), "orch": orch.thread_now("T2")}
+
+
+def test_replay_preserves_consumers_and_disk(monkeypatch):
+    # Golden results were recorded from origin/main aa80bb7, without the projection.
+    fixtures = json.loads((pathlib.Path(__file__).parent / "fixtures" / "stop_replay.json").read_text())
+    # Apply only the independently recorded T606 handoff-round deltas.
+    delta = json.loads((pathlib.Path(__file__).parent / "fixtures" / "stop_replay_t606.json").read_text())
+    assert {row["case"] for row in delta["overrides"]} == {24, 25, 26}
+    for row in delta["overrides"]:
+        assert row["legacy"]["orch"] == fixtures[row["case"]]["legacy"]["orch"]
+        assert row["legacy"]["rounds"][0][0] == "handoff"
+        fixtures[row["case"]]["legacy"] = row["legacy"]
+    # Golden wording uses UTC; keep replay independent of the host timezone.
+    monkeypatch.setattr(orch.time, "localtime", time.gmtime)
+    for case in fixtures:
+        t = copy.deepcopy(case["thread"])
+        store.state = {"threads": {"T2": t}, "messages": [], "permissions": []}
+        store.procs.clear()
+        monkeypatch.setattr(orch.time, "time", lambda at=case["now"]: at)
+        before = copy.deepcopy(store.state)
+        disk = TMP / "replay.json"
+        disk.write_text(json.dumps(before))
+        original = disk.read_bytes()
+        expected = case["legacy"]
+        assert json.loads(json.dumps(legacy_read(t, case["now"]))) == expected
+        page = payload.page_state(store.state)
+        assert page["threads"]["T2"]["effective"] == asdict(stops.effective_state(t, case["now"]))
+        # Even if the observation is handed back to legacy readers, their behavior is unchanged.
+        observed = {**t, "effective": page["threads"]["T2"]["effective"]}
+        store.state["threads"]["T2"] = observed
+        assert json.loads(json.dumps(legacy_read(observed, case["now"]))) == expected
+        store.state["threads"]["T2"] = t
+        assert store.state == before
+        assert disk.read_bytes() == original
+
+
+@pytest.mark.parametrize(("thread", "messages", "permissions", "kind", "tab"), [
+    ({"run": "running"}, [], [], "activity", "working"),
+    ({"deciding": True}, [], [], "activity", "working"),
+    ({"needAfterSummary": "m1"}, [], [], "activity", "need"),
+    ({}, [{"id": "m1", "thread": "T2", "state": "queued"}], [], "activity", "working"),
+    ({}, [{"id": "m1", "thread": "T2", "state": "running"}], [], "activity", "working"),
+    ({"held": True}, [{"id": "m1", "thread": "T2", "state": "held"}], [], "start", "waiting"),
+    ({"run": "running"}, [], [{"id": "p1", "thread": "T2", "state": "waiting"}], "permission", "need"),
+    ({}, [], [{"id": "p1", "thread": "OTHER", "state": "waiting"}], "idle", "need"),
+    ({}, [], [{"id": "p1", "thread": "T2", "state": "allowed"}], "idle", "need"),
+    ({"status": "done", "run": "running"}, [], [], "", "working"),
+])
+def test_page_projection_preserves_legacy_payload(thread, messages, permissions, kind, tab):
+    state = {"threads": {"T2": {"id": "T2", **thread}}, "messages": messages, "permissions": permissions}
+    original = copy.deepcopy(state)
+    page = payload.page_state(state)
+    effective = page["threads"]["T2"].pop("effective")
+    assert effective["kind"] == kind
+    assert page == {"threads": {"T2": {**state["threads"]["T2"], "olderCount": 0, "autoAllowed": 0, "tab": tab}},
+                    "messages": messages, "permissions": [p for p in permissions if p["state"] == "waiting"],
+                    "batches": {}, "alwaysAllowed": {}}
+    assert state == original
+
+
+@pytest.mark.parametrize("setter", ["hold", "wait", "start"])
+def test_projection_of_real_setter_records(setter):
+    t = {"id": "T2", "status": "need"}
+    store.state = {"threads": {"T2": t}, "messages": [], "permissions": []}
+    store.procs.clear()
+    with store.lock:
+        if setter == "hold":
+            holds.put("T2", t, "kept for judge", "orchestrator")
+            record = t["hold"]
+        elif setter == "wait":
+            waits.put("T2", t, [{"thread": "T1", "is": "done"}], "continue", "orchestrator")
+            record = t["waitFor"]
+        else:
+            startwhen.put(t, [{"thread": "T1", "is": "done"}], "user")
+            record = t["startWhen"]
+        original = copy.deepcopy(t)
+        value = stops.effective_state(t, NOW)
+        assert value.blocker == ("hold" if setter == "hold" else "wait")
+        assert value.since == record.get("at", record.get("set"))
+        assert value.why == record.get("why", record.get("text"))
+        assert value.until == ""
+        assert t == original
