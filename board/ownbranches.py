@@ -110,7 +110,7 @@ def record(tid: str, command: str) -> None:
             if new:
                 _write(f, now + new)
     except Exception as error:
-        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+        logging.getLogger(__name__).warning("record failed (%s)", type(error).__name__)
 
 
 def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: str) -> bool:

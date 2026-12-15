@@ -1,0 +1,78 @@
+{
+  "screenshots": [
+    {
+      "path": "01_desktop_1440_main.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "02_desktop_1440_screens.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "screens"
+    },
+    {
+      "path": "03_desktop_1440_done_chat.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "done chat"
+    },
+    {
+      "path": "04_desktop_1440_stats.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats"
+    },
+    {
+      "path": "05_desktop_1440_new_thread.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "new thread"
+    },
+    {
+      "path": "06_narrow_970_main.png",
+      "viewport": {
+        "width": 970,
+        "height": 800
+      },
+      "view": "main"
+    },
+    {
+      "path": "07_mobile_390_main.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "main"
+    },
+    {
+      "path": "08_desktop_1440_grouped.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "grouped"
+    }
+  ],
+  "videos": [],
+  "timings_ms": {
+    "cold_load_median": 318.6710560000279,
+    "stats_warm": 9.12004000002753
+  },
+  "payload_bytes": {
+    "state_gzip": 18211,
+    "initial_sse": 249425
+  },
+  "errors": []
+}

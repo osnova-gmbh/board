@@ -101,7 +101,7 @@ def main() -> None:
         try:
             post("/api/stop", {"thread": "ORCH"})         # the main run's long step ends with it
         except Exception as error:
-            logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+            logging.getLogger(__name__).warning("main failed (%s)", type(error).__name__)
         srv.terminate()
         print("data folder:", D)
 

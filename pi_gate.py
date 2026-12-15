@@ -376,7 +376,7 @@ def codex_alive(rules: dict) -> None:
         if folder.is_dir():
             (folder / CODEX_ALIVE).write_text(str(os.getpid()), encoding="utf-8")
     except Exception as error:
-        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+        logging.getLogger(__name__).warning("codex_alive failed (%s)", type(error).__name__)
 
 
 def pi_answer(out: dict) -> str:
@@ -418,7 +418,7 @@ def codex_approved(rules: dict, command: str, cwd: str = "") -> None:
             with open(folder / CODEX_APPROVED, "a", encoding="utf-8", newline="\n") as f:
                 f.write(json.dumps({"at": time.time(), "command": command, "cwd": cwd}) + "\n")
     except Exception as error:
-        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+        logging.getLogger(__name__).warning("codex_approved failed (%s)", type(error).__name__)
 
 
 def main() -> None:

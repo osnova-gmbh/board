@@ -563,7 +563,7 @@ def went_through(t: dict[str, Any] | None, req: dict[str, Any]) -> None:
         hits = policy.classify_command(command, str(req.get("cwd") or t.get("cwd") or ""))
         grants.used(t, list(dict.fromkeys(h.cls for h in hits)), str(req.get("run") or "") or grants.run_now(t))
     except Exception as error:
-        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+        logging.getLogger(__name__).warning("went_through failed (%s)", type(error).__name__)
         # the answer is on its way to the agent: a booking that fails must never keep it back
 
 

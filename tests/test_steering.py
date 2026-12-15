@@ -395,6 +395,28 @@ class FakeProc:
 
 
 class AdapterEdges(unittest.TestCase):
+    def test_agy_ignores_response_without_integer_step_index(self):
+        a = steer_runner.AgyAdapter(FakeProc())
+        for step in (None, "0", [], {}):
+            a.on_line(json.dumps({"event": "step_update", "step_update": {
+                "step_type": "agent_response", "step_index": step, "text_delta": "invalid"}}))
+        self.assertEqual(a.texts, {})
+        a.on_line(json.dumps({"event": "step_update", "step_update": {
+            "step_type": "agent_response", "step_index": 0, "text_delta": "valid"}}))
+        self.assertEqual(a.texts, {0: "valid"})
+
+    def test_claude_ignores_switch_response_after_switch_cleared(self):
+        a = steer_runner.ClaudeAdapter(FakeProc())
+        a.switch_id = "stale"
+        out, sys.stdout = sys.stdout, io.StringIO()
+        try:
+            a.on_line(json.dumps({"type": "control_response", "response": {
+                "request_id": "stale", "subtype": "success"}}))
+            self.assertNotIn("board.model", sys.stdout.getvalue())
+        finally:
+            sys.stdout = out
+
+
     def test_claude_ends_only_when_every_message_was_answered(self):
         out, sys.stdout = sys.stdout, io.StringIO()
         try:

@@ -47,7 +47,7 @@ def summary_note(prompt: str, tid: str) -> dict[str, Any]:
             if note["summary"]:
                 return note
         except Exception as error:
-            logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+            logging.getLogger(__name__).warning("summary_note failed (%s)", type(error).__name__)
             continue
     raise RuntimeError("no summary engine returned a usable note")
 

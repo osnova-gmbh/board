@@ -581,7 +581,7 @@ def run(cfg):
                     try:
                         emit({"type": "board.note", "text": f"runner skipped a line: {type(e).__name__}: {str(e)[:200]}"})
                     except Exception as error:
-                        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+                        logging.getLogger(__name__).warning("reader failed (%s)", type(error).__name__)
         finally:
             if errs:
                 try:
@@ -589,7 +589,7 @@ def run(cfg):
                     if isinstance(ad, AgyAdapter):
                         ad.ended()
                 except Exception as error:
-                    logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+                    logging.getLogger(__name__).warning("reader failed (%s)", type(error).__name__)
             with ad.lock:
                 ad.finish()                        # the agent went away
     rd = threading.Thread(target=reader, daemon=True)

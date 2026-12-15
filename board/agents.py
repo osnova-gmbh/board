@@ -258,8 +258,8 @@ def codex_app_exe() -> str:
         exe = pathlib.Path(loc[-1]) / CODEX_APP_EXE if loc else None
         if exe and exe.is_file():
             return str(exe)
-    except Exception as error:
-        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+    except (OSError, subprocess.SubprocessError) as error:
+        logging.getLogger(__name__).debug("Codex desktop discovery unavailable (%s)", type(error).__name__)
     return ""
 
 

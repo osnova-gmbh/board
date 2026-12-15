@@ -418,7 +418,7 @@ def log_error(error: BaseException) -> None:
         with open(log, "a", encoding="utf-8", newline="\n") as f:
             f.write(f"{stamp} {type(error).__name__}: {what}{where}\n")
     except Exception as error:
-        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+        logging.getLogger(__name__).warning("log_error failed (%s)", type(error).__name__)
         # a log that can't be written is no reason to be in the way either
 
 

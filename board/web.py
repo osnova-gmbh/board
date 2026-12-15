@@ -75,7 +75,7 @@ def warm_stats() -> None:
     try:
         _stats_payload("week", "engine", {d: [] for d in usage.DIMS})
     except Exception as error:
-        logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+        logging.getLogger(__name__).warning("warm_stats failed (%s)", type(error).__name__)
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
@@ -641,7 +641,7 @@ class H(BaseHTTPRequestHandler):
                         self.wfile.write(b"event: ping\ndata: 1\n\n")
                     self.wfile.flush()
             except Exception as error:
-                logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+                logging.getLogger(__name__).warning("do_GET failed (%s)", type(error).__name__)
             finally:
                 with store.lock:
                     payload.feed.unsubscribe(q)

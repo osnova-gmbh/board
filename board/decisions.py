@@ -1616,7 +1616,7 @@ def redecide_waiting(why: str, only: list[str] | None = None, review_msg_id: str
                     else:
                         decide_next(tid, last, summary)
             except Exception as error:
-                logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+                logging.getLogger(__name__).warning("work failed (%s)", type(error).__name__)
                 # decide_next logs its own failures
             finally:
                 _again.discard(tid)

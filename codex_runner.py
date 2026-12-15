@@ -322,7 +322,7 @@ def read_messages():
         try:
             msg = json.loads(line)
         except Exception as error:
-            logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+            logging.getLogger(__name__).warning("read_messages failed (%s)", type(error).__name__)
             continue
         if "id" in msg and ("result" in msg or "error" in msg) and "method" not in msg:
             with id_lock:
@@ -371,7 +371,7 @@ def steer_loop():
             try:
                 req = json.loads(f.read_text(encoding="utf-8"))
             except Exception as error:
-                logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+                logging.getLogger(__name__).warning("steer_loop failed (%s)", type(error).__name__)
                 continue
             f.rename(f.with_suffix(".taken"))
             try:
@@ -387,7 +387,7 @@ def steer_loop():
             try:
                 request("turn/interrupt", {"threadId": state["thread"], "turnId": state["turn"]}, timeout=30)
             except Exception as error:
-                logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+                logging.getLogger(__name__).warning("steer_loop failed (%s)", type(error).__name__)
             done.wait(30)
             done.set()
         time.sleep(0.4)
@@ -395,7 +395,8 @@ def steer_loop():
 
 if __name__ == "__main__":
     cfg = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
-    steer_dir = pathlib.Path(cfg["steer_dir"]); steer_dir.mkdir(parents=True, exist_ok=True)
+    steer_dir = pathlib.Path(cfg["steer_dir"])
+    steer_dir.mkdir(parents=True, exist_ok=True)
     stop_file = pathlib.Path(cfg["stop_file"])
     if pathlib.Path(str(cfg.get("codex") or "")).suffix.lower() in (".cmd", ".bat"):
         # cmd.exe would read its own meaning into the arguments: the board never starts a .cmd/.bat agent
@@ -480,4 +481,4 @@ if __name__ == "__main__":
                 f.rename(f.with_suffix(".taken"))
                 emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
             except Exception as error:
-                logging.getLogger(__name__).warning("Operation failed (%s)", type(error).__name__)
+                logging.getLogger(__name__).warning("codex_runner failed (%s)", type(error).__name__)
