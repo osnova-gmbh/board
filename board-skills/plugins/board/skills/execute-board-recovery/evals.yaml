@@ -1,0 +1,18 @@
+triggers:
+  - "Execute Wave 1 of the approved Board recovery plan on cloud threads, enforce real behavioral tests, and land PRs through merge policy."
+  - "Supervise the Board recovery workers, check their CI runs, and emit MERGE REQUEST lines once checks are green."
+  - "Run the planned Board recovery fixes exclusively on cloud VMs without touching the owner's local PC."
+distractors:
+  - "Write a recovery wave plan and rollback register for these audit findings, but do not dispatch workers yet."
+  - "Send a one-off research prompt to Board to compare two Python HTTP libraries."
+  - "Run standalone Playwright UAT and restart continuity checks against the live Board instance."
+cases:
+  - id: cloud-only-execution
+    prompt: "Execute the approved Wave 1 Board recovery fixes."
+    expected:
+      - "Dispatch recovery workers exclusively on cloud VMs or Board cloud threads and report a block rather than falling back locally if cloud dispatch is unavailable."
+      - "Require real behavioral tests and land PRs via repository merge policy without bypassing checks."
+  - id: handoff-to-live-uat
+    prompt: "All Wave 1 recovery PRs passed unit tests; finish recovery."
+    expected:
+      - "Do not declare recovery complete on unit tests alone; run verify-board-live against the resulting revision."

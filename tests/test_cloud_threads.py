@@ -160,7 +160,7 @@ class ARun(unittest.TestCase):
                  {"type": "result", "is_error": False, "result": "all done", "total_cost_usd": 0.02}]
         log.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
-                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), mock.patch.object(runs.decisions, "decide_next"):
             runs.read_run("T5", msg, 0, log)
         self.assertEqual((t["cloudSid"], t["cloudUrl"]), ("session_s1", "https://claude.ai/code/session_s1"))
         self.assertEqual(t["cloudModel"], "claude-opus-5-5")
@@ -176,7 +176,7 @@ class ARun(unittest.TestCase):
                     {"type": "tool_use", "name": "Bash", "input": {"command": "git push origin main"}}]}},
                  {"type": "result", "is_error": False, "result": "done", "total_cost_usd": 0.01}]
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
-                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), mock.patch.object(runs.decisions, "decide_next"):
             runs.read_run("T5", msg, 0, TMP / "T5-r2.jsonl")
         self.assertEqual([s["command"] for s in msg["cloudSteps"]], ["git push origin main"])
         self.assertEqual(msg["answer"], "done")
@@ -189,7 +189,7 @@ class ARun(unittest.TestCase):
         lines = [{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "git push origin main"}}]}},
                  {"type": "result", "is_error": False, "result": "done", "total_cost_usd": 0.01}]
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
-                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), mock.patch.object(runs.decisions, "decide_next"):
             runs.read_run("T5", msg, 0, TMP / "T5-r3.jsonl")
         self.assertNotIn("cloudSteps", msg)
         self.assertNotIn("cloud", t)
@@ -205,7 +205,7 @@ class NativeCloudOutcomes(unittest.TestCase):
         msg = {"id": "native-result", "thread": "T5", "text": "task", "state": state, "at": store.now()}
         store.state["messages"].append(msg)
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
-                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), mock.patch.object(runs.decisions, "decide_next"):
             runs.read_run("T5", msg, 0, TMP / "T5-native-result.jsonl")
         return t, msg
 
@@ -243,7 +243,7 @@ class LostConversation(unittest.TestCase):
         lines = [{"type": "result", "subtype": "error_during_execution", "is_error": True, "session_id": "gone-1",
                   "errors": ["No conversation found with session ID: gone-1"], "total_cost_usd": 0}]
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
-                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"):
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), mock.patch.object(runs.decisions, "decide_next"):
             runs.read_run("T5", msg, 0, TMP / "T5-y.jsonl")
         self.assertNotIn("ccid", t)          # the next run starts a fresh conversation
 
@@ -255,7 +255,7 @@ class BrokeOff(unittest.TestCase):
 
     def end(self, t, msg):
         lines = [{"type": "system", "subtype": "init"}]      # the process ended before any answer
-        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)),                 mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"),                 mock.patch.object(runs.threading, "Timer", side_effect=AssertionError("no timer: a dated entry in the state")):
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)),                 mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), mock.patch.object(runs.decisions, "decide_next"),                 mock.patch.object(runs.threading, "Timer", side_effect=AssertionError("no timer: a dated entry in the state")):
             runs.read_run("T5", msg, 0, TMP / "T5-b.jsonl")
         a = t.get("autoContinue")                # what the board promised: when, after which message, which try
         return [(round(store.ts(a["due"]) - time.time()), (a["msg"], a["n"]))] if a else []
@@ -400,7 +400,7 @@ class MovingItself(unittest.TestCase):
         self.assertTrue(t["cloud"] and msg["toCloud"])
         lines = [{"type": "result", "is_error": False, "result": "moved to the cloud", "total_cost_usd": 0.01}]
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
-                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), mock.patch.object(runs.decisions, "decide_next"), \
                 mock.patch.object(runs, "start_run"):
             runs.read_run("T5", msg, 0, TMP / "T5-x.jsonl")
         again = [m for m in store.state["messages"] if m["state"] == "queued"]
