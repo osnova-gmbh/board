@@ -16,7 +16,7 @@ os.environ["BOARD_DATA"] = str(TMP)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[name]
-from board import config, orch, payload, rounds, stops, store
+from board import config, holds, orch, payload, rounds, startwhen, stops, store, waits
 assert config.DATA == TMP
 
 NOW = 1797206400  # 2026-12-14T00:00:00Z
@@ -142,3 +142,27 @@ def test_page_projection_preserves_legacy_payload(thread, messages, permissions,
                     "messages": messages, "permissions": [p for p in permissions if p["state"] == "waiting"],
                     "batches": {}, "alwaysAllowed": {}}
     assert state == original
+
+
+@pytest.mark.parametrize("setter", ["hold", "wait", "start"])
+def test_projection_of_real_setter_records(setter):
+    t = {"id": "T2", "status": "need"}
+    store.state = {"threads": {"T2": t}, "messages": [], "permissions": []}
+    store.procs.clear()
+    with store.lock:
+        if setter == "hold":
+            holds.put("T2", t, "kept for judge", "orchestrator")
+            record = t["hold"]
+        elif setter == "wait":
+            waits.put("T2", t, [{"thread": "T1", "is": "done"}], "continue", "orchestrator")
+            record = t["waitFor"]
+        else:
+            startwhen.put(t, [{"thread": "T1", "is": "done"}], "user")
+            record = t["startWhen"]
+        original = copy.deepcopy(t)
+        value = stops.effective_state(t, NOW)
+        assert value.blocker == ("hold" if setter == "hold" else "wait")
+        assert value.since == record.get("at", record.get("set"))
+        assert value.why == record.get("why", record.get("text"))
+        assert value.until == ""
+        assert t == original

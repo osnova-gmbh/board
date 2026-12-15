@@ -47,7 +47,7 @@ def effective_state(t: Mapping[str, Any], now: float, facts: Facts = Facts()) ->
     def result(blocker: Literal["rest", "wait", "hold", "needs"], kind: str,
                owner: str, data: Mapping[str, Any], why: Any = "", until: str = "") -> Effective:
         return Effective("needs" if owner == "user" else "working", blocker, kind, owner,
-                         until or str(data.get("until") or ""), str(data.get("at") or ""),
+                         until or str(data.get("until") or ""), str(data.get("at") or data.get("set") or ""),
                          str(why or data.get("why") or data.get("text") or ""))
 
     if t.get("status") == "done":

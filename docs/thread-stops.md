@@ -549,7 +549,7 @@ Activity and card facts are supplied by the caller; the classifier does not insp
 | `parked` | wait / needs | board / user | outside and board / you and report |
 | `waitingReview`, `waitingProbe` | wait | board | existing review/probe reference |
 
-Legacy `until` and `at` are exposed verbatim when present. Missing deadlines stay empty. A past
+Legacy `until` and `at` (or wait/start `set`) are exposed verbatim when present. Missing deadlines stay empty. A past
 rest/hold deadline does not escalate or release anything: existing consumers still own clearing it.
 The proposed invariant that every working thread has a clock is therefore **not yet enforced**.
 
