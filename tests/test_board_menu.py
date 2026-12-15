@@ -54,7 +54,7 @@ class RestartNotes(unittest.TestCase):
         store.state = {"threads": {"T1": {"deciding": True}, "T2": {"run": "running"}}, "messages": []}
         why = " ".join(runs.restart_notes())
         self.assertIn("deciding T1", why)
-        self.assertIn("T2 run without a process id", why)
+        self.assertIn("T2 has no process id yet", why)
 
 
 class StopRun(unittest.TestCase):
