@@ -34,14 +34,23 @@ def _journal():
     return config.STATE_FILE.parent / "send-queue"
 
 
+_checkpoint_threads: set[str] = set()
+_last_entry = 0
+
+
 def record_send(msg, before, thread):
     """One durable file per admission. Keep just the thread changes needed to replay it."""
+    global _last_entry
     folder = _journal()
     folder.mkdir(exist_ok=True)
-    path = folder / f"{time.time_ns():020}-{msg['id']}.json"
+    _last_entry = max(time.time_ns(), _last_entry + 1)
+    path = folder / f"{_last_entry:020}-{msg['id']}.json"
     tmp = path.with_suffix(".tmp")
     data = {"message": msg, "set": {k: v for k, v in thread.items() if k not in before or v != before[k]},
             "remove": list(before.keys() - thread.keys())}
+    if msg["thread"] not in _checkpoint_threads:
+        # A newly created thread may itself still be waiting for its first snapshot.
+        data["newThread"] = thread
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(data, f)
         f.flush()
@@ -54,7 +63,11 @@ def _recover(got):
     for path in sorted(_journal().glob("*.json")):
         entry = json.loads(path.read_text(encoding="utf-8"))
         msg = entry["message"]
-        if msg["id"] in seen or msg["thread"] not in got["threads"]:
+        if msg["id"] in seen:
+            continue
+        if "newThread" in entry:
+            got["threads"].setdefault(msg["thread"], entry["newThread"])
+        if msg["thread"] not in got["threads"]:
             continue
         thread = got["threads"][msg["thread"]]
         thread.update(entry["set"])
@@ -86,7 +99,7 @@ def load() -> dict[str, Any]:
             got.setdefault("messages", [])
             got.setdefault("permissions", [])
             return _recover(got)
-    return {"threads": {}, "messages": [], "permissions": [], "alwaysAllowed": {}}
+    return _recover({"threads": {}, "messages": [], "permissions": [], "alwaysAllowed": {}})
 
 
 CANARY = os.environ.get("BOARD_CANARY") == "1"
@@ -307,7 +320,6 @@ _live_only = ContextVar("live_only", default=False)
 def save_and_push():
     if CANARY:
         return
-    global _save_generation
     with lock:
         expired = clear_expired_snoozes()
         keep_orch_buttons()
@@ -319,7 +331,7 @@ def save_and_push():
             for name in grants.NO_ALWAYS:
                 allowed["classes"].pop(name, None)
         page_payload.feed.publish(state, live_only=_live_only.get() and not expired)
-        persist()
+    persist()
 
 
 # The server coalesces saves. Startup, offline tools and final shutdown save synchronously.
@@ -336,7 +348,7 @@ def persist():
 
 
 def flush():
-    global _save_generation
+    global _save_generation, _checkpoint_threads
     with lock:
         _dirty.clear()
         snap = copy.deepcopy(state)
@@ -348,6 +360,7 @@ def flush():
             return
         placed = _write_snapshot(snap)
         if placed:
+            _checkpoint_threads = set(snap["threads"])
             for path in entries:
                 path.unlink(missing_ok=True)
     _after_place(placed, generation)

@@ -1386,6 +1386,12 @@ class H(BaseHTTPRequestHandler):
                 if h:
                     return self._json(409, {"error": f"{tid} is on hold", "hold": h})
                 return self._json(403, {"error": "only the user may compact a thread"})
+            wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
+            if wt:
+                with store.lock:
+                    if holds.hold_of(t) and not self._user():
+                        return self._json(409, {"error": f"{tid} is on hold"})
+                return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
             with store.lock:
                 if key:
                     previous = next((m for m in reversed(store.state["messages"]) if m.get("sendKey") == key), None)
@@ -1419,14 +1425,13 @@ class H(BaseHTTPRequestHandler):
                                   message=textrules.short(text, 200))
                     elif h and not text.lower().startswith("independent "):
                         self._lift_hold(tid, t)        # the user's own message: the hold ends
-                    wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
                     bs, held = threads.BOARD_SETTINGS.match(text), False
                     if bs:                                       # the user's click changes the thread's settings
                         why = threads.apply_settings(tid, mode=bs.group(1), allow=bs.group(2), revoke=bs.group(3))
                         if why:
                             return self._json(409, {"error": why})
                         text = f"The board changed this thread's settings ({text.split(':', 1)[1].strip()}). Retry what was blocked."
-                    elif not wt and status.read_only_probe(t) and probes.CHANGE_REQUEST.match(text)                         and not re.match(r"(?i)^\s*(read-only:|independent \w+ review)", text):
+                    elif status.read_only_probe(t) and probes.CHANGE_REQUEST.match(text)                         and not re.match(r"(?i)^\s*(read-only:|independent \w+ review)", text):
                         # a read-only probe can't change files: offer a work thread instead of hitting permission walls
                         if tid not in store.procs:
                             t["status"] = "need"
@@ -1434,8 +1439,6 @@ class H(BaseHTTPRequestHandler):
                         t["options"] = [probes.work_thread_option(text),
                                         {"label": "ask it read-only", "text": "Read-only: " + text, "rec": False}]
                         held = True
-                    if wt:
-                        return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
                     if held:
                         store.save_and_push()
                         return self._json(200, {"ok": True, "held": True})
