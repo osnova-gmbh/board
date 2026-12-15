@@ -173,6 +173,40 @@ def check_push(page, url):
     assert page.evaluate("window.receivedStatus && boardStream.readyState === EventSource.OPEN")
 
 
+def test_chat_selection_survives_pending_screen_scroll(tmp_path: Path) -> None:
+    """A deck scroll settling after a row click must not redirect the conversation."""
+    build(tmp_path)
+    with server(tmp_path) as (url, _log), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        try:
+            page = browser.new_page(base_url=url)
+            page.clock.install(time=0)
+            page.clock.pause_at(1000)
+            page.goto("/")
+            expect(page.locator("#scr-pos")).to_be_visible()
+            # Queue the deck's real scroll handler, then switch and select in one
+            # task, before its 250 ms settle callback can run. Network stays real.
+            with page.expect_response("**/api/messages?thread=T1") as history:
+                page.evaluate("""() => {
+                    document.getElementById('scr-feed').dispatchEvent(new Event('scroll'));
+                    document.getElementById('panel-view').click();
+                    document.querySelector('[data-f="done"]').click();
+                    document.querySelector('[data-t="T1"] .row-name').click();
+                }""")
+            assert history.value.status == 200
+            conv = page.locator("#conv")
+            expect(conv).to_contain_text("Report T1/0 verified")
+            page.locator("#msg").fill("Draft for T1")
+            page.clock.fast_forward(300)
+            expect(page.locator('#rows [aria-selected="true"]')).to_have_attribute("data-t", "T1")
+            expect(page.locator("#msg")).to_have_attribute("placeholder", re.compile(r"^write to T1\b"))
+            expect(page.locator("#msg")).to_have_value("Draft for T1")
+            expect(conv).to_contain_text("Report T1/0 verified")
+            expect(conv).not_to_contain_text("Report ORCH/")
+        finally:
+            browser.close()
+
+
 def test_board(tmp_path):
     zombie = build(tmp_path)
     errors, timings = [], []
