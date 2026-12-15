@@ -1614,7 +1614,7 @@
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
         scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
-        settle=setTimeout(()=>{ const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
+        settle=setTimeout(()=>{ if(view!=="screens") return; const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
       scrWatch(feed);
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
       // whose text is longer than the panel scrolls inside itself first
