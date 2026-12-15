@@ -308,3 +308,20 @@ def test_audit_has_safe_identity_without_credentials(server):
         entry = stream.read().decode()
     assert '"via": "mobile:primary"' in entry or '"via":"mobile:primary"' in entry
     assert SECRET not in entry and TOKEN not in entry and header not in entry
+
+
+
+def test_exact_raw_query_over_http(server):
+    store.state["threads"]["T1"] = {"id": "T1", "title": "test", "run": "idle", "status": "need"}
+    target = "/api/messages?thread=T1&x=%2f&x=two+words"
+    header = sign(target=target)
+    assert request(server, target=target.replace("%2f", "%2F"), headers=[(auth.HEADER, header)])[0] == 401
+    assert request(server, target=target, headers=[(auth.HEADER, header)])[0] == 200
+
+
+def test_request_line_whitespace_cannot_crash_auth(server):
+    import socket
+    with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as conn:
+        wire = "GET\t/api/state\tHTTP/1.0\r\nHost: phone.example\r\nX-Cogit-Auth: " + sign() + "\r\n\r\n"
+        conn.sendall(wire.encode())
+        assert b"200" in conn.recv(4096).split(b"\r\n", 1)[0]

@@ -423,7 +423,7 @@ class H(BaseHTTPRequestHandler):
             self.close_connection = True
             self._json(401, {"error": "invalid mobile authentication"})
             return False
-        target = self.requestline.split(" ")[1]
+        target = self.requestline.split()[1]
         identity = mobile_auth.verify(self.headers, method, target, raw)
         if not identity:
             self.close_connection = True
