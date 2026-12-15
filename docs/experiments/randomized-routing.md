@@ -73,6 +73,22 @@ This tests exchangeability under a sharp no-effect null with independent within-
 
 Before enabling automatic retirement, replay the scheduler on synthetic manifests with equal arms, large harm, clustered outages, drift, delayed outcomes and quota pauses. Measure family false stops, harm detection by look, wasted tickets and missed deadlines over at least 10,000 seeds. Keep decisions advisory if calibration fails. Later, an SPRT on independent discordances can accumulate log likelihood for loss probability .75 vs .50 with a prespecified error allocation and sample floor. Recalibrate for dependence and truncation. Thompson sampling optimizes short-term reward but can starve expensive arms and chase early easy work. Defer it until delayed rewards, minimum exploration, logged conditional probabilities, overlap and propensity-weighted evaluation against a fixed holdout policy are validated.
 
+### How much work could retirement actually save?
+
+At 140 starts/day with four arms and perfect matching, 35 blocks start per day. With uniform dispatch and 72-hour follow-up, look n matures n/35 + 3 days into the seven-day dispatch window. The table gives cumulative probabilities of crossing the proposed rule for **one** challenger and the maximum remaining slots that could be redirected at each look. Assume a 70% reference success rate, independent binary outcomes, four or more repos, no missing observations and no delay beyond follow-up.
+
+| Mature blocks | Elapsed days | Future slots per arm | Equal (70%) | Challenger 60% | Challenger 50% | Challenger 40% |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 4.43 | 90 | 0.28% | 4.32% | 23.57% | 60.79% |
+| 125 | 6.57 | 15 | 0.62% | 16.82% | 72.20% | 98.50% |
+| 200 | 8.71 | 0 | 0.89% | 32.47% | 93.46% | 99.98% |
+
+Reproduce by propagating probability mass starting at (D,L) = (0,0). For challenger success p, add (1,1) with probability 0.7(1−p), (1,0) with 0.3p and (0,0) otherwise. At each scheduled n remove states satisfying both 10(2L−D) ≥ n and 180 times the sum of binomial coefficients C(D,j) for j from L through D ≤ 2^D. The removed mass accumulated through each look gives the table. These are exact recursions rounded for display. Shared controls correlate the three tests. Under these equal-arm assumptions a union bound gives at most 2.68% chance of any false pause through look three.
+
+**Implication for January 5.** Even a 20-point deficit is likely to survive the first look, by which time 155 tickets have already gone to that arm. The final look informs the next campaign. With two arms at 70 blocks/day, look 50 matures after 3.71 days and leaves 230 slots per arm. Choose two arms if early redirection matters more than breadth. Freeze daily block membership but draw just before dispatch so unassigned slots remain available. Record the original randomized slot, actual service destination and its probability separately. After one retirement in four arms, the reference receives half the work while only one quarter is randomized reference evidence. Reserve that extra capacity or throttle. Never reroute already assigned tickets.
+
+The fixed-look calculation cannot validate a live scheduler with outages and shared queues. For each challenger publish the observed gap at every scheduled look and a simultaneous uncertainty bound. For independent block differences in [−1,1], a conservative two-sided [Hoeffding bound](https://doi.org/10.1080/01621459.1963.10500830) uses half-width sqrt(2 ln(2 × 9 / .05) / n), clipped to the feasible range after adding and subtracting. At 200 blocks that is about 24 percentage points. This protects the nine scheduled estimates without relying on a fitted model. The exact sign test addresses the sharper exchangeability question. Treat model intervals after selection as exploratory and confirm any promotion on fresh work.
+
 ## Where execution saturates
 
 | Topology | Benefit | Failure mode and decision |
@@ -92,6 +108,10 @@ Before enabling automatic retirement, replay the scheduler on synthetic manifest
 | 14 dispatch days | 71.4 | 4.25 → 5 |
 | 10 dispatch days | 100 | 5.95 → 6 |
 | 7 dispatch days after four setup and three follow-up days | 142.9 | 8.50 → 9 |
+
+**Capacity gate for the 8–12 cogit.core repositories.** Eight one-hour slots at 70% utilization yield 134.4 starts/day, below 140 even before ramp-up. If the first day averages four slots, it covers about 67 starts. The remaining six days require about 152.2/day, or ten slots at the same utilization. Rehearse that ceiling before admitting the full backlog. If limited to eight after that first day, budget roughly 893 starts including the pilot (20 + 67.2 + 6 × 134.4). Reduce scope further for any tighter constraint.
+
+For a concrete quota check, 35 four-arm blocks/day with two arms sharing a pool require 70 starts/day from that pool. At 11.4 available percentage points/day it must sustain at most 0.163 points per start including review. At 0.5 points/start it can fund only 11 complete blocks/day, or 44 starts across all four arms, even if other pools have unused capacity. Recompute per pool after a pause. A second VPS using the same account changes none of these numbers.
 
 Use actual remaining tickets divided by remaining dispatch hours. Multiply by measured mean occupied slot hours including follow-ups and divide by target utilization. At two hours per ticket the last row needs 18 slots. Release slots during external waits while separately capping outstanding PRs. At 100 starts/day and 12 hours to settlement expect about 50 open items. Even ten minutes of human review each takes 16.7 reviewer-hours daily. Forecast **accepted** throughput as starts times observed yield after accounting for maturity lag. At 80% yield 1,000 starts give 800 clean outcomes. A requirement for 1,000 accepted changes needs a different scope or remediation budget.
 
@@ -125,6 +145,6 @@ Provide a read-only campaign query showing ready, assigned, verified, quarantine
 1. **Days 1–2, release owner.** Freeze eligible work, exclusions, reference, outcome rules, authority and hard budgets. Check actual provider receipts, quota resets, reviewers and queue setup. Remove unsupported arms. If no common verified pair exists, deliver normal work without comparative claims.
 2. **Days 1–3, Board maintainer.** Build the coordinator ledger, deterministic block replay, outbox, lease fencing and kill switch. Exercise restart after dispatch, duplicate events, late receipts, failover, missing skill result, stale SHA and lost queue acknowledgment with fake workers. Require zero duplicate starts and no unauthorized writes.
 3. **Days 3–4, operator.** Run fixture probes, a 1,000-record load rehearsal and a small A/A wave of 20 distinct low-risk tickets under identical configurations. Verify receipts, joins, spend and blinded scoring manually. Treat this as a plumbing check only. Exclude pilot labels from challenger tests. Continue watching the full 72-hour tail.
-4. **Days 5–11, release lead.** Start eligible live blocks at two slots, expand through four and eight only within measured limits. Recalculate the forecast daily. With 20 pilot tasks counted toward delivery, 980 over seven days still requires 140/day. Narrow scope immediately if provider, review or landing capacity falls short. Keep statistical retirement advisory until calibration passes.
+4. **Days 5–11, release lead.** Start eligible live blocks at two slots, expand through four and eight toward the recalculated ceiling only within measured limits. Recalculate the forecast daily. With 20 pilot tasks counted toward delivery, 980 over seven days still requires 140/day. Narrow scope immediately if provider, review or landing capacity falls short. Keep statistical retirement advisory until calibration passes.
 5. **Days 12–14, evaluator.** Drain, reconcile every draw and incident, publish denominators, uncertainty, costs and missingness, and schedule the seven-day update. Leave unresolved arms undecided. Record a reversible routing recommendation for the next epoch.
 6. **After release.** Validate on fresh tickets, then automate bounded retirement. Add isolated shards for measured host contention, PostgreSQL and remote Boards for independent writers, and adaptive allocation only after the fixed design can be replayed and audited.
