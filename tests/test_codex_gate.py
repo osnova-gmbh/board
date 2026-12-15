@@ -461,6 +461,26 @@ class TheCheckRecordsWhatItLetsThrough(unittest.TestCase):
         self.assertIn("deny", out.stdout)
         self.assertEqual(self.lines(), [])
 
+    def test_a_fresh_disk_receipt_authorizes_the_exact_worktree_script(self):
+        def module(name, filename):
+            spec = importlib.util.spec_from_file_location(name, HERE / filename)
+            result = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(result)
+            return result
+        gate = module("receipt_writer", "pi_gate.py")
+        runner = module("receipt_reader", "codex_runner.py")
+        runner.cfg = {"alive": str(self.folder / "alive")}
+        script = ('git worktree add -b feat/sync-cogit-skills-from-foundation-skillplane '
+                  '"$env:TEMP\\cogit-foundation-sync-wt" origin/main')
+        cwd = "C:\\cogit\\cogit-core\\cogit-foundation"
+        rules = json.loads(self.gate["env"]["BOARD_PI_GATE"])["rules"]
+        gate.codex_approved(rules, script, cwd)
+        display = json.dumps(TEST_SHELL) + ' -Command ' + json.dumps(script)
+        with mock.patch.dict(os.environ, LOCALAPPDATA=str(TMP / "trusted")):
+            self.assertFalse(runner.board_approved(display + ' extra', cwd))
+            self.assertTrue(runner.board_approved(display, "c:/COGIT/cogit-core/cogit-foundation"))
+            self.assertFalse(runner.board_approved(display, cwd))
+
     def test_actual_tool_workdir_reaches_the_permission_bridge(self):
         spec = importlib.util.spec_from_file_location("pi_gate_context", HERE / "pi_gate.py")
         gate = importlib.util.module_from_spec(spec)
