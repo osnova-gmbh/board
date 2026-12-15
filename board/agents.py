@@ -414,7 +414,7 @@ def thread_mode(t) -> str:
 
 def read_only(t) -> bool:
     """The thread only reads, whatever engine runs it: plan mode, or a probe in its parent's folder."""
-    return thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch"))
+    return thread_mode(t) == "plan" or t.get("kind") == "review" or (t.get("kind") == "probe" and not t.get("probeScratch"))
 
 
 def codex_read_only(t) -> bool:

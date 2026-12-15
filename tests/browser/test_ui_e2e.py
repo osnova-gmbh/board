@@ -28,8 +28,9 @@ def server(data):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     env.update(BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "settings.json"),
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
-               BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY="strict")
+               BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
     (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+    (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
     log = data / "stderr.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
         try:
@@ -283,3 +284,72 @@ def test_board(tmp_path):
         "errors": errors,
     }
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def test_settings_four_tabs_persist(tmp_path):
+    OUT.mkdir(parents=True, exist_ok=True)
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+
+        def open_settings():
+            page.locator("#menu-btn").click()
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+
+        page.goto(url)
+        open_settings()
+        expect(page.locator("#settings-local-count")).to_have_text("0 active local runs on this PC")
+        page.get_by_label("Local concurrency cap", exact=True).fill("7")
+        page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
+        page.get_by_role("tab", name="Reviews", exact=True).click()
+        page.get_by_label("Reviewer routing", exact=True).select_option("matrix")
+        routes = page.locator(".settings-route")
+        routes.nth(0).get_by_label("From engine", exact=True).select_option("claude")
+        routes.nth(0).get_by_label("To engine", exact=True).select_option("codex")
+        routes.nth(1).get_by_label("From engine", exact=True).select_option("codex")
+        routes.nth(1).get_by_label("To engine", exact=True).select_option("antigravity")
+        page.get_by_role("tab", name="Limits & Safety", exact=True).click()
+        page.locator('[data-preset=".env*"]').click()
+        page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
+        expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
+        page.get_by_label("the name of a production system", exact=True).fill("t669-production")
+        page.locator("[data-who-name-add]").click()
+        expect(page.locator("#who-foot")).to_contain_text("saved")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        saved = json.loads((tmp_path / "settings.json").read_text())
+        assert saved["local_runs_max"] == 7
+        assert saved["review_routing"]["matrix"]["claude"] == "codex"
+        policy = json.loads((tmp_path / "policy.json").read_text())
+        assert "t669-production" in policy["production_names"]
+        assert policy["never_touch"][0]["glob"] == "**/.env*"
+        page.reload()
+        open_settings()
+        expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        expect(page.get_by_label("Antigravity cloud project", exact=True)).to_have_value("board-t669")
+        page.get_by_role("tab", name="Reviews", exact=True).click()
+        expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
+        expect(page.locator(".settings-route").nth(0).get_by_label("From engine", exact=True)).to_have_value("claude")
+        expect(page.locator(".settings-route").nth(0).get_by_label("To engine", exact=True)).to_have_value("codex")
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("120")
+        expect(page.locator(".who-name")).to_contain_text("t669-production")
+        for width in (1440, 390):
+            page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
+            for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
+                page.get_by_role("tab", name=tab, exact=True).click()
+                page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
+                assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+                page.screenshot(path=OUT / f"settings-{width}-{slug}.png", animations="disabled")
+        page.get_by_role("tab", name="Limits & Safety", exact=True).click()
+        expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
+        page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
+        expect(page.locator("#settings-path-result")).to_have_text("No matching rule")
+        assert page.request.get(url + "/api/usage").json() == page.request.get(url + "/api/stats").json()["usage"]
+        assert not errors, errors
+        browser.close()

@@ -1,15 +1,8 @@
-"""How the board runs, for the page's Settings page: every setting with its current value, what it does in one line,
-its default, and when a change takes effect. GET /api/run-settings describes them (describe()); POST /api/run-settings
-changes one ({"key": ..., "value": ...}, or "reset": true for the default) and answers with the new description.
+"""Validated, atomic edits to the run settings exposed by the four-tab Settings sheet.
 
-The values live in board-settings.json (config.SETTINGS_FILE), the file the board reads fresh for every run and every
-decision, so most changes apply at once, without a restart. Two live in the state file, where the page set them before:
-the review round's on/off and its interval (board/rounds.py). Who may decide what, the limits and the repository rules
-are policies: they stay on the "who decides" page (board/policy.py, policy.json).
-
-A save rewrites board-settings.json with the one value changed and every other key kept (comments, "_about" texts,
-settings the page doesn't show). While there is no file yet, it starts from the shipped example, which was in force until
-then; a file that is there but can't be read is never written over."""
+Preserves unrelated keys and refuses to overwrite an unreadable user settings file.
+Policy authority and protected paths remain in policy.py and policy.json.
+"""
 from __future__ import annotations
 
 import json
@@ -59,7 +52,7 @@ def catalog() -> list[dict[str, Any]]:
         _s("continuity.cost_caps_usd.pi.per_day", "Limits & Safety", "Pi per-day cap (USD)", "number", 20, min=0),
     ]
     for level in ("now", "soon", "digest"):
-        out.append(_s(f"events.levels.{level}.delay_s", "Decisions", f"{level} notification delay (seconds)", "int", config.DEFAULT_EVENTS["levels"][level]["delay_s"], min=0, max=86400))
+        out.append(_s(f"events.levels.{level}.delay_s", "Decisions", f"{level} notification delay (seconds)", "int", {"now": 0, "soon": 600, "digest": 3600}[level], min=0, max=86400))
     return out
 
 
@@ -78,6 +71,8 @@ def _read() -> tuple[dict[str, Any], str]:
         return {}, f"board-settings.json can't be read ({type(e).__name__}): fix or remove it first"
     if not isinstance(raw, dict):
         return {}, "board-settings.json is not an object: fix or remove it first"
+    if isinstance(raw.get("merge_queue"), str):
+        raw["merge_queue"] = {"default": raw["merge_queue"], "repos": {}}
     return raw, ""
 
 
@@ -160,7 +155,7 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
             return None, "Use owner/repo and direct, trunk or auto"
         return v, ""
     if t == "order":
-        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        if not isinstance(v, list) or not v or not all(isinstance(x, str) for x in v):
             return None, f"{title}: a list of engines"
         seen: list[str] = []
         for x in v:

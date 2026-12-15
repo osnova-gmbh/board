@@ -949,8 +949,11 @@
     $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Subscription engines have no enforced USD tracking.</p>`);
     const pol=await whoLoad(); settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
     $("settings-status").textContent=settingsData.problem||"Changes apply to the next run.";
+    $("settings-runs").insertAdjacentHTML("beforeend",`<button class="button" type="button" id="settings-update">Update & Restart</button><p class="who-note">Manual updates also run the canary before restarting. Environment overrides for automatic updates still apply.</p>`);
+    $("settings-update").onclick=async()=>{try{const d=await post("/api/update-now",{},SLOW_WAIT);$("settings-status").textContent=d.why||d.state;if(d.state==="restarting")setTimeout(()=>location.reload(),3000);}catch(e){$("settings-status").textContent=e.message;}};
     selectSettingsTab("Runs");
   }
+  setInterval(async()=>{if(!$("who").open)return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();$("settings-local-count").textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
   function selectSettingsTab(name){ for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
     document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===name)); b.tabIndex=b.dataset.settingsTab===name?0:-1;}); }
   document.querySelectorAll("[data-settings-tab]").forEach(b=>{
@@ -979,11 +982,11 @@
         else if(it.type==="mapping")value=JSON.parse(value);
         else if(it.type==="order")value=value.split(/\s*(?:→|,)\s*/).filter(Boolean);
         else if(["int","number"].includes(it.type))value=Number(value);
-        if(JSON.stringify(value)!==JSON.stringify(it.value)) await post("/api/run-settings",{key:it.key,value});
+        if(JSON.stringify(value)!==JSON.stringify(it.value)){ await post("/api/run-settings",{key:it.key,value}); it.value=value; }
       }
       const d=await post("/api/policy",{never_touch:settingsRules}); if(d.policy)whoPol=d.policy;
       $("settings-status").textContent="Settings saved";
-    }catch(e){$("settings-status").textContent="Not saved: "+e.message;}finally{button.disabled=false;}
+    }catch(e){$("settings-status").textContent="Save stopped: "+e.message+". Earlier changes may be saved.";}finally{button.disabled=false;}
   });
 
   // ---- "who decides" (settings menu): the user's policy, shown and changed in a dialog. GET /api/policy describes it;

@@ -127,7 +127,7 @@ class Signals(unittest.TestCase):
             msg.update(state="failed")
             with store.lock:
                 self.assertTrue(reviews.engine_fallback(child, rt, msg, {}, "codex"))
-            self.assertEqual(rt["engine"], "pi")
+            self.assertEqual(rt["engine"], "antigravity")
             self.assertEqual(reviewgate.starts(t), 1)
 
     def test_stop_survives_duplicate_and_late_reply(self):
