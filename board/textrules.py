@@ -771,7 +771,7 @@ def is_none(x: str | None) -> bool:
     return bool(re.match(r"(?i)^\s*(nothing|none|no decision|-|$)", x or ""))
 
 
-DECISION_LINE = re.compile(r"(?i)^(DECISION|REASON|MESSAGE|REVIEW|ASK USER|WAITS FOR|WAIT ON|PUT OFF|IMPORTANCE|USER SAID|CLASS|OPTION|"
+DECISION_LINE = re.compile(r"(?i)^(DECISION|REASON|MESSAGE|REVIEW|ASK USER|ASK|WAITS FOR|WAIT ON|PUT OFF|IMPORTANCE|USER SAID|CLASS|OPTION|"
                            r"SPAWN|NOTIFY)\s*\*{0,2}\s*:")
 
 
@@ -780,6 +780,7 @@ def parse_decision(text: str | None) -> Decision:
     a name that stands alone on its line takes the lines of text right under it as its value (REASON: on one line,
     the reason on the next), up to the next name or an empty line."""
     d: dict[str, Any] = {"options": [], "notify": []}     # keys come from the reply's line names; checked by Types tests
+    seen: set[str] = set()
     alone, taken = "", False                              # a name that stood alone, and whether text under it was read
     for line in (text or "").splitlines():
         s = line.strip().lstrip("*-").strip()
@@ -792,6 +793,12 @@ def parse_decision(text: str | None) -> Decision:
                 alone = ""                           # an empty line ends the value
             continue
         key = " ".join(named.group(1).upper().split())
+        if key == "ASK":
+            key = "ASK USER"
+        if key in seen and key not in {"OPTION", "NOTIFY"}:
+            # Never let a later line replace a decision, its instruction or its authorization.
+            return {"options": [], "notify": []}
+        seen.add(key)
         rest = s[named.end():].strip()
         if line.strip().startswith("*"):
             rest = rest.strip("*").strip()           # **REASON:** the text
