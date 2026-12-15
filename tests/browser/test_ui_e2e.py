@@ -346,6 +346,9 @@ def test_settings_four_tabs_persist(tmp_path):
                 page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
                 assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
                 page.screenshot(path=OUT / f"settings-{width}-{slug}.png", animations="disabled")
+                if slug == "limits":
+                    page.locator("#settings-paths").scroll_into_view_if_needed()
+                    page.screenshot(path=OUT / f"settings-{width}-paths.png", animations="disabled")
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")

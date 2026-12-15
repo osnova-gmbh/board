@@ -38,10 +38,11 @@ _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "cur
 
 def enabled() -> bool:
     override = os.environ.get("BOARD_SELF_UPDATE")
-    if override is not None:
-        return override == "1"
     settings = config.setting("self_update", {})
-    return isinstance(settings, dict) and settings.get("mode") == "auto"
+    mode = settings.get("mode") if isinstance(settings, dict) else None
+    if mode in ("off", "manual", "auto"):
+        return mode == "auto" and override != "0"
+    return override == "1"
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:

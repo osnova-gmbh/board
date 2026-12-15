@@ -968,7 +968,7 @@
     box.querySelectorAll("[data-rule-match]").forEach(i=>i.oninput=()=>{settingsRules[Number(i.dataset.ruleMatch)].match=[i.value];});
     box.querySelectorAll("[data-rule-not-match]").forEach(i=>i.oninput=()=>{settingsRules[Number(i.dataset.ruleNotMatch)].not_match=[i.value];});
     box.querySelectorAll("[data-remove-rule]").forEach(b=>b.onclick=()=>{settingsRules.splice(Number(b.dataset.removeRule),1);drawRules();});
-    const add=v=>{if(v&&!settingsRules.some(r=>r.glob===v))settingsRules.push({glob:v});drawRules();};
+    const add=v=>{if(v&&!/^(?:\*\*\/|\/|~\/|[A-Za-z]:)/.test(v))v="**/"+v;if(v.endsWith("/"))v+="**";if(v&&!settingsRules.some(r=>r.glob===v))settingsRules.push({glob:v});drawRules();};
     box.querySelectorAll("[data-preset]").forEach(b=>b.onclick=()=>(()=>{const p=b.dataset.preset;const glob="**/"+p+(p.endsWith("/")?"**":"");if(!settingsRules.some(r=>r.glob===glob))settingsRules.push({glob,match:["/repo/"+(p===".env*"?".env.local":p==="*.pem"?"key.pem":p+"example.txt")],not_match:["/repo/src/app.py"]});drawRules();})());
     $("settings-path-add").onclick=()=>add($("settings-path-new").value.trim());
     let seq=0; $("settings-path-test").oninput=async()=>{const n=++seq;try{const d=await post("/api/never-touch-test",{rules:settingsRules,path:$("settings-path-test").value});if(n===seq)$("settings-path-result").textContent=d.problems.length?d.problems.join("; "):d.matches.length?"Protected by "+d.matches.join(", "):"No matching rule";}catch(e){if(n===seq)$("settings-path-result").textContent=e.message;}};

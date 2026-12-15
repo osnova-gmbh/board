@@ -1009,7 +1009,10 @@ class H(BaseHTTPRequestHandler):
             why = runsettings.save(body.get("key"), body.get("value"), body.get("reset") is True)
             return self._json(400 if why else 200, {"error": why} if why else runsettings.describe())
         if self.path == "/api/never-touch-test":
-            rules, problems = policy.never_parse(body.get("rules"))
+            listed = body.get("rules")
+            if not isinstance(listed, list) or len(listed) > 50 or len(str(body.get("path") or "")) > 4096:
+                return self._json(400, {"error": "Use at most 50 rules and a path up to 4096 characters"})
+            rules, problems = policy.never_parse(listed)
             path = str(body.get("path") or "")
             matches = [r["glob"] for r in rules if any(policy._nt_covers(r, f) for f in policy.never_forms(path))]
             return self._json(200, {"matches": matches, "problems": problems})
