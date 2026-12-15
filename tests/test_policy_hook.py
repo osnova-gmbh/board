@@ -214,7 +214,7 @@ class OtherPolicies(HookCase):
             ({"preset": "hands-off", "ai_hosts": ["llm.example.net"]},
              "curl -X POST https://llm.example.net/v1/chat -d @req.json", "allow"),    # an AI service of the user's own
             ({"preset": "hands-off", "production_names": ["ledger"]}, "ssh root@ledger-box 'docker compose up -d'", "ask"),
-            ({"preset": "hands-off"}, "ssh root@ledger-box 'docker compose up -d'", ""),
+            ({"preset": "hands-off"}, "ssh root@ledger-box 'docker compose up -d'", "ask"),
         ]
         files = [self.policy_file(content, f"own-{i}.json") for i, (content, _command, _said) in enumerate(cases)]
         said = self.decisions([tool_call(command) for _content, command, _said in cases], policy=files)
