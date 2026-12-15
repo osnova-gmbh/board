@@ -276,7 +276,9 @@ def test_http_rejects_ambiguous_framing_and_duplicate_bearer(server, extra):
     assert request(server, "POST", "/api/policy", headers=[("Authorization", "Bearer " + TOKEN), *extra])[0] == 401
 
 
-def test_short_http_body_is_not_authenticated(server):
+def test_short_http_body_is_not_authenticated(server, monkeypatch):
+    # Half-close removes the ESTABLISHED peer entry; isolate framing from that earlier denial.
+    monkeypatch.setattr(web.H, "_agent", lambda self: "")
     import socket
     with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as conn:
         wire = ("POST /api/policy HTTP/1.0\r\nHost: phone.example\r\nContent-Length: 9\r\n"
