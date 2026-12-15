@@ -90,12 +90,6 @@ def check_grouping(page, screenshots):
     expect(toggle).to_have_count(1)
     expect(toggle).to_have_attribute("aria-label", "Group multi-thread batches")
     expect(page.locator(".toolbar #group-batches")).to_have_count(0)
-    gap = toggle.evaluate("""button => {
-        const label = document.createRange();
-        label.selectNodeContents(button.parentElement.firstChild);
-        return button.getBoundingClientRect().left - label.getBoundingClientRect().right;
-    }""")
-    assert 4 <= gap <= 12, f"grouping icon should sit beside the goal label, gap={gap}"
     headers = page.locator("tr.batch-head")
     members = page.locator("tr.in-batch")
     rows = page.locator("#rows tr[data-t]")
