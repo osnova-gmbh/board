@@ -172,12 +172,20 @@ def setting_on() -> bool:
 
 
 def tier(engine: str, level: str = "deep", t: dict[str, Any] | None = None) -> dict[str, str]:
-    """The model and effort a review runs with on this engine: every review is a deep one (an older "light" too). An
-    engine without a named model takes the thread's (or the setting's) own: the large one the user runs work on."""
+    """Match a parent's coding tier and effort across vendors; legacy calls without a parent use deep defaults."""
     if t is not None:
         big = t.get("size") not in ("small", "medium", "normal")
-        if t.get("engine") == engines.CODEX and t.get("model") == config.setting("codex_model_large", config.CODEX_MODEL_LARGE):
-            big = True
+        authored_model = str(t.get("model") or "").lower()
+        if t.get("engine") == engines.CLAUDE and authored_model:
+            if "sonnet" in authored_model or "haiku" in authored_model:
+                big = False
+            elif "opus" in authored_model:
+                big = True
+        if t.get("engine") == engines.CODEX and authored_model:
+            if authored_model == config.setting("codex_model_large", config.CODEX_MODEL_LARGE):
+                big = True
+            elif authored_model == config.setting("codex_model_small", config.CODEX_MODEL_SMALL):
+                big = False
         if engine == engines.CLAUDE:
             models = config.setting("models", {})
             key = "large" if big else "small"

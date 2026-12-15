@@ -40,6 +40,8 @@ def test_model_and_review_tiers_apply(tmp_path, monkeypatch):
     assert reviewgate.tier("claude", t=small) == {"model": "claude-sonnet-5-5", "effort": "medium"}
     assert reviewgate.tier("codex", t={"engine": "claude", "size": "small"})["model"] == "gpt-6.1-sol"
     assert reviewgate.tier("codex", t={"engine": "claude", "size": "large"})["model"] == "gpt-6.3-astra"
+    assert reviewgate.tier("codex", t={"engine": "claude", "size": "small", "model": "opus"})["model"] == "gpt-6.3-astra"
+    assert reviewgate.tier("claude", t={"engine": "codex", "size": "large", "model": "gpt-6.1-sol"})["model"] == "claude-sonnet-5-5"
     assert agents.read_only({"kind": "review", "engine": "antigravity"})
 
 
