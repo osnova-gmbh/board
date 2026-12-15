@@ -17,6 +17,7 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # started with -I
 from board.engines.base import json_line, kill_child_tree
+from board import cloudturns
 
 PROVIDER = "codex"
 
@@ -51,6 +52,10 @@ def event_of(raw: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
         sid = event.get("thread_id")
         if not isinstance(sid, str) or not sid:
             return None
+        if cfg.get("session") and sid != cfg["session"]:
+            return {"type": "result", "is_error": True,
+                    "result": "the run ended with an error: native cloud returned another thread; result collection blocked",
+                    "cloud_identity_mismatch": True}
         return {"type": "board.cloud", "provider": PROVIDER, "session": sid, "url": "", "trigger": "",
                 "model": cfg.get("model") or "", "env": cfg.get("environment") or "", "tool_events": False}
     return event
@@ -84,7 +89,6 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
     while True:
         if pathlib.Path(cfg["stop_file"]).exists():
             _interrupt(child)
-            emit({"type": "board.remote-request", "pending": False})
             emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
             return True, False
         try:
@@ -95,10 +99,19 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
             return ended, reported_error
         event = event_of(raw, cfg)
         if event:
+            path = pathlib.Path(cfg["request_guard"]) if cfg.get("request_guard") else None
+            if event.get("type") == "board.cloud":
+                cloudturns.receipt(path, session=event["session"])
+            if event.get("is_error"):
+                match = cloudturns.CHECK.search(str(event.get("result") or ""))
+                if match:
+                    cloudturns.receipt(path, session=match[1], client_message=match[2])
             emit(event)
+            if event.get("cloud_identity_mismatch"):
+                return False, True
             if event.get("type") == "turn.started":
                 emit({"type": "board.remote-request", "pending": True})
-            if event.get("type") == "turn.completed" or event.get("is_error"):
+            if event.get("type") == "turn.completed":
                 emit({"type": "board.remote-request", "pending": False})
                 emit({"type": "board.finished"})
             ended = ended or event.get("type") == "turn.completed"
@@ -109,6 +122,11 @@ def run(cfg: dict[str, Any]) -> int:
     if pathlib.Path(cfg["stop_file"]).exists():
         emit({"type": "board.cloud-stopped", "provider": PROVIDER, "remote_cancel_confirmed": False})
         return 0
+    try:
+        request = cloudturns.claim(cfg)
+    except FileExistsError:
+        emit({"type": "result", "is_error": True, "result": "the run ended with an error: " + cloudturns.WAIT})
+        return 1
     env = dict(os.environ)
     for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE"):
         env.pop(key, None)               # cloud must use the existing subscription, never a paid API fallback
@@ -138,9 +156,13 @@ def run(cfg: dict[str, Any]) -> int:
         return result or 1               # preserve the actual structured failure instead of replacing it with EOF
     if result or not ended:
         reason = error_file.read_text(encoding="utf-8", errors="replace")[-1500:].strip()
+        match = cloudturns.CHECK.search(reason)
+        if match:
+            cloudturns.receipt(request, session=match[1], client_message=match[2])
         emit({"type": "result", "is_error": True,
               "result": "the run ended with an error: " + (reason or f"Codex cloud exited {result} without completing")})
         return result or 1
+    cloudturns.completed(request)
     return 0
 
 

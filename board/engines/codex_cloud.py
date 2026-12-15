@@ -7,7 +7,7 @@ import subprocess
 import sys
 from typing import Any
 
-from .. import agents, config
+from .. import agents, cloudturns, config, store
 from .base import RunContext, RunPlan
 
 
@@ -60,6 +60,10 @@ def environment(thread: dict[str, Any]) -> str:
 def plan_run(ctx: RunContext) -> RunPlan:
     """Use native exec's JSONL stream and stdin, keeping remote and local conversation IDs separate."""
     from .. import cloud, fence, threads
+    with store.lock:
+        blocked = cloudturns.reason(ctx.tid, ctx.thread)
+    if blocked:
+        raise RuntimeError(blocked)
     why = missing()
     if why:
         raise RuntimeError(why)
@@ -80,7 +84,8 @@ def plan_run(ctx: RunContext) -> RunPlan:
     folder.mkdir(parents=True, exist_ok=True)
     exe = executable()
     cfg = {"codex": exe, "standalone": standalone(exe), "cwd": thread["cwd"], "session": session, "model": model(thread),
-           "environment": environment(thread), "text": text, "stop_file": str(folder / "stop")}
+           "environment": environment(thread), "text": text,
+           "request_guard": str(cloudturns.guard(ctx.tid)), "thread": ctx.tid, "message": ctx.message["id"], "run": ctx.run_id, "stop_file": str(folder / "stop")}
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
     # Native cloud uses the saved ChatGPT login and server-managed permissions. Never pass local gate/sandbox flags.
     return RunPlan([sys.executable, "-I", str(config.HERE / "codex_cloud_runner.py"), str(folder / "run.json")],

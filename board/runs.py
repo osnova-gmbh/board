@@ -331,6 +331,19 @@ def start_run(tid, msg):
 
 
 def _start_run(tid, msg):
+    from . import cloudturns
+    with store.lock:
+        t = store.state["threads"][tid]
+        if stop_held(t) or t.get("status") == "done":
+            return
+        blocked = cloudturns.reason(tid, t)
+        if blocked:
+            # Keep the queued request and all user holds/options; this is a wait, never another submission.
+            t["needs"] = blocked
+            t.pop("limit", None)
+    if blocked:
+        store.save_and_push()
+        return
     # a local run beyond the cap waits in the queue for a free slot (a review is spawned in a thread of its own,
     # which waits there)
     reviewer0 = (store.state["threads"].get(tid) or {}).get("kind") == "review"
