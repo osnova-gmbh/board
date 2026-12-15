@@ -10,7 +10,6 @@ import pathlib
 import sys
 import tempfile
 import threading
-import time
 import unittest
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-queued-compact-"))
@@ -51,7 +50,11 @@ class FakeProc:
     def __init__(self, log_path, ok_line):
         self.log_path, self.ok_line, self.done = log_path, ok_line, threading.Event()
 
+        self.waiting = threading.Event()
+
     def wait(self, timeout=None):
+        self.worker = threading.current_thread()
+        self.waiting.set()
         self.done.wait(10)
         self.log_path.write_text(self.ok_line, encoding="utf-8")
         return 0
@@ -113,14 +116,13 @@ class Base(unittest.TestCase):
         if nxt:
             runs.start_run(tid, nxt)
 
-    def end_compaction(self, k=-1, tid="T1"):
-        self.spawned[k][1].done.set()
-        for _ in range(200):
-            if tid not in store.procs or not isinstance(store.procs.get(tid), FakeProc):
-                if not any(m.get("compact") and m["state"] == "running" for m in store.state["messages"]):
-                    break
-            time.sleep(0.02)
-        time.sleep(0.05)
+    def end_compaction(self, k=-1):
+        # The result is recorded before the next queued message starts. Wait for both.
+        proc = self.spawned[k][1]
+        proc.done.set()
+        self.assertTrue(proc.waiting.wait(5), "compaction worker did not start")
+        proc.worker.join(5)
+        self.assertFalse(proc.worker.is_alive(), "compaction worker did not finish")
 
     def msgs(self, tid="T1"):
         return [m for m in store.state["messages"] if m["thread"] == tid]
@@ -149,7 +151,7 @@ class QueueOrder(Base):
         self.assertIn("--resume", args)
         self.assertEqual(c["state"], "running")
         self.assertEqual(store.state["threads"][tid]["run"], "running")
-        self.end_compaction(tid=tid)                           # compacted: "second" runs on the compacted conversation
+        self.end_compaction()                           # compacted: "second" runs on the compacted conversation
         self.assertEqual(c["state"], "answered")
         self.assertEqual(c["title"], "conversation compacted")
         self.assertIn("compacted", c["answer"])
@@ -293,7 +295,7 @@ class Button(Base):
         self.assertTrue(post("/api/compact", {"thread": "ORCH"})[1]["queued"])
         self.finish_run("ORCH")
         self.assertIn("orchestrator conversation hard", self.spawned[0][0][2])
-        self.end_compaction(tid="ORCH")
+        self.end_compaction()
 
 
 class Page(unittest.TestCase):
