@@ -215,6 +215,12 @@ def cli_programs(policy: ModuleType, command: str) -> set[str]:
         if program == "busybox" and len(words) > 1:
             read_words(words[1:], depth + 1)
             return
+        if program == "rg":
+            for i, word in enumerate(words[1:], 1):
+                if word == "--pre" and i + 1 < len(words):
+                    read_text(words[i + 1], depth + 1)
+                elif word.startswith("--pre="):
+                    read_text(word.split("=", 1)[1], depth + 1)
         if program == "find":
             for i, word in enumerate(words):
                 if word in {"-exec", "-execdir", "-ok", "-okdir"}:
