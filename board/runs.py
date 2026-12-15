@@ -1227,7 +1227,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
         # message would start yet another run beside it
         current = is_current(tid, pid, run_id)
         from . import cloudturns
-        unresolved = (current and cloud_run and cloud.provider(t) == engines.CODEX and cloudturns.guard(tid).exists())
+        unresolved = bool(current and cloud_run and cloud.provider(t) == engines.CODEX
+                          and (cloudturns.guard(tid).exists() or cloudturns.legacy_receipt(tid, t)))
         if unresolved:
             # A dead watcher can leave a plausible partial answer. It is not a terminal remote result.
             errored = True

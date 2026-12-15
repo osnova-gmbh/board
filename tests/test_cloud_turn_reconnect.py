@@ -1,6 +1,7 @@
 """Synthetic native events exercise admission, result collection and uncertain acknowledgement on disk."""
 import concurrent.futures
 import json
+import io
 import os
 import pathlib
 import shutil
@@ -14,7 +15,7 @@ os.environ["BOARD_DATA"] = str(pathlib.Path(TEMP.name) / "data")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import cloudturns, limits, runs, store
+from board import cloudturns, config, limits, runs, store, web
 from board.engines import codex_cloud
 from board.engines.base import RunContext
 import codex_cloud_runner as relay
@@ -45,6 +46,97 @@ class Reconnect(unittest.TestCase):
             code = relay.run(self.cfg)
         return code, events
 
+    def legacy(self, events=()):
+        folder = config.DATA / "runs" / f"{self.tid}-r1"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "run.json").write_text(json.dumps({**self.cfg, "stop_file": str(folder / "stop")}), encoding="utf-8")
+        log = config.LOGS / f"{self.tid}-r1.jsonl"
+        log.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
+        self.thread.update(runId="r1", log=str(log))
+        return folder
+
+    def dead_claim(self):
+        import subprocess
+        result = subprocess.run([sys.executable, "-c", "import json,sys; from board import cloudturns; cloudturns.claim(json.loads(sys.argv[1]))",
+                                 json.dumps(self.cfg)], cwd=config.HERE, env={**os.environ, "BOARD_DATA": str(config.DATA)},
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def abandon_request(self, *, cookie=True, agent="", **body):
+        class Request(web.H):
+            def _agent(self):
+                return agent
+            def _agent_refused(self, *args):
+                pass
+            def _json(self, code, payload):
+                self.out = (code, payload)
+            def _refuse(self, code, message):
+                return self._json(code, {"error": message})
+        request = object.__new__(Request)
+        request.path = "/api/threads/cloud-request/abandon"
+        raw = json.dumps({"thread": self.tid, "run": "r1", "reason": "abandon locally; remote state is unknown",
+                          "acknowledge_remote_unknown": True, **body}).encode()
+        request.rfile = io.BytesIO(raw)
+        request.headers = {"Content-Length": str(len(raw)), "Host": f"127.0.0.1:{config.PORT}",
+                           "Origin": f"http://127.0.0.1:{config.PORT}"}
+        if cookie:
+            request.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+        with mock.patch.object(store, "save_and_push"), mock.patch.object(runs, "spawn", side_effect=AssertionError("must not submit")):
+            request.do_POST()
+        return request.out
+
+    def test_failed_or_stopped_quotes_do_not_establish_a_remote_request(self):
+        for state in ("failed", "stopped"):
+            for answer in ("remote thread already has an active turn", "Check Cloud thread X (message Y)"):
+                with self.subTest(state=state, answer=answer):
+                    self.msg.update(state=state, answer=answer, launchSkills=[])
+                    self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
+
+    def test_legacy_requires_this_native_launch_and_its_incomplete_log(self):
+        self.legacy([{"type": "item.completed", "item": {"type": "agent_message", "text": "Check Cloud thread X (message Y)"}},
+                     {"type": "turn.completed"}])
+        self.msg.update(state="failed", answer="remote thread already has an active turn")
+        self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
+        folder = self.legacy()
+        self.assertIn("unresolved", cloudturns.reason(self.tid, self.thread))
+        cfg = json.loads((folder / "run.json").read_text())
+        cfg["thread"] = "other-thread"
+        (folder / "run.json").write_text(json.dumps(cfg))
+        self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
+
+    def test_abandonment_requires_page_identity_matching_run_and_dead_watcher(self):
+        self.dead_claim()
+        for args, code in (({"cookie": False, "source": "user"}, 403),
+                           ({"agent": "T-other"}, 403), ({"run": "stale"}, 409),
+                           ({"acknowledge_remote_unknown": False}, 400)):
+            with self.subTest(args=args):
+                self.assertEqual(self.abandon_request(**args)[0], code)
+                self.assertTrue(cloudturns.guard(self.tid).exists())
+        cloudturns.receipt(cloudturns.guard(self.tid), watcher_pid=os.getpid())
+        self.assertEqual(self.abandon_request()[0], 409)
+
+    def test_explicit_abandonment_archives_unknown_request_and_never_replays_it(self):
+        self.dead_claim()
+        self.msg["state"] = "queued"
+        code, result = self.abandon_request()
+        self.assertEqual(code, 200)
+        self.assertEqual(result["remote_status"], "unknown")
+        self.assertFalse(result["submitted"])
+        self.assertTrue(self.thread["hold"]["stop"])
+        self.assertEqual(self.msg["state"], "stopped")
+        path = cloudturns.guard(self.tid)
+        self.assertFalse(path.exists())
+        archive = cloudturns.abandoned_run(path, "r1")
+        audit = json.loads((archive / "request.json").read_text())
+        self.assertEqual((audit["by"], audit["remote_status"], audit["message"]), ("user", "unknown", "m1"))
+        self.assertTrue((archive / "guard" / "request.json").exists())
+        with self.assertRaises(FileExistsError):
+            cloudturns.claim(self.cfg)
+        self.assertIn("retired", cloudturns.reason(self.tid, self.thread, "m1"))
+        self.assertEqual(self.thread["cloudSid"], "remote")
+        decisions = store.DECISIONS_LOG.read_text(encoding="utf-8")
+        self.assertIn('"decision": "cloud-request-abandoned"', decisions)
+
     def test_empty_provider_falls_back_to_codex_and_blocks_run_admission(self):
         cloudturns.claim(self.cfg)
         for provider in ("", None):
@@ -62,6 +154,7 @@ class Reconnect(unittest.TestCase):
                 self.assertNotIn("limit", self.thread)
 
     def test_empty_provider_keeps_legacy_uncertain_submission_blocked(self):
+        self.legacy()
         self.msg.update(state="failed", answer="Check Cloud thread remote-1 (message message-1) before retrying submission")
         for provider in ("", None):
             with self.subTest(provider=provider):
@@ -140,6 +233,7 @@ class Reconnect(unittest.TestCase):
             runs.auto_continue(self.tid, "m1", 1)
 
     def test_expired_retry_cannot_erase_legacy_uncertain_receipt(self):
+        self.legacy()
         text = "Check Cloud thread remote-1 (message message-1) before retrying submission"
         self.msg.update(state="failed", answer=text)
         self.thread["limit"] = {"until": "2000-01-01T00:00:00", "msg": "m1", "what": "run"}
@@ -229,6 +323,7 @@ class Reconnect(unittest.TestCase):
         self.assertFalse(cloudturns.guard(self.tid).exists())
 
     def test_legacy_errors_and_disconnected_watchers_block_without_live_queries(self):
+        self.legacy()
         for facts in ({"answer": "remote thread already has an active turn"},
                       {"answer": "Check Cloud thread remote-1 (message message-1) before retrying submission"},
                       {"remoteCancelConfirmed": False}, {"brokeOff": True}, {"stalled": 10}):

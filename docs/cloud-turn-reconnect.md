@@ -64,19 +64,42 @@ native thread stops collection before another turn's output can be attributed. A
 emits a false `board.finished`/remote-request-finished receipt. Even a known preflight rejection conservatively
 retains the guard: availability is sacrificed where exec supplies no dependable acceptance receipt.
 
-Run admission, retry scheduling and expired retries respect the blocked wait. Legacy active/uncertain errors,
-unconfirmed remote stops and saved cloud disconnections also block without altering their saved messages. User stop
+Run admission, retry scheduling and expired retries respect the blocked wait. Legacy runs block only when
+Board's own `runs/<thread>-<run>/run.json` identifies a native Codex launch and its matching run log lacks a
+successful terminal stream. The configuration, thread, run and log path must agree. Arbitrary past answers,
+quoted errors, `launchSkills` alone and unrelated local/provider runs are never admission evidence. User stop
 holds and closed (`status: done`) threads are preserved. No local execution, new session or paid API fallback
 is introduced. T614's saved model/environment selection remains intact. T630 PR #563 at
 `37df3763325c73712c3330bc8ebb5ea3e9cdf188` was inspected: it changes `board/cloudmerge.py`,
 `docs/subscription-cloud.md`, `tests/test_cloud_branch_evidence.py` and `tests/test_cloud_merge.py`.
 Those ownership rules and evidence paths are untouched.
 
-There is deliberately no timed automatic resubmit or guard-clear button. This CLI cannot safely collect an
-already disconnected turn's result. Reconnection requires a future supported attach/status interface that binds
-the original request and terminal result; a human merely seeing an idle thread is insufficient to deduplicate
-an uncertain submission. Existing guards remain until verified recovery is implemented. No live guard was cleared.
+There is no timed automatic resubmit. This CLI cannot safely collect an already disconnected turn's result.
+Remote completion still requires a supported interface binding the original request and terminal result.
+
+### Explicit local abandonment
+
+The authenticated Board page may POST `/api/threads/cloud-request/abandon` with
+`{"thread":"T123","run":"<receipt run>","reason":"<user reason>","acknowledge_remote_unknown":true}`.
+This is an explicit user decision to abandon local result collection, not a provider terminal-status receipt.
+Agents, the orchestrator and a forged `source: "user"` cannot authorize it. The expected run must match the
+native receipt; the local watcher must be verifiably gone. Unreadable receipts, unknown watcher identity,
+running/closed/held work and stale requests remain blocked. No actual request was abandoned during development.
+
+Abandonment records a `cloud-request-abandoned` user decision and archives the receipt/guard under
+`BOARD_DATA/cloud-requests/abandoned/`. It retains permanent message tombstones under `collected/`, stops queued
+messages, and persists a user stop hold before releasing the guard. If saving fails, the guard stays blocked.
+Existing holds and provider/model/environment/session settings are preserved. No remote request is submitted,
+resumed or cancelled, no session is replaced, and remote status remains **unknown**. Old message IDs cannot run
+again. The user must separately release the hold and give fresh instructions before new work can start; this
+may still encounter the provider's active-turn rejection. Retained audit receipts are deliberate records, not
+an automatic cleanup target. A malformed receipt still needs supported recovery or separate audited maintenance.
 
 Synthetic subprocess regressions cover active turns, uncertain acknowledgement, matching result collection,
 wrong-thread rejection, EOF/unknown status, stop-before-launch, legacy failures, held/closed work, concurrent
 claims and expired retry races. They do not prove live provider access or live reconnection support.
+
+Validation counts describe the environment of each run, not a cross-platform invariant. The earlier 3,210 passed /
+2 skipped result was from this Linux cloud workspace. T661 reports 3,202 passed / 10 skipped on Windows;
+platform-dependent skips explain why both numbers must retain their platform labels. Browser validation here
+uses the installed Playwright environment and `/usr/bin/chromium`; reviewer tooling availability is separate.
