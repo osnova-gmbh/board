@@ -18,13 +18,14 @@ def _supports(exe: str, modified: float) -> bool:
     del modified
     try:
         version = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=10)
-        match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", version.stdout)
+        match = re.search(r"\b(\d+)\.(\d+)\.(\d+)\b", (version.stdout or "") + "\n" + (version.stderr or ""))
         help_ = subprocess.run([exe, "--help"], capture_output=True, text=True, timeout=10)
         acp = subprocess.run([exe, "acp", "--help"], capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return False
     return bool(match and tuple(map(int, match.groups())) >= (1, 5, 30) and help_.returncode == acp.returncode == 0
-                and "--remote-agent" in help_.stdout and "--stdio" in acp.stdout)
+                and "--remote-agent" in (help_.stdout or "") + "\n" + (help_.stderr or "")
+                and "--stdio" in (acp.stdout or "") + "\n" + (acp.stderr or ""))
 
 
 def missing() -> str:
