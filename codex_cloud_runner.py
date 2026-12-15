@@ -86,6 +86,7 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
     lines: queue.Queue[str | None] = queue.Queue()
     threading.Thread(target=_lines, args=(child.stdout, lines), daemon=True).start()
     ended, reported_error = False, False
+    stream_cfg = dict(cfg)
     while True:
         if pathlib.Path(cfg["stop_file"]).exists():
             _interrupt(child)
@@ -97,10 +98,11 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
             continue                     # a living watcher is not proof that the remote agent is making progress
         if raw is None:
             return ended, reported_error
-        event = event_of(raw, cfg)
+        event = event_of(raw, stream_cfg)
         if event:
             path = pathlib.Path(cfg["request_guard"]) if cfg.get("request_guard") else None
             if event.get("type") == "board.cloud":
+                stream_cfg["session"] = event["session"]
                 cloudturns.receipt(path, session=event["session"])
             if event.get("is_error"):
                 match = cloudturns.CHECK.search(str(event.get("result") or ""))

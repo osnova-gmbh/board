@@ -34,7 +34,7 @@ def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
     if message and collected(guard(tid), message).exists():
         return "Cloud request already collected: repeated execution of the same Board message is blocked."
     for msg in reversed(store.state["messages"]):
-        if msg.get("thread") != tid:
+        if msg.get("thread") != tid or msg.get("state") not in ("failed", "stopped"):
             continue
         text = str(msg.get("answer") or "")
         if ("remote thread already has an active turn" in text or CHECK.search(text)
@@ -53,6 +53,10 @@ def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
     if collected(path, str(cfg.get("message") or "")).exists():
         raise FileExistsError("this Board message already completed; repeated submission blocked")
     path.mkdir()  # FileExistsError: another run owns this thread, even if its watcher died
+    # Completion can race the first archive check and release the guard just before mkdir.
+    if collected(path, str(cfg.get("message") or "")).exists():
+        path.rmdir()
+        raise FileExistsError("this Board message already completed; repeated submission blocked")
     record = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
     record.update(provider="codex", status="unknown")
     with (path / "request.json").open("w", encoding="utf-8") as out:

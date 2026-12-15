@@ -145,6 +145,19 @@ class Reconnect(unittest.TestCase):
         self.assertEqual(self.msg["state"], "queued")
         self.assertIn("unresolved", self.thread["needs"])
 
+    def test_completion_between_archive_check_and_claim_cannot_reexecute_a_message(self):
+        path = cloudturns.claim(self.cfg)
+        mkdir = pathlib.Path.mkdir
+        def completing_mkdir(directory, *args, **kwargs):
+            if directory == path:
+                cloudturns.completed(path)
+            return mkdir(directory, *args, **kwargs)
+        with mock.patch.object(pathlib.Path, "mkdir", completing_mkdir):
+            with self.assertRaises(FileExistsError):
+                cloudturns.claim({**self.cfg, "run": "duplicate"})
+        self.assertFalse(path.exists())
+        self.assertTrue(cloudturns.collected(path, "m1").exists())
+
     def test_block_survives_model_environment_changes_and_plan_retries(self):
         cloudturns.claim(self.cfg)
         self.thread.update(cloudPick="other-model", cloudEnv="other-env")
@@ -156,6 +169,27 @@ class Reconnect(unittest.TestCase):
     def test_historical_local_disconnect_does_not_block_a_healthy_cloud_session(self):
         self.msg.update(state="failed", brokeOff=True)
         self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
+
+    def test_a_successful_report_quoting_an_error_is_not_a_provider_failure(self):
+        self.msg.update(state="answered", answer="Fixed: remote thread already has an active turn")
+        self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
+
+    def test_stderr_uncertain_submit_diagnostic_is_retained(self):
+        self.child("print('Check Cloud thread remote-123 (message message-456) before retrying submission', file=sys.stderr)\n"
+                   "raise SystemExit(1)\n")
+        record = json.loads((cloudturns.guard(self.tid) / "request.json").read_text())
+        self.assertEqual((record["session"], record["client_message"]), ("remote-123", "message-456"))
+
+    def test_stop_after_submission_keeps_remote_status_unknown(self):
+        code, events = self.child(f"print(json.dumps({{'type':'turn.started'}}),flush=True)\n"
+                                  f"open({self.cfg['stop_file']!r}, 'w').close()\n"
+                                  "import time\ntime.sleep(10)\n")
+        self.assertEqual(code, 0)
+        self.assertTrue(cloudturns.guard(self.tid).exists())
+        stopped = [e for e in events if e['type'] == 'board.cloud-stopped']
+        self.assertEqual(len(stopped), 1)
+        self.assertFalse(stopped[0]["remote_cancel_confirmed"])
+        self.assertFalse(any(e['type'] == 'board.finished' for e in events))
 
     def test_prelaunch_stop_does_not_claim_or_submit(self):
         pathlib.Path(self.cfg["stop_file"]).touch()
