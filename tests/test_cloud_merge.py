@@ -222,7 +222,7 @@ class FromTheRun(Base):
         try:
             with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
                     mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
-                    mock.patch.object(cloudmerge, "_work") as work:
+                    mock.patch.object(runs.decisions, "decide_next"), mock.patch.object(cloudmerge, "_work") as work:
                 runs.read_run("T9", msg, 0, TMP / "T9-r.jsonl")
         finally:
             ownbranches.of = own_before

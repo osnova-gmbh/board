@@ -91,12 +91,11 @@ def board_approves(event: dict, command: str) -> str:
         return ""
     tool = event.get("tool_name")
     inp = {"command": command}
-    context = {}
+    context = {"cwd": str(event.get("cwd") or "")}
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
         raw = event.get("tool_input")
         inp = {key: raw.get(key) if isinstance(raw, dict) else None}
-        context = {"cwd": str(event.get("cwd") or "")}
     body = json.dumps({"thread": thread, "run": run, "tool": tool, "input": inp, **context,
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
     end = time.monotonic() + PEEK_WAIT

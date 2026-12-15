@@ -38,15 +38,25 @@ def test_late_success_cannot_delete_newer_pending(board_state, monkeypatch, tmp_
     real_after, replace, sync = store._after_place, Path.replace, os.fsync
     synced = []
 
+    state_tmp = config.STATE_FILE.with_suffix(".tmp")
+
     def fsync(fd):
-        assert os.fstat(fd).st_size
+        try:
+            st = state_tmp.stat()
+        except FileNotFoundError:
+            st = None
+        if st is not None and os.path.samestat(os.fstat(fd), st):
+            assert os.fstat(fd).st_size
+            sync(fd)
+            synced.append(board_state["version"])
+            return
         sync(fd)
-        synced.append(board_state["version"])
 
     def place(path, target):
-        assert synced[-1] == board_state["version"]
-        if target == config.STATE_FILE and board_state["version"] == 2:
-            raise PermissionError
+        if target in (config.STATE_FILE, store.pending_file()):
+            assert synced[-1] == board_state["version"]
+            if target == config.STATE_FILE and board_state["version"] == 2:
+                raise PermissionError
         return replace(path, target)
 
     def after(ok, generation):

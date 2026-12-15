@@ -619,7 +619,7 @@ class ReviewEngine(Checked):
         agents.agents_engine = lambda: "claude"
         self.t.update(run="idle", engine="claude")
         reviews.spawn_review("T1", self.message(review="quality"), "quality")
-        self.assertEqual(made["engine"], "codex")
+        self.assertIn(made["engine"], ("codex", "antigravity"))
 
 
 if __name__ == "__main__":

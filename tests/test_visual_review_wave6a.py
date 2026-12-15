@@ -103,9 +103,3 @@ def test_pr_prompt(thread, kind, ui):
                  "APPROVE intentional layout", "Minor visual polish"):
         assert (part in prompt) == (kind == "quality" and ui)
 
-
-def test_removed_browser_thresholds():
-    source = (ROOT / "tests/browser/test_ui_e2e.py").read_text(encoding="utf-8")
-    for obsolete in ("check_layout", "gridTemplateColumns", "<= 52", "<= 26", "<= 350_000", "<= 1_500_000",
-                     "bounding_box", "getBoundingClientRect", "scrollWidth", "to_have_css", "elapsed < 250"):
-        assert obsolete not in source

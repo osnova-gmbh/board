@@ -10,6 +10,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +22,7 @@ OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
 @contextmanager
-def server(data):
+def server(data, reset=True):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -28,8 +30,11 @@ def server(data):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     env.update(BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "settings.json"),
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
-               BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY="strict")
-    (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+               BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
+    if reset or not (data / "settings.json").exists():
+        (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+    if reset or not (data / "policy.json").exists():
+        (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
     log = data / "stderr.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
         try:
@@ -81,12 +86,67 @@ def check_payload(page):
 
 
 def capture(page, screenshots, filename, view):
+    if view == "main":
+        page.locator(".toolbar").evaluate("el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
     page.screenshot(path=OUT / filename, animations="disabled")
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 
 
+def check_waiting_tabs(page, screenshots):
+    # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
+    state = page.request.get("/api/state").json()
+    expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
+                for key in ("need", "working", "waiting", "done")}
+    assert "T512" in expected["waiting"]
+    resume = page.get_by_role("button", name="resume held", exact=True)
+    expect(resume).to_be_hidden()
+    expect(page.locator(".toolbar #resume-held")).to_have_count(0)
+    assert expected["waiting"]
+    assert page.locator(".tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
+    for key, tids in expected.items():
+        page.locator(f'[data-f="{key}"]').click()
+        rows = page.locator("#rows tr[data-t]")
+        assert rows.first.get_attribute("data-t") == "ORCH"
+        assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
+        expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
+        if key == "waiting":
+            expect(resume).to_be_visible()
+            capture(page, screenshots, "09_desktop_1440_waiting.png", "waiting")
+        else:
+            expect(resume).to_be_hidden()
+    total = sum(len(tids) for tids in expected.values())
+    expect(page.locator("#n-all")).to_have_text(str(total))
+    page.locator('[data-f="all"]').click()
+    expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
+    page.locator('[data-f="waiting"]').click()
+    sent = []
+
+    def resume_boundary(route):
+        # Observe the real UI command; release through HTTP while replacing only agent launch.
+        body = route.request.post_data_json
+        sent.append(body)
+        response = page.request.post("/api/threads/release", headers={"Origin": route.request.headers["origin"]},
+                                     data={"thread": body["thread"]})
+        assert response.ok
+        route.fulfill(json={"ok": True})
+
+    page.route("**/api/send", resume_boundary)
+    try:
+        resume.click()
+        expect(resume).to_be_hidden()
+        assert sent == [{"thread": "T512", "text": "The hold is lifted: continue where you stopped."}]
+        state = page.request.get("/api/state").json()
+        assert "hold" not in state["threads"]["T512"]
+    finally:
+        page.unroute("**/api/send", resume_boundary)
+    page.locator('[data-f="need"]').click()
+
+
 def check_grouping(page, screenshots):
-    toggle = page.locator("#group-batches")
+    toggle = page.locator("thead tr:first-child #group-batches")
+    expect(toggle).to_have_count(1)
+    expect(toggle).to_have_attribute("aria-label", "Group multi-thread batches")
+    expect(page.locator(".toolbar #group-batches")).to_have_count(0)
     headers = page.locator("tr.batch-head")
     members = page.locator("tr.in-batch")
     rows = page.locator("#rows tr[data-t]")
@@ -162,6 +222,7 @@ def check_controls(page, screenshots):
     page.locator("#dash-open").click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
+    expect(page.locator("#group-batches")).to_be_hidden()
     expect(page.locator("#accept-done")).to_be_hidden()
     for label in ("turns per thread", "tokens per thread"):
         trend = grid.locator(".st-card").filter(has_text=label).locator(".st-trend.bad:not(.good)")
@@ -176,6 +237,40 @@ def check_controls(page, screenshots):
     capture(page, screenshots, "05_desktop_1440_new_thread.png", "new thread")
     page.keyboard.press("Escape")
     expect(page.locator("#nt-runs")).to_be_hidden()
+
+
+def check_accept(page, screenshots):
+    row = page.locator('#rows [data-t="T505"]')
+    row.locator('.row-name').click()
+    accept = row.locator('.accept-button')
+    expect(accept).to_have_text("accept")
+    expect(accept).to_have_css("background-color", "rgb(173, 92, 58)")
+    with page.expect_response("**/api/status") as response:
+        accept.click()
+    assert response.value.status == 200
+    expect(row).to_have_count(0)
+    batch = page.locator("#accept-done")
+    expect(batch).to_have_text("accept (7)")
+    with page.expect_response("**/api/accept-done") as response:
+        batch.click()
+    assert response.value.status == 200
+    expect(batch).to_have_text("accept")
+    expect(batch).to_be_disabled()
+    expect(page.locator("#n-done")).to_have_text("509")
+    capture(page, screenshots, "10_accept_disabled.png", "accepted")
+
+
+def check_accept_layout(page):
+    button = page.locator("#accept-done")
+    button.scroll_into_view_if_needed()
+    expect(button).to_have_text("accept (8)")
+    expect(button).to_have_css("background-color", "rgb(173, 92, 58)")
+    bounds = button.bounding_box()
+    menu = page.locator(".board-menu").bounding_box()
+    assert bounds["height"] >= 48
+    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
+    assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 def check_push(page, url):
@@ -202,6 +297,7 @@ def test_board(tmp_path):
     state = json.loads(path.read_text(encoding="utf-8"))
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
     threads = state["threads"]
+    threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
     for tid in ("T509", "T507"):
         threads[tid]["batch"] = "b1"
     threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
@@ -248,16 +344,24 @@ def test_board(tmp_path):
                     median = statistics.median(timings)
                     print(f"cold median {median:.1f} ms")
                     state_size, warm = check_payload(page)
+                    check_accept_layout(page)
                     capture(page, screenshots, "01_desktop_1440_main.png", "main")
+                    page.set_viewport_size({"width": 1280, "height": 900})
+                    check_accept_layout(page)
+                    capture(page, screenshots, "09_desktop_1280_main.png", "main")
                     page.set_viewport_size({"width": 970, "height": 800})
+                    check_accept_layout(page)
                     capture(page, screenshots, "06_narrow_970_main.png", "main")
                     page.set_viewport_size({"width": 390, "height": 844})
+                    check_accept_layout(page)
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
+                    check_waiting_tabs(page, screenshots)
                     check_grouping(page, screenshots)
                     check_threads(page, zombie, screenshots)
                     check_controls(page, screenshots)
                     check_push(page, url)
+                    check_accept(page, screenshots)
                 assert not errors
                 check_log(log)
             except Exception:
@@ -280,3 +384,113 @@ def test_board(tmp_path):
         "errors": errors,
     }
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_settings_four_tabs_persist(tmp_path, viewport_width):
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844},
+                                      record_video_dir=OUT / "settings-videos")
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+
+        def open_settings():
+            page.locator("#menu-btn").click()
+            expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
+            expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
+            expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+
+        page.goto(url)
+        open_settings()
+        expect(page.locator("#settings-local-count")).to_have_text("0 active local runs on this PC")
+        page.get_by_label("Local concurrency cap", exact=True).fill("7")
+        page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
+        page.get_by_role("tab", name="Reviews", exact=True).click()
+        page.get_by_label("Reviewer routing", exact=True).select_option("matrix")
+        routes = page.locator(".settings-route")
+        routes.nth(0).get_by_label("From engine", exact=True).select_option("claude")
+        routes.nth(0).get_by_label("To engine", exact=True).select_option("codex")
+        routes.nth(1).get_by_label("From engine", exact=True).select_option("codex")
+        routes.nth(1).get_by_label("To engine", exact=True).select_option("antigravity")
+        page.get_by_role("tab", name="Limits & Safety", exact=True).click()
+        page.locator('[data-preset=".env*"]').click()
+        page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
+        expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
+        page.get_by_label("the name of a production system", exact=True).fill("t669-production")
+        page.locator("[data-who-name-add]").click()
+        expect(page.locator("#who-foot")).to_contain_text("saved")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        saved = json.loads((tmp_path / "settings.json").read_text())
+        assert saved["local_runs_max"] == 7
+        assert saved["review_routing"]["matrix"]["claude"] == "codex"
+        policy = json.loads((tmp_path / "policy.json").read_text())
+        assert "t669-production" in policy["production_names"]
+        assert policy["never_touch"][0]["glob"] == "**/.env*"
+        page.reload()
+        open_settings()
+        expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        expect(page.get_by_label("Antigravity cloud project", exact=True)).to_have_value("board-t669")
+        page.get_by_role("tab", name="Reviews", exact=True).click()
+        expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
+        expect(page.locator(".settings-route").nth(0).get_by_label("From engine", exact=True)).to_have_value("claude")
+        expect(page.locator(".settings-route").nth(0).get_by_label("To engine", exact=True)).to_have_value("codex")
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("120")
+        expect(page.locator(".who-name")).to_contain_text("t669-production")
+        for width in (viewport_width,):
+            page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
+            for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
+                page.get_by_role("tab", name=tab, exact=True).click()
+                page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
+                assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+                capture(page, screenshots, f"settings-{width}-{slug}.png", f"Settings: {tab}")
+                if slug == "limits":
+                    page.locator("#settings-paths").scroll_into_view_if_needed()
+                    capture(page, screenshots, f"settings-{width}-paths.png", "Settings: Never Touch Paths")
+        page.get_by_role("tab", name="Limits & Safety", exact=True).click()
+        expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
+        page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
+        expect(page.locator("#settings-path-result")).to_have_text("No matching rule")
+        assert page.request.get(url + "/api/usage").json() == page.request.get(url + "/api/stats").json()["usage"]
+        assert not errors, errors
+        video = page.video.path()
+        context.close()
+        assert Path(video).is_file()
+        browser.close()
+
+    manifest_path = OUT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
+    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
+    manifest["videos"] = sorted(set([*manifest.get("videos", []), Path(video).relative_to(OUT.resolve()).as_posix()]))
+    from board import config
+    revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    manifest.setdefault("settings_verification", {})[str(viewport_width)] = {"revision": revision, "url": url,
+        "settings_file": str(tmp_path / "settings.json"), "policy_file": str(tmp_path / "policy.json"),
+        "browser_errors": errors, "video": Path(video).relative_to(OUT.resolve()).as_posix()}
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    # A fresh Board process must read the same settings and policy from disk.
+    with server(tmp_path, reset=False) as (restarted_url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": viewport_width, "height": 844})
+        page.goto(restarted_url)
+        open_settings()
+        expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        page.get_by_role("tab", name="Reviews", exact=True).click()
+        expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator(".who-name")).to_contain_text("t669-production")
+        browser.close()
+
+    manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

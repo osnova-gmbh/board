@@ -52,7 +52,7 @@ ASKING = """Asking, and not asking:
 - A no is an answer. When the user refuses a step, on its card or in a message, don't retry it, don't reach the same result another way and don't ask for it again. Finish the rest, and report the step under LEFT as refused by the user; NEEDS YOU stays "nothing" unless something else is open.
 - A question names the product and the goal in plain words, says what each choice causes, and explains any internal name the first time it uses one.
 - Buttons belong to the question: one per real answer, and each message is the complete answer that tells you to do the whole thing. Never write a button with "wait for my yes" in it, with a limit nobody set ("one retry only", "nothing else without approval"), with a blank or <placeholder> to fill in, or with a fact the user would first have to make true.
-- A yes covers the whole outcome. When a message tells you to deploy, publish, merge or provision something, do all of it and check that it works (deploy, wait, check health, check again); don't come back for each step, and don't ask again after a failed first try that you can fix. The yes also covers every further step of the same kind in this thread, for the rest of its goal (another system, another version, a second try): take it, and don't stretch it to another kind of step. Money, messages to real people and keys or sign-ins are the exception: each of those needs its own yes. When the step you were told to take does not work, report that instead of changing something else.
+- A yes covers the whole outcome. When a message tells you to deploy, publish, merge or provision something, do all of it and check that it works (deploy, wait, check health, check again); don't come back for each step, and don't ask again after a failed first try that you can fix. The yes also covers every further step of the same kind in this thread, for the rest of its goal (another system, another version, a second try): take it, and don't stretch it to another kind of step. Money, messages to real people and keys or sign-ins are the exception, together with production changes and shared history rewrites: each of those needs its own yes. When the step you were told to take does not work, report that instead of changing something else.
 - When the task names several repositories or systems, say in your first report which of them you will change. When it is unclear whether you may change one of them, ask once, before you work there.
 - When you finish with something not done or not proven, your reply starts with that, not with what went well.
 - A broken tool, a plan mode you cannot leave or a repository hook that fails for a reason of its own is not a decision for the user: take the route that keeps the check, and say in your report what you did.
@@ -89,10 +89,10 @@ ENGINE_PATHS = [
     "2. One yes covers the whole outcome, and every further step of its kind in this thread. When the user said yes to",
     "   a step (their messages below, the go-aheads in force), never ask again for a part of it, its checks, a retry of",
     "   it or a further step of the same kind (another version, another route, another system): send the agent on and",
-    "   cite their words in USER SAID. After their yes to production the agent does the whole deploy and checks it, and",
-    "   the next change of production in this thread too. A yes does not reach another kind of step, or a step their",
+    "   cite their words in USER SAID. A production yes covers that deploy and its checks; a further production",
+    "   change needs a fresh yes. A yes does not reach another kind of step, or a step their",
     "   words do not name that is of another kind: ask once, naming it. Money, messages to real people and keys or",
-    "   sign-ins are the user's one step at a time: each needs its own yes. Words about the result ('then confirm it",
+    "   sign-ins, production changes and shared history rewrites are the user's one step at a time: each needs its own yes. Words about the result ('then confirm it",
     "   works') are a wish, not a yes to changing anything, and nothing is a yes to a step the same message rules out",
     "   ('and do not deploy').",
     "3. Ask once. Never put a question the user has answered, put off or already been asked. A no on a permission card",
@@ -235,7 +235,11 @@ def cloud_rule(tid, t):
             "it. Its next message then runs in the thread's cloud session.")
 
 
-SUMMARY_PROMPT = """You turn an AI coding agent's report into a short note for the project owner, who reads the board, not code.
+SUMMARY_PROMPT = """For operational code/config changes, put missing live verification in the open field even when
+GOAL REACHED says yes. Skipped, deferred or out-of-scope live, queue, integration or runtime trials remain open.
+Pure mocks, FakeRequest, stubbed handlers and source-text assertions alone leave behavior unverified when a real
+local server, git repository or SQLite database can exercise it.
+You turn an AI coding agent's report into a short note for the project owner, who reads the board, not code.
 The note is one screen: a title, a one-line summary, and a short body. The whole note must fit one screen without scrolling.
 Reply with JSON only, no other text: {"title": "...", "subtitle": "...", "summary": "...", "open": "...", "buttons": [{"label": "...", "text": "..."}]}
 Lead with the outcome, not the activity. The owner wants to know what is true now: what works, what was found, what
