@@ -103,7 +103,7 @@ class CloudIdentity(unittest.TestCase):
 
 class NativeProtocol(unittest.TestCase):
     def test_a_separate_native_cloud_client_does_not_change_the_local_executable(self):
-        cfg = {"codex": "codex-exec.exe", "standalone": True, "session": SID}
+        cfg = {"codex": "codex-exec.exe", "standalone": True, "session": SID, "model": "gpt-6.1-sol", "environment": "saved_one"}
         self.assertEqual(relay.arguments(cfg), ["codex-exec.exe", "--cloud", "--json", "resume", SID, "-"])
         with mock.patch.dict(os.environ, {"BOARD_CODEX_CLOUD": "separate/codex-exec.exe"}), \
                 mock.patch.object(codex_cloud.agents, "find_codex", return_value="installed/local/codex.exe"):
@@ -118,6 +118,7 @@ class NativeProtocol(unittest.TestCase):
         self.assertEqual(args[-3:], ["resume", SID, "-"])
         self.assertIn("--cloud", args)
         self.assertNotIn("--env", args)
+        self.assertNotIn("--model", args)
         for flag in ("--dangerously-bypass-approvals-and-sandbox", "-a", "-s", "--ephemeral"):
             self.assertNotIn(flag, args)
 
