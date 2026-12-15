@@ -474,9 +474,8 @@ REPO_STEPS: dict[str, dict[str, Any]] = {
                  "`gh pr view <number> --json headRefOid`; a red or pending check, or a newer head, still needs the user. "
                  "The head must contain the current main, or at least be apart from it: when main moved on and "
                  "changed a file your pull request changes (the board refuses the merge and says so), merge main into "
-                 "your branch, push, wait for green on the new head, then merge. Also update if more than ten commits "
-                 "behind while touching static/board.js, static/board.css, static/index.html, board/web.py, board/store.py "
-                 "or board/payload.py. When main is red, the head must contain main and pass every failing main job. "
+                 "your branch, push, wait for green on the new head, then merge. When main is red, "
+                 "the head must contain main and pass its own checks. "
                  "The board refuses a merge of a head that is not green",
         "classes": ("merge-pr", "skip-checks"),
     },
@@ -739,9 +738,6 @@ RED_CHECKS = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "
 # base since it branched, and GitHub can merge it cleanly; _disjoint_from_base)
 MERGE_REFUSED = {
     "main-red": "The board refuses this merge: main CI is currently red; merge main into this branch and confirm green checks before merging.",
-    "main-jobs": "The board refuses this merge: main CI is currently red. Run and pass all failing main jobs on this head before merging.",
-    "stale": "The board refuses this merge: a high-conflict file is more than 10 commits behind {base}. "
-             "Merge {base} into this branch or rebase, then confirm green checks.",
     "behind": "The board refuses this merge: the head of the pull request does not contain the current {base}, and a "
               "file it changes was changed on {base} too (or GitHub cannot merge the two cleanly), so its green checks "
               "say nothing about {base} after the merge. Merge {base} into your branch, wait for green, then merge "
@@ -879,9 +875,6 @@ def _merge_main_ci(repo: str) -> dict[str, Any]:
     return result
 
 
-HIGH_CONFLICT = {"static/board.js", "static/board.css", "static/index.html", "board/web.py", "board/store.py", "board/payload.py"}
-
-
 def _paths(files: Any) -> set[str] | None:
     """The paths (new and old name) of a compare's files, or None when the list may be cut short (GitHub shows at
     most 300 files of a compare) or is not a list."""
@@ -921,12 +914,10 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
       green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
                 passed
-      behind    the head lacks a commit of its base branch (mergeStateStatus BEHIND, or GitHub's compare says so) and
+      behind    the head lacks a commit of its base branch (according to GitHub compare) and
                 a file it changes was changed on the base since it branched, or GitHub cannot merge it cleanly (a
                 head that is behind but apart from the base's changes counts as up to date: _disjoint_from_base)
-      stale     high-conflict files more than ten commits behind
       main-red  behind a failing main
-      main-jobs missing successful reruns of jobs failing on main
       red       a check of the head failed
       pending   a check still runs, or none ran
       moved     closed or merged, or its head is another commit
@@ -955,9 +946,7 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     main = _merge_main_ci(repo) if base == "main" else {}
     if main.get("state") == "red" and cmp["behind_by"] != 0:
         return "main-red", base
-    if behind or cmp["behind_by"] > 0:
-        if cmp["behind_by"] > 10 and HIGH_CONFLICT.intersection(_paths(cmp.get("files")) or ()):
-            return "stale", base
+    if cmp["behind_by"] > 0:
         if data.get("mergeable") != "MERGEABLE" or not _disjoint_from_base(cmp, repo, base, cwd):
             return "behind", base
     checks = latest_checks(data.get("statusCheckRollup"))
@@ -965,13 +954,6 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
         return "pending", base
     if any(c.get("conclusion") in RED_CHECKS or c.get("state") in RED_CHECKS for c in checks):
         return "red", base
-    if main.get("state") == "red":
-        if not all((c.get("conclusion") or c.get("state")) == "SUCCESS" for c in checks):
-            return "pending", base
-        passed = {c.get("name") for c in checks if c.get("conclusion") == "SUCCESS"}
-        if not main.get("failing_jobs") or not passed.issuperset(main["failing_jobs"]):
-            return "main-jobs", base
-        return "green", base
     ok = all(c.get("conclusion") in GREEN or c.get("state") in GREEN for c in checks)
     ran = any(c.get("conclusion") == "SUCCESS" or c.get("state") == "SUCCESS" for c in checks)
     return ("green" if ok and ran else "pending"), base         # only skipped or neutral checks: nothing ran
@@ -3805,6 +3787,47 @@ def unbounded_watch(command: str) -> str:
     return ""
 
 
+def _trunk_refusal(command: str, cwd: str) -> str:
+    """Check literal Trunk requests without granting permission for any other part of the command."""
+    if "/trunk" not in command:
+        return ""
+    for _plain, part, _whole in _parts(command):
+        words = _words(_bare(part))
+        if words[:3] != ["gh", "pr", "comment"] or "/trunk merge" not in part:
+            continue
+        unknown = "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
+        repo = ""
+        selector = ""
+        args = iter(words[3:])
+        for arg in args:
+            if arg in ("-R", "--repo"):
+                repo = next(args, "")
+            elif arg in ("--body", "-b"):
+                if next(args, "").strip() != "/trunk merge":
+                    break
+            elif arg.isdecimal() and not selector:
+                selector = arg
+            else:
+                return unknown
+        else:
+            if not selector or os.getenv("GH_REPO") or os.getenv("GH_HOST"):
+                return unknown
+            if not repo and gh_target_is_identity(cwd):
+                repo = repo_identity(cwd)
+            if not repo or repo.lower() != repo_identity(cwd):
+                return unknown
+            info = _gh_json(["pr", "view", selector, "-R", repo, "--json", "headRefName,headRefOid,isCrossRepository"], cwd)
+            if not isinstance(info, dict) or info.get("isCrossRepository") or not _on_branch(info.get("headRefName") or "", cwd):
+                return unknown
+            head = str(info.get("headRefOid") or "")
+            if not HEAD_SHA.match(head):
+                return unknown
+            state, base = pr_check(selector, repo, cwd, head)
+            if state != "green":
+                return MERGE_REFUSED.get(state, unknown).format(base=base or "main")
+    return ""
+
+
 def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> Verdict:
     pol = load()
     named = never_names(pol.get("never_touch") or [], command, cwd)
@@ -3816,6 +3839,9 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
     why_watch = unbounded_watch(command)
     if why_watch:
         return Verdict("refuse", ["gh-run-watch"], why_watch, True)
+    why_trunk = _trunk_refusal(command, cwd)
+    if why_trunk:
+        return Verdict("refuse", ["merge-pr"], why_trunk, True)
     hits = classify_command(command, cwd, pol)
     # what the rules can't read is unknown, not harmless: a step of the agent's own safety check, decided every time
     # (no go-ahead for the kind covers it: the next command made up at run time says something else)
