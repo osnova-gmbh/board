@@ -118,14 +118,55 @@ class Queue(unittest.TestCase):
         self.assertIn("pull_request", triggers)
         self.assertIn("merge_group", triggers)
 
+        shard_job = doc["jobs"]["tests-shard"]
+        self.assertEqual(shard_job["runs-on"], "ubuntu-latest")
+        self.assertNotIn("needs", shard_job)
+        self.assertEqual(shard_job["strategy"]["matrix"]["shard"], [1, 2])
+        self.assertFalse(shard_job["strategy"]["fail-fast"])
+        shard_cmd = "\n".join(str(step.get("run", "")) for step in shard_job["steps"])
+        self.assertIn("scripts/test_shard.py", shard_cmd)
+        self.assertIn("pytest-xdist", shard_cmd)
+        self.assertIn("-n auto", shard_cmd)
+        self.assertIn("--dist loadfile", shard_cmd)
+        self.assertIn("--no-loadscope-reorder", shard_cmd)
+
         tests_job = doc["jobs"]["tests"]
         self.assertEqual(tests_job["runs-on"], "ubuntu-latest")
         self.assertEqual(tests_job.get("name"), "tests (ubuntu-latest)")
+        self.assertEqual(tests_job.get("needs"), "tests-shard")
+        self.assertEqual(tests_job.get("if"), "always()")
+        gate_step = tests_job["steps"][0]
+        self.assertEqual(gate_step.get("if"), "needs.tests-shard.result != 'success'")
+        self.assertEqual(gate_step.get("run"), "exit 1")
         self.assertNotIn("windows-latest", workflow)
-        tests_cmd = "\n".join(str(step.get("run", "")) for step in tests_job["steps"])
-        self.assertIn("pytest-xdist", tests_cmd)
-        self.assertIn("-n auto", tests_cmd)
-        self.assertIn("--dist loadfile", tests_cmd)
+
+        # Real shard script partitions every non-browser test file disjointly in LPT order.
+        import subprocess
+        shards = []
+        for idx in (1, 2):
+            proc = subprocess.run(
+                [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), "--shard", str(idx), "--total", "2"],
+                cwd=ROOT, check=True, capture_output=True, text=True,
+            )
+            files = [line for line in proc.stdout.splitlines() if line.strip()]
+            self.assertTrue(files)
+            shards.append(files)
+        all_from_shards = [f for bucket in shards for f in bucket]
+        self.assertEqual(len(all_from_shards), len(set(all_from_shards)))
+        expected_files = sorted(
+            p.relative_to(ROOT).as_posix()
+            for p in (ROOT / "tests").rglob("*.py")
+            if not any(part in {"browser", "fixtures", "__pycache__"} for part in p.relative_to(ROOT / "tests").parts[:-1])
+            and (p.name.startswith("test_") or p.name.endswith("_test.py"))
+        )
+        self.assertEqual(sorted(all_from_shards), expected_files)
+        self.assertEqual(shards[0][0], "tests/test_restart_keeps_timers.py")
+        self.assertEqual(shards[1][0], "tests/test_followups_http.py")
+        bad = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), "--shard", "3", "--total", "2"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad.returncode, 0)
 
         trunk_cfg = yaml.safe_load((ROOT / ".trunk/trunk.yaml").read_text(encoding="utf-8"))
         required_statuses = trunk_cfg["merge"]["required_statuses"]
@@ -171,6 +212,7 @@ class Queue(unittest.TestCase):
         self.assertIn("pytest-xdist", win_cmd)
         self.assertIn("-n auto", win_cmd)
         self.assertIn("--dist loadfile", win_cmd)
+        self.assertIn("--no-loadscope-reorder", win_cmd)
         self.assertIn("--ignore=tests/browser", win_cmd)
 
     def test_configuration(self):
