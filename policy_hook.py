@@ -1,4 +1,4 @@
-"""The board's check on every shell command an agent wants to run (a Claude Code PreToolUse hook).
+"""The board's check on shell commands and file mutations an agent wants to run (a Claude Code PreToolUse hook).
 
 It reads the hook's JSON on stdin, sorts the command into the action classes of the user's policy (board/policy.py,
 loaded by its path: this runs with `python -I`, once per command, so it stays small and needs nothing installed) and
@@ -28,6 +28,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import sys
 import threading
 import time
@@ -88,7 +89,7 @@ def board_approves(event: dict, command: str) -> str:
     port = os.environ.get("BOARD_PORT", "")
     if not (thread and run and port.isdigit()):
         return ""
-    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": event.get("tool_input") or {},
+    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {"command": command},
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
     end = time.monotonic() + PEEK_WAIT
     for _attempt in range(2):
@@ -123,7 +124,14 @@ def sensitive_cli(command: str) -> bool:
 
 def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
     """Existing clean local work and plain Docker reads need no fallback question."""
-    if policy.clean(command, [], cwd=cwd):
+    try:
+        shlex.split(command)
+        shlex.split(command, posix=False)
+    except ValueError:
+        return False
+    if re.search(r"(?i)(?<![\w-])(?:ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.exe)?(?![\w.-])", command):
+        return False
+    if policy.clean(command, [], cwd=cwd) and all(policy._glue(policy._bare(part)) for part in policy.segments(command)):
         return True
     if re.search(r"[;$`|&<>(){}\n\r]", command):
         return False

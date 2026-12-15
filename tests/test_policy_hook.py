@@ -145,7 +145,7 @@ class SaysNothing(HookCase):
         self.assertEqual(self.decision(tool_call("npm publish", hook_event_name="PostToolUse")), "")
 
     def test_the_threads_own_steps_that_are_not_let_through(self):
-        self.assert_decisions("", ["git push origin feature/x", OTHER_MACHINE])
+        self.assert_decisions("ask", ["git push origin feature/x", OTHER_MACHINE])
 
     def test_a_let_through_step_with_other_work_beside_it(self):
         self.assertEqual(self.decision(tool_call("npm test; " + OPENAI)), "ask")
@@ -189,7 +189,7 @@ class Folder(HookCase):
 
     def test_the_folder_of_the_tool_call_says_which_branch_a_push_goes_to(self):
         feature, main = self.checkout("feature", "feature/x"), self.checkout("main", "main")
-        self.assert_decisions("", ["git push", "git push -u origin HEAD"], cwd=feature)
+        self.assert_decisions("ask", ["git push", "git push -u origin HEAD"], cwd=feature)
         self.assert_decisions("ask", ["git push", "git push -u origin HEAD"], cwd=main)
 
     def test_without_a_folder_the_push_counts_as_one_to_the_main_branch(self):
@@ -430,8 +430,6 @@ class ErrorLog(HookCase):
         self.assertFalse((self.tmp / "logs").exists())
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class FileAndCliTools(HookCase):
@@ -487,6 +485,7 @@ class FileAndCliTools(HookCase):
 
     def test_safe_reads_keep_fast_passthrough(self):
         self.assert_decisions("", ["git status", "git log -3", "gh pr view 12", "gh pr checks 12", "docker ps", "docker logs web"])
+        self.assert_decisions("ask", ['git status "unterminated', 'docker ps "unterminated'])
 
     def test_fallback_covers_none_and_pass_verdicts(self):
         for action in ("none", "pass"):
@@ -537,3 +536,7 @@ class FileAndCliTools(HookCase):
             server.shutdown()
             thread.join()
             server.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()
