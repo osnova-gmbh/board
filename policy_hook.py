@@ -89,7 +89,13 @@ def board_approves(event: dict, command: str) -> str:
     port = os.environ.get("BOARD_PORT", "")
     if not (thread and run and port.isdigit()):
         return ""
-    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {"command": command},
+    tool = event.get("tool_name")
+    inp = {"command": command}
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        raw = event.get("tool_input")
+        inp = {key: raw.get(key) if isinstance(raw, dict) else None}
+    body = json.dumps({"thread": thread, "run": run, "tool": tool, "input": inp,
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
     end = time.monotonic() + PEEK_WAIT
     for _attempt in range(2):
@@ -117,6 +123,46 @@ def board_approves(event: dict, command: str) -> str:
 CLI_PROGRAMS = {"git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm"}
 
 
+CLI_WRAPPERS = {"env", "watch", "doas", "su", "runuser", "builtin"}
+WRAPPER_VALUES = {"env": {"-u", "--unset", "-C", "--chdir"}, "watch": {"-n", "--interval"},
+                  "doas": {"-u", "-C"}, "runuser": {"-u", "--user", "-g", "--group", "-G", "--supp-group"}}
+
+
+def unwrap_cli(policy: ModuleType, words: list[str]) -> list[str]:
+    """Read the command argument of common launchers; never execute the wrapper or its payload."""
+    program = policy._prog(words)
+    if program not in CLI_WRAPPERS:
+        return []
+    if program in {"su", "runuser"}:
+        for i, word in enumerate(words[1:], 1):
+            if word in {"-c", "--command", "--session-command"}:
+                return shlex.split(words[i + 1]) if i + 1 < len(words) else []
+            if word.startswith(("--command=", "--session-command=")):
+                return shlex.split(word.split("=", 1)[1])
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word == "--":
+            return words[i + 1:]
+        if program == "env" and word in {"-S", "--split-string"}:
+            return shlex.split(words[i + 1]) + words[i + 2:] if i + 1 < len(words) else []
+        if word in WRAPPER_VALUES.get(program, set()):
+            i += 2
+        elif word.startswith("-") or (program == "env" and re.match(r"^[A-Za-z_]\w*=", word)):
+            i += 1
+        else:
+            return words[i:]
+    return []
+
+
+def record_cli_programs(policy: ModuleType, words: list[str], programs: set[str]) -> None:
+    for _ in range(12):
+        programs.add(policy._prog(words))
+        words = unwrap_cli(policy, words)
+        if not words:
+            return
+
+
 def cli_programs(policy: ModuleType, command: str) -> set[str]:
     """Programs actually started, including wrappers, substitutions and literal inline code.
 
@@ -126,10 +172,11 @@ def cli_programs(policy: ModuleType, command: str) -> set[str]:
     for text in [command, *policy.spelled_commands(command)]:
         for part in policy._started(text):
             bare = policy._bare(part, wide=True)
-            programs.add(policy._prog(policy._words(bare)))
+            record_cli_programs(policy, policy._words(bare), programs)
+            record_cli_programs(policy, policy._words(part), programs)
             try:
-                programs.add(policy._prog(shlex.split(part)))
-                programs.add(policy._prog(shlex.split(bare)))
+                record_cli_programs(policy, shlex.split(part), programs)
+                record_cli_programs(policy, shlex.split(bare), programs)
             except ValueError:
                 pass                        # the policy spelling still catches an unterminated CLI command
     return programs
@@ -141,6 +188,36 @@ def sensitive_cli(policy: ModuleType, command: str) -> bool:
         return bool(re.search(r"(?i)(?<![\w-])(?:git|gh|docker|ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.(?:exe|cmd|bat|ps1|com))?(?![\w.-])", command))
     return bool(cli_programs(policy, command) & CLI_PROGRAMS)
 
+
+
+def additional_read(policy: ModuleType, command: str) -> bool:
+    """A few plain read-only forms absent from the policy's existing harmless-glue table."""
+    if re.search(r"[;$`%|&<>(){}\n\r]", command) or policy.names_keys(command):
+        return False
+    words = shlex.split(command)
+    if not words:
+        return False
+    program = policy._prog(words)
+    if program == "git":
+        if words[1:3] == ["worktree", "list"]:
+            return all(w in {"--porcelain", "-z", "--verbose", "-v"} for w in words[3:])
+        if words[1:2] == ["grep"]:
+            return not any(w.startswith(("--open-files-in-pager", "-O", "--textconv")) for w in words[2:])
+    if program == "gh" and words[1:3] == ["issue", "view"]:
+        return not any(w in {"-w", "--web"} for w in words[3:])
+    if program == "curl":
+        head = False
+        for word in words[1:]:
+            if word == "--head":
+                head = True
+            elif re.fullmatch(r"-[sSIL]+", word):
+                head |= "I" in word
+            elif word in {"--silent", "--show-error", "--location"}:
+                continue
+            elif not re.fullmatch(r"https?://[^\s@]+", word):
+                return False
+        return head
+    return False
 
 
 def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
@@ -156,6 +233,8 @@ def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
             ("ssh", ("-V",)), ("terraform", ("version",)), ("pulumi", ("version",)),
             ("helm", ("version",)), ("gcloud", ("version",)), ("az", ("version",)),
             ("kubectl", ("version", "--client")), ("kubectl", ("version", "--client=true"))}):
+        return True
+    if additional_read(policy, command):
         return True
     if cli_programs(policy, command) & (CLI_PROGRAMS - {"git", "gh", "docker"}):
         return False

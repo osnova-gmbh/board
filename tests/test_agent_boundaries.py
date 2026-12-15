@@ -170,6 +170,69 @@ class Base(unittest.TestCase):
         return out
 
 
+class FileHookApprovals(Base):
+    """The real authenticated HTTP route and permission router, called by the actual hook subprocess."""
+
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory(prefix="board-file-hook-approval-")
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+        self.repo = self.folder / "repo"
+        self.repo.mkdir()
+        self.rules = {"preset": "strict", "never_touch": ["**/keep/**"]}
+        self.policy_file = self.folder / "policy.json"
+        self.policy_file.write_text(json.dumps(self.rules), encoding="utf-8")
+        old = policy.FORCED
+        policy.FORCED = self.rules
+        self.addCleanup(setattr, policy, "FORCED", old)
+        self.t = self.as_agent_run()
+        self.t["cwd"] = str(self.repo)
+
+    def hook(self, tool, path, run="r1"):
+        key = policy.FILE_TOOLS[tool]
+        event = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": str(self.repo),
+                 "tool_input": {key: path, "content": "private file contents", "edits": [{"new_string": "private edit"}]}}
+        env = dict(os.environ, BOARD_POLICY=str(self.policy_file), BOARD_HOME=str(HERE), BOARD_DATA=str(TMP),
+                   BOARD_THREAD="T1", BOARD_RUN=run, BOARD_PORT=str(self.port))
+        result = subprocess.run([sys.executable, "-I", str(HERE / "policy_hook.py")], input=json.dumps(event),
+                                capture_output=True, text=True, timeout=30, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+    def test_real_peek_approves_each_file_tool_and_records_only_path(self):
+        self.t["allowed"] = list(policy.FILE_TOOLS)
+        for tool, key in policy.FILE_TOOLS.items():
+            self.assertEqual(self.hook(tool, "../outside.txt"), "allow")
+            record = store.state["permissions"][-1]
+            self.assertEqual(record["input"], {key: "../outside.txt"})
+            self.assertTrue(record["hook"])
+            self.assertEqual(record["state"], "allowed")
+
+    def test_real_peek_needs_approval_and_rejects_stale_runs(self):
+        self.assertEqual(self.hook("Edit", "../outside.txt"), "ask")
+        self.t["allowed"] = ["Edit"]
+        self.assertEqual(self.hook("Edit", "../outside.txt", run="old"), "ask")
+        self.assertEqual(store.state["permissions"], [])
+
+    def test_real_peek_cannot_bypass_never_touch_even_with_a_standing_permission(self):
+        self.t["allowed"] = list(policy.FILE_TOOLS)
+        for tool, key in policy.FILE_TOOLS.items():
+            got = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": tool,
+                                                      "input": {key: "keep/file.txt", "content": "private"}})
+            self.assertEqual(got["status"], 200, got)
+            self.assertFalse(json.loads(got["body"])["allow"])
+        self.assertEqual(store.state["permissions"], [])
+
+    def test_real_peek_sanitizes_input_even_when_called_without_the_hook(self):
+        self.t["allowed"] = ["Write"]
+        got = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": "Write",
+                                                  "input": {"file_path": "../outside.txt", "content": "private", "edits": ["private"]}})
+        self.assertEqual(got["status"], 200, got)
+        self.assertTrue(json.loads(got["body"])["allow"])
+        self.assertEqual(store.state["permissions"][-1]["input"], {"file_path": "../outside.txt"})
+
+
 @unittest.skipUnless(LINUX_OR_WINDOWS, "the process lookup is for Windows and Linux")
 class WhoAsks(Base):
     def test_the_lookup_finds_a_child_of_a_run(self):

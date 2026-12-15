@@ -451,6 +451,18 @@ class FileAndCliTools(HookCase):
                 with self.subTest(tool=tool, path=path):
                     self.assertEqual(self.file_answer(self.event(tool, path)), want)
 
+    def test_parent_folder_names_do_not_protect_ordinary_project_files(self):
+        for parent in (".worktrees", ".hidden", ".ssh", "id_project", "project.key"):
+            repo = self.tmp / parent / "repo"
+            repo.mkdir(parents=True)
+            for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                for path, want in (("src/code.py", "allow"), (str(repo / "src" / "code.py"), "allow"),
+                                   (".env", "ask"), ("nested/private.key", "ask")):
+                    event = self.event(tool, path)
+                    event["cwd"] = str(repo)
+                    with self.subTest(parent=parent, tool=tool, path=path):
+                        self.assertEqual(self.file_answer(event), want)
+
     def test_never_touch_applies_to_every_file_tool_and_read_only_rule(self):
         policy = self.policy_file({"preset": "hands-off", "never_touch": [{"glob": "**/keep/**", "read": False}]})
         for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
@@ -502,6 +514,23 @@ class FileAndCliTools(HookCase):
                                       "g\\it frobnicate", "timeout 30 gh frobnicate", "bash -c 'gh frobnicate'",
                                       "/usr/bin/gh frobnicate", '& "C:/Program Files/GitHub CLI/gh.exe" frobnicate'])
 
+    def test_listed_clis_behind_additional_wrappers_ask(self):
+        wrappers = ("env -i {}", "env -u TOKEN {}", "env -S '{}'", "watch -n 2 {}", "doas -u root {}",
+                    "su root -c '{}'", "runuser -u root -- {}", "runuser -c '{}' root", "builtin {}")
+        for tool in ("Bash", "PowerShell"):
+            for wrapper in wrappers:
+                for program in ("git", "gh", "docker", "curl", "aws", "terraform"):
+                    command = wrapper.format(program + " frobnicate")
+                    with self.subTest(tool=tool, command=command):
+                        self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
+
+    def test_additional_safe_reads_stay_fast_and_writes_still_ask(self):
+        self.assert_decisions("", ["git worktree list", "git worktree list --porcelain", "git grep needle",
+                                   "gh issue view 12", "curl -sI https://example.com", "curl -sI"])
+        self.assert_decisions("ask", ["git grep -Oless needle", "git grep --textconv needle",
+                                      "gh issue view 12 --web", "curl -sI https://example.com -o outside.txt",
+                                      "curl -sI -X POST https://example.com", "curl -sI https://example.com; git frobnicate"])
+
     def test_safe_reads_keep_fast_passthrough(self):
         self.assert_decisions("", ["git status", "git log -3", "gh pr view 12", "gh pr checks 12", "docker ps", "docker logs web", 'echo "ssh frobnicate"',
                                    'rg "curl" .', 'git commit -m "fix ssh behavior"'])
@@ -529,7 +558,7 @@ class FileAndCliTools(HookCase):
                     event = self.event(tool, path)
                     self.assertEqual(hook.decide(event)["hookSpecificOutput"]["permissionDecision"], self.file_answer(event))
 
-    def test_board_approval_receives_original_file_tool_payload(self):
+    def test_board_approval_receives_only_file_path_metadata(self):
         import http.server
         import threading
         received = []
@@ -552,7 +581,7 @@ class FileAndCliTools(HookCase):
                    "BOARD_DATA": str(self.tmp / "boarddata")}
             event = self.event("Edit", "../outside.txt")
             self.assertEqual(self.answer(event, env=env)["permissionDecision"], "allow")
-            self.assertEqual(received[0]["input"], event["tool_input"])
+            self.assertEqual(received[0]["input"], {"file_path": "../outside.txt"})
             policy = self.policy_file({"preset": "hands-off", "never_touch": ["**/keep/**"]})
             self.assertEqual(self.answer(self.event("Write", "keep/file.txt"), policy, env=env)["permissionDecision"], "ask")
             self.assertEqual(len(received), 1)
