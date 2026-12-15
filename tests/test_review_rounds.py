@@ -96,6 +96,61 @@ class Base(unittest.TestCase):
         return m
 
 
+class ForgottenHandoff(Base):
+    def test_ignored_handoff_resurfaces_then_escalates(self):
+        t = self.thread("T01", ago=3600, handoff={"item": "finish deployment"},
+                        parked={"on": "orchestrator", "note": "finish deployment"})
+        first = rounds.run_round(force=True)
+        self.assertIn("still unresolved", first)
+        second = rounds.run_round(force=True)
+        self.assertIn("still unresolved", second)
+        self.assertTrue(t["handoff"])
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertNotIn("handoff", t)
+        self.assertNotIn("parked", t)
+        self.assertEqual(t["status"], "need")
+        self.assertIn("two review rounds", t["needs"])
+        self.assertTrue(rounds.status.asks_user("T01", t))
+        self.assertNotIn("T01", rounds.box()["seen"])
+        self.assertIsNone(rounds.run_round(force=True))
+
+    def test_failed_orch_rounds_also_have_a_bound(self):
+        self.orch_reply = {"state": "failed", "answer": ""}
+        t = self.thread("T01", handoff={"item": "deploy"})
+        rounds.run_round(force=True)
+        rounds.run_round(force=True)
+        rounds.run_round(force=True)
+        self.assertNotIn("handoff", t)
+        self.assertIn("two review rounds", t["needs"])
+
+    def test_missing_round_message_does_not_suppress_handoff(self):
+        t = self.thread("T01", handoff={"item": "deploy"})
+        rounds.run_round(force=True)
+        store.state["messages"].clear()
+        self.assertIn("T01", rounds.run_round(force=True))
+        self.assertTrue(t["handoff"])
+        self.assertEqual(rounds.box()["seen"]["T01"]["misses"], 0)
+
+    def test_run_wait_close_and_hold_do_not_escalate(self):
+        for change in ({"run": "running"}, {"waitFor": {"text": "CI"}}, {"status": "done"},
+                       {"hold": {"by": "user"}}, {"startWhen": {"text": "CI"}}):
+            with self.subTest(change=change):
+                t = self.thread("T01", handoff={"item": "deploy"})
+                rounds.run_round(force=True)
+                t.update(change)
+                rounds.run_round(force=True)
+                self.assertTrue(t["handoff"])
+                self.assertNotIn("T01", rounds.box()["seen"])
+
+    def test_queued_orch_round_waits_without_counting_a_miss(self):
+        self.orch_reply = {"state": "queued", "answer": ""}
+        t = self.thread("T01", handoff={"item": "deploy"})
+        rounds.run_round(force=True)
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertTrue(t["handoff"])
+        self.assertEqual(rounds.box()["seen"]["T01"]["misses"], 0)
+
+
 class ListContents(Base):
     def test_every_kind_is_listed_with_its_closing_lines(self):
         self.thread("T01", needs="pick the product name")
