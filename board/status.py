@@ -33,6 +33,8 @@ def asks_user(tid: str, t: Thread | None = None) -> bool:
     t = t if t is not None else store.state["threads"].get(tid)
     if not t or tid == "ORCH" or t.get("status") == "done" or t.get("deciding") or tid in store.procs or t.get("run") == "running":
         return False
+    if t.get("localWorktreePending"):
+        return True
     ld = t.get("lastDecision") or {}
     if not isinstance(ld, dict) or not (ld.get("kind") in ASKS_USER_KINDS or (ld.get("kind") == "park" and ld.get("words") == "asks you")):
         return False

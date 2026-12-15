@@ -101,6 +101,7 @@ def setting(name: str, default: Any = None) -> Any:
       codex_dirs       extra folders Codex threads may write in (besides the thread's own)
       ledger           a file with the history of all threads, named to agents taking a thread over ("" = none)
       default_where    where a new thread runs when its request doesn't say: "cloud" (missing too) or "local" (cloud.place)
+      local_worktree  true: fetch origin and isolate new local Git work threads; false/missing: existing checkout
       local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: use default)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)

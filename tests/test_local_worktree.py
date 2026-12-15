@@ -1,0 +1,134 @@
+"""Real Git preflight: stale clones, dirty files, offline choices and conservative cleanup."""
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+from unittest import mock
+
+import pytest
+
+TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-local-worktree-"))
+os.environ["BOARD_DATA"] = str(TMP)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+for name in list(sys.modules):
+    if name == "board" or name.startswith("board."):
+        del sys.modules[name]
+from board import config, local_worktree as wt, runs, status, store
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *config.GIT_SAFE, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                           *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    origin, source, local = (tmp_path / n for n in ("origin.git", "source", "local"))
+    git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    git(tmp_path, "clone", str(origin), str(source))
+    (source / "file").write_text("old")
+    git(source, "add", ".")
+    git(source, "commit", "-m", "old")
+    git(source, "push", "origin", "main")
+    git(tmp_path, "clone", str(origin), str(local))
+    (source / "file").write_text("fresh")
+    git(source, "commit", "-am", "fresh")
+    git(source, "push", "origin", "main")
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"local_worktree": true}')
+    monkeypatch.setattr(config, "SETTINGS_FILE", settings)
+    t = {"cwd": str(local), "run": "idle", "status": "working"}
+    msg = {"id": "m1", "thread": "T648", "text": "Implement the task", "state": "pending"}
+    monkeypatch.setattr(store, "state", {"threads": {"T648": t}, "messages": [msg]})
+    monkeypatch.setattr(store, "save_and_push", lambda: None)
+    return t, msg, local, source
+
+
+def test_fresh_worktree_preserves_dirty_checkout(repo):
+    t, msg, local, source = repo
+    (local / "file").write_text("user edits")
+    (local / "untracked").write_text("keep")
+    old = git(local, "rev-parse", "HEAD")
+    assert wt.prepare("T648", t, msg)
+    path = pathlib.Path(t["cwd"])
+    assert path == local / ".worktrees" / "T648"
+    assert git(path, "rev-parse", "HEAD") == git(source, "rev-parse", "HEAD")
+    assert git(path, "branch", "--show-current") == "board/T648"
+    assert (path / "file").read_text() == "fresh"
+    assert git(local, "rev-parse", "HEAD") == old
+    assert (local / "file").read_text() == "user edits"
+    assert (local / "untracked").read_text() == "keep"
+    # Subsequent turns reuse it even if origin goes away.
+    git(local, "remote", "remove", "origin")
+    assert wt.prepare("T648", t, msg)
+    t["status"] = "done"
+    wt.cleanup("T648")
+    assert not path.exists()
+    assert t["cwd"] == str(local)
+
+
+def offline(repo):
+    t, msg, local, _ = repo
+    git(local, "remote", "set-url", "origin", str(local / "missing-origin.git"))
+    assert not wt.prepare("T648", t, msg)
+    assert t["status"] == "need" and msg["state"] == "held"
+    assert [o["label"] for o in t["options"]] == ["Use local main", "Defer until online / later", "Stop"]
+    assert status.asks_user("T648")
+    assert t["cwd"] == str(local)
+    return t, msg, local
+
+
+def test_offline_use_local_main_resumes_original(repo):
+    t, msg, local = offline(repo)
+    old = git(local, "rev-parse", "main")
+    with mock.patch.object(runs, "start_run", side_effect=lambda tid, m: wt.prepare(tid, t, m)) as launch:
+        assert wt.answer("T648", wt.USE)
+    launch.assert_called_once_with("T648", msg)
+    assert git(t["cwd"], "rev-parse", "HEAD") == old
+    assert not t.get("localWorktreePending")
+
+
+def test_defer_and_stop_never_launch(repo):
+    t, msg, _ = offline(repo)
+    with mock.patch.object(runs, "start_run") as launch:
+        assert wt.answer("T648", wt.DEFER)
+        assert msg["state"] == "held" and t["localWorktreePending"]
+        assert wt.answer("T648", wt.STOP)
+        assert t["status"] == "done" and msg["state"] == "deleted"
+        launch.assert_not_called()
+
+
+@pytest.mark.parametrize("flags", [{"cloud": True}, {"kind": "probe"}, {"kind": "review"}])
+def test_excluded_threads(repo, flags):
+    t, msg, local, _ = repo
+    t.update(flags)
+    assert wt.prepare("T648", t, msg)
+    assert t["cwd"] == str(local) and not t.get("localWorktree")
+
+
+def test_non_git_or_orchestrator_or_disabled(repo, tmp_path):
+    t, msg, local, _ = repo
+    assert wt.prepare("ORCH", t, msg)
+    t["cwd"] = str(tmp_path)
+    assert wt.prepare("T648", t, msg)
+    t["cwd"] = str(local)
+    config.SETTINGS_FILE.write_text('{}')
+    assert wt.prepare("T648", t, msg)
+    assert not t.get("localWorktree")
+
+
+def test_cleanup_preserves_dirty_and_unpublished(repo):
+    t, msg, _, _ = repo
+    assert wt.prepare("T648", t, msg)
+    path = pathlib.Path(t["cwd"])
+    t["status"] = "done"
+    (path / "file").write_text("unpublished")
+    wt.cleanup("T648")
+    assert path.exists()
+    git(path, "commit", "-am", "unpublished")
+    wt.cleanup("T648")
+    assert path.exists()
+    git(path, "push", "origin", "HEAD:refs/heads/published")
+    wt.cleanup("T648")
+    assert not path.exists()
