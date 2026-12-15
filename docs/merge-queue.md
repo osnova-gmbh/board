@@ -5,13 +5,8 @@ Board defaults to direct, head-pinned admin merges for authorized cloud requests
 ## Connect Trunk
 
 1. Sign in at [Trunk](https://app.trunk.io/) with GitHub, select **osnova-gmbh**, and authorize the GitHub App for the repositories you want to queue. Public and private repositories use the same setup. The free tier covers up to five active human committers, excluding bots.
-2. In each repository, add this line alongside `- main` under the CI workflow's `on.push.branches` list (expand inline lists first).
-
-   ```yaml
-   - 'trunk-merge/**'
-   ```
-
-3. Enable Merge Queue for the repository's default branch in Trunk. Select its required checks and verify they run on a queue branch. Board also runs CI on GitHub's `merge_group` event. Only PR runs cancel earlier runs in progress.
+2. Trunk's default draft-PR mode tests queued commits by opening temporary `trunk-merge/pr-*` draft pull requests, which trigger `on.pull_request`. Keep `on.push.branches` limited to `[main]` so queued commits run CI once instead of triggering both `push` and `pull_request` runs simultaneously. In workflows that filter PR jobs by changed paths, treat `startsWith(github.head_ref, 'trunk-merge/')` as a full queue run so every required status in `.trunk/trunk.yaml` (`lint`, `ui-gate`, `tests (ubuntu-latest)`, `tests (windows-latest)`) reports cleanly on every queue commit. (Only branch-only Trunk configurations that disable draft PRs need `'trunk-merge/**'` under `on.push.branches`.)
+3. Enable Merge Queue for the repository's default branch in Trunk. Select its required checks and verify they run once on a queue branch. Board also runs CI on GitHub's `merge_group` event. Only non-Trunk PR runs cancel earlier runs in progress.
 
 ## Select how Board lands cloud requests
 
@@ -21,14 +16,37 @@ Add this setting to `board-settings.json` to opt in one repository.
 {
   "merge_queue": {
     "default": "direct",
-    "repos": {"osnova-gmbh/board": "trunk"}
+    "repos": {"osnova-gmbh/board": "trunk-direct"}
   }
 }
 ```
 
-Use `"merge_queue": "trunk"` globally once all repositories are ready. `github` requests GitHub auto-merge with squash. `auto` chooses Trunk when the PR has a `trunk-merge` check or status, or the top-level `trunk` setting is enabled. Otherwise it uses `direct`. `BOARD_MERGE_QUEUE` overrides the selection. Failed queue requests never retry as admin merges.
+When a repository keeps strict branch protection (`required_approving_review_count: 1`) with Trunk Sudo installed as an `exempt` bypass actor, use `trunk-direct` (or `trunk_direct`) so admin-authorized Board merges post `/trunk merge --direct` instead of `/trunk merge`. Trunk enqueues the verified green PR straight into its speculative CI queue without weakening branch protection.
 
-On your own green branch you can also run `gh pr comment 12 --body "/trunk merge"` with your PR number. Watch the PR until it merges, then verify the push run on main.
+All of these forms enable `/trunk merge --direct` for Trunk-queued repositories:
+
+- Per-repo or global mode `"trunk-direct"` under `merge_queue` (or `BOARD_MERGE_QUEUE=trunk-direct`):
+  ```json
+  {"merge_queue": {"default": "direct", "repos": {"osnova-gmbh/board": "trunk-direct"}}}
+  ```
+- Boolean `"trunk_direct": true` under `merge_queue` (applies to every repo whose mode resolves to Trunk):
+  ```json
+  {"merge_queue": {"default": "direct", "repos": {"osnova-gmbh/board": "trunk"}, "trunk_direct": true}}
+  ```
+- Per-repo map under `merge_queue.trunk_direct`:
+  ```json
+  {
+    "merge_queue": {
+      "default": "trunk",
+      "trunk_direct": {"default": false, "repos": {"osnova-gmbh/board": true}}
+    }
+  }
+  ```
+- Environment override `BOARD_TRUNK_DIRECT` (`1`/`true`/`yes`/`on` to enable, `0`/`false`/`no`/`off` to disable `/trunk merge --direct` for Trunk runs).
+
+Use `"merge_queue": "trunk"` (or `"trunk-direct"`) globally once all repositories are ready. `github` requests GitHub auto-merge with squash. `auto` chooses Trunk when the PR has a `trunk-merge` check or status, or the top-level `trunk` setting is enabled (and upgrades to `trunk-direct` when `trunk_direct` is enabled for that repository). Otherwise it uses `direct`. `BOARD_MERGE_QUEUE` overrides the mode selection. `already_queued_trunk()` recognizes both `/trunk merge` and `/trunk merge --direct` for the same head SHA so Board never posts duplicate queue comments. Failed queue requests never fall back to `gh pr merge --admin`.
+
+On your own green branch you can also run `gh pr comment 12 --body "/trunk merge"` (or `"/trunk merge --direct"` where Trunk Sudo is configured) with your PR number. Watch the PR until it merges, then verify the push run on main.
 
 ## Recover a red main
 
@@ -47,8 +65,9 @@ fail closed rather than guessing ownership. Existing command-derived JSON lists
 remain readable; new attribution records preserve command-derived branches.
 
 Attribution alone does not queue a PR. A head-pinned merge request still needs
-repository authorization and green CI. Trunk receives `/trunk merge` through the
-existing queue route and failures never fall back to a direct merge.
+repository authorization and green CI. Trunk receives `/trunk merge` (or
+`/trunk merge --direct` when `trunk_direct` is enabled) through the existing
+queue route and failures never fall back to a direct merge.
 
 Operational completion also requires behavioral verification. Reports admitting
 skipped live/queue/integration/runtime trials or mock-only testing are continued

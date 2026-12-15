@@ -24,7 +24,7 @@ import queue
 from typing import Any
 
 ORCH_KEEP = 20
-ACTIVE = ("queued", "running", "steering", "pending", "held")
+ACTIVE = ("queued", "running", "steering", "pending", "held", "intake")
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # the parts of the state the page reads
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
@@ -64,6 +64,7 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
 
 def page_state(state: dict[str, Any]) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
+    from . import status
     raw = state.get("threads")
     raw_threads = {k: t for k, t in raw.items() if isinstance(t, dict)} if isinstance(raw, dict) else {}
     messages = state.get("messages")
@@ -103,6 +104,7 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
     threads: dict[str, dict[str, Any]] = {}
     for tid, t in raw_threads.items():
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
+        nt["tab"] = status.board_tab(t, by.get(tid, []), perms)
         nt["olderCount"] = older.get(tid, 0)
         nt["autoAllowed"] = auto.get(tid, 0)
         if tid in done_last and done_last[tid] > str(nt.get("updated") or ""):
