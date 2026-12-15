@@ -475,6 +475,19 @@ class FileAndCliTools(HookCase):
         policy = self.policy_file({"preset": "hands-off", "never_touch": [str(outside).replace("\\", "/") + "/**"]})
         self.assertEqual(self.file_answer(self.event("Edit", "link/file.txt"), policy), "ask")
 
+    def test_safe_file_under_an_aliased_working_folder_is_allowed(self):
+        real = self.tmp / "real-repo"
+        real.mkdir()
+        alias = self.tmp / "alias-repo"
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(alias), str(real)], check=True, capture_output=True)
+        else:
+            alias.symlink_to(real, target_is_directory=True)
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            event = self.event(tool, "src/code.py")
+            event["cwd"] = str(alias)
+            self.assertEqual(self.file_answer(event), "allow")
+
     def test_unknown_cli_and_broken_shell_syntax_ask_in_both_shells(self):
         programs = ("git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm")
         for tool in ("Bash", "PowerShell"):

@@ -3923,10 +3923,15 @@ def file_verdict(tool: str, inp: Any, cwd: str) -> Verdict:
         return Verdict("refuse", ["machine-setup"], "the board's live data is protected")
     if any(f in rights or re.search(r"(?:^|/)\.git/(?:config$|hooks(?:/|$))", f) for f in forms):
         return Verdict("user", ["machine-setup"], "the file is protected board rights or Git setup")
-    base = never_spelled(cwd)
-    if not inside_folder(path, cwd) or not forms or any(
-            f != base and not f.startswith(base.rstrip("/") + "/") for f in forms):
+    if not inside_folder(path, cwd) or not forms:
         return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
+    # Compare like spellings: Windows short names and a symlinked cwd can differ from their
+    # resolved names. A lexical target belongs under the lexical cwd, a real target under the real cwd.
+    for resolve in (True, False):
+        target = never_spelled(path, cwd, resolve=resolve)
+        base = never_spelled(cwd, resolve=resolve)
+        if target != base and not target.startswith(base.rstrip("/") + "/"):
+            return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
     if any(_dotfile(f) or names_keys(f) for f in [path, *forms]):
         return Verdict("user", ["flagged-step"], "the file is a protected dotfile or credential file")
     return Verdict("allow", ["local-work"], "work in the thread's own folder", True)
