@@ -487,6 +487,10 @@ class FileAndCliTools(HookCase):
         self.assert_decisions("", ["git status", "git log -3", "gh pr view 12", "gh pr checks 12", "docker ps", "docker logs web", 'echo "ssh frobnicate"',
                                    'rg "curl" .', 'git commit -m "fix ssh behavior"'])
         self.assert_decisions("ask", ['git status "unterminated', 'docker ps "unterminated'])
+        self.assert_decisions("", ["git --version", "gh --version", "docker --version", "curl --version", "ssh -V",
+                                   "aws --version", "az version", "gcloud version", "kubectl version --client",
+                                   "terraform version", "pulumi version", "helm version"])
+        self.assert_decisions("ask", ["curl --version; ssh frobnicate", "terraform version; git frobnicate"])
 
     def test_fallback_covers_none_and_pass_verdicts(self):
         for action in ("none", "pass"):

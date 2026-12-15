@@ -141,6 +141,13 @@ def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
         shlex.split(command, posix=False)
     except ValueError:
         return False
+    words = policy._words(command)
+    program = policy._prog(words)
+    if program in CLI_PROGRAMS and (words[1:] == ["--version"] or (program, tuple(words[1:])) in {
+            ("ssh", ("-V",)), ("terraform", ("version",)), ("pulumi", ("version",)),
+            ("helm", ("version",)), ("gcloud", ("version",)), ("az", ("version",)),
+            ("kubectl", ("version", "--client")), ("kubectl", ("version", "--client=true"))}):
+        return True
     if cli_programs(policy, command) & (CLI_PROGRAMS - {"git", "gh", "docker"}):
         return False
     if policy.clean(command, [], cwd=cwd) and all(policy._glue(policy._bare(part)) for part in policy.segments(command)):
