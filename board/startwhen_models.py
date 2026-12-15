@@ -8,7 +8,7 @@ import shlex
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, TypeAdapter, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator
 
 
 class WireModel(BaseModel):
@@ -119,6 +119,7 @@ def utc_at(value: str, tz: str | None = None) -> str:
 
 
 class ThreadCondition(WireModel):
+    condition_type: Literal["thread"] = Field(default="thread", exclude=True)
     thread: str = Field(pattern=r"^T\d+$")
     is_: Literal["done", "goal_reached", "answered"] = Field(default="done", alias="is")
     outcome: OutcomeSpec | None = None
@@ -140,6 +141,7 @@ class ThreadCondition(WireModel):
 
 
 class PrCondition(WireModel):
+    condition_type: Literal["pr"] = Field(default="pr", exclude=True)
     pr: str = Field(pattern=r"^[\w.-]+/[\w.-]+#\d+$")
     is_: Literal["merged", "green", "closed", "failed"] = Field(default="merged", alias="is")
 
@@ -152,6 +154,7 @@ class PrCondition(WireModel):
 
 
 class RunCondition(WireModel):
+    condition_type: Literal["run"] = Field(default="run", exclude=True)
     run: str
 
     @field_validator("run")
@@ -164,6 +167,7 @@ class RunCondition(WireModel):
 
 
 class TimeCondition(WireModel):
+    condition_type: Literal["at"] = Field(default="at", exclude=True)
     at: str
     tz: str | None = None
 
@@ -179,6 +183,7 @@ class TimeCondition(WireModel):
 
 
 class UserMessageCondition(WireModel):
+    condition_type: Literal["user_message"] = Field(default="user_message", exclude=True)
     user_message: str = Field(pattern=r"^(T\d+|ORCH)$")
     contains: str = ""
 
@@ -193,19 +198,21 @@ class UserMessageCondition(WireModel):
         return " ".join(str(value or "").split())[:200]
 
 
-def condition_kind(value: Any) -> str | None:
+def tag_condition(value: Any) -> Any:
+    """Infer an internal discriminator without adding it to the public/stored JSON."""
     if isinstance(value, BaseModel):
-        value = value.model_dump(by_alias=True)
+        return value
     if not isinstance(value, dict):
-        return None
+        raise ValueError("each condition is an object")
     keys = [k for k in ("thread", "pr", "run", "at", "user_message") if value.get(k) not in (None, "")]
-    return keys[0] if len(keys) == 1 else None
+    if len(keys) != 1:
+        raise ValueError('each condition names exactly one of "thread", "pr", "run", "at", "user_message"')
+    return {**value, "condition_type": keys[0]}
 
 
 Condition = Annotated[
-    Annotated[ThreadCondition, Tag("thread")] | Annotated[PrCondition, Tag("pr")] |
-    Annotated[RunCondition, Tag("run")] | Annotated[TimeCondition, Tag("at")] |
-    Annotated[UserMessageCondition, Tag("user_message")], Discriminator(condition_kind)]
+    ThreadCondition | PrCondition | RunCondition | TimeCondition | UserMessageCondition,
+    Field(discriminator="condition_type"), BeforeValidator(tag_condition)]
 CONDITION = TypeAdapter(Condition)
 
 
