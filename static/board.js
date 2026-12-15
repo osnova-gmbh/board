@@ -113,7 +113,7 @@
   // a link or path stops at a backtick (inline code); a path that goes on after a space (C:\Program Files\x) is left as text
   const linkBare=h=>h.replace(/(<a\b[^>]*>[\s\S]*?<\/a>)|\bhttps?:\/\/(?:[^\s<>"&`]|&amp;)+|(?<![\w\/\\:])[A-Za-z]:\\(?:[^\s<>"&*?|`]|&amp;)+/g,(m,a,off,all)=>{ if(a) return a; const u=trimTail(m), rest=m.slice(u.length); if(!u||/^(https?:\/\/|[A-Za-z]:\\)$/i.test(u)) return m;
     if(!/^https?:/i.test(u)&&/^ [^\n`]*?(?<![A-Za-z]:)\\/.test(all.slice(off+m.length).split("\n")[0])) return m;
-    return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" data-fpath="${u}" title="${u}">${u}</a>`)+rest; });
+    return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" title="${u}">${u}</a>`)+rest; });
   // tiny markdown: only **bold**, [text](http-link or path) and bare links; everything else stays plain, escaped text
   const md=s=>{
     // Keep explicit link destinations intact. Only code tokens get wrappers, never generated HTML.
@@ -129,7 +129,7 @@
     const flush=()=>{ if(para.length){ out.push(`<div class="md-p">${inl(para.join("\n"))}</div>`); para=[]; } };
     while(i<lines.length){
       const l=lines[i];
-      if(/^\s*```/.test(l)){ flush(); const body=[]; i++; while(i<lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]); i++; out.push(`<pre class="md-code">${esc(body.join("\n"))}</pre>`); continue; }
+      if(/^\s*(```|~~~)/.test(l)){ flush(); const fence=l.trim().slice(0,3), body=[]; i++; while(i<lines.length && !lines[i].trim().startsWith(fence)) body.push(lines[i++]); i++; out.push(`<pre class="md-code">${esc(body.join("\n"))}</pre>`); continue; }
       if(/^\s*\|.*\|\s*$/.test(l)){ flush(); const rows=[]; while(i<lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
         const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim());
         const body=rows.filter(r=>!/^\s*\|[\s:|-]+\|\s*$/.test(r));
@@ -149,10 +149,12 @@
   // in already-escaped html: text outside links and code blocks gets its paths marked; inside `inline code` a lone file
   // name (server.py) counts too. a path that is already a link (a C:\ path's "open" link) gets its mark on the link
   function fileMark(h){ let inA=0, inPre=0, inCode=0;
-    return String(h).split(/(<[^>]*>)/).map(tok=>{
-      if(tok.startsWith("<")){ const m=tok.match(/^<(\/?)(a|pre|code)\b/i); if(m){ const d=m[1]?-1:1, k=m[2].toLowerCase(); if(k==="a") inA+=d; else if(k==="pre") inPre+=d; else inCode+=d; } return tok; }
+    // A bare Windows path is inert until discovery. Explicit Markdown links retain their destination.
+    return String(h).replace(/<a href="#" class="loc" data-open="([^"]*)" title="[^"]*">([^<]*)<\/a>/g,
+      (all,path,label)=>path===label?fspan(path):all).split(/(<[^>]*>)/).map(tok=>{
+      if(tok.startsWith("<")){ const m=tok.match(/^<(\/?)(a|pre|code|span)\b/i); if(m){ const d=m[1]?-1:1, k=m[2].toLowerCase(); if(k==="a"||k==="span") inA+=d; else if(k==="pre") inPre+=d; else inCode+=d; } return tok; }
       if(!tok||inA>0||inPre>0) return tok;
-      if(inCode>0&&BARE_RE.test(tok.trim())&&!/^\d/.test(tok.trim())) return tok.replace(tok.trim(),fspan(tok.trim()));
+      if(inCode>0&&(BARE_RE.test(tok.trim())||/^[A-Za-z]:[\\/][^<>]+[.][a-z0-9]+(:\d+)?$/i.test(tok.trim()))&&!/^\d/.test(tok.trim())) return tok.replace(tok.trim(),fspan(tok.trim()));
       return tok.replace(FILE_RE,m=>/^\.{1,2}\/?$/.test(m)?m:fspan(m)); }).join(""); }
   const fileKnown=new Map();       // "thread|path" -> {at, hit (the board's answer) or null}
   let fileAsking=false, fileTimer=null;
@@ -1761,7 +1763,7 @@
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.accept?" accept-button":""}${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}${a.grants&&a.grants.length?` <span class="grants">· ${esc(a.grants.join(", "))}</span>`:""}</button>`).join("");
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
     return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
-      +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
+      +`<div class="scr-scroll" data-tid="${esc(s.tid)}"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
