@@ -1,4 +1,4 @@
-"""scripts/check_merge_losses.py: a pull request that takes out what other pull requests added is seen, one that names
+"""scripts/check_merge_losses.py: a pull request that takes out what other pull requests added is seen, one that explicitly declares
 what it removes, or only adds and changes, is not.
 Run:  python -I tests\\test_merge_losses.py
 """
@@ -72,13 +72,13 @@ class Losses(unittest.TestCase):
         self.assertIn("test_index_py", out)
         self.assertNotIn("other_py", out)
 
-    def test_what_the_pull_request_names_is_not_seen(self):
+    def test_directives_in_commit_and_body_acknowledge_separate_removals(self):
         r = older_main()
         r.git("merge", "-q", "--no-edit", "main")
         r.commit("replace the index", store_py=lines("old", 30))
         r.git("rm", "-q", "test_index_py")
-        r.git("commit", "-q", "-m", "drop test_index_py with it")
-        code, out = r.check(body="Takes the index out again, in store_py.")
+        r.git("commit", "-q", "-m", "drop test_index_py with it\n\nINTENTIONAL-REMOVAL: test_index_py")
+        code, out = r.check(body="INTENTIONAL-REMOVAL: store_py — replace the index")
         self.assertEqual((code, out.strip()), (0, ""))
 
     def test_a_merge_that_takes_one_sides_file_is_seen_whatever_the_branch_ends_with(self):
