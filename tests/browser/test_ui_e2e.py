@@ -296,6 +296,9 @@ def test_settings_four_tabs_persist(tmp_path):
 
         def open_settings():
             page.locator("#menu-btn").click()
+            expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
+            expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
+            expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
             expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
 

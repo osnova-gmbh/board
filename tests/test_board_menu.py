@@ -90,14 +90,9 @@ class MenuIsProtected(unittest.TestCase):
         self.assertIn('data-menu="restart"', PAGE)
         self.assertIn('data-menu="stop-all"', PAGE)
 
-    def test_who_decides_comes_first_in_the_menu(self):
-        self.assertIn('<button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>', PAGE)
-        self.assertLess(PAGE.index('data-menu="who"'), PAGE.index('data-menu="restart"'))
-        self.assertTrue(ui.page_run("""
-          let opened=false; whoOpen=async()=>{opened=true};
-          await clickMenu("who"); console.log(JSON.stringify(opened));
-        """))
-        self.assertIn('<dialog class="who marked" id="who"', PAGE)
+    def test_settings_and_path_tests_require_the_signed_in_page(self):
+        self.assertTrue(web.needs_user("/api/run-settings", {}))
+        self.assertTrue(web.needs_user("/api/never-touch-test", {}))
 
 
 class NotDoneYet(unittest.TestCase):

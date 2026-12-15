@@ -933,7 +933,7 @@
     else input=`<input ${attrs} type="${["int","number"].includes(it.type)?"number":"text"}" ${it.min!==undefined?`min="${it.min}"`:""} ${it.max!==undefined?`max="${it.max}"`:""} value="${esc(it.type==="order"?it.value.join(" → "):it.value)}">`;
     return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}</div>`;
   }
-  function usageHtml(d){ return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span>${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":"Tokens unknown"} · ${r.spend_runs?"$"+Number(r.estimated_spend).toFixed(2)+" estimated":"Spend unknown"}</span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured</small></div>`).join("")}</article>`; }
+
   async function settingsOpen(){
     const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000); if(!r.ok) throw new Error("Could not load Settings");
     settingsData=await r.json();
@@ -1925,6 +1925,7 @@ ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.revi
 ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")||"no account ran out")}
 </div>
 <div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
+  function usageHtml(d){ return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span>${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":"Tokens unknown"} · ${r.spend_runs?"$"+Number(r.estimated_spend).toFixed(2)+" estimated":"Spend unknown"}</span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured</small></div>`).join("")}</article>`; }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;

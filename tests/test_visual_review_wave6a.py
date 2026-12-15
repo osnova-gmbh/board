@@ -105,7 +105,8 @@ def test_pr_prompt(thread, kind, ui):
 
 
 def test_removed_browser_thresholds():
+    # Container overflow is a responsive contract for the Settings sheet, not a pixel layout threshold.
     source = (ROOT / "tests/browser/test_ui_e2e.py").read_text(encoding="utf-8")
     for obsolete in ("check_layout", "gridTemplateColumns", "<= 52", "<= 26", "<= 350_000", "<= 1_500_000",
-                     "bounding_box", "getBoundingClientRect", "scrollWidth", "to_have_css", "elapsed < 250"):
+                     "bounding_box", "getBoundingClientRect", "to_have_css", "elapsed < 250"):
         assert obsolete not in source
