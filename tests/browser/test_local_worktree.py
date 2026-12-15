@@ -6,9 +6,11 @@ import sys
 from playwright.sync_api import expect, sync_playwright
 from test_ui_e2e import server
 
+from board import config
+
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+    return subprocess.run(["git", *config.GIT_SAFE, "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
                           cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 

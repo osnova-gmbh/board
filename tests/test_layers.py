@@ -21,7 +21,7 @@ LAYER = {
     "core": "quiet cleanup fence shapes config store textrules ghcalls periods usage stats generations quality",
     "authority": "policy permissions grants useronly peers ownbranches drivers classifier",
     "engines": "agents steer",
-    "orchestration": "adopt followups cloudmerge mergequeue skills_check runs orch intake limits holds waits startwhen ciwatch continuity selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches",
+    "orchestration": "local_worktree adopt followups cloudmerge mergequeue skills_check runs orch intake limits holds waits startwhen ciwatch continuity selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches",
     "surface": "relay web payload pagefiles app",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}
