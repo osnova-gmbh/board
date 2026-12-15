@@ -826,7 +826,10 @@ def usage_limit_at(text: str) -> str:
 
 LIVE_VERIFY = re.compile(r"(?i)\b(?:live|end-to-end|e2e|runtime|queue|integration|real)\b[^.!?\n]{0,65}\b(?:tests?|trials?|verification|checks?|runs?|verifying|merging)\b|\blive queue trial\b")
 VERIFY_SKIPPED = re.compile(r"(?i)\b(?:skip(?:ped)?|defer(?:red)?|outside scope|out of scope|not required|not needed|neither|did not|not run|not performed|not executed)\b")
-MOCK_ONLY = re.compile(r"(?i)\b(?:only|solely|pure)\b[^.!?\n]{0,65}\b(?:mocks?|mocked|FakeRequest|stubbed handlers|source-text|regex assertions)\b|\b(?:tests?|coverage) (?:are|is|was|were) mock-only\b")
+MOCK_ONLY = re.compile(
+    r"(?i)\b(?:tests?|coverage)\s+(?:(?:are|is|was|were|use|uses|used|rely on|consist of)\s+)?"
+    r"(?:only|solely|pure)\b[^.!?\n]{0,65}\b(?:mocks?|mocked|FakeRequest|stubbed handlers|source-text|regex assertions)\b"
+    r"|\b(?:tests?|coverage) (?:are|is|was|were) mock-only\b")
 
 
 def verification_gap(answer: str, summary: str = "") -> str:

@@ -68,6 +68,7 @@ def test_other_thread_claim_and_authenticated_author(board):
     "Neither merging nor a live queue trial was required, so the ownership refusal requires no further work here",
     "Live verification was skipped.", "The end-to-end trial is outside scope.", "Live tests were deferred.",
     "The real runtime check was deferred.", "Tests only use FakeRequest and stubbed handlers.",
+    "The new tests are pure mocks.", "Coverage is solely source-text regex assertions.",
 ])
 def test_goal_reached_cannot_hide_missing_verification(board, admission):
     _, _, rules, _ = board
@@ -78,7 +79,14 @@ def test_goal_reached_cannot_hide_missing_verification(board, admission):
 
 def test_live_success_not_reopened(board):
     _, _, rules, _ = board
-    assert not rules.verification_gap("Live queue trial passed. Real SQLite tests passed; all checks executed.")
+    for answer in (
+        "Live queue trial passed. Real SQLite tests passed; all checks executed.",
+        "The gate rejects pure mocks. Live HTTP behavior passed.",
+        "Tests do not use only mocks: real git and HTTP checks passed.",
+        "Live verification was not skipped.",
+        "No live tests were deferred.",
+    ):
+        assert not rules.verification_gap(answer), answer
 
 
 def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
