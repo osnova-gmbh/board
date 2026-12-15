@@ -276,6 +276,55 @@ class Record(Base):
         self.assertEqual(followups.watch(), [])                           # recording sends nothing to the orchestrator
         self.assertEqual(self.pending(), [])
 
+    def test_record_survives_repeated_scans_with_existing_and_new_links(self):
+        t = self.thread(complete=True)
+        self.answer("T05", "Research complete without a block.")
+        self.assertEqual(followups.watch(), ["T05"])
+        self.thread("T30", followUpOf={"thread": "T05", "action": "2"})
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST})[0], 200)
+        self.thread("T31")
+        self.assertEqual(followups.link("T31", {"thread": "T05", "action": "1"}), "")
+        recorded = json.loads(json.dumps(t["followups"]))
+        event_count = len(self.pending())
+        for answer in (None, "Still complete.", "```follow-ups\ninvalid json\n```"):
+            if answer:
+                self.answer("T05", answer)
+            self.assertEqual(followups.watch(), [])
+            self.assertEqual(followups.watch(), [])
+            self.assertEqual(t["followups"], recorded)
+            self.assertEqual(len(self.pending()), event_count)
+        self.assertEqual([a["thread"] for a in recorded["actions"]], ["T31", "T30"])
+        self.assertEqual([a["where"] for a in recorded["actions"]], ["starts", "user"])
+
+    def test_record_superseded_only_by_a_different_valid_report(self):
+        t = self.thread(status="done")
+        self.answer("T05", REPORT)
+        self.thread("T30", followUpOf={"thread": "T05", "action": "2"})
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST})[0], 200)
+        recorded = json.loads(json.dumps(t["followups"]))
+        for _ in range(3):
+            self.assertEqual(followups.watch(), [])
+            self.assertEqual(t["followups"], recorded)
+        self.answer("T05", REPORT.replace("hook error asks", "revised recommendation"))
+        self.assertEqual(followups.watch(), ["T05"])
+        self.assertEqual(t["followups"]["actions"][0]["title"], "revised recommendation")
+        self.assertEqual(t["followups"]["actions"][1]["thread"], "T30")
+        self.assertEqual([a["where"] for a in t["followups"]["actions"]], ["starts", "starts", "user", "user"])
+        self.assertEqual(followups.watch(), [])
+        self.assertEqual(len(self.pending()), 1)
+        self.assertEqual(t["status"], "done")
+
+    def test_legacy_record_without_report_signature_survives_missing_report(self):
+        t = self.thread(complete=True)
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST})[0], 200)
+        del t["followups"]["report_sig"]
+        self.assertEqual(followups.watch(), [])
+        self.assertEqual(t["followups"]["found"], "f")
+        t["discarded"] = True
+        self.answer("T05", REPORT)
+        self.assertEqual(followups.watch(), [])
+        self.assertEqual(t["followups"]["found"], "f")
+
     def test_refused_for_a_running_thread_a_missing_thread_and_a_bad_digest(self):
         self.thread("T05", research=False, run="running")
         self.assertEqual(self.post({"thread": "T05", **self.DIGEST})[0], 409)
