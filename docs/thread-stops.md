@@ -598,3 +598,8 @@ verification on the combined revision. Repair/landing of T615 alone does not
 satisfy T606's final integration prerequisite. Keep T615 waiting on T606 until the
 combined states, rounds and browser flows have been verified. This is one serial
 repair in T615's existing cloud checkout; no other thread or queue policy is changed.
+
+The pre-queue base check subsequently observed main advancing to `b1ec3bd`
+(including PR 566's table grouping polish). That base was also merged cleanly;
+its browser assertion that grouping is hidden in stats remains intact alongside
+T615's HTTP/restart cases. Revalidate this combined head before queue submission.
