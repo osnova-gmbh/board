@@ -6,7 +6,7 @@ Reviews run where they pay off (the user, 13 Dec, after the night of 12 Dec: 94 
   only when nothing can be measured;
 - the first review: none for documentation, tests or data alone, none for a report without code, none for small work
   (at most 3 code files and 150 changed code lines, checks green, no risk category or UI changes). Anything else gets one thorough
-  quality review (the large model, high effort). There is no light level any more: light reviews found nothing;
+  quality review (the coding tier and effort). There is no light level any more: light reviews found nothing;
 - the security review: once per thread, at the end (after the quality review passed or was not needed), on the whole
   diff, and only when the change touches a risk category (RISKS: board authority, outside text reaching prompts or
   decisions, download and artifact integrity, customer or confidential data, secrets, network exposure, deleting data);
@@ -172,9 +172,34 @@ def setting_on() -> bool:
 
 
 def tier(engine: str, level: str = "deep", t: dict[str, Any] | None = None) -> dict[str, str]:
-    """The model and effort a review runs with on this engine: every review is a deep one (an older "light" too). An
-    engine without a named model takes the thread's (or the setting's) own: the large one the user runs work on."""
-    base = dict(TIERS.get(engine, TIERS["claude"])["deep"])
+    """Match a parent's coding tier and effort across vendors; legacy calls without a parent use deep defaults."""
+    if t is not None:
+        big = t.get("size") not in ("small", "medium", "normal")
+        authored_model = str(t.get("model") or "").lower()
+        if t.get("engine") == engines.CLAUDE and authored_model:
+            if "sonnet" in authored_model or "haiku" in authored_model:
+                big = False
+            elif "opus" in authored_model:
+                big = True
+        if t.get("engine") == engines.CODEX and authored_model:
+            if authored_model == config.setting("codex_model_large", config.CODEX_MODEL_LARGE):
+                big = True
+            elif authored_model == config.setting("codex_model_small", config.CODEX_MODEL_SMALL):
+                big = False
+        if engine == engines.CLAUDE:
+            models = config.setting("models", {})
+            key = "large" if big else "small"
+            model = (models.get(key) if isinstance(models, dict) else None) or ("opus" if big else "sonnet")
+            effort = str(t.get("effort") or ("high" if big else "medium"))
+        elif engine == engines.CODEX:
+            model = config.own_model(t, engines.CODEX) or config.setting("codex_model_large" if big else "codex_model_small", config.CODEX_MODEL_LARGE if big else config.CODEX_MODEL_SMALL)
+            effort = str(t.get("effort") or (config.setting("codex_effort_large", "medium") if big else "medium"))
+        elif engine == engines.ANTIGRAVITY:
+            model, effort = config.agy_model({"size": "large" if big else "small"}), str(t.get("effort") or ("high" if big else "medium"))
+        else:
+            model, effort = config.pi_model(t), str(t.get("effort") or ("high" if big else "medium"))
+        return {"model": str(model), "effort": effort}
+    base = dict(TIERS.get(engine, TIERS[engines.CLAUDE])["deep"])
     over = config.setting("review_tiers", {})
     named = isinstance(over, dict) and isinstance(over.get(engine), dict) and isinstance(over[engine].get("deep"), dict)
     if isinstance(over, dict) and isinstance(over.get(engine), dict):
@@ -182,14 +207,14 @@ def tier(engine: str, level: str = "deep", t: dict[str, Any] | None = None) -> d
         if isinstance(mine, dict):
             base.update({k: str(v) for k, v in mine.items() if k in ("model", "effort") and isinstance(v, str)})
     if not base["model"]:
-        if engine == "codex":
-            if config.own_model(t, "codex"):
+        if engine == engines.CODEX:
+            if config.own_model(t, engines.CODEX):
                 base["model"] = config.codex_model(t)
             else:                                  # Claude reviews on Opus: Codex's counterpart of it
                 base["model"], eff = config.codex_pick({"kind": "review"})
                 if eff and not (named and "effort" in over[engine]["deep"]):
                     base["effort"] = eff
-        elif engine == "pi":
+        elif engine == engines.PI:
             base["model"] = config.pi_model(t)
     return base
 

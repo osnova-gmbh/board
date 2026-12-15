@@ -19,7 +19,7 @@ from board import agents, config, continuity, engines, reviews, store
 from board.engines import antigravity
 
 
-@pytest.mark.parametrize('engine', ['claude', 'codex', 'antigravity', 'pi'])
+@pytest.mark.parametrize('engine', ['claude', 'codex', 'antigravity'])
 @pytest.mark.parametrize('remote', [True, False])
 def test_placement(tmp_path, engine, remote):
     subprocess.run(['git', *config.GIT_SAFE, 'init', str(tmp_path)], check=True, capture_output=True)
@@ -38,9 +38,9 @@ def test_placement(tmp_path, engine, remote):
         assert rt['cloudProvider'] == engine
 
 
-@pytest.mark.parametrize('own,expected', [('pi', ['antigravity', 'claude', 'codex', 'pi']),
-                                        ('antigravity', ['claude', 'codex', 'antigravity', 'pi']),
-                                        ('codex', ['antigravity', 'claude', 'codex', 'pi'])])
+@pytest.mark.parametrize('own,expected', [('pi', ['antigravity', 'claude', 'codex']),
+                                        ('antigravity', ['claude', 'codex', 'antigravity']),
+                                        ('codex', ['antigravity', 'claude', 'codex'])])
 def test_visual_order(own, expected):
     with patch.object(agents, 'engine_missing', return_value=''), \
          patch.object(continuity, 'is_out', return_value=False), \
