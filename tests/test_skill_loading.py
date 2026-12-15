@@ -26,3 +26,19 @@ def test_link_text_and_refs(tmp_path):
     refs = skills.find_refs("please /review-work and core:review-work", found)
     assert [r["name"] for r in refs] == ["review-work"]
     assert "review-work" in skills.link_text(refs) and skills.link_text([]) == ""
+
+
+if __name__ == "__main__":
+    import tempfile
+    import unittest
+
+    class StandaloneSkills(unittest.TestCase):
+        def test_layout(self):
+            with tempfile.TemporaryDirectory() as folder:
+                test_plugin_layout_is_discovered(pathlib.Path(folder))
+
+        def test_references(self):
+            with tempfile.TemporaryDirectory() as folder:
+                test_link_text_and_refs(pathlib.Path(folder))
+
+    unittest.main()
