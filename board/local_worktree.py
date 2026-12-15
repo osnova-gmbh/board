@@ -113,7 +113,7 @@ def cleanup(tid: str) -> None:
             return
     try:
         path = wt["path"]
-        if git(path, "status", "--porcelain", "--untracked-files=all"):
+        if git(path, "status", "--porcelain", "--untracked-files=all", "--ignored"):
             return
         head = git(path, "rev-parse", "HEAD")
         if head != wt["base"] and not git(path, "branch", "-r", "--contains", head):

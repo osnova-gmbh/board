@@ -170,3 +170,17 @@ def test_board_cannot_answer_or_restart_preflight(repo):
         assert threads.enqueue("T648", wt.USE, by_orch=True, orch_kind="continue") is None
         launch.assert_not_called()
     assert t["localWorktreePending"] == msg["id"]
+
+
+def test_cleanup_preserves_ignored_files(repo):
+    t, msg, _, _ = repo
+    assert wt.prepare("T648", t, msg)
+    path = pathlib.Path(t["cwd"])
+    (path / ".gitignore").write_text("private.txt\n")
+    git(path, "add", ".gitignore")
+    git(path, "commit", "-m", "ignore private output")
+    git(path, "push", "origin", "HEAD:refs/heads/ignore-output")
+    (path / "private.txt").write_text("user data")
+    t["status"] = "done"
+    wt.cleanup("T648")
+    assert (path / "private.txt").read_text() == "user data"
