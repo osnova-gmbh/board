@@ -57,3 +57,18 @@ Fetch t620-policy-file-tools and checkout the exact source SHA above. Alternativ
 CI runs: https://github.com/osnova-gmbh/board/actions/runs/49661517554 (Ubuntu/lint) and https://github.com/osnova-gmbh/board/actions/runs/49661927006 (Windows).
 
 This is the implementing agent's final-head verification, not a claim that the separate T690 reviewer ran independently. The board handles that review's access. All material needed to fetch/inspect/test this exact head is retained here; no reviewer-access handoff is an outstanding T620 requirement.
+
+## Final results
+
+- Full VM suite: **3336 passed, 2 skipped, 6 xfailed; 4644 subtests passed** (451.90s).
+- Focused real HTTP/hook/filesystem/permission suites: **284 passed; 625 subtests passed** (70.99s).
+- Browser: **3 passed** (18.57s). Strict signal suite: **9 passed**. Ruff, mypy (87 files), Node syntax and encoding: passed.
+- Ubuntu run **49661517554**, lint job **152961104752**, tests job **152961315124**: success.
+- Windows run **49661927006**, tests job **152962584066**: success. Both run records identify exact source head ca8c4f040e5c49740f82b9c8643f0d9e040c3b89.
+- PR #556: open against main, mergeable (no conflicts), source branch fully pushed. No merge requested.
+
+DONE: Original requirements and in-scope T636/T652 findings verified at the updated head; complete source/diff/results/CI identifiers retained.
+LEFT: None within T620.
+NEEDS YOU: None.
+GOAL REACHED: Yes.
+CHECKPOINT: Source ca8c4f040e5c49740f82b9c8643f0d9e040c3b89; evidence retained on t620-review-evidence-ca8c4f0.

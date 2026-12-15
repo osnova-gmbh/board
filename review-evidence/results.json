@@ -1,0 +1,67 @@
+{
+  "tested_head": "ca8c4f040e5c49740f82b9c8643f0d9e040c3b89",
+  "working_tree": "clean before and after final-head checks",
+  "checks": [
+    {
+      "command": "python -m ruff check .",
+      "result": "passed",
+      "log": "logs/t620-sync-static.log"
+    },
+    {
+      "command": "python -m mypy --cache-dir /tmp/t620-sync-mypy",
+      "result": "passed; 87 source files",
+      "log": "logs/t620-sync-static.log"
+    },
+    {
+      "command": "node --check static/board.js",
+      "result": "passed",
+      "log": "logs/t620-sync-static.log"
+    },
+    {
+      "command": "python -I scripts/check_encoding.py",
+      "result": "passed",
+      "log": "logs/t620-sync-static.log"
+    },
+    {
+      "command": "BOARD_POLICY=strict python -I tests/test_signals_telemetry_review_wave5b.py",
+      "result": "9 tests passed",
+      "log": "logs/t620-sync-static.log"
+    },
+    {
+      "command": "python -m pytest tests/test_policy_hook.py tests/test_agent_boundaries.py tests/test_bridge_restart.py tests/test_hook_allows_go_aheads.py tests/test_policy_flow.py -q -p no:cacheprovider",
+      "exit_code": 0,
+      "result": "284 passed; 625 subtests passed; 70.99s",
+      "log": "logs/t620-sync-focused.log"
+    },
+    {
+      "command": "python -m pytest tests --ignore=tests/browser -q -p no:cacheprovider",
+      "exit_code": 0,
+      "result": "3336 passed, 2 skipped, 6 xfailed; 4644 subtests passed; 451.90s",
+      "log": "logs/t620-sync-full.log"
+    },
+    {
+      "command": "BOARD_CHROMIUM=/usr/bin/chromium BOARD_UAT_OUT=/tmp/t620-sync-uat BOARD_RECORD_UAT=1 python -m pytest tests/browser/ -vs",
+      "exit_code": 0,
+      "result": "3 passed; 18.57s",
+      "log": "logs/t620-sync-browser-final.log"
+    }
+  ],
+  "ci": {
+    "ubuntu": {
+      "run_id": 49661517554,
+      "lint_job": 152961104752,
+      "tests_job": 152961315124,
+      "result": "success",
+      "ui_gate": "expected path-conditional skip; final-head local browser suite passed"
+    },
+    "windows": {
+      "run_id": 49661927006,
+      "tests_job": 152962584066,
+      "result": "success",
+      "trigger": "existing nightly-windows.yml workflow_dispatch on feature ref"
+    }
+  },
+  "remaining_in_scope": [],
+  "user_action_required": false,
+  "original_open_pr_goal_reached": true
+}
