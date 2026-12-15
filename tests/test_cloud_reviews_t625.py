@@ -1,0 +1,101 @@
+"""Independent reviews use native cloud placement and retain read-only execution."""
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ['BOARD_DATA'] = tempfile.mkdtemp(prefix='board-t625-')
+sys.path.insert(0, str(ROOT))
+for name in list(sys.modules):
+    if name == 'board' or name.startswith('board.'):
+        del sys.modules[name]
+from board import agents, config, continuity, engines, reviews, store
+from board.engines import antigravity
+
+
+@pytest.mark.parametrize('engine', ['claude', 'codex', 'antigravity', 'pi'])
+@pytest.mark.parametrize('remote', [True, False])
+def test_placement(tmp_path, engine, remote):
+    subprocess.run(['git', *config.GIT_SAFE, 'init', str(tmp_path)], check=True, capture_output=True)
+    if remote:
+        subprocess.run(['git', *config.GIT_SAFE, '-C', str(tmp_path), 'remote', 'add', 'origin',
+                        'https://github.com/example/repo.git'], check=True)
+    rt = dict(cwd=str(tmp_path), engine=engine, kind='review', run='idle', allowed=[])
+    store.state.update(threads={'R': rt}, messages=[])
+    with patch.object(config, 'setting', side_effect=lambda k, d=None: d), \
+         patch('board.engines.codex_cloud.missing', return_value=''), \
+         patch('board.engines.antigravity_cloud.missing', return_value=''):
+        reviews.place_review('R')
+    assert bool(rt.get('cloud')) == (remote and engine != 'pi')
+    assert agents.read_only(rt)
+    if rt.get('cloud'):
+        assert rt['cloudProvider'] == engine
+
+
+@pytest.mark.parametrize('own,expected', [('pi', ['antigravity', 'claude', 'codex', 'pi']),
+                                        ('antigravity', ['claude', 'codex', 'antigravity', 'pi']),
+                                        ('codex', ['antigravity', 'claude', 'codex', 'pi'])])
+def test_visual_order(own, expected):
+    with patch.object(agents, 'engine_missing', return_value=''), \
+         patch.object(continuity, 'is_out', return_value=False), \
+         patch.object(continuity, 'model_unavailable', return_value=''), \
+         patch.object(continuity, 'order', return_value=['pi', 'codex', 'claude', 'antigravity']):
+        assert reviews.review_candidates(own, visual=True) == expected
+        assert reviews.review_candidates(own, skip=['antigravity'], visual=True) == [e for e in expected if e != 'antigravity']
+
+
+def test_gemini_review_args():
+    assert engines.caps('antigravity').review
+    with patch.object(config, 'agy_command', return_value='agy'), patch.object(antigravity, 'gate', return_value='/tmp/hook'):
+        argv = antigravity.ENGINE.review_args('R', {'cwd': '/tmp', 'mode': 'default'}, 'run')
+    assert argv[argv.index('--mode') + 1] == 'plan'
+    assert '--settings' not in argv
+
+
+@pytest.mark.parametrize('path,ui', [('static/board.js', True), ('tests/browser/test_ui.py', True),
+                                   ('board/web.py', True), ('board/pagefiles.py', True), ('board/payload.py', True),
+                                   ('board/reviews.py', False), ('docs/readme.md', False), ('board/webXpy', False)])
+def test_workflow_filter(tmp_path, path, ui):
+    # Exercise the actual workflow shell with NUL-delimited git output.
+    workflow = (ROOT / '.github/workflows/checks.yml').read_text()
+    run = workflow.split('      - id: paths\n', 1)[1].split('        run: |\n', 1)[1].split('      - run:', 1)[0]
+    script = '\n'.join(line[10:] for line in run.splitlines())
+    subprocess.run(['git', *config.GIT_SAFE, 'init', str(tmp_path)], check=True, capture_output=True)
+    for key, value in [('user.name', 'Test'), ('user.email', 'test@example.com')]:
+        subprocess.run(['git', *config.GIT_SAFE, '-C', str(tmp_path), 'config', key, value], check=True)
+    subprocess.run(['git', *config.GIT_SAFE, '-C', str(tmp_path), 'commit', '--allow-empty', '-m', 'base'], check=True, capture_output=True)
+    f = tmp_path / path
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text('change')
+    subprocess.run(['git', *config.GIT_SAFE, '-C', str(tmp_path), 'add', '.'], check=True)
+    subprocess.run(['git', *config.GIT_SAFE, '-C', str(tmp_path), 'commit', '-m', 'change'], check=True, capture_output=True)
+    output = tmp_path / 'output'
+    output.touch()
+    subprocess.run(['bash', '-e', '-c', script], cwd=tmp_path,
+                   env={**os.environ, 'RUNNER_TEMP': str(tmp_path), 'GITHUB_OUTPUT': str(output)}, check=True)
+    assert ('ui=true' in output.read_text()) == ui
+    assert "if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true'" in workflow
+    assert 'ui: ${{ steps.paths.outputs.ui }}' in workflow
+
+
+def test_keyframe_fallback():
+    from board import visual_review
+    prompt = visual_review.visual_critic_block(['static/board.js'], artifacts={})
+    for instruction in ['cannot play WebM natively', 'ffmpeg or Python', 'evenly spaced', 'PNG keyframes', 'motion/timing']:
+        assert instruction in prompt
+
+
+def test_failover_clears_cloud_session():
+    parent = dict(engine='claude', cwd='/tmp')
+    rt = dict(kind='review', reviewOf='P', reviewKind='quality', engine='codex', cloud=True,
+              cloudProvider='codex', cloudSid='old', cloudPick='old-model', reviewSeen={'uiFiles': ['static/board.js']})
+    store.state.update(threads={'P': parent, 'R': rt}, messages=[])
+    with patch.object(reviews, 'review_ready', return_value=True), patch.object(continuity, 'order', return_value=[]):
+        assert reviews.engine_fallback('R', rt, {'state': 'error'}, None, 'codex')
+    assert rt['engine'] == 'antigravity'
+    assert not any(key in rt for key in ['cloud', 'cloudProvider', 'cloudSid', 'cloudPick'])

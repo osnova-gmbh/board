@@ -163,8 +163,8 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
     t = store.state["threads"].get(tid)
     if not t or tid == "ORCH":
         return "unknown thread"
-    if t.get("kind") in ("probe", "review"):
-        return "only a work thread runs in the cloud"
+    if t.get("kind") == "probe":
+        return "a probe cannot run in the cloud"
     running = tid in store.procs or t.get("run") == "running"
     already = on and bool(t.get("cloud"))          # in the cloud already: a new model or repository counts from its next run
     if running and not already and not (while_running and on):
