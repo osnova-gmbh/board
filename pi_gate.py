@@ -200,7 +200,8 @@ def gate(call: dict, rules: dict) -> dict:
         hook = load("policy_hook.py", rules["sha"]["policy_hook.py"])
         try:
             hook.read_args(["--board-home", rules["home"], "--board-port", str(rules["port"]),
-                            "--board-data", rules["data"], "--expect-ghcalls", rules["sha"].get("board/ghcalls.py", "")])
+                            "--board-data", rules["data"], "--board-thread", rules["thread"], "--board-run", rules["run"],
+                            "--expect-ghcalls", rules["sha"].get("board/ghcalls.py", "")])
             out = hook.decide({"hook_event_name": "PreToolUse", "tool_name": shell, "tool_input": {"command": command},
                                "cwd": cwd}, rules["expect"])
         except Exception as e:           # the command check itself failed (a module of it is missing): ask, as Claude's hook does
