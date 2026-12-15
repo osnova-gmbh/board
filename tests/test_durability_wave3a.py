@@ -1,5 +1,7 @@
 """Wave 3A concurrency and persistence regressions on a disposable board."""
+import http.client
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -118,14 +120,51 @@ def test_backpressure(board_state, monkeypatch):
     assert slow.full() and slow.maxsize == 2 and feed.listeners == [fast]
 
 
-def test_sse_timeout_and_shutdown():
+@pytest.mark.parametrize("failure,level", [
+    (TimeoutError, logging.DEBUG), (BrokenPipeError, logging.DEBUG),
+    (ConnectionResetError, logging.DEBUG), (ConnectionAbortedError, logging.DEBUG),
+    (RuntimeError, logging.WARNING),
+])
+def test_sse_disconnect_logging_and_shutdown(failure, level, caplog):
     assert app.Server.daemon_threads
-    h = Mock(path="/api/events", headers={"Host": next(iter(web.HOSTS))})
-    h._agent.return_value = ""
-    h.wfile.write.side_effect = TimeoutError
-    web.H.do_GET(h)
-    h.request.settimeout.assert_called_once_with(30)
-    assert not payload.feed.listeners
+    finished = threading.Event()
+
+    class FailingStream(web.H):
+        def end_headers(self):
+            super().end_headers()
+            if self.path == "/api/events":
+                # Inject just the socket write failure after serving real HTTP headers.
+                def fail_write(_data):
+                    raise failure("test stream failure")
+                self.wfile.write = fail_write
+
+        def do_GET(self):
+            try:
+                super().do_GET()
+            finally:
+                finished.set()
+
+    srv = app.Server(("127.0.0.1", 0), FailingStream)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+    thread.start()
+    try:
+        with caplog.at_level(logging.DEBUG, logger=web.__name__):
+            conn.request("GET", "/api/events", headers={
+                "Host": next(iter(web.HOSTS)), "Cookie": f"{web.COOKIE}={config.SESSION}"})
+            response = conn.getresponse()
+            assert response.status == 200
+            response.close()
+            assert finished.wait(5)
+        records = [r for r in caplog.records if r.name == web.__name__]
+        assert len(records) == 1
+        assert records[0].levelno == level
+        assert not payload.feed.listeners
+    finally:
+        conn.close()
+        srv.shutdown()
+        srv.server_close()
+        thread.join(5)
 
 
 def test_startup_order(board_state):

@@ -345,7 +345,7 @@ class AgyAdapter(Adapter):
         super().__init__(proc)
         self.sent = 0
         self.results = 0
-        self.texts: dict[int, str] = {}              # step index -> the agent's text so far
+        self.texts: dict[str | None, str] = {}       # step id -> text; None collects chunks without a usable id
         self.last = ""
         self.sid = ""
         self.errors: list[str] = []                  # what agy wrote on stderr (an auth or quota error says it there)
@@ -388,7 +388,10 @@ class AgyAdapter(Adapter):
                   "model": (body.get("model") if kind == "init" else "") or ""})
         if kind == "step_update":
             step, state, ty = body.get("step_index"), body.get("state"), body.get("step_type")
-            if ty == "agent_response" and isinstance(step, int):
+            if ty == "agent_response":
+                # Preserve text even when the CLI omits the index or sends a different JSON type.
+                # Numeric string and integer indexes identify the same step.
+                step = str(step) if isinstance(step, (int, str)) else None
                 self.texts[step] = self.texts.get(step, "") + str(body.get("text_delta") or "")
                 if state == "DONE":
                     self._said(self.texts.pop(step, ""))
@@ -409,7 +412,8 @@ class AgyAdapter(Adapter):
                 # always in the runners' own error form: only that is read as an account notice (continuity)
                 self._said("the run ended with an error: " + str(err or body.get("response") or status)[:500])
             else:
-                self._said(body.get("response"))
+                self._said(body.get("response") or "".join(self.texts.values()))
+            self.texts.clear()                       # no partial text leaks into the next turn
             emit({"type": "turn.completed", "usage": {
                 "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
                 "cached_input_tokens": int(u.get("cache_read_tokens") or 0),

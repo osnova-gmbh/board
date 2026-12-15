@@ -19,9 +19,11 @@ Node 24.22.3. Ruff's S and B families provide the security and bugbear pass.
 - Kept the concrete adapter classes in the runner registry's type, narrowed
   engine-specific calls, checked pipe availability, and restricted Windows API
   access to Windows. Dynamic module attributes are assigned through __dict__.
-- Guarded cleared Claude model-switch state and ignored Antigravity response
-  chunks with missing/non-integer step indexes. Regression tests exercise real
-  adapters and show valid step zero remains accepted.
+- Guarded cleared Claude model-switch state. Antigravity response chunks retain
+  string step ids and normalize numeric string/integer ids to the same buffer.
+  Missing or malformed ids use a fallback buffer instead of dropping answer text;
+  successful results without a full response flush any pending text. Regression
+  tests exercise emitted answers and turn completion through the real adapters.
 - Removed global S110/S112 exemptions. All 24 initial silent-handler findings
   were addressed: malformed JSON and expected OS failures use narrow exception
   types; other fallback paths name the failed function and exception class in
@@ -54,12 +56,21 @@ npm run lint
   preference for pytest asserts over unittest methods. Remaining suggestions
   include context managers, comprehensions, nested-condition simplification and
   assertion style. These were reviewed without bulk conversion or unsafe fixes.
-- The initial all-file mypy pass produced 756 errors in 126 files; strict mode
-  produced 13,346 in 256 files, largely missing annotations/generic arguments,
-  untyped calls and legacy test doubles. These are audit baselines, not zero-error
-  guarantees. Tests and archived experiments remain outside the recurring mypy
-  file list. ignore_missing_imports remains enabled; full strict typing is still
-  a follow-up. Explicit package bases avoid duplicate fake_claude module names.
+- Broad mypy scans report missing annotations/generic arguments, untyped calls
+  and legacy test doubles. Tests and archived experiments remain outside the
+  recurring file list; ignore_missing_imports remains enabled. Full strict typing
+  is outside this task's completion criteria. Explicit package bases avoid
+  duplicate fake_claude module names.
+- Reproduction snapshot: checked-out commit
+  3f52bc808409967abb070b302566264a039c13c4, Linux, Python 3.12.14,
+  mypy 2.4.1, with the cloud's existing import/type environment. Running the two
+  mypy commands above with `uvx --from mypy==2.4.1 mypy` and `--no-incremental`
+  produced 757 errors in 126 files (normal) and 13,355 in 256 files (strict), each
+  checking 291 source files. These replace the earlier unpinned implementation
+  counts (756/126 and 13,346/256), which were not final-head reproduction results.
+  The independent review observed 752/125 and 13,356/256. Counts depend on source
+  revision and available imported typing information; none of these snapshots
+  claims a portable remaining-error total or a zero-error broad/strict gate.
 - Vulture at 100% confidence reported no findings. Lower-confidence unused public
   functions and hooks were not deleted merely because a static scan cannot see
   dynamic registration.
@@ -81,3 +92,15 @@ strict-policy telemetry tests, the full non-browser pytest suite and the browser
 suite. The cloud's installed Chromium can run the browser suite with
 BOARD_CHROMIUM=/usr/bin/chromium; Playwright's download host is blocked here.
 The PR records the final outcomes and counts.
+
+## Independent review corrections
+
+- Expected SSE connection/timeout failures log at debug level; unexpected stream
+  failures still log a warning, and both paths unsubscribe the listener. HTTP
+  regression cases inject only socket-write failures after real response headers.
+- No uat-artifacts files are tracked in the final tree. They were briefly added
+  during implementation and removed by 9b6e9b9; .gitignore excludes regenerated
+  local output. Old screenshots in commit history are not final-head evidence.
+  Browser verification is rerun for the review fixes; the PR records its result.
+- No prompt files or live ownership metadata changed. The prior ownership refusal
+  is preserved; this audit's deliverables end at the pushed branch and open PR.

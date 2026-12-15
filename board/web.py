@@ -640,8 +640,10 @@ class H(BaseHTTPRequestHandler):
                     except queue.Empty:
                         self.wfile.write(b"event: ping\ndata: 1\n\n")
                     self.wfile.flush()
+            except (ConnectionError, TimeoutError) as error:
+                logging.getLogger(__name__).debug("SSE client disconnected (%s)", type(error).__name__)
             except Exception as error:
-                logging.getLogger(__name__).warning("do_GET failed (%s)", type(error).__name__)
+                logging.getLogger(__name__).warning("SSE stream failed (%s)", type(error).__name__)
             finally:
                 with store.lock:
                     payload.feed.unsubscribe(q)
