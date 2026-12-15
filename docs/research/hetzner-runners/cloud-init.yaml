@@ -222,7 +222,8 @@ write_files:
       # Expected vars in /etc/gha-runner/env (mode 0600, root:root):
       #   KEYHOLE_JIT_URL="https://keyhole.tailnet.ts.net/ops/v1/github/jitconfig"
       #   KEYHOLE_HOST_TOKEN="<overlay-only-host-token>"
-      #   RUNNER_IMAGE="ghcr.io/actions/actions-runner@sha256:<verified-64-hex-digest>"
+      #   # Pin the multi-arch OCI index digest (attested by GitHub; e.g., v2.339.0 verified 2026-12-15):
+      #   RUNNER_IMAGE="ghcr.io/actions/actions-runner@sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359"
       #   RUNNER_MEM="2g"
       #   RUNNER_CPUS="2"
       # shellcheck disable=SC1090

@@ -162,7 +162,8 @@ fi
 
 echo "Next steps (via Hetzner Console once, then exclusively over private overlay SSH):"
 echo "  1. Enroll overlay: 'tailscale up --ssh --advertise-tags=tag:gha-runner' (or configure /etc/wireguard/wg0.conf)"
-echo "  2. Verify runner image provenance locally before pinning:"
-echo "       gh attestation verify --owner actions oci://ghcr.io/actions/actions-runner@sha256:<digest>"
+echo "  2. Resolve and verify the multi-arch OCI index digest (per-arch child digests return 404 from attestation API):"
+echo "       DIGEST=\$(docker buildx imagetools inspect ghcr.io/actions/actions-runner:2.339.0 --format '{{json .Manifest.Digest}}' | tr -d '\"')"
+echo "       gh attestation verify --owner actions \"oci://ghcr.io/actions/actions-runner@\${DIGEST}\""
 echo "  3. Over overlay SSH, write mode-0600 root:root /etc/gha-runner/env with KEYHOLE_JIT_URL, KEYHOLE_HOST_TOKEN, RUNNER_IMAGE"
 echo "  4. Start slots: systemctl enable --now gha-runner@{1..4}"
