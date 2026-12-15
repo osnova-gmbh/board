@@ -30,19 +30,23 @@ SECRET_TEXT = policy.KEYS_TEXT
 # the CLI asks (through the board) before reading these even inside the folder, where it would otherwise read freely
 ASK_RULES = [f"Read({g})" for g in ("**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/id_*",
                                     "**/.git-credentials", "**/.npmrc", "**/.pypirc", "**/.netrc", "**/.ssh/**",
-                                    "**/.aws/**", "**/.gnupg/**", "~/.config/gh/**", "~/.codex/auth.json",
+                                    "**/data/runtime/**", "**/relay-key", "**/.aws/**", "**/.gnupg/**", "~/.config/gh/**", "~/.codex/auth.json",
                                     "~/.claude/.credentials.json")]
 
 
 def is_secret_path(raw: object) -> bool:
     """raw names a file or folder that holds secrets (see SECRET_*)."""
     s = str(raw or "").strip().strip("\"'")
-    if not s or policy.example_path(s):              # a template or a fixture in a project: .env.example, examples/x
+    if not s:
         return False
     parts = [x.lower() for x in re.split(r"[\\/]+", s) if x]
     if not parts:
         return False
     name = parts[-1]
+    if "/data/runtime/" in "/" + "/".join(parts) + "/" or name == "relay-key":
+        return True
+    if policy.example_path(s):
+        return False
     if SECRET_DIRS & set(parts) or name in SECRET_NAMES or name.startswith((".env.", "id_")) or name.endswith(SECRET_SUFFIXES):
         return True
     return any(len(parts) >= 2 and (parts[-2], parts[-1]) == tail for tail in SECRET_TAILS)
@@ -149,25 +153,25 @@ NEVER_AUTO = {"git"}
 # so they get a card. Short flags may be combined (-nH) and may carry a number (-n5, -A3, head -20).
 _PS = "powershell"
 SAFE_OPTIONS: dict[str, dict[str, Any]] = {
-    "rg": {"short": "nlicSswFxovuHNLUaABCmegtTjMEfr",
+    "rg": {"short": "nlicSswFxovuHNUaABCmegtTjMEfr",
            "long": "line-number files-with-matches files-without-match ignore-case count count-matches smart-case "
                    "case-sensitive word-regexp fixed-strings line-regexp only-matching invert-match unrestricted "
-                   "with-filename no-filename follow multiline text after-context before-context context max-count regexp "
+                   "with-filename no-filename multiline text after-context before-context context max-count regexp "
                    "glob iglob type type-not threads max-columns encoding file replace hidden no-ignore no-ignore-vcs files "
                    "type-list json no-heading heading color sort sortr max-depth max-filesize stats vimgrep column "
                    "no-line-number trim null quiet passthru byte-offset no-messages"},
-    "grep": {"short": "rRniIlLcvwxEFoHhsqABCmeaz",
-             "long": "recursive dereference-recursive line-number ignore-case files-with-matches files-without-match count "
+    "grep": {"short": "rniIlcvwxEFoHhsqABCmeaz",
+             "long": "recursive line-number ignore-case files-with-matches files-without-match count "
                      "invert-match word-regexp line-regexp extended-regexp fixed-strings basic-regexp only-matching "
                      "with-filename no-filename no-messages quiet silent after-context before-context context max-count "
                      "regexp include exclude exclude-dir color colour text binary-files null null-data"},
     "find": {"words": "-name -iname -path -ipath -wholename -iwholename -type -xtype -maxdepth -mindepth -newer -mtime -mmin "
                       "-atime -amin -ctime -cmin -size -print -print0 -empty -not -o -a -and -or -regex -iregex -prune "
-                      "-readable -writable -executable -perm -user -group -links -L -P -H -depth -xdev -mount -true -false "
-                      "-samefile -inum -noleaf -follow !"},
-    "ls": {"short": "lahRtrS1dAFGiknopsuxXUcCmQvwbBDgL",
+                      "-readable -writable -executable -perm -user -group -links -P -depth -xdev -mount -true -false "
+                      "-samefile -inum -noleaf !"},
+    "ls": {"short": "lahRtrS1dAFGiknopsuxXUcCmQvwbBDg",
            "long": "all almost-all human-readable recursive color sort reverse directory classify size time "
-                   "group-directories-first full-time inode literal quoting-style format width dereference"},
+                   "group-directories-first full-time inode literal quoting-style format width"},
     "cat": {"short": "nbsAvETte", "long": "number number-nonblank squeeze-blank show-all show-ends show-tabs show-nonprinting"},
     "head": {"short": "nczqv", "long": "lines bytes quiet silent verbose zero-terminated"},
     "tail": {"short": "ncfFqvsz", "long": "lines bytes follow quiet silent verbose retry sleep-interval zero-terminated"},
@@ -185,7 +189,7 @@ SAFE_OPTIONS: dict[str, dict[str, Any]] = {
     "docker inspect": {"short": "fs", "long": "format type size"},
     "docker logs": {"short": "tfn", "long": "tail since until timestamps follow details"},
     "Get-ChildItem": {_PS: "path literalpath filter include exclude recurse depth force name file directory hidden readonly "
-                           "system attributes followsymlink"},
+                           "system attributes"},
     "Get-Content": {_PS: "path literalpath totalcount head first tail last raw encoding delimiter readcount wait asbytestream"},
     "Select-String": {_PS: "path literalpath pattern simplematch casesensitive context list notmatch allmatches quiet "
                            "encoding include exclude raw noemphasis"},
@@ -555,7 +559,7 @@ def went_through(t: dict[str, Any] | None, req: dict[str, Any]) -> None:
     if t is None or not isinstance(command, str) or not command.strip():
         return
     try:
-        hits = policy.classify_command(command, str(t.get("cwd") or ""))
+        hits = policy.classify_command(command, str(req.get("cwd") or t.get("cwd") or ""))
         grants.used(t, list(dict.fromkeys(h.cls for h in hits)), str(req.get("run") or "") or grants.run_now(t))
     except Exception:
         pass                 # the answer is on its way to the agent: a booking that fails must never keep it back
@@ -594,7 +598,7 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         busy = engine_busy(t, command)               # one thread at a time on the engines all threads share
         if busy:
             return "deny", busy
-        cwd = str(t.get("cwd") or "")
+        cwd = str(req.get("cwd") or t.get("cwd") or "")
         own = ownbranches.of(str(req.get("thread") or t.get("id") or ""))
         v = policy.command_verdict(command, cwd, grants.current(t, run), own)
         if v.action == "refuse":                     # a merge whose head is behind main on a shared file or is not green
@@ -620,8 +624,6 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
             grants.used(t, mine, run or grants.run_now(t))
             return "allow", {"by": "policy", "classes": v.classes,
                              "why": v.why or "the policy leaves this to the agent: " + titles(v.classes)}
-        if auto_allow(t, req):
-            return "allow", {"by": "rule"}
         if v.classes and policy.command_verdict(command, cwd, own_branches=own).action in ("user", "orchestrator"):
             # the command hook sent it here for a step that has its go-ahead
             if policy.rides_along(command, cwd):
@@ -635,6 +637,9 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
                 return "orchestrator", {"classes": list(v.classes), "script": more,
                                         "why": f"the step has its go-ahead, but {more}"}
             return "deny", {"message": ALONE.format(what=titles(v.classes)), "classes": v.classes}
+        # A standing shell permission does not cover an unclassified extra step.
+        if not v.classes and auto_allow(t, req):
+            return "allow", {"by": "rule"}
     elif auto_allow(t, req):
         return "allow", {"by": "rule"}
     if policy.tier("flagged-step") != policy.U:
@@ -869,7 +874,7 @@ def look_ahead(req: dict[str, Any]) -> dict[Any, Any] | None:
         t = dict(store.state["threads"][req["thread"]])
     try:
         with policy.gh_memo() as answers:
-            policy.command_verdict(cmd, str(t.get("cwd") or ""))
+            policy.command_verdict(cmd, str(req.get("cwd") or t.get("cwd") or ""))
         return answers
     except Exception:
         return None                                  # the decision asks again for itself

@@ -130,7 +130,7 @@ def secret(path: str, globs: list[str]) -> bool:
         elif g.startswith("**/"):
             rest = g[3:]
             if rest.endswith("/**"):
-                if any(fnmatch.fnmatchcase(x, rest[:-3]) for x in parts[:-1]):
+                if fnmatch.fnmatchcase("/" + path, "*/" + rest[:-3] + "/*"):
                     return True
             elif parts and fnmatch.fnmatchcase(parts[-1], rest):
                 return True
@@ -226,6 +226,8 @@ def gate(call: dict, rules: dict) -> dict:
                     question = {"tool_name": "Edit", "input": {"file_path": path}}
             if question is None and secret(path, rules["ask_read"]):
                 question = {"tool_name": "Write" if tool in WRITES else "Read", "input": {"file_path": path}}
+    else:
+        return {"block": True, "reason": UNKNOWN_TOOL.format(name=tool)}
     if question is None:
         return {"block": False}
     os.environ.update(BOARD_DIR=rules["data"], BOARD_THREAD=rules["thread"], BOARD_RUN=rules["run"],
@@ -351,7 +353,7 @@ def codex_call(event: dict) -> dict:
         if not all(paths):
             return {"tool": "deny", "reason": NETWORK_PATH, "cwd": cwd}
         return {"tool": "write", "input": {"paths": paths}, "cwd": cwd}
-    if low in CODEX_PASS or low.startswith("mcp__"):
+    if low in CODEX_PASS:
         return {"tool": "pass", "cwd": cwd}
     return {"tool": "ask", "ask_as": f"Codex tool {name or '(no name)'}", "input": shown, "cwd": cwd}
 
@@ -387,6 +389,10 @@ def agy_answer(out: dict) -> str:
 
 
 def pi_call(call: dict) -> dict:
+    # Internal translator instructions such as "pass" are not Pi tool names.
+    name = call.get("tool")
+    if name not in (*READS, *WRITES, "bash"):
+        return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name)}
     return call
 
 

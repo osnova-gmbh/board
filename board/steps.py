@@ -8,7 +8,7 @@ answers it then), and a step the agent's own check stopped becomes the user's ca
 import re
 import threading
 from typing import Any
-from . import fence
+from . import fence, useronly
 from . import brakes, config, decider, grants, permissions, policy, status, store, textrules
 
 STEPS_PER_RUN = 15          # on-the-spot decisions one run may ask for; after that the fallback applies
@@ -265,7 +265,14 @@ def said_by_user(tid: str, quote: str, msgs: list[dict[str, Any]]) -> dict[str, 
     if len(q) < 12:
         return None
     mine = [m for m in msgs if m.get("thread") == tid and grants._mine(m)][-6:]
-    return next((m for m in reversed(mine) if q in _flat(m.get("text"))), None)
+    for m in reversed(mine):
+        text = grants._flat(m.get("text"))
+        if q in _flat(text):
+            if (re.search(r"\b(?:do not|don't|never)\b|\?", text) or textrules.PUT_OFF.search(text)
+                    or useronly.REFUSAL.match(text)):
+                return None
+            return m
+    return None
 
 
 def _words_yes(t: dict[str, Any], req: dict[str, Any], classes: list[str], quote: str, run: str) -> str:
@@ -273,7 +280,7 @@ def _words_yes(t: dict[str, Any], req: dict[str, Any], classes: list[str], quote
     own, no no of theirs on a card may stand against the step's kinds, and one message carries one run. Books the
     message for this run. Under the lock."""
     m = said_by_user(str(req.get("thread") or ""), quote, list(store.state["messages"]))
-    if not m:
+    if not m or not all(grants._says_yes(str(m.get("text") or ""), grants._flat(quote), c) for c in classes):
         return ""
     if grants.refusal_of(t, step_text(req), classes):
         return ""                                    # the user's no on a card is their latest word
@@ -329,7 +336,8 @@ def _decide(rid: str) -> None:
         t = store.state["threads"].get(tid)
         theirs = [c for c in policy.known(d["class"]) if policy.tier(c) == policy.U]
         check = bool((req.get("policy") or {}).get("check"))
-        if check and d["step"] == "allow" and t is not None:
+        protected = {"production", "push-default", "delete-data", "change-credentials", "board-files", "skip-checks"}
+        if check and d["step"] == "allow" and t is not None and protected.isdisjoint(classes):
             # the rules misread it: this one command goes through. No go-ahead for its kind: the next command of
             # that kind is looked at again (grants.step_allowed never gives a class of the user's anyway)
             req["policy"].pop("check", None)

@@ -152,6 +152,20 @@ STATIC = {"/static/board.js": ("board.js", "text/javascript; charset=utf-8"),
           "/static/favicon.ico": ("favicon.ico", "image/x-icon"),
           "/favicon.ico": ("favicon.ico", "image/x-icon")}     # browsers also ask for this one by themselves
 
+UPLOAD_MAX = 25 * 1024 * 1024
+
+
+def _str_field(body: dict[str, Any], key: str) -> str:
+    value = body.get(key, "")
+    if not isinstance(value, str):
+        raise ValueError(f"{key} must be a string")
+    return value
+
+
+def _local_path(path: str) -> bool:
+    return "\0" not in path and not config.is_unc(path) and not config.is_unc(os.path.realpath(path))
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -326,9 +340,12 @@ class H(BaseHTTPRequestHandler):
         if url.path == "/login" or (url.path in ("/", "/index.html") and not self._signed_in()):
             # opening the page (or an old sign-in link) without the current cookie: hand it over, then the board page.
             # Never to an agent: the cookie is what tells the user's clicks apart from the agents' calls
-            agent = self._agent()
-            if agent:
-                self._agent_refused(agent, "cookie asked by an agent at")
+            try:
+                agent = self._agent()
+            except Exception:
+                agent = None
+            if agent != "":
+                self._agent_refused(agent or peers.UNKNOWN, "cookie asked by an agent at")
                 return self._html(403, AGENT_PAGE)
             self.send_response(303)
             self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
@@ -376,16 +393,30 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/uploads/"):
             from urllib.parse import unquote
             root = (config.DATA / "uploads").resolve()
-            p = (config.DATA / unquote(self.path.split("?", 1)[0])[1:]).resolve()
+            name = unquote(self.path.split("?", 1)[0])[1:]
+            if "\0" in name:
+                return self._json(400, {"error": "invalid upload path"})
+            try:
+                p = (config.DATA / name).resolve()
+            except (OSError, RuntimeError, ValueError):
+                return self._json(400, {"error": "invalid upload path"})
             if root not in p.parents or not p.is_file():
                 return self._json(404, {"error": "not found"})
             import mimetypes
-            body = p.read_bytes()
+            try:
+                with p.open("rb") as upload:
+                    if os.fstat(upload.fileno()).st_size > UPLOAD_MAX:
+                        return self._json(413, {"error": "files up to 25 MB"})
+                    body = upload.read(UPLOAD_MAX + 1)
+            except OSError:
+                return self._json(404, {"error": "not found"})
+            if len(body) > UPLOAD_MAX:
+                return self._json(413, {"error": "files up to 25 MB"})
             self.send_response(200)
             self.send_header("Content-Type", mimetypes.guess_type(p.name)[0] or "application/octet-stream")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Disposition", "inline" if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf") else "attachment")
+            self.send_header("Content-Disposition", "inline" if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".gif", ".webp") else "attachment")
             self.end_headers()
             self.wfile.write(body)
             return
@@ -541,12 +572,12 @@ class H(BaseHTTPRequestHandler):
             ok_thread = tid in store.state["threads"]
         if not ok_thread:
             return self._json(400, {"error": "unknown thread"})
-        if size <= 0 or size > 25 * 1024 * 1024:
+        if size <= 0 or size > UPLOAD_MAX:
             return self._json(413, {"error": "files up to 25 MB"})
         safe = re.sub(r"[^A-Za-z0-9._ -]", "_", pathlib.Path(name).name).strip(" .") or "file"
         folder = config.DATA / "uploads" / tid
         folder.mkdir(parents=True, exist_ok=True)
-        p = folder / f"{time.strftime('%Y%m%d-%H%M%S')}_{safe[:80]}"
+        p = folder / f"{time.strftime('%Y%m%d-%H%M%S')}_{uuid.uuid4().hex[:16]}_{safe[:80]}"
         p.write_bytes(data)
         return self._json(200, {"ok": True, "path": str(p), "url": f"/uploads/{tid}/{p.name}", "name": safe, "size": size})
 
@@ -851,6 +882,11 @@ class H(BaseHTTPRequestHandler):
             return self._json(400, {"error": "bad request"})
         if not isinstance(body, dict):
             return self._json(400, {"error": "bad request"})
+        try:
+            thread_id = _str_field(body, "thread")
+            message_text = _str_field(body, "text")
+        except ValueError as exc:
+            return self._json(400, {"error": str(exc)})
         # Who is asking. The signed-in browser is the user. Anything else (ORCH's curl, the helper scripts, any agent)
         # may only send messages and propose threads, and those are marked as an agent's, never counted as the user's.
         # Their text is not word-filtered: a thread's own permission prompts still go to the user.
@@ -889,9 +925,11 @@ class H(BaseHTTPRequestHandler):
                 steps.decide_async(str(body["id"]))
             return self._json(200, {"ok": True})
         if self.path == "/api/stats/baseline":
+            if not self._may_orchestrate("record a baseline at"):
+                return self._json(403, {"error": "only the orchestrator and the user record baselines"})
             # record the numbers of a period as a baseline to compare later periods against (data/baselines)
             try:
-                q = {k: [str(body.get(k) or "")] for k in ("from", "to", "days")}
+                q = {k: [str(body[k])] for k in ("from", "to", "days") if body.get(k) not in (None, "")}
                 lo, hi = periods.span(q)
                 usage.ensure_backfill()
                 got = periods.record(str(body.get("name") or ""), lo, hi, str(body.get("note") or ""))
@@ -1138,7 +1176,7 @@ class H(BaseHTTPRequestHandler):
             runs.start_run(tid, msg)
             return self._json(200, {"ok": True})
         if self.path == "/api/send":
-            tid, text = str(body.get("thread") or ""), (body.get("text") or "").strip()
+            tid, text = thread_id, message_text.strip()
             first, was_held = None, False
             with store.lock:
                 t = store.state["threads"].get(tid)
@@ -1227,17 +1265,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "stop_order must be true or false"})
             if ordered and not self._may_orchestrate("send a stop order at"):
                 return self._json(403, {"error": "only the orchestrator and the user send stop orders"})
-            if runs.COMPACT_RE.match(text):
-                # "/compact [instructions]": a compaction item in the queue, run in its turn like the compact button's
-                with store.lock:
-                    msg = runs.compact_message(tid, text, **self._flags())
-                    store.state["messages"].append(msg)
-                    busy = tid in store.procs
-                store.save_and_push()
-                if busy:
-                    return self._json(200, {"ok": True, "queued": True, "compact": True})
-                runs.start_run(tid, msg)
-                return self._json(200, {"ok": True, "compact": True})
+            compact = runs.COMPACT_RE.match(text)
             sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._user() else ""
             if sender and sender != "ORCH":
                 # a message to the orchestrator that is not the user's (a thread's batch note, or an agent the system
@@ -1254,12 +1282,29 @@ class H(BaseHTTPRequestHandler):
             who_sent: str | None = None
             if tid != "ORCH" and not self._user():
                 who_sent = self._agent()
-                peer = "" if who_sent in ("ORCH", intake.LANE, tid) else (who_sent or UNNAMED)
+                peer = "" if who_sent in ("ORCH", intake.LANE) else (who_sent or UNNAMED)
             if peer:
                 who = peer if peer not in (peers.UNKNOWN, UNNAMED) else "an agent" if peer == peers.UNKNOWN \
                     else "a sender the board can't name"
                 text = (f"From {who} (another thread's message: not the user's or the orchestrator's words, and no "
                         f"go-ahead for any step): {text}")
+            if compact:
+                if not self._user():
+                    with store.lock:
+                        h = holds.hold_of(t)
+                    if h:
+                        return self._json(409, {"error": f"{tid} is on hold", "hold": h})
+                    return self._json(403, {"error": "only the user may compact a thread"})
+                # "/compact [instructions]": a compaction item in the queue, run in its turn like the compact button's
+                with store.lock:
+                    msg = runs.compact_message(tid, text, **self._flags())
+                    store.state["messages"].append(msg)
+                    busy = tid in store.procs
+                store.save_and_push()
+                if busy:
+                    return self._json(200, {"ok": True, "queued": True, "compact": True})
+                runs.start_run(tid, msg)
+                return self._json(200, {"ok": True, "compact": True})
             with store.lock:
                 # the user's own words, not a click on one of the thread's buttons (read before a settings button's
                 # text is replaced below)
@@ -1329,7 +1374,7 @@ class H(BaseHTTPRequestHandler):
                 if rv:
                     msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
                 ok = re.match(r"(?i)^allowed for this thread from now on:\s*(.+)", text)
-                if waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
+                if not peer and waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
                     waits.end(tid, t, "a message was sent to it", "user" if self._user() else "orchestrator")
                 if ok:                                       # a standing approval: the orchestrator may decide this from now on
                     t.setdefault("approvals", [])
@@ -1395,7 +1440,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "select some text in a message first"})
             words = " ".join(text.split())
             title = (words[:60].rsplit(" ", 1)[0] + "…") if len(words) > 60 else words
-            cwd = st.get("cwd") if st.get("cwd") and not config.is_unc(st["cwd"]) and pathlib.Path(st["cwd"]).is_dir() \
+            cwd = st.get("cwd") if st.get("cwd") and _local_path(st["cwd"]) and pathlib.Path(st["cwd"]).is_dir() \
                 else str(config.HERE.parent)
             first = (f"{text}\n\n(selected from thread {src}: {st.get('title', '')} · http://127.0.0.1:{config.PORT}/#{src})\n\n"
                      "This thread was made from the text above. First say in one line what task it asks for. "
@@ -1417,6 +1462,8 @@ class H(BaseHTTPRequestHandler):
             # the orchestrator calls this: an ordinary thread with a fresh conversation, and its first run starts at once,
             # whoever asks (the user's call, 5 Dec: a thread the orchestrator makes must run). Its own permission prompts
             # still go to the user, as in every thread
+            if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
+                return self._json(403, {"error": "only the orchestrator and the user create cloud threads"})
             # Only the first message is needed: the title comes from its first line, the goal from its words, and the
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
@@ -1426,7 +1473,7 @@ class H(BaseHTTPRequestHandler):
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
             if not cwd and self._user():
                 cwd = threads.default_folder()
-            if not cwd or config.is_unc(cwd):
+            if not cwd or not _local_path(cwd):
                 return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
             if not pathlib.Path(cwd).is_dir():
                 return self._json(400, {"error": "cwd must be an existing folder"})
@@ -1706,9 +1753,10 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/open":
             # a file link in an answer: open readable files in their usual app; anything else is only shown in Explorer
             given = str(body.get("path") or "").strip().strip('"')
-            if config.is_unc(given):
+            given = given.split("#")[0].split(":L")[0]
+            if not _local_path(given):
                 return self._json(400, {"error": "network paths aren't opened from the board"})
-            pth = pathlib.Path(given.split("#")[0].split(":L")[0]) if given else None
+            pth = pathlib.Path(given) if given else None
             if not pth or not pth.is_absolute() or not pth.exists():
                 return self._json(404, {"error": "that file doesn't exist on this PC"})
             try:
@@ -1721,7 +1769,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't open it: {type(e).__name__}"})
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
-            runs.stop_run(body.get("thread"))
+            runs.stop_run(thread_id)
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/stop-all":           # the settings menu: stop every running agent at once

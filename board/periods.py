@@ -256,12 +256,11 @@ def parse_time(v: str | None, default: float) -> float:
 def span(q: dict[str, list[str]], now: float | None = None) -> tuple[float, float]:
     """The period a query names: from/to, else the last ?days= days (7) up to now."""
     now = time.time() if now is None else now
-    try:
-        days = float((q.get("days") or ["7"])[0])
-    except ValueError:
-        days = 7.0
+    days = float((q.get("days") or ["7"])[0])
+    if not 1 <= days <= 3650:
+        raise ValueError("days must be between 1 and 3650")
     hi = parse_time((q.get("to") or [""])[0], now)
-    lo = parse_time((q.get("from") or [""])[0], hi - max(days, 0.01) * 86400)
+    lo = parse_time((q.get("from") or [""])[0], hi - days * 86400)
     if hi <= lo:
         raise ValueError("the period ends before it starts")
     return lo, hi

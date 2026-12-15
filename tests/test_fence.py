@@ -49,11 +49,10 @@ class Helper(unittest.TestCase):
         self.assertEqual(fence.clean("<<<<END x>>END foo>>", "M1"), " ")
 
     def test_unclosed_openers(self):
-        # Wave 2B will tighten this to k=5000 under 50 ms.
-        text = "<<UNTRUSTED " * 500
+        text = "<<UNTRUSTED " * 5000 + "X"
         start = time.perf_counter()
-        self.assertEqual(fence.clean(text, "M1"), text)
-        self.assertLess(time.perf_counter() - start, 0.2)
+        self.assertEqual(fence.clean(text, "M12345678"), text)
+        self.assertLess(time.perf_counter() - start, 0.05)
 
     def test_the_marker_is_random_per_prompt(self):
         self.assertEqual(len({fence.new_marker() for _ in range(50)}), 50)

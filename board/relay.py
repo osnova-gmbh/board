@@ -26,8 +26,8 @@ page's click alone does stays the page's: thread settings, standing approvals, t
 through your assistant session (via)" on the page, told to the agent as "The user, relayed by their assistant session",
 and logged ("relayed").
 
-What it does not protect against. The key is not hidden from agents: a plain read of the file is not carded, and an agent
-that reads it is stopped only by being named as an agent. Where the board can't name callers at all (neither Windows
+What it does not protect against. The board asks before a direct read of the runtime key. Attribution remains necessary.
+Where the board can't name callers at all (neither Windows
 nor Linux), the relay is off. Agents run under the same Windows account as the user's assistant session, so a
 file is no secret from a process that is allowed to read it: a program an agent starts outside the board's job objects
 (a scheduled task, a service, WMI, a parent-spoofing CreateProcess) can read the key and is not named as an agent. This
@@ -35,6 +35,7 @@ is the same limit as the agent marks (board/peers.py, "Known limits"); the key m
 mistake or a stray text. Nothing here is a wall against an agent set on getting round the board."""
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -47,7 +48,7 @@ HEADER = "X-Board-Relay"
 MAX_AGE = 120                       # seconds a signed request stays good (either side of the board's clock)
 VIA_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")        # who relays, as the assistant names itself: "claude-desktop"
 _key: dict[str, str] = {}           # data folder -> key, read once
-_seen: dict[str, float] = {}        # nonce -> when it was used, for the replay check
+_seen: dict[str, float] = {}        # nonce -> signature expiry, for the replay check
 _lock = threading.Lock()
 
 
@@ -122,9 +123,25 @@ def verify(header: str, method: str, path: str, body: bytes, now: float | None =
     if not hmac.compare_digest(want, sig.lower()):
         return "", "the signature does not match this request"
     with _lock:
-        for n in [n for n, at in _seen.items() if clock - at > 2 * MAX_AGE]:
-            _seen.pop(n, None)
-        if nonce in _seen:
-            return "", "this signature was used before"
-        _seen[nonce] = clock
+        ledger = key_file().with_name("relay-nonces.json")
+        try:
+            try:
+                saved = json.loads(ledger.read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                saved = {}
+            if not isinstance(saved, dict):
+                raise ValueError("invalid nonce ledger")
+            # A future-dated signature stays valid until its signed timestamp + MAX_AGE.
+            recent = {n: expiry for n, expiry in saved.items() if expiry >= clock}
+            if nonce in recent or (nonce in _seen and _seen[nonce] >= clock):
+                return "", "this signature was used before"
+            recent[nonce] = int(stamp) + MAX_AGE
+            tmp = ledger.with_suffix(f".{secrets.token_hex(8)}.tmp")
+            with tmp.open("x", encoding="utf-8") as out:
+                json.dump(recent, out)
+            tmp.replace(ledger)
+            _seen.clear()
+            _seen.update(recent)
+        except (OSError, ValueError, TypeError):
+            return "", "cannot verify the relay nonce ledger"
     return via, ""

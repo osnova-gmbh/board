@@ -176,10 +176,12 @@ class WhatTheCheckDecides(unittest.TestCase):
         self.assertEqual((out["block"], qs[0]["tool_name"]), (True, "Write"))
 
     def test_harmless_tools_pass_and_any_other_tool_is_a_question(self):
-        for tool in ("update_plan", "view_image", "mcp__fs__read"):
+        for tool in ("update_plan", "view_image"):
             with self.subTest(tool=tool):
                 out, qs, _ = self.asked(event(tool, {"x": 1}))
                 self.assertEqual((out, qs), ({"block": False}, []))
+        out, qs, _ = self.asked(event("mcp__fs__read", {"x": 1}))
+        self.assertEqual((out["block"], qs[0]["tool_name"]), (True, "Codex tool mcp__fs__read"))
         out, qs, _ = self.asked(event("a_new_tool", {"x": 1}))
         self.assertEqual((out["block"], qs[0]["tool_name"]), (True, "Codex tool a_new_tool"))
         out, qs, _ = self.asked(event("Bash", {"command": 5}))                  # no command to read: denied, not passed
