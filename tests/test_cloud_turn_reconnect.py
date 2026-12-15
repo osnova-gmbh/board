@@ -98,6 +98,8 @@ class Reconnect(unittest.TestCase):
         events = [{"type": "item.completed", "item": {"type": "agent_message", "text": "plausible partial answer"}}]
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(e) for e in events)), \
                 mock.patch.object(store, "save_and_push"), \
+                mock.patch.object(runs.continuity, "classify", side_effect=AssertionError("unknown remote status")), \
+                mock.patch.object(runs.continuity, "from_log", side_effect=AssertionError("unknown remote status")), \
                 mock.patch.object(runs.summaries, "summarize_then_settle", side_effect=AssertionError("not an answer")):
             runs.read_run(self.tid, self.msg, 0, self.folder / "run.jsonl")
         self.assertEqual(self.msg["state"], "failed")

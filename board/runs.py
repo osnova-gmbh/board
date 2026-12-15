@@ -1244,7 +1244,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 else:
                     # its order id stands in the run's report: the agent read it. Otherwise it runs next, as usual
                     o["state"] = "answered" if orders.quoted(final, o.get("ref")) else "queued"
-        at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
+        at_limit = "" if unresolved or msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
         src_cloud = cloud.provider(t) if t.get("cloud") else ""
         eng = "cloud" if src_cloud == engines.CLAUDE else (src_cloud or str(t.get("engine") or engines.CLAUDE))
@@ -1252,7 +1252,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
         # error: …" (Pi, Antigravity). An ordinary answer that mentions a login or a quota is an answer; however,
         # Antigravity ACP appends its trailing quota banner to a normal stream and closes with is_error=False.
         errored = errored or (final or "").startswith("the run ended with an error:")
-        account = {} if msg.get("state") == "stopped" or msg.get("stalled") else (
+        account = {} if unresolved or msg.get("state") == "stopped" or msg.get("stalled") else (
             continuity.classify(eng, final) if errored else continuity.classify_trailing(eng, final)
         )
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
@@ -1366,7 +1366,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 msg["limit"] = limit         # the thread waits for the reset like any other (limits.hold, below)
                 for o in t["options"]:
                     o["rec"] = False
-            if msg.get("state") == "failed" and not msg.get("stalled") and not account:
+            if msg.get("state") == "failed" and not unresolved and not msg.get("stalled") and not account:
                 # the CLI's own error events (Codex): a quota, a sign-in or a refused model ends the run the same way
                 account = continuity.from_log(eng, t.get("log"))
                 if account.get("kind") == "limit":
@@ -1410,7 +1410,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
         if current:
             status.show_need(tid, t, msg, check_latest=False)
-        moved = bool((msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
+        moved = bool(not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"))}))
         if not moved and t.get("kind") == "review" and not t.get("reviewDone"):
