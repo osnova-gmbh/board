@@ -243,4 +243,3 @@ What is left of the steps that are not done:
 One note on the checks: the Windows run on the merge of step 6 failed on the leftover-folder check (a test run's temp
 folder held read-only git files that Windows will not delete). That is not an engine failure; it was fixed on main by
 making the test run and the board's cleanup remove read-only files.
-

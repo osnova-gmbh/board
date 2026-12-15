@@ -27,6 +27,12 @@ ALIAS = "019f0000-0000-7000-8000-000000000004"
 
 
 class Placement(unittest.TestCase):
+    def test_effort_without_a_model_suffix(self):
+        t = {"cloudPick": "gemini-4-neon", "effort": "ultra"}
+        self.assertEqual(antigravity_cloud.effort(t), "max")
+        t.pop("effort")
+        self.assertEqual(antigravity_cloud.effort(t), "high")
+
     def test_native_provider_keeps_its_local_identity_and_resumes_only_compatible_cloud_sessions(self):
         t = {"id": "T1", "engine": "antigravity", "cwd": str(TMP), "agy_sid": "local-id",
              "model": "gemini-4-neon-low", "run": "idle"}

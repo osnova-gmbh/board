@@ -1,11 +1,6 @@
 """Codex (`codex exec`, or `codex app-server` through codex_runner.py when the thread is steerable). Every Codex run
 the board starts has the board's command check: Codex's own hook (hooks.PreToolUse, set with -c for this run only) starts
-pi_gate.py --codex before every shell command and patch (agents.codex_gate).
-
-This driver plans what the board starts for a thread's run and a compaction. The command line of a plain `codex exec`
-(agents.codex_exec_args) and the gate's options (agents.codex_gate) still live in agents.py: reviews and the decision
-engine build a Codex command line there too, and they move with the one-shot calls. Codex's own approval layers (the
-sandbox, the automatic reviewer) are the open part of docs/engines.md, section 3."""
+pi_gate.py --codex before every shell command and patch (agents.codex_gate)."""
 import json
 import threading
 import time

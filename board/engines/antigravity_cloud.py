@@ -53,7 +53,7 @@ def environment(thread: dict[str, Any]) -> str:
 
 def effort(thread: dict[str, Any]) -> str:
     suffix = re.search(r"-(none|low|medium|high|xhigh|max)$", model(thread))
-    value = suffix[1] if suffix else agents.effort_of("", thread)
+    value = suffix[1] if suffix else str(thread.get("effort") or "").strip() or agents.default_effort(str(thread.get("id") or ""), thread)
     return "max" if value == "ultra" else value
 
 

@@ -1,9 +1,5 @@
 """Claude Code (`claude -p`), the board's default engine. A thread's run is driven by steer_runner.py (stream-json in and
-out, so a message sent while it works goes into the same conversation); a probe is a plain run that answers once.
-
-The command line itself (agents.claude_args, claude_settings, the model and effort routing) still lives in agents.py:
-the board's own runs (decision engine, reviews, summaries, the orchestrator's intake) build Claude's command line there
-too, and they move in a later step. This driver plans what the board starts for a thread's run."""
+out, so a message sent while it works goes into the same conversation); a probe is a plain run that answers once."""
 import json
 import re
 import time

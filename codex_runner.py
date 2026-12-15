@@ -77,6 +77,21 @@ def kill_tree(proc):
     proc.wait()
 
 
+def stop_watch(proc, finished):
+    """Bound even a hung initialize or interrupt, before the board kills the runner at 20s."""
+    while not finished.wait(0.25):
+        if stop_file.exists():
+            if not finished.wait(5):
+                kill_tree(proc)
+            return
+
+
+def watch_stop(proc):
+    finished = threading.Event()
+    threading.Thread(target=stop_watch, args=(proc, finished), daemon=True).start()
+    return finished
+
+
 def trusted_hooks_option() -> str | None:
     """`codex app-server` ignores --dangerously-bypass-hook-trust: it loads the board's hook (given with -c) as
     "untrusted" and never runs it, so no command of the run would be checked. A short first app-server, started with the
@@ -88,6 +103,7 @@ def trusted_hooks_option() -> str | None:
                              errors="replace", bufsize=1, start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     p_in: IO[str] = probe.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
     p_out: IO[str] = probe.stdout  # type: ignore[assignment]
+    probe_finished = watch_stop(probe)
     timer = threading.Timer(20.0, kill_tree, args=(probe,))
     timer.start()
     try:
@@ -114,6 +130,7 @@ def trusted_hooks_option() -> str | None:
     except Exception:
         return None
     finally:
+        probe_finished.set()
         timer.cancel()
         timer.join()
         kill_tree(probe)
@@ -125,11 +142,14 @@ if any(a.startswith("hooks.") for a in gate):
         args += ["-c", _trust]
     else:
         emit({"type": "board.note", "text": "the board's command check could not be marked trusted for this run"})
+if stop_file.exists():
+    raise SystemExit(0)
 # the runner itself has no console (the board starts it detached), so Windows would open a new terminal window
 # for codex.exe: CREATE_NO_WINDOW keeps it invisible
 srv = subprocess.Popen(args, cwd=cfg["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                        env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
                        start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+server_finished = watch_stop(srv)
 SRV_IN: IO[str] = srv.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
 SRV_OUT: IO[str] = srv.stdout  # type: ignore[assignment]
 
@@ -400,6 +420,8 @@ except Exception as e:
     emit({"type": "board.note", "text": f"runner failed: {type(e).__name__}: {str(e)[:300]}"})
     emit({"type": "turn.failed", "error": str(e)[:300]})
 finally:
+    server_finished.set()
+    kill_tree(srv)
     # messages that arrived too late to steer: the board queues them as normal messages
     for f in steer_dir.glob("*.json"):
         try:
@@ -408,4 +430,3 @@ finally:
             emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
         except Exception:
             pass
-    kill_tree(srv)

@@ -341,9 +341,11 @@ def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, re
         text = handover(tid, thread) + "\n\nThe user's message:\n" + text
     text += ("\n\nRequired repositories: " + ", ".join(repos(thread)) + ". Use this cloud environment's configured repository "
              "access; clone a missing repository there. Report missing access rather than using credentials from this PC.")
-    text += "\n\n" + WAIT_RULE + "\n\n" + PUSH_RULE
+    text += "\n\n" + WAIT_RULE
     if read_only:
         text += "\n\nThis request is read-only: inspect and report only. Do not edit files, commit, push or publish."
+    else:
+        text += "\n\n" + PUSH_RULE
     return text
 
 
