@@ -62,3 +62,7 @@ Do not merge the parked branch wholesale: its ancestry contains unrelated engine
 ## Approval boundary
 
 Approve A or B and the proposed denominators, cohort attribution and 7-day escaped-defect horizon before implementation. This PR changes only documentation/sketches. It neither enables collectors nor modifies production code, runtime data, baselines, policy or merge behavior.
+
+## Sketch validation
+
+Both SVG and HTML were rendered in system Chromium. Playwright exercised both layouts, 24h/7d controls, previous/baseline references, missing observations, native disclosure and keyboard focus; the page stays within a 375px viewport and tables scroll locally. SVG XML parsing, HTML script execution and repository encoding/static checks passed. The two expanded all-metric tables are explicitly labeled fixed 7d study fixtures; top-line controls change the scorecard/ledger. They are intentionally illustrative rather than a full analytics engine. No browser test code or generated screenshots are added to production or the test suite.
