@@ -651,6 +651,7 @@ def test_full_history_phone(tmp_path):
         assert page.locator('#conv .message.user').filter(has_text='History question 0').count() == 1
         page.evaluate("localStorage.setItem('board.view', 'screens')")
         page.goto('/#' + tid)
+        page.reload()
         timeline = page.locator(f'[data-history="{tid}"]').first
         expect(timeline).to_contain_text('History question 54')
         for _ in range(8):

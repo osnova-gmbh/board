@@ -192,8 +192,8 @@ def conversation_file(ccid):
 def history_page(t, before="", limit=40):
     """One newest-first timeline, with an exclusive (timestamp, id) cursor.
 
-    Disk reads happen outside store.lock. Board records own turns after the first
-    board message in each conversation; session text supplies the preceding turns.
+    Disk reads happen outside store.lock. Board records take precedence over mirrored
+    session turns; unmatched conversation text remains visible after board adoption.
     """
     import base64
     import hashlib
@@ -240,14 +240,28 @@ def history_page(t, before="", limit=40):
                 if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
                     continue
                 at = (e.get("timestamp") or "")[:19] + "Z"
-                if cid in starts and at >= starts[cid]:
-                    continue
                 c = (e.get("message") or {}).get("content")
                 parts = [c] if isinstance(c, str) else [x.get("text", "") for x in (c or [])
                                                          if isinstance(x, dict) and x.get("type") == "text"]
                 text = REMINDER.sub("", "\n".join(parts)).strip()
                 if not text or text.startswith(("<command-", "<local-command", "[Request interrupted")):
                     continue
+                # Board prompts frame the user's words and append a message id. The
+                # answer is mirrored verbatim. Keep other conversation-only text.
+                if cid in starts and at >= starts[cid]:
+                    mirrored = False
+                    for m in records.values():
+                        if str(m.get("id", "")).startswith("conversation:"):
+                            continue
+                        fields = ("text",) if e["type"] == "user" else ("answer", "reply")
+                        if any(text == str(m.get(field) or "").strip() for field in fields):
+                            mirrored = True
+                            break
+                        if e["type"] == "user" and m.get("text") and m["text"] in text and str(m["id"]) in text:
+                            mirrored = True
+                            break
+                    if mirrored:
+                        continue
                 ident = "conversation:" + str(e.get("uuid") or hashlib.sha256(
                     (str(cid) + line).encode()).hexdigest())
                 records[ident] = {"id": ident, "thread": t["id"], "at": at, "state": "answered",
