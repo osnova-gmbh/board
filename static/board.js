@@ -44,7 +44,7 @@
   const onHold=t=>!!(t&&t.hold&&t.status!=="done");
   // who holds it: you (the page, your stop) or the orchestrator (relaying an order, or parking a thread until
   // something else happens, such as an experiment's judge). a hold the orchestrator set is not yours: its row sits
-  // under "working" and says so; a hold you set stays under "needs you". neither is a card in the deck: a hold waits
+  // under "waiting" and says so; a hold you set stays under "needs you". neither is a card in the deck: a hold waits
   // for what its reason says, and you lift it whenever you write to the thread (12 Dec: 13 parked experiment threads
   // filled the deck as "kept for you")
   const heldByYou=t=>onHold(t)&&t.hold.by==="user";
@@ -289,7 +289,7 @@
       const dTitle = displayTitle(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.status!=="done"&&t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
+      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(t.status)}">${esc(t.status!=="done"&&t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
@@ -364,7 +364,7 @@
   function batchHead(bid){ const b=(S.batches||{})[bid]||{}, open=!folded(bid);
     return `<tr class="batch-head" data-batch="${esc(bid)}"><td colspan="5"><button class="batch-toggle" data-batch-toggle="${esc(bid)}" aria-expanded="${open}" title="${open?"fold":"show"} this topic's threads"><span class="batch-caret" aria-hidden="true">${open?"▾":"▸"}</span><span class="batch-topic">${esc(b.topic||"batch "+bid)}</span><span class="batch-prog">${esc(batchLine(bid))}</span></button></td></tr>`; }
 
-  // the table's list. a snoozed thread that needs you sits at the bottom of "working" until the snooze ends
+  // the table's list. a snoozed thread that needs you sits at the bottom of "waiting" until the snooze ends
   // the latest answer still waits for its summary (stopped and failed runs get none; a failed summary ends the wait)
   // the summary times out after 3 minutes; an answer older than 4 minutes without one waits no longer (a failure may not reach the page)
   const sumWait=m=>m.state==="answered"&&m.summary==null&&!m.summaryError&&!(Date.now()-Date.parse(m.answeredAt)>240000);
@@ -399,7 +399,7 @@
     return (t.status==="done"
         ? `<button class="done-ico is-done" data-act-status="need" data-thread="${esc(t.id)}" title="done · click to reopen" aria-label="reopen ${esc(t.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`
         : `<button class="done-ico" data-act-status="done" data-thread="${esc(t.id)}" title="move to done" aria-label="move ${esc(t.id)} to done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`)+snoozeBtn+pinBtn; }
-  // a thread that waits to start asks nothing of you while its condition can still happen: it is under "working"
+  // A thread waiting to start belongs to waiting while its condition can still happen.
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
   const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"waiting":"need"):busy(t)?"working":t.status==="done"?"done":snoozed(t)?"waiting":heldByYou(t)||waitStart(t)&&t.startWhen.blocked?"need":(onHold(t)||t.held||t.startWhen||t.waitFor||t.handoff||t.parked||t.limit||t.waitingReview||t.waitingProbe)?"waiting":"need";
@@ -1467,7 +1467,7 @@
   // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
   // a thread on hold is no card: it waits for what its hold says, not for an answer of yours (heldByYou)
   // a snoozed thread that waits for you (a permission card, or it waits for your answer) has a card too: after the
-  // others, marked as snoozed (the table lists it under "working" until the snooze ends)
+  // others, marked as snoozed (the table lists it under "waiting" until the snooze ends)
   // ...but not one you just snoozed here (T298): that thread leaves the deck at once, as you asked. a snooze that ends or
   // is lifted ("wake now") takes it off this list again
   const scrSnoozedAway=new Set();

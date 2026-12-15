@@ -276,20 +276,20 @@ class ParkedTab(unittest.TestCase):
         return run(f"const t={json.dumps(thread)}, at=(t.parked||{{}}).at;"
                    "console.log(JSON.stringify([parkLine(t), at?esc(untilText(at)):'']));")
 
-    def test_there_is_no_waiting_tab_a_parked_thread_needs_you(self):
-        # three tabs only: working, needs you, done (the user, 5 Dec: "waiting" makes no sense)
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"}}), "need")
+    def test_a_parked_thread_is_waiting(self):
+        # Parked threads remain visible in waiting until they resume or close.
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"}}), "waiting")
         self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "x"},
-                                   "needs": "Not finished: x. Start it with a button, or move it to done if that is enough."}), "need")
+                                   "needs": "Not finished: x. Start it with a button, or move it to done if that is enough."}), "waiting")
 
     def test_running_complete_closed_and_limit_threads(self):
         mark = {"note": "waits for the supplier"}
         self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "run": "running"}), "working")
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "complete": True}), "need")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "complete": True}), "waiting")
         self.assertEqual(self.tab({"id": "T2", "status": "done", "parked": mark}), "done")
         self.assertEqual(self.tab({"id": "T2", "status": "need"}), "need")
         # waiting for the usage limit to reset: the board resumes it by itself, so it is working
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x"}}), "working")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x"}}), "waiting")
         self.assertEqual(self.tab({"id": "T2", "status": "done", "limit": {"until": "x"}}), "done")
 
     def test_the_row_says_what_it_waits_for_once(self):
@@ -298,10 +298,11 @@ class ParkedTab(unittest.TestCase):
         self.assertEqual(self.note({"parked": {"note": "the paid run"}, "left": "the paid run"}), plain)   # LEFT is on the row already
         self.assertEqual(self.note({"parked": {"note": ""}}), plain)
 
-    def test_no_waiting_tab_count_or_pill_on_the_page(self):
+    def test_waiting_tab_reuses_existing_tab_controls(self):
         self.assertNotIn('data-f="parked"', HTML)
         self.assertNotIn('id="n-parked"', HTML)
-        self.assertNotIn(">waiting<", HTML)
+        self.assertIn('data-f="waiting"', HTML)
+        self.assertIn('id="n-waiting"', HTML)
         self.assertNotIn('TAB_NOTE={parked', PAGE)
         self.assertEqual(run("console.log(JSON.stringify(Object.keys(TAB_NOTE)));"), [])
 
@@ -1949,6 +1950,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             self.skipTest("node is not installed")
 
     def after_send(self, status, fail=False, view="chat"):
+        run_state = "running" if status == "working" else "idle"
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
             "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
@@ -1956,7 +1958,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             f"const view='{view}';",
             "const setTimeout=()=>{};",
             "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
-            f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'idle'}}}};",
+            f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'{run_state}'}}}};",
             const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), afunc("send"),
             "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
         ])
@@ -2006,7 +2008,7 @@ class BatchGroups(unittest.TestCase):
                                 grouped=False))
 
     def test_header_names_the_topic_and_the_whole_batchs_progress(self):
-        self.assertEqual("1 of 5 done · 1 to accept · 1 working · 1 needs you · 1 waiting to start",
+        self.assertEqual("1 of 5 done · 1 to accept · 1 working · 1 needs you · 1 waiting",
                          self.go(self.THREADS, "batchLine('b1')"))
         head = self.go(self.THREADS, "batchHead('b1')")
         self.assertIn('data-batch-toggle="b1"', head)

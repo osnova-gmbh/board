@@ -85,6 +85,26 @@ def capture(page, screenshots, filename, view):
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 
 
+def check_waiting_tabs(page):
+    # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
+    state = page.request.get("/api/state").json()
+    expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
+                for key in ("need", "working", "waiting", "done")}
+    assert expected["waiting"]
+    assert page.locator(".tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
+    for key, tids in expected.items():
+        page.locator(f'[data-f="{key}"]').click()
+        rows = page.locator("#rows tr[data-t]")
+        assert rows.first.get_attribute("data-t") == "ORCH"
+        assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
+        expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
+    total = sum(len(tids) for tids in expected.values())
+    expect(page.locator("#n-all")).to_have_text(str(total))
+    page.locator('[data-f="all"]').click()
+    expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
+    page.locator('[data-f="need"]').click()
+
+
 def check_grouping(page, screenshots):
     toggle = page.locator("thead tr:first-child #group-batches")
     expect(toggle).to_have_count(1)
@@ -257,6 +277,7 @@ def test_board(tmp_path):
                     page.set_viewport_size({"width": 390, "height": 844})
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
+                    check_waiting_tabs(page)
                     check_grouping(page, screenshots)
                     check_threads(page, zombie, screenshots)
                     check_controls(page, screenshots)

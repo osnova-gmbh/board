@@ -151,6 +151,41 @@ class ForgottenHandoff(Base):
         self.assertEqual(rounds.box()["seen"]["T01"]["misses"], 0)
 
 
+class TabClassification(Base):
+    def test_api_and_live_browser_classify_the_same_observable_states(self):
+        cases = [
+            ({"status": "working"}, [], [], "need"),
+            ({"run": "running"}, [], [], "working"),
+            ({"deciding": True}, [], [], "working"),
+            ({}, [{"state": "queued"}], [], "working"),
+            ({"startWhen": {"text": "CI"}}, [{"state": "pending"}], [], "waiting"),
+            ({"startWhen": {"text": "CI", "blocked": "closed"}}, [], [], "need"),
+            ({"waitFor": {"text": "CI"}}, [], [], "waiting"),
+            ({"handoff": {"item": "deploy"}}, [], [], "waiting"),
+            ({"parked": {"note": "vendor"}}, [], [], "waiting"),
+            ({"held": True}, [{"state": "held"}], [], "waiting"),
+            ({"hold": {"by": "orch"}}, [{"state": "queued"}], [], "waiting"),
+            ({"hold": {"by": "user"}}, [{"state": "queued"}], [], "need"),
+            ({"snoozeUntil": "2099-01-01T00:00:00Z"}, [], [], "waiting"),
+            ({"snoozeUntil": "2000-01-01T00:00:00Z"}, [], [], "need"),
+            ({"run": "running"}, [], [{"state": "waiting"}], "need"),
+            ({"run": "running", "snoozeUntil": "2099-01-01T00:00:00Z"}, [], [{"state": "waiting"}], "waiting"),
+            ({"status": "done", "handoff": {"item": "old"}}, [], [], "done"),
+            ({}, [{"state": "answered", "answer": "ok", "answeredAt": stamp()}], [], "working"),
+            ({}, [{"state": "answered", "answer": "ok", "answeredAt": stamp(600)}], [], "need"),
+        ]
+        for fields, messages, permissions, expected in cases:
+            with self.subTest(fields=fields, messages=messages, permissions=permissions):
+                t = {"id": "T01", "status": "need", **fields}
+                ms = [{"thread": "T01", "id": "m1", **m} for m in messages]
+                ps = [{"thread": "T01", "id": "p1", **p} for p in permissions]
+                page = payload.page_state({"threads": {"T01": t}, "messages": ms, "permissions": ps})
+                self.assertEqual(page["threads"]["T01"]["tab"], expected)
+                script = (f"S.messages={json.dumps(ms)}; S.permissions={json.dumps(ps)};"
+                          f"console.log(JSON.stringify(tabOf({json.dumps(t)})));")
+                self.assertEqual(ui.run(script), expected)
+
+
 class ListContents(Base):
     def test_every_kind_is_listed_with_its_closing_lines(self):
         self.thread("T01", needs="pick the product name")
