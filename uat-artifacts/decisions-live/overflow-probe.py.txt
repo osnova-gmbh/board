@@ -1,0 +1,13 @@
+import importlib.util,json,sys
+from pathlib import Path
+sys.path.insert(0,'/workspace/osnova-gmbh/board')
+from playwright.sync_api import sync_playwright
+root=Path('/workspace/osnova-gmbh/board'); out=root/'uat-artifacts/decisions-live'
+r=json.loads((out/'report.json').read_text()); data=Path(r['contexts'][1]['data'])
+s=importlib.util.spec_from_file_location('fixture',root/'tests/browser/test_ui_e2e.py'); f=importlib.util.module_from_spec(s);s.loader.exec_module(f)
+with f.server(data,reset=False) as (url,log), sync_playwright() as pw:
+ b=pw.chromium.launch(executable_path='/usr/bin/chromium');p=b.new_page(viewport={'width':390,'height':844});p.goto(url)
+ p.locator('#menu-btn').click();p.get_by_role('menuitem',name='Settings',exact=True).click();p.get_by_role('tab',name='Decisions',exact=True).click()
+ button=p.locator('[data-who-rule-add]');button.focus();button.scroll_into_view_if_needed()
+ measures=p.locator('#who-body').evaluate('el=>({clientWidth:el.clientWidth,scrollWidth:el.scrollWidth,scrollLeft:el.scrollLeft,ancestors:[...function*(x){while(x){yield x;x=x.parentElement}}(el)].map(x=>({id:x.id,clientWidth:x.clientWidth,scrollWidth:x.scrollWidth,scrollLeft:x.scrollLeft}))})')
+ print(json.dumps(measures));(out/'mobile-overflow.json').write_text(json.dumps(measures,indent=2));p.screenshot(path=out/'390-overflow-probe.png');b.close()
