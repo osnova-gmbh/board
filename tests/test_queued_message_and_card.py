@@ -80,7 +80,7 @@ class SendWhileItRuns(unittest.TestCase):
             with store.lock:
                 m.update(state="running", startedAt=store.now())
                 store.state["threads"][tid].update(run="running", status="working")
-                store.procs[tid] = type("P", (), {"pid": 1})()
+                store.procs[tid] = type("P", (), {"pid": 99999999})()
             self.started.append(m["id"])
         runs.start_run = start
         with store.lock:
