@@ -3900,6 +3900,20 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
 FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 
 
+SOURCE_FILE_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".c", ".h", ".cpp", ".hpp",
+                       ".cs", ".java", ".kt", ".rb", ".php", ".swift", ".sh", ".ps1", ".ipynb"}
+SSH_KEY_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss", "id_ecdsa_sk", "id_ed25519_sk"}
+
+
+def file_names_keys(path: str) -> bool:
+    """Check credential paths without treating ordinary id_* source filenames as private keys."""
+    name = posixpath.basename(path)
+    stem, suffix = posixpath.splitext(name.lower())
+    if stem.startswith("id_") and suffix in SOURCE_FILE_SUFFIXES and stem not in SSH_KEY_NAMES:
+        path = posixpath.join(posixpath.dirname(path), "source" + suffix)
+    return names_keys(path)
+
+
 def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdict:
     """Classify a file mutation without interpreting its content as a shell command.
 
@@ -3938,6 +3952,6 @@ def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdic
         if target != base and not target.startswith(base.rstrip("/") + "/"):
             return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
         relative_forms.append(posixpath.relpath(target, base))
-    if any(_dotfile(f) or names_keys(f) for f in relative_forms):
+    if any(_dotfile(f) or file_names_keys(f) for f in relative_forms):
         return Verdict("user", ["flagged-step"], "the file is a protected dotfile or credential file")
     return Verdict("allow", ["local-work"], "work in the thread's own folder", True)

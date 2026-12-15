@@ -163,31 +163,98 @@ def unwrap_cli(policy: ModuleType, words: list[str]) -> list[str]:
     return []
 
 
-def record_cli_programs(policy: ModuleType, words: list[str], programs: set[str]) -> None:
-    for _ in range(12):
-        programs.add(policy._prog(words))
-        words = unwrap_cli(policy, words)
-        if not words:
-            return
-    raise ValueError("command wrapper nesting exceeds the policy check limit")
+CLI_SHELLS = {"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd"}
+PARALLEL_VALUE_OPTIONS = {"-j", "--jobs", "-S", "--sshlogin", "--env", "-a", "--arg-file", "--joblog", "--colsep",
+                          "--tagstring", "--results"}
+
+
+def launcher_payload(policy: ModuleType, words: list[str]) -> str | None:
+    """The shell text a launcher executes, kept intact so chained commands are read again."""
+    program = policy._prog(words)
+    if program not in CLI_SHELLS | {"su", "runuser"}:
+        return None
+    for i, word in enumerate(words[1:], 1):
+        low = word.lower()
+        if low in {"-c", "--command", "--session-command", "-command", "/c"} or (
+                program in CLI_SHELLS and re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", word)):
+            if i + 1 >= len(words):
+                return ""
+            return " ".join(words[i + 1:]) if program in {"pwsh", "powershell", "cmd"} else words[i + 1]
+        if low.startswith(("--command=", "--session-command=")):
+            return word.split("=", 1)[1]
+        if program in {"su", "runuser"} and word.startswith("-c") and len(word) > 2:
+            return word[2:]
+    return None
 
 
 def cli_programs(policy: ModuleType, command: str) -> set[str]:
-    """Programs actually started, including wrappers, substitutions and literal inline code.
-
-    Search patterns, echo arguments and commit messages are data rather than invocations.
-    """
+    """Read executable arguments and recursively re-read shell payloads without running them."""
     programs: set[str] = set()
-    for text in [command, *policy.spelled_commands(command)]:
-        for part in policy._started(text):
+    seen_text: set[str] = set()
+    seen_words: set[tuple[str, ...]] = set()
+
+    def budget(depth: int) -> None:
+        if depth > 12 or len(seen_text) + len(seen_words) > 256:
+            raise ValueError("command launcher nesting exceeds the policy check limit")
+
+    def read_words(words: list[str], depth: int) -> None:
+        budget(depth)
+        key = tuple(words)
+        if not words or key in seen_words:
+            return
+        seen_words.add(key)
+        program = policy._prog(words)
+        programs.add(program)
+        payload = launcher_payload(policy, words)
+        if payload is not None:
+            read_text(payload, depth + 1)
+            return
+        if program == "busybox" and len(words) > 1 and words[1] in CLI_SHELLS:
+            read_words(words[1:], depth + 1)
+            return
+        if program == "find":
+            for i, word in enumerate(words):
+                if word in {"-exec", "-execdir", "-ok", "-okdir"}:
+                    end = next((j for j in range(i + 1, len(words)) if words[j] in {";", "+", "\\;"}), len(words))
+                    read_words(words[i + 1:end], depth + 1)
+            return
+        if program == "parallel":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] in PARALLEL_VALUE_OPTIONS else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            end = next((j for j in range(i, len(words)) if words[j] in {":::", "::::"}), len(words))
+            read_text(" ".join(words[i:end]), depth + 1)
+            return
+        unwrapped = unwrap_cli(policy, words)
+        if unwrapped:
+            read_text(shlex.join(unwrapped), depth + 1)
+            return
+        rendered = shlex.join(words)
+        bare = policy._bare(rendered, wide=True)
+        if bare != rendered:
+            read_text(bare, depth + 1)
+
+    def read_text(text: str, depth: int) -> None:
+        budget(depth)
+        if text in seen_text:
+            return
+        seen_text.add(text)
+        for spelled in policy.spelled_commands(text):
+            read_text(spelled, depth + 1)
+        for part in set(policy._started(text)):
             bare = policy._bare(part, wide=True)
-            record_cli_programs(policy, policy._words(bare), programs)
-            record_cli_programs(policy, policy._words(part), programs)
-            try:
-                record_cli_programs(policy, shlex.split(part), programs)
-                record_cli_programs(policy, shlex.split(bare), programs)
-            except ValueError:
-                pass                        # the policy spelling still catches an unterminated CLI command
+            read_words(policy._words(part), depth)
+            read_words(policy._words(bare), depth)
+            for form in {part, bare}:
+                try:
+                    words = shlex.split(form)
+                except ValueError:
+                    continue                    # the policy spelling still sees an unterminated CLI command
+                read_words(words, depth)
+
+    read_text(command, 0)
     return programs
 
 

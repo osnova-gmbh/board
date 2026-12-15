@@ -451,6 +451,16 @@ class FileAndCliTools(HookCase):
                 with self.subTest(tool=tool, path=path):
                     self.assertEqual(self.file_answer(self.event(tool, path)), want)
 
+    def test_id_prefixed_source_files_are_not_private_key_files(self):
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            for path, want in (("src/id_project.py", "allow"), ("board/id_gen.py", "allow"),
+                               ("src/id_generator.ts", "allow"), ("id_analysis.ipynb", "allow"),
+                               ("id_rsa", "ask"), ("id_ed25519", "ask"), ("id_ecdsa_sk", "ask"),
+                               ("id_custom", "ask"), ("id_rsa.py", "ask"), ("id_private.pem", "ask"),
+                               (".ssh/id_project.py", "ask")):
+                with self.subTest(tool=tool, path=path):
+                    self.assertEqual(self.file_answer(self.event(tool, path)), want)
+
     def test_parent_folder_names_do_not_protect_ordinary_project_files(self):
         for parent in (".worktrees", ".hidden", ".ssh", "id_project", "project.key"):
             repo = self.tmp / parent / "repo"
@@ -523,6 +533,29 @@ class FileAndCliTools(HookCase):
                     command = wrapper.format(program + " frobnicate")
                     with self.subTest(tool=tool, command=command):
                         self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
+
+    def test_shell_payloads_and_command_launchers_are_read_recursively(self):
+        commands = ["env -i sh -c 'gh frobnicate'", "env -u X sh -c 'gh frobnicate'",
+                    *[f"{shell} -c 'gh frobnicate'" for shell in ("zsh", "dash", "ksh", "fish", "busybox sh")],
+                    "find . -exec gh frobnicate ;", "parallel gh frobnicate ::: x",
+                    "env -i sh -c 'echo ok; gh frobnicate'", "env -i nohup zsh -c 'gh frobnicate'",
+                    "find . -exec sh -c 'echo ok; gh frobnicate' {} ;",
+                    "find . -exec echo ok ';' -exec gh frobnicate ';'",
+                    "parallel --jobs 2 env -i zsh -c 'gh frobnicate' ::: x",
+                    "parallel 'echo ok; gh frobnicate' ::: x"]
+        for tool in ("Bash", "PowerShell"):
+            self.assert_decisions("ask", commands, tool=tool)
+        self.assert_decisions("", ["zsh -c 'echo gh'", "find . -name gh", "find . -exec echo gh ;", "parallel echo ::: gh"])
+
+    def test_nested_shell_discovery_finds_every_listed_cli(self):
+        spec = importlib.util.spec_from_file_location("hook_cli_t652", HOOK)
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        policy = hook.load_policy()
+        for program in hook.CLI_PROGRAMS:
+            for template in ("env -i zsh -c '{}'", "find . -exec sh -c '{}' ;", "parallel {} ::: x"):
+                with self.subTest(program=program, template=template):
+                    self.assertIn(program, hook.cli_programs(policy, template.format(program + " frobnicate")))
 
     def test_wrapper_nesting_limit_fails_closed(self):
         self.assert_decisions("ask", ["env -i " * 13 + "git frobnicate"])

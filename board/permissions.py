@@ -823,6 +823,9 @@ REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256", "c
 def request_fields(raw: dict[str, Any]) -> dict[str, Any]:
     """Keep the bridge envelope; the execution folder is context, never a new file permission."""
     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+    if req.get("tool") in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
+        key = policy.FILE_TOOLS[req["tool"]]
+        req["input"] = {key: req["input"].get(key)}
     cwd = req.get("cwd")
     if not isinstance(cwd, str) or not cwd.strip() or config.is_unc(cwd) or any(ord(c) < 32 for c in cwd):
         req.pop("cwd", None)

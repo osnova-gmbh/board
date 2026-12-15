@@ -251,6 +251,23 @@ class FileHookApprovals(Base):
         self.assertFalse(json.loads(got["body"])["allow"])
         self.assertEqual(store.state["permissions"], [])
 
+    def test_real_card_endpoint_records_file_metadata_without_contents(self):
+        for n, (tool, key) in enumerate(policy.FILE_TOOLS.items()):
+            private = "content-that-must-not-be-in-board-state-" + tool
+            payload = {"id": f"{n + 1:012x}", "thread": "T1", "run": "r1", "tool": tool,
+                       "input": {key: "../card-" + tool + ".txt", "content": private,
+                                 "edits": [{"new_string": private}], "new_source": private},
+                       "proof_sha256": hashlib.sha256(b"bridge-proof").hexdigest()}
+            got = self.child("POST", "/api/perm/ask", payload)
+            self.assertEqual(got["status"], 200, got)
+            card = store.state["permissions"][-1]
+            self.assertEqual(card["state"], "waiting")
+            self.assertEqual(card["input"], {key: payload["input"][key]})
+            saved = config.STATE_FILE.read_text(encoding="utf-8")
+            self.assertNotIn(private, saved)
+            disk_card = json.loads(saved)["permissions"][-1]
+            self.assertEqual(disk_card["input"], card["input"])
+
     def test_real_peek_sanitizes_input_even_when_called_without_the_hook(self):
         self.t["allowed"] = ["Write"]
         got = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": "Write",
