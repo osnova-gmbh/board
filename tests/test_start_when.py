@@ -921,7 +921,7 @@ class TypedConditions(Base):
         self.assertEqual(out, [{"at": "2026-07-12T07:00:00Z", "tz": "Europe/Berlin"}])
         for bad in ({"at": "2026-07-12T09:00", "tz": "Mars/Olympus"},
                     {"at": "2026-03-29T02:30", "tz": "Europe/Berlin"},
-                    {"at": 123}, {"thread": "T02", "pr": "a/b#1"},
+                    {"at": 123}, {"user_message": 123}, {"thread": "T02", "pr": "a/b#1"},
                     {"thread": "T02", "outcome": {"any_of": []}},
                     {"thread": "T02", "outcome": {"typo": "A"}}):
             self.assertTrue(startwhen.check(bad)[1], bad)
@@ -948,6 +948,19 @@ class TypedConditions(Base):
         self.assertEqual(startwhen.due(), [a])
         self.assertTrue(store.state["threads"][b]["discarded"])
         self.assertFalse(self.runs_of(b))
+
+    def test_wait_api_uses_typed_predicates_and_timezones(self):
+        code, out = orch_call("/api/threads/wait", {"thread": "T03", "until": [
+            {"thread": "T02", "is": "answered", "outcome": {"verdict": "pass"}},
+            {"at": "2020-07-12T09:00", "tz": "Europe/Berlin"}], "then": "inspect the result"})
+        self.assertEqual(code, 200, out)
+        conds = store.state["threads"]["T03"]["waitFor"]["conds"]
+        self.assertEqual(conds[1], {"at": "2020-07-12T07:00:00Z", "tz": "Europe/Berlin"})
+        self.assertFalse(startwhen._met_now(conds[0], "", time.time()))
+        store.state["messages"].append({"thread": "T02", "state": "answered", "answer": "OUTCOME: verdict=pass"})
+        self.assertTrue(startwhen._met_now(conds[0], "", time.time()))
+        self.assertEqual(orch_call("/api/threads/wait", {"thread": "T03", "until": {
+            "at": "2026-07-12", "tz": "Invalid/Zone"}})[0], 400)
 
     def test_legacy_state_roundtrip_and_wire_shapes(self):
         legacy = [{"thread": "T02", "is": "done"}, {"pr": "a/b#1"}, {"run": "a/b/123"},

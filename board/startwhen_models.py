@@ -181,8 +181,8 @@ class UserMessageCondition(WireModel):
 
     @field_validator("user_message", mode="before")
     @classmethod
-    def ref(cls, value: str) -> str:
-        return value.strip().upper()
+    def ref(cls, value: Any) -> Any:
+        return value.strip().upper() if isinstance(value, str) else value
 
     @field_validator("contains", mode="before")
     @classmethod
