@@ -587,22 +587,15 @@ def repo_rule_words(body: dict[str, Any], msgs: list[Message], pol: dict[str, An
     want = _flat(body.get("words")).strip("\"'“”‘’ ")
     if len(want) < 12:
         return "", "words: the user's own words that ask for the rule, copied word for word from their message"
-    named = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])")
-    for m in reversed(msgs):
-        flat = _flat(m.get("text"))
-        if m.get("thread") != "ORCH" or not _mine(m) or want not in flat or not named.search(flat):
-            continue
-        at = flat.find(want)
-        if NEGATED_START.match(want) or useronly.REFUSAL.match(flat):
-            continue
-        for s in re.finditer(r"[^.!?]+[.!?]*", flat):
-            if not (s.start() < at + len(want) and at < s.end()):
-                continue
-            sent = s.group()
-            if (sent.rstrip().endswith("?") or textrules.PUT_OFF.search(sent) or useronly.REFUSAL.match(sent)
-                    or NEGATED_BEFORE.search(flat[s.start():max(at, s.start())])):
-                break
-        else:
-            return textrules.short(body.get("words"), 300), ""
+    if body.get("allow", ["admin-merge"]) != ["admin-merge"]:
+        return "", "Specify only admin-merge, or change the rule on the page"
+    target = re.escape(repo.lower())
+    consent = rf"(?:you may merge green (?:pull requests|prs) in {target} with the admin bypass|allow admin-merge for {target})"
+    if re.fullmatch(consent, want):
+        for m in reversed(msgs):
+            if m.get("thread") == "ORCH" and _mine(m):
+                if re.fullmatch(r"(?:yes[:,]? )?" + re.escape(want) + r"[.!]?", _flat(m.get("text"))):
+                    return textrules.short(body.get("words"), 300), ""
+                break  # never reuse an old instruction after a newer message
     return "", ("words: none of the user's messages to you holds those words, names the repository and asks for it: "
                 "the user adds the rule on the page, or says it to you in their own words")

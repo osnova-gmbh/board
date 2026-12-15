@@ -495,6 +495,13 @@ class Api(File):
         self.assertEqual([x["decision"] for x in self.logged() if x["decision"].startswith("repo-rule")],
                          ["repo-rule-refused"] * 9)
 
+    def test_scope_and_full_target_are_required(self):
+        self.own()
+        for words in ("allow admin-merge for board", "allow push for osnova-gmbh/board",
+                      "do not allow admin-merge for osnova-gmbh/board"):
+            self.user_says(words)
+            self.assertEqual(post({"action": "add", "repo": "osnova-gmbh/board", "words": words})[0], 403)
+
     def test_not_for_production_and_not_for_other_peoples_repositories(self):
         self.own()
         for repo in ("osnova-gmbh/invoice-processor", "someone-else/board", "osnova-gmbh/production-board"):
