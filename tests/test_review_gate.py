@@ -424,8 +424,11 @@ class ReviewThreads(Base):
         made = {}
 
         def new_thread(*a, **kw):
+            on_created = kw.pop("on_created", None)
             made.update(kw)
             store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "cwd": str(WORK), **kw}
+            if on_created:
+                on_created("T9")
             return "T9"
         old = threads.new_thread
         threads.new_thread = new_thread
@@ -678,8 +681,11 @@ class WhatTheReviewSaw(Base):
 
         def new_thread(*a, **kw):
             self.assertEqual(a[0], "quality review of T1 — Repair queue (org/board)")
+            on_created = kw.pop("on_created", None)
             made.update(kw)
             store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "cwd": str(WORK), **kw}
+            if on_created:
+                on_created("T9")
             return "T9"
         threads.new_thread = new_thread
         try:
