@@ -1,9 +1,10 @@
-"""ORCH's intake lane: messages to the orchestrator never wait for its long turn.
+"""ORCH's intake lane: parallel triage for an available local Claude session.
 
 The orchestrator has one main conversation, and a message sent while its run goes used to wait in its queue until
 the run ended (12 Dec: a request and two corrections waited for many minutes while the orchestrator watched a long
 step, and the user's unrelated work could not be dispatched). Now:
 
+- Other engines, cloud runs and unavailable Claude sessions use the main run's steering or queue.
 - A message to ORCH that is the user's own, or a thread's note, and that comes while ORCH's main run is busy, waits a
   few seconds (SETTLE: a correction typed right after it joins it) and then goes to an intake run: a short, separate
   Claude run with the orchestrator's own rules and permissions, that triages, creates threads, answers and sends to
@@ -16,7 +17,7 @@ step, and the user's unrelated work could not be dispatched). Now:
   decision power, runs beside the main run for a short time and is then dropped; its conversation is never resumed. The
   prompt cache of the main run carries the history (same model, effort, system prompt and tools), so the history is
   read, not paid for again. Where the session can't be forked (the main run's first message has no saved conversation
-  yet, its file is gone, another engine, "orch_intake_fork": false in board-settings.json, or the fork failed), the
+  yet, its file is gone, "orch_intake_fork": false in board-settings.json, or the fork failed), the
   intake run is a separate fresh Claude run with a short summary of the main run's work, as before; that is logged
   ("intake-fork-fallback"). A later intake run finds what the earlier ones did in the one-line notes it is given.
 - What an intake run did comes to the main run with its next message (note()), once: which messages it took, what it
@@ -40,7 +41,7 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, config, engines, orch, peers, runs, steer, store, summaries, textrules, usage
+from . import agents, config, continuity, engines, orch, peers, runs, steer, store, summaries, textrules, usage
 from .engines import events
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
@@ -213,13 +214,20 @@ def offer() -> None:
     t.start()
 
 
+def can_intake(o: dict[str, Any]) -> bool:
+    """Only a healthy local Claude session can run the parallel lane."""
+    engine = engines.engine_of(o)
+    return (not o.get("cloud") and engine == engines.CLAUDE
+            and not continuity.is_out(engine) and not agents.engine_missing(engine))
+
+
 def due(now_s: float | None = None) -> list[dict[str, Any]]:
     """The messages an intake run takes now, or []. Under the lock."""
     now_s = time.time() if now_s is None else now_s
     if not enabled() or not main_busy() or running():
         return []
     o = store.state["threads"].get("ORCH") or {}
-    if o.get("hold"):
+    if o.get("hold") or not can_intake(o):
         return []
     pend = [m for m in store.state["messages"] if eligible(m)]
     if not pend or max(store.ts(m.get("at")) for m in pend) > now_s - SETTLE:
@@ -362,6 +370,9 @@ def context_note(o: dict[str, Any], main_msg: dict[str, Any] | None, forked: boo
 def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
     with store.lock:
         o = store.state["threads"]["ORCH"]
+        if not can_intake(o):
+            raise RuntimeError("ORCH no longer supports parallel intake")
+        driver = engines.get(engines.engine_of(o))
         lane = box()
         main_run = str(o.get("runId") or "")
         if lane.get("mainRun") != main_run:     # a new main run: the earlier intake notes start fresh
@@ -383,12 +394,12 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
     if src:
         store.log_decision({"thread": "ORCH", "decision": "intake-fork", "source": "rule", "lane": "intake", "run": rid,
                             "from": src, "reason": "the intake run starts as a fork of the main run's conversation"})
-        args = agents.claude_args("ORCH", t, text, rid, resume=False, fork_from=src)
+        args = driver.args("ORCH", t, text, rid, resume=False, fork_from=src)
     else:
         if fork:
             store.log_decision({"thread": "ORCH", "decision": "intake-fork-fallback", "source": "rule", "lane": "intake",
                                 "run": rid, "reason": why + ": the intake run is a separate fresh run"})
-        args = agents.claude_args("ORCH", t, text, rid, resume=bool(t["ccid"]))
+        args = driver.args("ORCH", t, text, rid, resume=bool(t["ccid"]))
     log_path = config.LOGS / f"{LANE}-{rid}.jsonl"
     facts = runs.launch_facts(args)
     p = runs.spawn(args, o.get("cwd") or str(config.HERE), log_path,

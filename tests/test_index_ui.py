@@ -154,10 +154,10 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(run(tab % 60000), "working")          # still within the summary's time
 
     def test_summarizing_label_follows_the_same_wait(self):
-        # while summarizing: the label, no raw answer, no question and no buttons (the user, 4 Dec), and what the agent
+        # while summarizing: the label and raw answer, no question and no buttons. What the agent
         # wrote while it worked stays on screen until the summary takes its place (the user, 9 Dec)
         self.assertIn(': sumWait(m)', PAGE)
-        self.assertIn('<span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`',
+        self.assertIn('<span class="who">${esc(answerBy(t,m))} · summarizing…</span>${full}</div>`',
                       PAGE)
         self.assertIn("const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? ", PAGE)
         self.assertIn('summarizing(t) ? `<span class="number">summarizing…</span>`', PAGE)
@@ -1331,7 +1331,7 @@ class Screens(unittest.TestCase):
             self.assertLessEqual(len(c["lines"]), 3)
         self.assertEqual((t1["tag"], t1["sub"], t1["lines"]), ("your call", "pick one", ["short body"]))   # the summary, not the DONE line
         self.assertEqual((t1["full"], t1["fullHead"]), ("long raw text", "two ways"))   # without its status lines
-        self.assertEqual((t2["tag"], t2["sub"], t2["lines"]), ("your next step", "", ["Left: the tests on the server"]))
+        self.assertEqual((t2["tag"], t2["sub"], t2["lines"]), ("your next step", "", ["first line", "the end of it"]))
         self.assertEqual(t2["full"], "first line\nthe end of it")
         self.assertEqual((t3["tag"], t3["sub"], t3["lines"], t3["code"]), ("permission needed", "wants to run a command", ["a command is yours"], "make test"))
         self.assertEqual((t4["tag"], t4["lines"]), ("working now", ["Halfway."]))

@@ -470,9 +470,8 @@
           ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
           : (m.state==="stopped"||m.state==="failed")
             ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
-            : sumWait(m)   // until its summary is in (or the summary failed or took over 4 min): no raw answer, no question, no
-                           // buttons (4 Dec), but what the agent wrote while it worked stays on screen (9 Dec: the box went blank)
-              ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${liveParts(m.live).words?mdb(liveParts(m.live).words):""}</div>`
+            : sumWait(m)
+              ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${full}</div>`
               : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${full}</div>`);
         ansIdx=html.length-1; ansRec=from+k; ansPos[m.id]=ansIdx; ansRaw=!m.summary&&m.state!=="stopped"&&m.state!=="failed";
         if(isOrch(t)) html.push(sinceLine(m));
@@ -1342,7 +1341,7 @@
     // the subtitle: what is being decided (the NEEDS YOU line), else the answer's own subtitle; the body: the answer's
     // summary (what works, what is still open or risky, where it is), else its DONE and LEFT lines
     const sub=scrLine(held ? t.hold.why||"" : ask||(stuck?"Waits for: "+(parkOwn(t).replace(/^(?:it\s+)?(?:waits|is\s+waiting|waiting)\s+(?:for|on)\s+(?=\S)/i,"")||"nothing from you now"):"")||(m&&!broke&&m.subtitle)||"");
-    const note=!doing&&m&&!broke ? scrBody(m.summary) : [];
+    const note=m&&!broke ? scrBody(m.summary || stripSummary(m.answer) || m.answer) : [];
     const lines=[held ? (heldByYou(t) ? "Nothing starts it until you write to it or press continue here." : "Nothing is needed from you: the orchestrator lifts the hold.") : "",
                  ...(note.length ? note : [scrLine(doing ? "Now: "+doing : t.done||t.now||t.goal),
                                            nothing(t.left)?"":scrLine("Left: "+t.left)])].filter(Boolean);

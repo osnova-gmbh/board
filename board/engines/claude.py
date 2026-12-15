@@ -73,16 +73,21 @@ class Claude:
         return RunPlan([sys.executable, "-I", str(config.HERE / self.caps.runner), str(rdir / "run.json")],
                        runner_engine="claude", steer_dir=cfg["steer_dir"], stop_file=cfg["stop_file"], planned=bool(switch))
 
-    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
+    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
+            summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
         """One read-only call (the decision engine's): read-only tools, no saved session, no MCP servers. Returns (final
         text, info): info has secs, cost_usd, and usage_limit and error when it failed."""
         from .. import limits, usage      # (here: these import the board's runs, which import the drivers)
         # low effort, like the decider on Codex and Pi: given, so the call's record says it (Claude never reports it)
-        args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", model,
-                "--effort", agents.claude_effort(effort), "--output-format", "json",
-                "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
-                "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
-        usage.record_call("decider", usage.facts_of(args), cwd)
+        if summary_thread is not None:
+            model = agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5"
+            args = self.summary_args(model, config.per_kind("effort", "summary", "low"))
+        else:
+            args = [config.CLAUDE, "-p", "--settings", agents.claude_settings(hook=False), "--model", model,
+                    "--effort", agents.claude_effort(effort), "--output-format", "json",
+                    "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
+                    "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
+        usage.record_call("summary" if summary_thread is not None else "decider", usage.facts_of(args), cwd, summary_thread or "")
         env = dict(os.environ)
         for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(k, None)
@@ -91,7 +96,7 @@ class Claude:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
             r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=900, env=env, input=prompt)       # the prompt on stdin, never in the arguments
+                               timeout=180 if summary_thread is not None else 900, env=env, input=prompt)       # the prompt on stdin, never in the arguments
             try:
                 out = json.loads((r.stdout or "").strip().splitlines()[-1])
             except Exception:

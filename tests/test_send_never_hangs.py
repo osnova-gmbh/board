@@ -45,6 +45,8 @@ class BusyThreadSend(unittest.TestCase):
         cls.srv.shutdown()
 
     def setUp(self):
+        self.addCleanup(setattr, intake.agents, "engine_missing", intake.agents.engine_missing)
+        intake.agents.engine_missing = lambda engine: ""
         self.saved_start, self.release = runs.start_run, threading.Event()
         self.saved_offer, self.offered = intake.offer, []
         intake.offer = lambda: self.offered.append(1)    # no real intake run from a test

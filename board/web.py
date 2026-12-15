@@ -1218,7 +1218,16 @@ class H(BaseHTTPRequestHandler):
                 store.save_and_push()
                 if tid == "ORCH" and intake.enabled():
                     with store.lock:
-                        to_intake = intake.eligible(msg)
+                        eligible = intake.eligible(msg)
+                        to_intake = eligible and intake.can_intake(t)
+                        if eligible and not to_intake and steer.can_steer(tid, t, msg):
+                            try:
+                                steer.steer_into(t, msg)
+                            except OSError:
+                                msg["state"] = "queued"
+                    if msg["state"] == "steering":
+                        store.save_and_push()
+                        return self._json(200, {"ok": True, "steered": True})
                     if to_intake:                         # not left to wait for the long turn: the intake lane takes it
                         intake.offer()
                         return self._json(200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE})

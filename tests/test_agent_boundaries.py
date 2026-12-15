@@ -308,6 +308,23 @@ class PermissionQuestions(Base):
         self.assertEqual(got["status"], 200, got)
         self.assertEqual(store.state["permissions"][-1]["state"], "waiting")
 
+    def test_permission_retry_is_bound_to_command_and_folder(self):
+        self.as_agent_run()
+        q = self.question(cwd=str(TMP / "worktree"))
+        for request, status in ((q, 200), (q, 200), (dict(q, cwd=str(TMP)), 400),
+                                (dict(q, input={"command": "another command"}), 400)):
+            self.assertEqual(self.child("POST", "/api/perm/ask", request)["status"], status)
+        self.assertEqual(len(store.state["permissions"]), 1)
+        card = store.state["permissions"][0]
+        self.assertEqual((card["cwd"], card["state"]), (q["cwd"], "waiting"))
+
+    def test_invalid_execution_metadata_is_ignored(self):
+        self.as_agent_run()
+        for n, cwd in enumerate([{}, "", "bad\x00folder", "//host/share"]):
+            q = self.question(rid=f"{n + 1:012x}", cwd=cwd)
+            self.assertEqual(self.child("POST", "/api/perm/ask", q)["status"], 200)
+            self.assertNotIn("cwd", store.state["permissions"][-1])
+
     def test_a_question_from_outside_the_run_is_refused(self):
         other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(20)"])
         self.addCleanup(other.wait)

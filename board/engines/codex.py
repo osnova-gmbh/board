@@ -129,7 +129,8 @@ class Codex:
                 "effort": agents.thread_codex_effort(t, config.codex_model(t)), "tier": agents.tier_of(t), "dirs": config.codex_dirs(t), "text": text,
                 "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop"), **more}
 
-    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
+    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
+            summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
         """One read-only call (the decision engine's): read-only sandbox. Returns (final text, info)."""
         from .. import textrules, usage      # (here: these import the board's runs, which import the drivers)
         model = (model or config.codex_model())
@@ -144,7 +145,7 @@ class Codex:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
             r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=900, env=env, input=prompt)
+                               timeout=180 if summary_thread is not None else 900, env=env, input=prompt)
             for line in r.stdout.splitlines():
                 try:
                     ev = json.loads(line)
@@ -170,7 +171,7 @@ class Codex:
                     info["error"] = f"codex exited with code {r.returncode}"
         except Exception as e:
             info["error"] = type(e).__name__
-        usage.record_call("decider", facts, cwd)
+        usage.record_call("summary" if summary_thread is not None else "decider", facts, cwd, summary_thread or "")
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 

@@ -75,6 +75,8 @@ class BoardSide(unittest.TestCase):
         return t, d
 
     def test_send_to_a_busy_thread_always_waits_in_the_queue(self):
+        self.addCleanup(setattr, web.agents, "engine_missing", web.agents.engine_missing)
+        web.agents.engine_missing = lambda engine: ""
         # the user's rule (5 Dec): a message to a running thread, ORCH included, goes into the visible queue and is
         # delivered only by "send now" or when the run ends; nothing is steered or delivered on its own
         for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi"), ("ORCH", "claude")):

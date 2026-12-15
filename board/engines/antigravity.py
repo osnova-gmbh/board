@@ -119,6 +119,26 @@ class Antigravity:
             return "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
         return config.refused_exe(agy)
 
+    def ask(self, prompt: str, cwd: str, *, summary_thread: str) -> tuple[str, dict[str, Any]]:
+        """One print-mode turn in an empty folder, without tool permissions."""
+        from .. import usage
+        cmd = [config.agy_command(), "--input-format", "stream-json", "--output-format", "stream-json",
+               "--disable-slash-commands", "--mode", "plan", "--settings",
+               json.dumps({"permissions": {"deny": ["*"]}}), "-p="]
+        usage.record_call("summary", usage.facts_of(cmd), cwd, summary_thread)
+        line = json.dumps({"event": "user", "message": {"content": prompt}})
+        result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,
+                                text=True, encoding="utf-8", errors="replace")
+        for raw in result.stdout.splitlines():
+            if not raw.strip():
+                continue
+            ev = json.loads(raw)
+            if ev.get("event") == "result":
+                body = ev.get("result") or {}
+                if body.get("status", "SUCCESS") == "SUCCESS":
+                    return str(body.get("response") or ""), {}
+        return "", {"error": "Antigravity gave no answer"}
+
     def transcript(self, sid: str | None) -> str:
         return transcript(sid)
 

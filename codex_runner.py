@@ -16,6 +16,7 @@ The runner never touches credentials: a token-refresh request from the app-serve
 """
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -60,6 +61,22 @@ for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "
     env.pop(k, None)
 
 
+def kill_tree(proc):
+    """Stop the app-server and its sandbox helpers, including a timed-out trust probe."""
+    try:
+        if os.name == "nt":
+            if proc.poll() is None:
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], timeout=10,
+                               capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if proc.poll() is None:
+        proc.kill()
+    proc.wait()
+
+
 def trusted_hooks_option() -> str | None:
     """`codex app-server` ignores --dangerously-bypass-hook-trust: it loads the board's hook (given with -c) as
     "untrusted" and never runs it, so no command of the run would be checked. A short first app-server, started with the
@@ -68,10 +85,10 @@ def trusted_hooks_option() -> str | None:
     be read: the run then starts as before and stops at its first command (gate_watch)."""
     probe = subprocess.Popen([args[0], "app-server", *[a for a in gate if a != BYPASS]], cwd=cfg["cwd"], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True, encoding="utf-8",
-                             errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                             errors="replace", bufsize=1, start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     p_in: IO[str] = probe.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
     p_out: IO[str] = probe.stdout  # type: ignore[assignment]
-    timer = threading.Timer(20.0, probe.kill)
+    timer = threading.Timer(20.0, kill_tree, args=(probe,))
     timer.start()
     try:
         def ask(rid, method, params):
@@ -98,7 +115,8 @@ def trusted_hooks_option() -> str | None:
         return None
     finally:
         timer.cancel()
-        probe.kill()
+        timer.join()
+        kill_tree(probe)
 
 
 if any(a.startswith("hooks.") for a in gate):
@@ -111,7 +129,7 @@ if any(a.startswith("hooks.") for a in gate):
 # for codex.exe: CREATE_NO_WINDOW keeps it invisible
 srv = subprocess.Popen(args, cwd=cfg["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                        env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                       start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 SRV_IN: IO[str] = srv.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
 SRV_OUT: IO[str] = srv.stdout  # type: ignore[assignment]
 
@@ -390,8 +408,4 @@ finally:
             emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
         except Exception:
             pass
-    try:
-        SRV_IN.close()
-        srv.wait(10)
-    except Exception:
-        srv.kill()
+    kill_tree(srv)

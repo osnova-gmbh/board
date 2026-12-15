@@ -82,7 +82,8 @@ class Pi:
         """Pi's own compaction over rpc (steer_runner.py), in the thread's session, with the board's prompt."""
         return self._runner(tid, t, run_id, "", compact=True, compact_prompt=prompt)[0]
 
-    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "") -> tuple[str, dict[str, Any]]:
+    def ask(self, prompt: str, cwd: str, *, effort: str = "low", model: str = "",
+            summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
         """One read-only call (the decision engine's; DeepSeek through OpenRouter by default): one print-mode run, no
         saved session, read-only tools, no extensions or skills from the folder. The prompt goes on stdin."""
         from .. import usage      # (here: these import the board's runs, which import the drivers)
@@ -93,7 +94,10 @@ class Pi:
             return "", {"error": "pi was not found", "secs": 0.0}
         args = [*cmd, "-p", "--mode", "json", "--no-session", "--model", (model or config.pi_model()), "--tools", PI_READ_TOOLS,
                 "--no-extensions", "--no-skills", "--thinking", thinking(effort)]
-        usage.record_call("decider", usage.facts_of(args), cwd)
+        if summary_thread is not None:
+            args[args.index("--tools")] = "--no-tools"
+            args.remove(PI_READ_TOOLS)
+        usage.record_call("summary" if summary_thread is not None else "decider", usage.facts_of(args), cwd, summary_thread or "")
         env = dict(os.environ)
         for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(k, None)
@@ -102,7 +106,7 @@ class Pi:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
             r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=900, env=env, input=prompt)
+                               timeout=180 if summary_thread is not None else 900, env=env, input=prompt)
             final, info = reply(r.stdout)
             if not final and not info.get("error"):
                 info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"

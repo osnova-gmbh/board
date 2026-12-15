@@ -142,10 +142,10 @@ def rules_in_message(tid, t):
 
 def local_cap() -> int:
     """How many agent runs may go at once on this PC (board-settings.json "local_runs_max", config.LOCAL_RUNS_MAX;
-    0 or less: no cap). 13 Dec: about 37 local runs at once held the laptop at 100% CPU and starved the board itself."""
+    0 or less: use default). 13 Dec: about 37 local runs at once held the laptop at 100% CPU and starved the board itself."""
     v = config.setting("local_runs_max", config.LOCAL_RUNS_MAX)
     try:
-        return int(v)
+        return int(v) if int(v) > 0 else config.LOCAL_RUNS_MAX
     except (TypeError, ValueError):
         return config.LOCAL_RUNS_MAX
 
@@ -359,7 +359,14 @@ def pid_alive(pid):
         if os.waitpid(pid, os.WNOHANG)[0] == pid:   # our own child that exited: reap it (a zombie still answers kill 0)
             return False
     except ChildProcessError:
-        pass                                         # not our child (e.g. a run from before a restart)
+        # A previous board's child can remain a zombie when PID 1 does not reap it.
+        if sys.platform == "linux":
+            try:
+                stat = pathlib.Path(f"/proc/{pid}/stat").read_bytes()
+                if stat.rpartition(b") ")[2].startswith(b"Z "):
+                    return False
+            except OSError:
+                pass
     try:
         os.kill(pid, 0)
         return True

@@ -912,6 +912,8 @@ class Probes(Base):
     def test_probe_run_args(self):
         """The cap is held by the CLI (--max-budget-usd); in the parent's folder a probe can't edit files."""
         seen = []
+        from unittest.mock import patch
+        self.enterContext(patch.object(agents.engines.get("claude"), "hook_fails_closed", return_value=False))
         class P:  # fake process
             pid = 999_999
         real_popen, real_rr = runs.subprocess.Popen, runs.read_run
@@ -1533,6 +1535,7 @@ class ClaudeFallback(Base):
         self.assertAlmostEqual(brakes.engine_spend("T1", self.decisions(), time.time()), 0.37)
 
     def test_a_decision_logs_its_own_call_cost_not_a_total(self):
+        self.addCleanup(setattr, config, "ENGINE_RETRY_WAITS", config.ENGINE_RETRY_WAITS)
         config.ENGINE_RETRY_WAITS = (0,)
         calls = iter([("", {"error": "no answer", "cost_usd": 0.03}), (self.GOOD, {"secs": 1, "cost_usd": 0.05})])
         decider.ENGINE = lambda p, c: next(calls)       # a failed try, then the decision: each entry has its own call

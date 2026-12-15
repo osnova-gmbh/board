@@ -1,12 +1,11 @@
 """The short note for each answer (a small model run), and withdrawing "complete" when the answer or its note still
 names something open: the thread then asks its real question, or is parked when it asks nothing."""
 import json
-import os
+import tempfile
 import re
-import subprocess
 import threading
 from typing import Any
-from . import agents, buttons, config, engines, events, limits, prompts, status, store, textrules, usage, useronly
+from . import agents, buttons, continuity, engines, events, limits, prompts, status, store, textrules, useronly
 from .shapes import Message
 
 def summary_landed(msg: Message) -> None:
@@ -31,6 +30,26 @@ def summarize_then_settle(msg: Message) -> None:
         summary_landed(msg)
 
 
+def summary_note(prompt: str, tid: str) -> dict[str, Any]:
+    """Try local drivers in order. A failed or malformed reply cannot hide the answer."""
+    for engine in (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY):
+        try:
+            if continuity.is_out(engine) or continuity.over_cap(engine, tid) or agents.engine_missing(engine):
+                continue
+            driver = engines.get(engine)
+            # A report needs no access to the board's live data or the worktree.
+            with tempfile.TemporaryDirectory(prefix="board-summary-") as cwd:
+                reply, info = driver.ask(prompt, cwd, summary_thread=tid)
+            if info.get("usage_limit") or info.get("error"):
+                continue
+            note = note_from_reply(reply)
+            if note["summary"]:
+                return note
+        except Exception:
+            continue
+    raise RuntimeError("no summary engine returned a usable note")
+
+
 def summarize(msg):
     """Short, human-readable version of an answer (title + 2-4 lines), made by a small tool-free model run."""
     text = "\n".join(ln for ln in (msg.get("answer") or "").splitlines()
@@ -43,19 +62,10 @@ def summarize(msg):
     facts = buttons.release_facts((store.state["threads"].get(msg.get("thread")) or {}).get("cwd") or "")
     prompt = (prompts.SUMMARY_PROMPT + f"Board facts: {facts}\n\n" + own_buttons_line(msg.get("answer") or "")
               + (f"The owner's message:\n{asked}\n\n" if asked else "") + "Report:\n" + text[:14000])
-    args = engines.get(engines.CLAUDE).summary_args(agents.claude_spelled(config.per_kind("models", "summary", "")) or "claude-haiku-5-5",
-                                              config.per_kind("effort", "summary", "low"))
-    usage.record_call("summary", usage.facts_of(args), str(config.DATA), str(msg.get("thread") or ""))
-    env = dict(os.environ)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-        env.pop(k, None)
     try:
-        if config.refused_exe(args[0]):
-            raise RuntimeError(config.refused_exe(args[0]))
-        r = subprocess.run(args, cwd=str(config.DATA), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=180, env=env, input=prompt)       # the prompt on stdin, never in the arguments
-        note = note_from_reply(json.loads(r.stdout or "{}").get("result") or "")
+        note = summary_note(prompt, str(msg.get("thread") or ""))
         with store.lock:
+            msg.pop("summaryError", None)
             msg["title"], msg["subtitle"], msg["summary"] = note["title"], note["subtitle"], note["summary"]
             t = store.state["threads"].get(msg.get("thread")) or {}
             gen = buttons.generated_buttons(note["buttons"], t.get("options") or [])

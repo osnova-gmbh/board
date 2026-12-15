@@ -1,5 +1,5 @@
-"""At most local_runs_max agent runs at once on this PC (default 6): a run beyond the cap waits in its thread's queue,
-its row says "waits for a free local slot (6 running)", and it starts when a local run ends. The orchestrator's runs
+"""At most local_runs_max agent runs at once on this PC (default 16): a run beyond the cap waits in its thread's queue,
+its row says "waits for a free local slot (16 running)", and it starts when a local run ends. The orchestrator's runs
 and cloud threads don't count. No agent is started. Run:  python -I tests\\test_local_slots.py
 """
 import os
@@ -61,17 +61,17 @@ class Slots(unittest.TestCase):
         msg["state"] = "running"
         self.started.append(tid)
 
-    def test_the_default_cap_is_six_and_the_seventh_waits_with_a_note(self):
-        self.assertEqual(runs.local_cap(), 6)
-        self.busy(6)
+    def test_the_default_cap_is_sixteen_and_the_seventeenth_waits_with_a_note(self):
+        self.assertEqual(runs.local_cap(), 16)
+        self.busy(16)
         t = thread("T7")
         m = queued("T7", "m7")
         self.assertTrue(runs.waits_for_slot("T7", m))
-        self.assertEqual(t["slotWait"]["text"], "waits for a free local slot (6 running)")
+        self.assertEqual(t["slotWait"]["text"], "waits for a free local slot (16 running)")
         self.assertEqual((m["state"], t["status"]), ("queued", "working"))
 
     def test_start_run_itself_holds_it_back(self):
-        self.busy(6)
+        self.busy(16)
         thread("T7")
         m = queued("T7", "m7")
         with mock.patch.object(runs, "spawn", side_effect=AssertionError("must not start")):
@@ -80,13 +80,13 @@ class Slots(unittest.TestCase):
         self.assertIn("slotWait", store.state["threads"]["T7"])
 
     def test_under_the_cap_it_runs_and_an_old_wait_ends(self):
-        self.busy(5)
+        self.busy(15)
         t = thread("T7", slotWait={"since": store.now(), "msg": "m7", "text": "x"})
         self.assertFalse(runs.waits_for_slot("T7", queued("T7", "m7")))
         self.assertNotIn("slotWait", t)
 
     def test_the_orchestrator_and_cloud_threads_are_exempt(self):
-        self.busy(6)
+        self.busy(16)
         thread("ORCH")
         self.assertFalse(runs.waits_for_slot("ORCH", queued("ORCH", "o1")))
         thread("T8", cloud=True)
@@ -104,7 +104,7 @@ class Slots(unittest.TestCase):
         self.assertFalse(runs.waits_for_slot("T7", queued("T7", "m7")))
 
     def test_a_free_slot_starts_the_longest_waiting_thread_first(self):
-        self.busy(6)
+        self.busy(16)
         thread("T8")
         thread("T7")
         m8, m7 = queued("T8", "m8"), queued("T7", "m7")
@@ -124,7 +124,7 @@ class Slots(unittest.TestCase):
             self.assertEqual(runs.free_slots(), ["T7"])
 
     def test_a_wait_whose_message_was_taken_back_just_ends(self):
-        self.busy(6)
+        self.busy(16)
         t = thread("T7")
         m = queued("T7", "m7")
         runs.waits_for_slot("T7", m)
@@ -135,7 +135,7 @@ class Slots(unittest.TestCase):
         self.assertNotIn("slotWait", t)
 
     def test_the_sweep_starts_waiting_threads_and_never_takes_them_for_stranded(self):
-        self.busy(6)
+        self.busy(16)
         thread("T7", updated="2026-01-01T00:00:00")
         m = queued("T7", "m7")
         m["at"] = "2026-01-01T00:00:00"
@@ -146,12 +146,14 @@ class Slots(unittest.TestCase):
         with mock.patch.object(runs, "start_run", self.fake_start):
             self.assertEqual(runs.sweep_queue(), ["T7"])
 
-    def test_the_setting_changes_the_cap_and_zero_means_none(self):
+    def test_the_setting_changes_the_cap_and_zero_restores_the_default(self):
         self.busy(3)
         thread("T7")
         for value, waits in ((3, True), (4, False), (0, False), ("junk", False)):
             with mock.patch.object(config, "setting",
                                    lambda name, default=None, v=value: v if name == "local_runs_max" else default):
+                if value == 0:
+                    self.assertEqual(runs.local_cap(), 16)
                 self.assertEqual(runs.waits_for_slot("T7", queued("T7", f"m{value}")), waits, value)
 
 

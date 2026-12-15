@@ -23,7 +23,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "tests"))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import agents, batches, config, intake, orch, permissions, runs, steer, store, summaries, threads, web
+from board import agents, batches, config, engines, intake, orch, permissions, runs, steer, store, summaries, threads, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
@@ -58,7 +58,9 @@ def ago(s):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.saved = {"start_run": runs.start_run, "spawn": runs.spawn, "claude_args": agents.claude_args,
+        self.addCleanup(setattr, agents, "engine_missing", agents.engine_missing)
+        agents.engine_missing = lambda engine: ""
+        self.saved = {"start_run": runs.start_run, "spawn": runs.spawn, "claude_args": engines.get(engines.CLAUDE).args,
                       "read": intake.read, "summarize": summaries.summarize, "offer": intake.offer,
                       "settle": intake.SETTLE, "can_steer": steer.can_steer, "steer_into": steer.steer_into,
                       "transcript": agents.claude_transcript, "setting": config.setting}
@@ -66,7 +68,7 @@ class Base(unittest.TestCase):
         runs.start_run = lambda tid, m: (self.started.append(m["id"]), m.update(state="running"))
         runs.spawn = lambda args, cwd, log, env, prompt=None: (self.spawned.append(prompt), self.argv.append(list(args)),
                                                                FakeProc())[2]
-        agents.claude_args = lambda tid, t, text, rid, resume=True, fork_from="": (
+        engines.get(engines.CLAUDE).args = lambda tid, t, text, rid, resume=True, fork_from="": (
             ["claude", "-p"] + (["--resume", fork_from, "--fork-session"] if fork_from
                                 else ["--resume", t["ccid"]] if resume else []))
         agents.claude_transcript = lambda ccid: f"/x/{ccid}.jsonl" if ccid else ""
@@ -88,7 +90,7 @@ class Base(unittest.TestCase):
             store.state["threads"]["ORCH"].update(cwd=str(TMP), runId="main1")
 
     def tearDown(self):
-        runs.start_run, runs.spawn, agents.claude_args = self.saved["start_run"], self.saved["spawn"], self.saved["claude_args"]
+        runs.start_run, runs.spawn, engines.get(engines.CLAUDE).args = self.saved["start_run"], self.saved["spawn"], self.saved["claude_args"]
         intake.read, summaries.summarize, intake.offer = self.saved["read"], self.saved["summarize"], self.saved["offer"]
         intake.SETTLE, steer.can_steer, steer.steer_into = self.saved["settle"], self.saved["can_steer"], self.saved["steer_into"]
         agents.claude_transcript, config.setting = self.saved["transcript"], self.saved["setting"]
@@ -583,15 +585,21 @@ class Fork(Base):
         agents.claude_transcript = lambda ccid: ""
         self.fallback("not on disk")
 
-    def test_other_engine_falls_back(self):
+    def test_other_engine_keeps_main_queue(self):
+        self.busy()
         with store.lock:
             store.state["threads"]["ORCH"]["engine"] = "codex"
-        self.fallback("codex")
+        self.queue("another request")
+        self.assertFalse(intake.tick())
+        self.assertFalse(self.spawned)
 
-    def test_cloud_main_run_falls_back(self):
+    def test_cloud_main_run_keeps_main_queue(self):
+        self.busy()
         with store.lock:
             store.state["threads"]["ORCH"]["cloud"] = True
-        self.fallback("cloud")
+        self.queue("another request")
+        self.assertFalse(intake.tick())
+        self.assertFalse(self.spawned)
 
     def test_setting_switches_forking_off(self):
         saved = config.setting
