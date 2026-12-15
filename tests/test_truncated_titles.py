@@ -17,6 +17,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import browser_fixture
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_index_ui import NODE, PAGE, ROOT, const, func
 from test_open_questions import BROWSER, NO_SANDBOX
 
@@ -46,9 +49,8 @@ class CutTextShowsInFullOnHover(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="board-cut-title-") as d:
             page = pathlib.Path(d) / "t.html"
             page.write_text(PAGE_HTML % ((ROOT / "static" / "board.css").as_uri(), LONG, " ".join(["a long line of text"] * 12), LONG, helpers, LONG), encoding="utf-8")
-            r = subprocess.run([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX, f"--user-data-dir={pathlib.Path(d) / 'p'}",
-                                "--window-size=500,700", "--virtual-time-budget=5000", "--dump-dom", page.as_uri()],
-                               capture_output=True, text=True, encoding="utf-8", timeout=90)
+            r = browser_fixture.render(page, [BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX, f"--user-data-dir={pathlib.Path(d) / 'p'}",
+                                "--window-size=500,700"])
         if os.name != "nt" and "<html" not in r.stdout:
             raise unittest.SkipTest("the browser on this machine gave no page at all: it does not run headless here")
         m = re.search(r"<title>(.*?)</title>", r.stdout, re.S)

@@ -18,6 +18,9 @@ import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import browser_fixture
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_index_ui import NODE, func
 from test_open_questions import BROWSER, NO_SANDBOX
 
@@ -72,8 +75,9 @@ class ClickDuringUpdate(unittest.TestCase):
             page.write_text('<!doctype html><html><head><meta charset="utf-8"></head><body><div id="box"></div><script>'
                             + PAGE_JS + "</script></body></html>", encoding="utf-8")
             prof = pathlib.Path(d) / "p"
+            url, _ = self.enterContext(browser_fixture.serve(page))
             br = subprocess.Popen([BROWSER, "--headless=new", "--disable-gpu", "--no-first-run", *NO_SANDBOX,
-                                   "--remote-debugging-port=0", f"--user-data-dir={prof}", page.as_uri()],
+                                   "--remote-debugging-port=0", f"--user-data-dir={prof}", url],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 port_file, end = prof / "DevToolsActivePort", time.time() + 30
