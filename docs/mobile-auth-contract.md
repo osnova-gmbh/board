@@ -1,6 +1,9 @@
 # Mobile authentication v1
 
-Opt-in only. No listener, TLS, live settings, browser cookie, relay key, or prompt changes.
+Native credentials on loopback are opt-in via runtime env vars; non-loopback peers always require
+native authentication (mandatory, non-opt-in, failing closed with 401/403 even when runtime keys are
+unset, never minting cookies or falling back to browser/agent paths). No listener, TLS, live settings,
+browser cookie, relay key, or prompt changes.
 The implementation is `board/web.py` plus `board/mobile_auth.py` (the current checkout has no `board/surface/`).
 
 ## Runtime configuration

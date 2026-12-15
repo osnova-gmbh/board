@@ -95,8 +95,8 @@ def test_state_and_fresh_sse_reconnect(server, mode):
     ("/api/send", {"thread": "T1", "text": "hello", "by": "you"}, 200),
     ("/api/permission", {"id": "p1", "allow": False}, 200),
     ("/api/policy", {"preset": "strict"}, 200),
-    # Existing main has no such endpoint. Prove auth passes without inventing API semantics.
-    ("/api/run-settings", {}, 404),
+    # /api/run-settings exists on main; empty payload reaches route validation (400) instead of 401/403.
+    ("/api/run-settings", {}, 400),
 ])
 def test_posts_have_native_user_authority(server, mode, path, body, want):
     store.state["threads"]["T1"] = {"id": "T1", "title": "test", "engine": "claude", "driver": "board", "run": "idle", "status": "need", "cwd": str(TMP)}
@@ -330,3 +330,44 @@ def test_request_line_whitespace_cannot_crash_auth(server):
         wire = "GET\t/api/state\tHTTP/1.0\r\nHost: phone.example\r\nX-Cogit-Auth: " + sign() + "\r\n\r\n"
         conn.sendall(wire.encode())
         assert b"200" in conn.recv(4096).split(b"\r\n", 1)[0]
+
+
+@pytest.mark.parametrize("addr,want", [
+    (("127.0.0.1", 12345), True),
+    (("127.0.1.1", 12345), True),
+    (("::1", 12345), True),
+    (("::ffff:127.0.0.1", 12345), True),
+    (("192.168.1.50", 12345), False),
+    (("100.64.0.10", 12345), False),
+    (("::ffff:192.168.1.50", 12345), False),
+    (("2001:db8::1", 12345), False),
+    (("not-an-ip", 12345), False),
+])
+def test_is_loopback(addr, want):
+    assert auth.is_loopback(addr) is want
+
+
+@pytest.mark.parametrize("method,target", [
+    ("GET", "/"),
+    ("GET", "/login"),
+    ("GET", "/api/state"),
+    ("GET", "/api/events"),
+    ("POST", "/api/send"),
+    ("POST", "/api/policy"),
+])
+def test_non_loopback_requires_mandatory_auth(server, monkeypatch, method, target):
+    """Non-loopback peers cannot bypass auth via cookies, Host/Origin, or unset runtime keys."""
+    monkeypatch.delenv("BOARD_MOBILE_SECRET", raising=False)
+    monkeypatch.delenv("BOARD_MOBILE_BEARER_TOKEN", raising=False)
+    monkeypatch.setattr(auth, "is_loopback", lambda _addr: False)
+    host = f"127.0.0.1:{server.server_port}"
+    headers = [
+        ("Host", host),
+        ("Origin", f"http://{host}"),
+        ("Cookie", f"{web.COOKIE}={config.SESSION}"),
+    ]
+    body = b'{"thread":"T1","text":"hi"}' if method == "POST" else b""
+    status, payload = request(server, method, target, body, headers)
+    assert status == 401
+    assert b"mobile authentication required" in payload
+

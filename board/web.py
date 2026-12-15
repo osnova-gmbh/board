@@ -402,9 +402,12 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _mobile_request(self, method: str) -> bool:
-        """Credential presence selects a fail-closed native path; never falls back to cookies/relay."""
+    def _mobile_request(self, method: str, *, remote: bool = False) -> bool:
+        """Credential presence or a non-loopback peer selects a fail-closed native path; never falls back to cookies/relay."""
         self._authed, self._relayed = False, ""
+        if remote and not mobile_auth.presented(self.headers):
+            self._refuse(401, "mobile authentication required")
+            return False
         # Even a valid credential cannot turn an agent subprocess into the user.
         try:
             caller = self._agent()
@@ -444,8 +447,9 @@ class H(BaseHTTPRequestHandler):
             return self._json(503, {"error": "restarting"})
         if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", *STATIC}:
             return self._json(403, {"error": "read-only canary"})
-        native = mobile_auth.presented(self.headers)
-        if native and not self._mobile_request("GET"):
+        remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
+        native = remote or mobile_auth.presented(self.headers)
+        if native and not self._mobile_request("GET", remote=remote):
             return
         if not native and self.headers.get("Host") not in HOSTS:
             return self._json(403, {"error": "unknown host"})
@@ -1001,8 +1005,9 @@ class H(BaseHTTPRequestHandler):
             return self._json(code, resp)
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
-        if mobile_auth.presented(self.headers):
-            if not self._mobile_request("POST"):
+        remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
+        if remote or mobile_auth.presented(self.headers):
+            if not self._mobile_request("POST", remote=remote):
                 return
             raw = self._mobile_body
             size = len(raw)

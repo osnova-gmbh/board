@@ -1,13 +1,15 @@
 """Opt-in native credentials. Raw runtime keys only; no pairing or hash-only HMAC verification."""
 import hashlib
 import hmac
+import ipaddress
 import os
 import re
 import threading
 import time
 from collections import OrderedDict
-from email.message import Message
 from collections.abc import Mapping
+from email.message import Message
+from typing import Any
 
 HEADER = "X-Cogit-Auth"
 MAX_BODY = 26 * 1024 * 1024
@@ -30,6 +32,20 @@ def values(headers: Message | Mapping[str, str], name: str) -> list[str]:
 
 def presented(headers: Message | Mapping[str, str]) -> bool:
     return bool(values(headers, HEADER) or values(headers, "Authorization"))
+
+
+def is_loopback(client_address: Any) -> bool:
+    """True for loopback peers (127.0.0.0/8, ::1, ::ffff:127.0.0.0/8) or synthetic non-socket handlers."""
+    if not isinstance(client_address, tuple) or not client_address or not isinstance(client_address[0], str):
+        return True
+    host = client_address[0].split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
 
 
 def body_size(headers: Message | Mapping[str, str], method: str) -> int:
