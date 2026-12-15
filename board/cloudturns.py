@@ -64,7 +64,7 @@ def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
         complete, failed = False, False
         try:
             lines = log.read_text(encoding="utf-8").splitlines()
-        except OSError:
+        except (OSError, UnicodeError):
             lines = []  # the native launch receipt exists; a missing stream is not completion
         for line in lines:
             try:

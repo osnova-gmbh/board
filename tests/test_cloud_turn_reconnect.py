@@ -100,6 +100,8 @@ class Reconnect(unittest.TestCase):
         self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
         folder = self.legacy()
         self.assertIn("unresolved", cloudturns.reason(self.tid, self.thread))
+        pathlib.Path(self.thread["log"]).write_bytes(bytes([255]))
+        self.assertIn("unresolved", cloudturns.reason(self.tid, self.thread))
         cfg = json.loads((folder / "run.json").read_text())
         cfg["thread"] = "other-thread"
         (folder / "run.json").write_text(json.dumps(cfg))
