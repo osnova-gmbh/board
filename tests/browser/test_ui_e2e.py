@@ -10,6 +10,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,7 +22,7 @@ OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
 @contextmanager
-def server(data):
+def server(data, reset=True):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -29,8 +31,10 @@ def server(data):
     env.update(BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "settings.json"),
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
                BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
-    (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
-    (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
+    if reset or not (data / "settings.json").exists():
+        (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+    if reset or not (data / "policy.json").exists():
+        (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
     log = data / "stderr.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
         try:
@@ -286,12 +290,15 @@ def test_board(tmp_path):
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
-def test_settings_four_tabs_persist(tmp_path):
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_settings_four_tabs_persist(tmp_path, viewport_width):
     OUT.mkdir(parents=True, exist_ok=True)
     screenshots = []
     with server(tmp_path) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
-        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        context = browser.new_context(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844},
+                                      record_video_dir=OUT / "settings-videos")
+        page = context.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
 
@@ -343,7 +350,7 @@ def test_settings_four_tabs_persist(tmp_path):
         page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("120")
         expect(page.locator(".who-name")).to_contain_text("t669-production")
-        for width in (1440, 390):
+        for width in (viewport_width,):
             page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
             for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
                 page.get_by_role("tab", name=tab, exact=True).click()
@@ -359,10 +366,32 @@ def test_settings_four_tabs_persist(tmp_path):
         expect(page.locator("#settings-path-result")).to_have_text("No matching rule")
         assert page.request.get(url + "/api/usage").json() == page.request.get(url + "/api/stats").json()["usage"]
         assert not errors, errors
+        video = page.video.path()
+        context.close()
+        assert Path(video).is_file()
         browser.close()
 
     manifest_path = OUT / "manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
+    manifest["videos"] = sorted(set([*manifest.get("videos", []), Path(video).relative_to(OUT).as_posix()]))
+    from board import config
+    revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    manifest.setdefault("settings_verification", {})[str(viewport_width)] = {"revision": revision, "url": url,
+        "settings_file": str(tmp_path / "settings.json"), "policy_file": str(tmp_path / "policy.json"),
+        "browser_errors": errors, "video": Path(video).relative_to(OUT).as_posix()}
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    # A fresh Board process must read the same settings and policy from disk.
+    with server(tmp_path, reset=False) as (restarted_url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": viewport_width, "height": 844})
+        page.goto(restarted_url)
+        open_settings()
+        expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        page.get_by_role("tab", name="Reviews", exact=True).click()
+        expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator(".who-name")).to_contain_text("t669-production")
+        browser.close()

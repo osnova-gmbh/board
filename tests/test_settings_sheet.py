@@ -87,14 +87,14 @@ def test_auto_matrix_and_subscription_first_failover(tmp_path, monkeypatch):
     assert runsettings.save("review_routing.matrix", {"codex": "claude"}) == ""
     work = {"id": "T1", "engine": "codex", "size": "small"}
     assert reviews.reviewer_engine(work) == "claude"
-    assert reviews.reviewer_engine(work, vision=True) == "antigravity"
+    assert reviews.reviewer_engine(work, visual=True) == "antigravity"
     available.remove("claude")
     assert reviews.reviewer_engine(work) == "antigravity"
     available.remove("antigravity")
     assert reviews.reviewer_engine(work) == "codex"
     available.remove("codex")
     assert reviews.reviewer_engine(work) == "pi"
-    assert reviews.review_candidates("codex", vision=True) == []
+    assert reviews.review_candidates("codex", visual=True) == []
 
 
 def test_protected_paths_use_enforcement_matcher():

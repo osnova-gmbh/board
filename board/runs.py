@@ -337,7 +337,10 @@ def _start_run(tid, msg):
     if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
         return start_compact(tid, msg)
     reviewer = store.state["threads"][tid].get("kind") == "review"
-    if msg.get("review") and not (reviewer and store.state["threads"][tid].get("engine") in (engines.PI, engines.ANTIGRAVITY)):
+    if reviewer and msg.get("review"):
+        reviews.place_review(tid)
+    if msg.get("review") and not (reviewer and (store.state["threads"][tid].get("cloud")
+                                              or store.state["threads"][tid].get("engine") in (engines.PI, engines.ANTIGRAVITY))):
         # an independent review runs in its own fresh agent, in its own thread. (A Pi reviewer runs below, as a Pi
         # thread does: its session and the board's gate; opening() gives it the review prompt)
         if reviewer:
@@ -1686,6 +1689,8 @@ def _restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
     port. Windows closes contained jobs on exit. Surviving runs are re-attached at startup."""
     store.save_and_push()
+    if store.background:
+        store.flush()
     runtime = config.DATA / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0

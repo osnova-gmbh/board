@@ -5,7 +5,7 @@ import pathlib
 import re
 import threading
 import time
-from . import (agents, config, continuity, decisions, engines, events, fence, grants, holds, prompts, reviewgate, runs, startwhen, status,
+from . import (agents, cloud, config, continuity, decisions, engines, events, fence, grants, holds, prompts, reviewgate, runs, startwhen, status,
                store, textrules, threads, usage, useronly, visual_review)
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
@@ -73,14 +73,14 @@ def review_ready(e):
             and not continuity.model_unavailable(e))
 
 
-def review_candidates(reviewed="", skip=(), vision=False):
+def review_candidates(reviewed="", skip=(), visual=False):
     """Available subscriptions first, including the author before paid Pi as a last resort."""
-    preferred = config.setting("vision_order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX]) if vision else continuity.order("review")
+    preferred = config.setting("vision_order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX]) if visual else continuity.order("review")
     if not isinstance(preferred, list):
         preferred = []
     order = []
     for e in [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI]:
-        if e not in order and e not in skip and review_ready(e) and (not vision or e != engines.PI):
+        if e not in order and e not in skip and review_ready(e) and (not visual or e != engines.PI):
             order.append(e)
     own = continuity.account(reviewed) if reviewed else ""
     return [e for e in order if e != own and e != engines.PI] + [e for e in order if e == own and e != engines.PI] + [e for e in order if e == engines.PI]
@@ -90,12 +90,12 @@ def work_engine(t):
     return continuity.account(str(t.get("engine") or FIRST))
 
 
-def reviewer_engine(t=None, vision=False):
+def reviewer_engine(t=None, visual=False):
     """Auto distributes independent subscription reviews; the editable matrix can prefer a route."""
     own = work_engine(t) if t is not None else ""
-    ready = review_candidates(own, vision=vision)
+    ready = review_candidates(own, visual=visual)
     independent = [e for e in ready if e != own and e != engines.PI]
-    if vision and independent:
+    if visual and independent:
         return independent[0]
     routing = config.setting("review_routing", None)
     if isinstance(routing, dict) and routing.get("mode", "auto") == "matrix":
@@ -104,7 +104,7 @@ def reviewer_engine(t=None, vision=False):
         if want in independent:
             return want
     if independent:
-        if vision:
+        if visual:
             return independent[0]
         identity = str((t or {}).get("id") or (t or {}).get("goal") or "")
         index = sum(identity.encode("utf-8")) % len(independent)
@@ -137,12 +137,14 @@ def engine_fallback(tid, rt, msg, sig, eng):
     if old not in tried:
         tried.append(old)
     parent = store.state["threads"].get(rt.get("reviewOf") or "") or rt
-    new = next(iter(review_candidates(work_engine(parent), skip=tried, vision=bool(rt.get("visionReview")))), "")
+    new = next(iter(review_candidates(work_engine(parent), skip=tried, visual=bool(rt.get("visionReview")) or (rt.get("reviewKind") == "quality" and bool((rt.get("reviewSeen") or {}).get("uiFiles"))))), "")
     rt["engineTries"] = tried
     if not new:
         return False
     pick = reviewgate.tier(new, "deep", parent)
     rt.pop(continuity.SIDS.get(new, ""), None)    # a fresh conversation: it can't move between engines
+    for key in cloud.KEYS:
+        rt.pop(key, None)
     rt["engine"], rt["model"], rt["effort"], rt["run"] = new, pick["model"], pick["effort"], "idle"
     why = continuity.WHY.get(str((sig or {}).get("kind")), "run failed")
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
@@ -174,8 +176,9 @@ def spawn_review(tid, msg, kind):
     work = seen.get("work") or tid
     key = json.dumps([repo, work, seen["snapshot_digest"], kind])
     level = msg.get("reviewLevel") or ""
-    engine = reviewer_engine(t, vision=bool(seen.get("uiFiles")))
+    engine = reviewer_engine(t, visual=kind == "quality" and bool(seen.get("uiFiles")))
     pick = reviewgate.tier(engine, "deep", t)
+    remote, local_reason = cloud.place(None, t["cwd"], engine)
     wait = [{"pr": pr, "is": "green"} for pr in seen.get("waitForGreen", [])] if kind == "security" else []
 
     def attach(child):
@@ -228,17 +231,23 @@ def spawn_review(tid, msg, kind):
         _created.notify_all()
         return f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})"
 
+    def configure(rtid):
+        error = cloud.set_cloud(rtid, remote, source="rule")
+        if error:
+            raise RuntimeError(error)
+        store.state["threads"][rtid]["localReason"] = local_reason
+
     try:
         rtid = threads.new_thread(
             f"{kind} review of {tid} — {t.get('title') or tid} ({repo})",
             f"independent {kind} review of {tid}: {t.get('title', '')}", t["cwd"], publish,
             f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
             msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
-            kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen, visionReview=bool(seen.get("uiFiles")),
-            reviewClaim=key, start_when=wait,
+            kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen, visionReview=kind == "quality" and bool(seen.get("uiFiles")),
+            reviewClaim=key, start_when=wait, on_created=configure,
             **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
             model=pick["model"], effort=pick["effort"] if level else (t.get("effort") or pick["effort"]),
-            tier=agents.tier_of(t), steering=False, engine=engine)
+            tier=agents.tier_of(t), steering=False, engine=engine, mode="plan")
         with _created:
             if not published:
                 publish(rtid)
@@ -252,6 +261,18 @@ def spawn_review(tid, msg, kind):
     store.log_decision({"thread": tid, "decision": "review-thread", "review": kind, "child": rtid})
     store.save_and_push()
     return rtid
+
+
+def place_review(tid):
+    """Resolve placement outside store.lock, including after an engine failover."""
+    rt = store.state["threads"][tid]
+    on, reason = cloud.place(None, rt["cwd"], rt["engine"])
+    rt["mode"] = "plan"
+    with store.lock:
+        error = cloud.set_cloud(tid, on, source="rule")
+        if error:
+            raise RuntimeError(error)
+        rt["localReason"] = reason
 
 
 def review_handback(rtid, t, msg):
