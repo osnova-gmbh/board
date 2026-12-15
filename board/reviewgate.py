@@ -5,7 +5,7 @@ Reviews run where they pay off (the user, 13 Dec, after the night of 12 Dec: 94 
   its latest answer names, else what it changed in its folder since it started. The orchestrator's size word counts
   only when nothing can be measured;
 - the first review: none for documentation, tests or data alone, none for a report without code, none for small work
-  (at most 3 code files and 150 changed code lines, checks green, no risk category). Anything else gets one thorough
+  (at most 3 code files and 150 changed code lines, checks green, no risk category or UI changes). Anything else gets one thorough
   quality review (the large model, high effort). There is no light level any more: light reviews found nothing;
 - the security review: once per thread, at the end (after the quality review passed or was not needed), on the whole
   diff, and only when the change touches a risk category (RISKS: board authority, outside text reaching prompts or
@@ -29,7 +29,7 @@ import re
 import subprocess
 from typing import Any
 
-from . import config, engines, ownbranches, status, store, textrules
+from . import config, engines, ownbranches, status, store, textrules, visual_review
 
 SIZES = ("small", "medium", "large")
 # the orchestrator's "hierarchical" is large work split further: reviewed as large
@@ -653,7 +653,8 @@ def judge(diff: dict[str, Any], report: str, size_word: str = "") -> dict[str, A
         cf, cl = len(named), 0
         size = (hint or size_of_text(" ".join(named))) if named else "small"
         found = risks({"paths": named})
-    first = first_review(cf, cl, green, bool(found), measured, size)
+    ui_files = visual_review.touches_ui(diff.get("paths") or []) if measured else []
+    first = "UI changes" if ui_files else first_review(cf, cl, green, bool(found), measured, size)
     reviews = ([("quality", "deep")] if first else []) + ([("security", "deep")] if found else [])
     why = (f"size {size}"
            + (f", {cf} code files / {cl} code lines of {diff['files']} files / {diff['lines']} lines"
@@ -663,6 +664,7 @@ def judge(diff: dict[str, Any], report: str, size_word: str = "") -> dict[str, A
            + (", checks green" if green else f", checks not green (\"{m.group(0)}\")" if m
               else ", checks unknown (the report doesn't mention tests or checks)")
            + (", risk: " + "; ".join(f"{r} (\"{e}\")" for r, e in found) if found else ", no risk category")
+           + (", UI changes" if ui_files else "")
            + ("" if first else ", no quality review needed" if (cf or not measured) else ", no code changed"))
     return {"size": size, "hint": hint, "files": diff.get("files", 0) if measured else 0,
             "lines": diff.get("lines", 0) if measured else 0, "code_files": cf, "code_lines": cl, "green": green,
@@ -680,6 +682,7 @@ def seen_of(work: str, d: dict[str, Any]) -> dict[str, Any]:
     for k in ("where", "pr", "head", "repo"):
         if d.get(k):
             out[k] = str(d[k])
+    out["uiFiles"] = visual_review.touches_ui(d.get("paths") or [])
     if d.get("src"):
         out["src"] = [dict(s) for s in d["src"]]
     return out
