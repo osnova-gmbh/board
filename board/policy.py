@@ -802,7 +802,7 @@ class gh_memo:
     it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
     request: the answers are as fresh as the question."""
     def __init__(self, answers: dict[Any, Any] | None = None):
-        self.answers = {"deadline": time.monotonic() + 8} if answers is None else {**answers, "deadline": 0}
+        self.answers = {"deadline": time.monotonic() + (25.0 if os.name == "nt" else 8.0)} if answers is None else {**answers, "deadline": 0}
 
     def __enter__(self) -> dict[Any, Any]:
         self._token = _GH_MEMO.set(self.answers)

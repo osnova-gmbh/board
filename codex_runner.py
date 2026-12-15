@@ -15,6 +15,7 @@ running turn with turn/steer. Stopping: the board creates stop_file; this runner
 The runner never touches credentials: a token-refresh request from the app-server is refused.
 """
 import json
+from collections import OrderedDict
 import os
 import signal
 import subprocess
@@ -26,9 +27,7 @@ import pathlib
 import shlex
 import shutil
 
-cfg = json.load(open(sys.argv[1], encoding="utf-8"))
-steer_dir = pathlib.Path(cfg["steer_dir"]); steer_dir.mkdir(parents=True, exist_ok=True)
-stop_file = pathlib.Path(cfg["stop_file"])
+BYPASS = "--dangerously-bypass-hook-trust"
 out_lock = threading.Lock()
 
 
@@ -36,29 +35,6 @@ def emit(ev):
     with out_lock:
         sys.stdout.write(json.dumps(ev, ensure_ascii=True) + "\n")
         sys.stdout.flush()
-
-
-if pathlib.Path(str(cfg.get("codex") or "")).suffix.lower() in (".cmd", ".bat"):
-    # cmd.exe would read its own meaning into the arguments: the board never starts a .cmd/.bat agent
-    emit({"type": "board.note", "text": "runner refused: codex is a .cmd/.bat script; install codex.exe"})
-    emit({"type": "turn.failed", "error": "codex is a .cmd/.bat script"})
-    raise SystemExit(1)
-# --dangerously-bypass-hook-trust is an option of `codex` itself: `codex app-server` refuses it, so it goes in front
-BYPASS = "--dangerously-bypass-hook-trust"
-gate = [str(a) for a in cfg.get("gate") or []]
-args = [cfg["codex"], *[a for a in gate if a == BYPASS], "app-server", *[a for a in gate if a != BYPASS],
-        "-c", f"model_reasoning_effort={cfg.get('effort', 'high')}",
-        "-c", f"service_tier={cfg.get('tier', 'ultrafast')}"]
-for kv in cfg.get("config") or []:              # extra `-c key=value` settings for this run only (e.g. a provider)
-    args += ["-c", str(kv)]
-if cfg.get("compact_prompt"):                   # how hard the "compact" button squeezes this conversation
-    args += ["-c", "compact_prompt=" + json.dumps(cfg["compact_prompt"])]
-if cfg.get("args_file"):                        # a test only asks how the app-server would be started
-    pathlib.Path(cfg["args_file"]).write_text(json.dumps(args), encoding="utf-8")
-    raise SystemExit(0)
-env = dict(os.environ)
-for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
-    env.pop(k, None)
 
 
 def kill_tree(proc):
@@ -77,33 +53,64 @@ def kill_tree(proc):
     proc.wait()
 
 
-def stop_watch(proc, finished):
+def stop_watch(proc, finished, stop):
     """Bound even a hung initialize or interrupt, before the board kills the runner at 20s."""
     while not finished.wait(0.25):
-        if stop_file.exists():
+        if stop.exists():
             if not finished.wait(5):
                 kill_tree(proc)
             return
 
 
-def watch_stop(proc):
+def watch_stop(proc, stop):
     finished = threading.Event()
-    threading.Thread(target=stop_watch, args=(proc, finished), daemon=True).start()
+    threading.Thread(target=stop_watch, args=(proc, finished, stop), daemon=True).start()
     return finished
 
 
-def trusted_hooks_option() -> str | None:
+# The long-lived board imports this function before launching isolated runners.
+# A standalone runner still probes for itself. Never persist or accept trust from a log.
+_trust_cache: OrderedDict[tuple[Any, ...], str] = OrderedDict()
+_trust_lock = threading.Lock()
+
+
+def trusted_hooks_option(config=None, environ=None) -> str | None:
+    run = cfg if config is None else config
+    environment = env if environ is None else environ
+    home = pathlib.Path(environment.get("CODEX_HOME") or pathlib.Path.home() / ".codex")
+    path = home / "config.toml"
+    try:
+        stamp = path.stat().st_mtime_ns
+    except FileNotFoundError:
+        stamp = None
+    except OSError:
+        return None
+    flags = tuple(run.get("gate") or ())
+    key = (path, stamp, flags, run["codex"], run["cwd"])
+    with _trust_lock:
+        if key in _trust_cache:
+            return _trust_cache[key]
+    option = _probe_hooks(flags, run["codex"], run["cwd"], environment, pathlib.Path(run["stop_file"]))
+    if option:
+        with _trust_lock:
+            _trust_cache[key] = option
+            if len(_trust_cache) > 32:
+                _trust_cache.popitem(last=False)
+    return option
+
+
+def _probe_hooks(flags, executable, cwd, environment, stop) -> str | None:
     """`codex app-server` ignores --dangerously-bypass-hook-trust: it loads the board's hook (given with -c) as
     "untrusted" and never runs it, so no command of the run would be checked. A short first app-server, started with the
     same hook, lists it with the hash Codex computes; that hash, for the hook of this run only, goes back as
     `-c hooks.state=...` (the same setting Codex saves for a trusted hook, here never saved). None when the list can't
     be read: the run then starts as before and stops at its first command (gate_watch)."""
-    probe = subprocess.Popen([args[0], "app-server", *[a for a in gate if a != BYPASS]], cwd=cfg["cwd"], stdin=subprocess.PIPE,
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, text=True, encoding="utf-8",
+    probe = subprocess.Popen([executable, "app-server", *[a for a in flags if a != BYPASS]], cwd=cwd, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environment, text=True, encoding="utf-8",
                              errors="replace", bufsize=1, start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     p_in: IO[str] = probe.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
     p_out: IO[str] = probe.stdout  # type: ignore[assignment]
-    probe_finished = watch_stop(probe)
+    probe_finished = watch_stop(probe, stop)
     timer = threading.Timer(20.0, kill_tree, args=(probe,))
     timer.start()
     try:
@@ -121,7 +128,7 @@ def trusted_hooks_option() -> str | None:
         ask(1, "initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
         p_in.write(json.dumps({"jsonrpc": "2.0", "method": "initialized"}) + "\n")
         p_in.flush()
-        listed = ask(2, "hooks/list", {"cwds": [cfg["cwd"]]}).get("data") or []
+        listed = ask(2, "hooks/list", {"cwds": [cwd]}).get("data") or []
         mine = [h for e in listed for h in e.get("hooks") or []
                 if h.get("source") == "sessionFlags" and h.get("eventName") == "preToolUse" and h.get("key") and h.get("currentHash")]
         if not mine:
@@ -136,46 +143,40 @@ def trusted_hooks_option() -> str | None:
         kill_tree(probe)
 
 
-if any(a.startswith("hooks.") for a in gate):
-    _trust = trusted_hooks_option()
-    if _trust:
-        args += ["-c", _trust]
-    else:
-        emit({"type": "board.note", "text": "the board's command check could not be marked trusted for this run"})
-if stop_file.exists():
-    raise SystemExit(0)
-# the runner itself has no console (the board starts it detached), so Windows would open a new terminal window
-# for codex.exe: CREATE_NO_WINDOW keeps it invisible
-srv = subprocess.Popen(args, cwd=cfg["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                       env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
-                       start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-server_finished = watch_stop(srv)
-SRV_IN: IO[str] = srv.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
-SRV_OUT: IO[str] = srv.stdout  # type: ignore[assignment]
-
 pending: dict[int, threading.Event] = {}
 results: dict[int, dict[str, Any]] = {}
 next_id = [0]
 id_lock = threading.Lock()
+send_lock = threading.Lock()
+closed = threading.Event()
 done = threading.Event()        # the turn (or the compaction) is over, or the app-server went away
 state: dict[str, Any] = {"turn": None, "thread": None, "status": None, "error": None}
 
 
 def send(obj):
-    SRV_IN.write(json.dumps(obj) + "\n")
-    SRV_IN.flush()
+    with send_lock:
+        SRV_IN.write(json.dumps(obj) + "\n")
+        SRV_IN.flush()
 
 
 def request(method, params, timeout=120):
+    ev = threading.Event()
     with id_lock:
+        if closed.is_set():
+            raise RuntimeError("app-server closed")
         next_id[0] += 1
         rid = next_id[0]
-    ev = threading.Event()
-    pending[rid] = ev
-    send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
-    if not ev.wait(timeout):
-        raise TimeoutError(method)
-    r = results.pop(rid)
+        pending[rid] = ev
+    try:
+        send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+        if not ev.wait(timeout):
+            raise TimeoutError(method)
+        with id_lock:
+            r = results.pop(rid)
+    finally:
+        with id_lock:
+            pending.pop(rid, None)
+            results.pop(rid, None)
     if "error" in r:
         raise RuntimeError(f"{method}: {r['error'].get('message') if isinstance(r['error'], dict) else r['error']}")
     return r.get("result") or {}
@@ -220,7 +221,13 @@ def command_body(command: str) -> str:
     """Decode only a complete known shell wrapper; never match a command inside another command.
     App-server renders argv with shell quoting, including on Windows: its displayed -Command argument is escaped."""
     try:
-        argv = shlex.split(command)
+        argv = shlex.split(command, posix=os.name != "nt")
+        if os.name == "nt" and '\\"' in command:
+            # The app-server sometimes displays a double-quoted, escaped argv.
+            # Only decode that form when each backslash is escaped as well.
+            argv = shlex.split(command.replace("\\", "\\\\").replace('\\\\"', '\\"'))
+        elif os.name == "nt":
+            argv = [a[1:-1] if len(a) >= 2 and a[0] in ("'", '"') and a[0] == a[-1] else a for a in argv]
     except ValueError:
         return command.strip()
     if len(argv) < 3 or not known_shell(argv[0]):
@@ -285,27 +292,34 @@ def on_request(msg):
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "not supported by the board"}})
 
 
-ALIVE_WAIT = float(cfg.get("alive_wait") or 20.0)       # seconds a started command may wait for the check's first sign of life
-
-
 def gate_watch():
     """A command started: the board's check must have run for it (or an earlier one) by now. If not, Codex has not
     loaded the check, and nothing looks at the commands of this run: stop it (the thread's next run starts fresh)."""
     alive = pathlib.Path(str(cfg.get("alive") or ""))
-    deadline = time.time() + ALIVE_WAIT
+    deadline = time.time() + float(cfg.get("alive_wait") or 20.0)
     while time.time() < deadline:
         if alive.exists() or done.is_set():
             return
         time.sleep(0.25)
     state["gate_failed"] = "the board's command check did not run for a command of this run, so the run was stopped"
     emit({"type": "board.note", "text": state["gate_failed"]})
-    try:
-        stop_file.touch()
-    except OSError:
-        pass
+    kill_tree(srv)
 
 
 def reader():
+    try:
+        read_messages()
+    finally:
+        with id_lock:
+            closed.set()
+            for rid, ev in pending.items():
+                results[rid] = {"error": "app-server closed"}
+                ev.set()
+            pending.clear()
+        done.set()
+
+
+def read_messages():
     watching = [False]
     for line in SRV_OUT:
         try:
@@ -313,10 +327,11 @@ def reader():
         except Exception:
             continue
         if "id" in msg and ("result" in msg or "error" in msg) and "method" not in msg:
-            results[msg["id"]] = msg
-            ev = pending.pop(msg["id"], None)
-            if ev:
-                ev.set()
+            with id_lock:
+                ev = pending.pop(msg["id"], None)
+                if ev:
+                    results[msg["id"]] = msg
+                    ev.set()
             continue
         if "id" in msg and "method" in msg:
             on_request(msg)
@@ -345,10 +360,6 @@ def reader():
                 done.set()
         elif m == "error":
             emit({"type": "board.note", "text": "codex error: " + json.dumps(p)[:300]})
-    done.set()      # the app-server went away
-
-
-threading.Thread(target=reader, daemon=True).start()
 
 
 def skill_inputs(refs):
@@ -383,50 +394,91 @@ def steer_loop():
         time.sleep(0.4)
 
 
-try:
-    request("initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
-    send({"jsonrpc": "2.0", "method": "initialized"})
-    common = {"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write",
-              **({"model": cfg["model"]} if cfg.get("model") else {}), "serviceTier": cfg.get("tier", "ultrafast"), "cwd": cfg["cwd"],
-              "config": {"sandbox_workspace_write": {"writable_roots": cfg.get("dirs") or []}}}
-    if cfg.get("sid"):
-        r = request("thread/resume", dict(common, threadId=cfg["sid"], excludeTurns=True))
-    else:
-        r = request("thread/start", dict(common, ephemeral=bool(cfg.get("ephemeral"))))
-    state["thread"] = (r.get("thread") or {}).get("id") or cfg.get("sid")
-    if cfg.get("compact"):
-        # the "compact" button: Codex summarizes the conversation (with compact_prompt) and continues from the summary
-        request("thread/compact/start", {"threadId": state["thread"]}, timeout=60)
-        done.wait(1200)
-        for _ in range(20):                       # the compacted signal can come just after the turn ends
-            if state.get("compacted"):
-                break
-            time.sleep(0.5)
-        emit({"type": "board.compacted", "ok": bool(state.get("compacted")), "status": state["status"]})
+if __name__ == "__main__":
+    cfg = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+    steer_dir = pathlib.Path(cfg["steer_dir"]); steer_dir.mkdir(parents=True, exist_ok=True)
+    stop_file = pathlib.Path(cfg["stop_file"])
+    if pathlib.Path(str(cfg.get("codex") or "")).suffix.lower() in (".cmd", ".bat"):
+        # cmd.exe would read its own meaning into the arguments: the board never starts a .cmd/.bat agent
+        emit({"type": "board.note", "text": "runner refused: codex is a .cmd/.bat script; install codex.exe"})
+        emit({"type": "turn.failed", "error": "codex is a .cmd/.bat script"})
+        raise SystemExit(1)
+    # --dangerously-bypass-hook-trust is an option of `codex` itself: `codex app-server` refuses it, so it goes in front
+    gate = [str(a) for a in cfg.get("gate") or []]
+    args = [cfg["codex"], *[a for a in gate if a == BYPASS], "app-server", *[a for a in gate if a != BYPASS],
+            "-c", f"model_reasoning_effort={cfg.get('effort', 'high')}",
+            "-c", f"service_tier={cfg.get('tier', 'ultrafast')}"]
+    for kv in cfg.get("config") or []:              # extra `-c key=value` settings for this run only (e.g. a provider)
+        args += ["-c", str(kv)]
+    if cfg.get("compact_prompt"):                   # how hard the "compact" button squeezes this conversation
+        args += ["-c", "compact_prompt=" + json.dumps(cfg["compact_prompt"])]
+    if cfg.get("args_file"):                        # a test only asks how the app-server would be started
+        pathlib.Path(cfg["args_file"]).write_text(json.dumps(args), encoding="utf-8")
         raise SystemExit(0)
-    emit({"type": "thread.started", "thread_id": state["thread"]})
-    threading.Thread(target=steer_loop, daemon=True).start()
-    r = request("turn/start", {"threadId": state["thread"],
-                               "input": [{"type": "text", "text": cfg["text"]}, *skill_inputs(cfg.get("skills"))],
-                               "effort": cfg.get("effort", "high")})
-    state["turn"] = state["turn"] or (r.get("turn") or {}).get("id")
-    done.wait()
-    if state.get("gate_failed"):
-        emit({"type": "turn.failed", "error": state["gate_failed"]})
-    else:
-        emit({"type": "turn.completed", "status": state["status"], "error": state["error"]})
-    emit({"type": "board.finished"})
-except Exception as e:
-    emit({"type": "board.note", "text": f"runner failed: {type(e).__name__}: {str(e)[:300]}"})
-    emit({"type": "turn.failed", "error": str(e)[:300]})
-finally:
-    server_finished.set()
-    kill_tree(srv)
-    # messages that arrived too late to steer: the board queues them as normal messages
-    for f in steer_dir.glob("*.json"):
-        try:
-            req = json.loads(f.read_text(encoding="utf-8"))
-            f.rename(f.with_suffix(".taken"))
-            emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
-        except Exception:
-            pass
+    env = dict(os.environ)
+    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
+        env.pop(k, None)
+    if any(a.startswith("hooks.") for a in gate):
+        _trust = cfg["hook_trust"] if "hook_trust" in cfg else trusted_hooks_option()
+        if _trust:
+            args += ["-c", _trust]
+        else:
+            emit({"type": "board.note", "text": "the board's command check could not be marked trusted for this run"})
+    if stop_file.exists():
+        raise SystemExit(0)
+    # the runner itself has no console (the board starts it detached), so Windows would open a new terminal window
+    # for codex.exe: CREATE_NO_WINDOW keeps it invisible
+    srv = subprocess.Popen(args, cwd=cfg["cwd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           env=env, text=True, encoding="utf-8", errors="replace", bufsize=1,
+                           start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    server_finished = watch_stop(srv, stop_file)
+    SRV_IN: IO[str] = srv.stdin  # type: ignore[assignment]   # both are pipes (PIPE above)
+    SRV_OUT: IO[str] = srv.stdout  # type: ignore[assignment]
+    threading.Thread(target=reader, daemon=True).start()
+    try:
+        request("initialize", {"clientInfo": {"name": "board", "title": "the board", "version": "1"}})
+        send({"jsonrpc": "2.0", "method": "initialized"})
+        common = {"approvalPolicy": "on-request", "approvalsReviewer": "user", "sandbox": "workspace-write",
+                  **({"model": cfg["model"]} if cfg.get("model") else {}), "serviceTier": cfg.get("tier", "ultrafast"), "cwd": cfg["cwd"],
+                  "config": {"sandbox_workspace_write": {"writable_roots": cfg.get("dirs") or []}}}
+        if cfg.get("sid"):
+            r = request("thread/resume", dict(common, threadId=cfg["sid"], excludeTurns=True))
+        else:
+            r = request("thread/start", dict(common, ephemeral=bool(cfg.get("ephemeral"))))
+        state["thread"] = (r.get("thread") or {}).get("id") or cfg.get("sid")
+        if cfg.get("compact"):
+            # the "compact" button: Codex summarizes the conversation (with compact_prompt) and continues from the summary
+            request("thread/compact/start", {"threadId": state["thread"]}, timeout=60)
+            done.wait(1200)
+            for _ in range(20):                       # the compacted signal can come just after the turn ends
+                if state.get("compacted"):
+                    break
+                time.sleep(0.5)
+            emit({"type": "board.compacted", "ok": bool(state.get("compacted")), "status": state["status"]})
+            raise SystemExit(0)
+        emit({"type": "thread.started", "thread_id": state["thread"]})
+        threading.Thread(target=steer_loop, daemon=True).start()
+        r = request("turn/start", {"threadId": state["thread"],
+                                   "input": [{"type": "text", "text": cfg["text"]}, *skill_inputs(cfg.get("skills"))],
+                                   "effort": cfg.get("effort", "high")})
+        state["turn"] = state["turn"] or (r.get("turn") or {}).get("id")
+        done.wait()
+        if state.get("gate_failed"):
+            emit({"type": "turn.failed", "error": state["gate_failed"]})
+        else:
+            emit({"type": "turn.completed", "status": state["status"], "error": state["error"]})
+        emit({"type": "board.finished"})
+    except Exception as e:
+        emit({"type": "board.note", "text": f"runner failed: {type(e).__name__}: {str(e)[:300]}"})
+        emit({"type": "turn.failed", "error": str(e)[:300]})
+    finally:
+        server_finished.set()
+        kill_tree(srv)
+        # messages that arrived too late to steer: the board queues them as normal messages
+        for f in steer_dir.glob("*.json"):
+            try:
+                req = json.loads(f.read_text(encoding="utf-8"))
+                f.rename(f.with_suffix(".taken"))
+                emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
+            except Exception:
+                pass

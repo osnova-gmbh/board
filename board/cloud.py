@@ -25,7 +25,7 @@ SKILLS = ("core",)
 SKILL_CHECK = "core:review-work"
 # the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
 KEYS = ("cloud", "cloudProvider", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
-        "cloudSessionEnv", "cloudToolEvents")
+        "cloudSessionEnv", "cloudToolEvents", "cloudSessionSkills")
 MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
 LEGACY = "claude-sonnet-5-5"                     # the model of a session made before the board noted it (11 Dec)
 ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
@@ -225,7 +225,9 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
             t["cloudEnv"] = env
             if not env:
                 t.pop("cloudEnv")
-        if skill_list is not None:
+        if actual != CLAUDE:
+            t.pop("cloudSkills", None)
+        elif skill_list is not None:
             t["cloudSkills"] = list(dict.fromkeys(skill_list))
             if not skill_list:
                 t.pop("cloudSkills")
@@ -276,6 +278,8 @@ def session(t: dict[str, Any]) -> str:
     if provider(t) in (CODEX, ANTIGRAVITY):
         same = t.get("cloudModel") == model(t) and str(t.get("cloudSessionEnv") or "") == env_id(t)
         return str(t.get("cloudSid") or "") if same else ""
+    if t.get("cloudSkills") and t["cloudSkills"] != t.get("cloudSessionSkills"):
+        return ""  # the existing session never passed this plugin opener
     same = (t.get("cloudModel") or LEGACY) == model(t) and (t.get("cloudSessionEnv") or ENV_ID) == env_id(t)
     return str(t.get("cloudSid") or "") if same else ""
 
@@ -287,8 +291,8 @@ def plugin_dirs(name: str = "core") -> list[pathlib.Path]:
     older or newer version than this PC's newest, so the check accepts the sentence of any of them."""
     own = os.environ.get("BOARD_CORE_PLUGIN", "").strip()
     if own:
-        return [pathlib.Path(own)]
-    base = pathlib.Path.home() / ".claude" / "plugins" / "cache" / "core-skillplane" / name
+        return [pathlib.Path(own).expanduser()]
+    base = pathlib.Path(os.getenv("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude") / "plugins" / "cache" / "core-skillplane" / name
     try:
         versions = [p for p in base.iterdir() if (p / "skills").is_dir()]
     except OSError:
@@ -319,7 +323,7 @@ def skill_check(t: dict[str, Any]) -> dict[str, Any] | None:
     for folder in plugin_dirs():
         try:
             s = first_sentence((folder / "skills" / SKILL_CHECK.split(":", 1)[1] / "SKILL.md").read_text(encoding="utf-8"))
-        except OSError:
+        except (OSError, UnicodeError):
             continue
         if s and s not in sentences:
             sentences.append(s)

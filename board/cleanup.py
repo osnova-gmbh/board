@@ -348,7 +348,9 @@ def test_boards(state: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any
 
 
 def _why(t: dict[str, Any] | None) -> str:
-    return "its thread is no longer on the board" if t is None else "its thread is done" if t.get("status") == "done" else ""
+    if t is None:
+        return "its thread is no longer on the board"
+    return "its thread is done" if t.get("status") == "done" and t.get("run") != "running" else ""
 
 
 # ---- test folders ----------------------------------------------------------------------------------------------------
@@ -374,14 +376,15 @@ def _scan(folder: pathlib.Path) -> tuple[float, int]:
 
 def in_use(state: dict[str, Any]) -> str:
     """The records of every thread that is not done, as one text: a folder named in it is in use."""
+    from . import runs
     return "\n".join(json.dumps(t, ensure_ascii=False) for tid, t in (state.get("threads") or {}).items()
-                     if t.get("status") != "done")
+                     if t.get("status") != "done" or t.get("run") == "running" or tid in store.procs or tid in runs._starting)
 
 
 def candidates(root: pathlib.Path, state: dict[str, Any], now: float, kept_by_boards: set[str]) -> list[tuple[pathlib.Path, int]]:
     """board-* folders in the temp folder that may go: (folder, bytes)."""
     out: list[tuple[pathlib.Path, int]] = []
-    used = in_use(state)
+    used = in_use(state).casefold()
     guard = protected()
     real_root = _real(root)
     try:
@@ -400,7 +403,7 @@ def candidates(root: pathlib.Path, state: dict[str, Any], now: float, kept_by_bo
         rp = _real(p)
         if rp.parent != real_root or any(rp == g or _inside(g, rp) or _inside(rp, g) for g in guard):
             continue                                       # never the live data, the board itself, or what holds them
-        if e.name in used or str(p) in kept_by_boards or any(_inside(pathlib.Path(k), p) for k in kept_by_boards):
+        if e.name.casefold() in used or _lock_held(p) or str(p) in kept_by_boards or any(_inside(pathlib.Path(k), p) for k in kept_by_boards):
             continue
         newest, size = _scan(p)
         if now - newest < OLDER_THAN_S:
@@ -409,9 +412,46 @@ def candidates(root: pathlib.Path, state: dict[str, Any], now: float, kept_by_bo
     return out
 
 
+def _busy(p: pathlib.Path) -> bool:
+    return p.name.casefold() in in_use(store.state).casefold() or _is_link(p) or _lock_held(p)
+
+
 def _remove(p: pathlib.Path, size: int) -> int:
     """Removes the folder; the bytes it freed (all, or what went before a locked file stopped it)."""
-    rmtree(p)
+    if (p / ".git").is_file():
+        # Only git may remove a clean, unlocked checkout of this repository.
+        try:
+            cmd = ["git", "-C", str(config.HERE), *config.GIT_SAFE, "worktree"]
+            listing = subprocess.run([*cmd, "list", "--porcelain", "-z"], capture_output=True, timeout=15, check=True)
+            record = b"worktree " + os.fsencode(p.resolve().as_posix()) + b"\0"
+            if not any(row.startswith(record) and b"\0branch refs/heads/" in row and b"\0locked" not in row
+                       for row in listing.stdout.split(b"\0\0")):
+                return 0
+            status = subprocess.run(["git", "-C", str(p), *config.GIT_SAFE, "status", "--porcelain", "--ignored"],
+                                    capture_output=True, timeout=15, check=True)
+            if status.stdout:
+                return 0
+            with store.lock:
+                if _busy(p):
+                    return 0
+                subprocess.run([*cmd, "remove", str(p)], capture_output=True, timeout=10, check=True)
+        except (OSError, subprocess.SubprocessError):
+            return 0
+    else:
+        # A thread can start during the scan. Claim by rename under lock, then
+        # delete outside the lock. Keep an owned name so interrupted removals retry.
+        with store.lock:
+            if _busy(p) or (p / ".git").is_file():
+                return 0
+            claimed = p.with_name(p.name[:-8] + os.urandom(4).hex())
+            if claimed.exists() or claimed.is_symlink():
+                return 0
+            try:
+                p.rename(claimed)
+            except OSError:
+                return 0
+        p = claimed
+        rmtree(p)
     if not p.exists():
         return size
     return max(0, size - _scan(p)[1])
@@ -448,6 +488,11 @@ def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict
         for b in boards:
             if not b["stop"]:
                 continue
+            with store.lock:
+                if b["thread"] in store.procs or not _why(store.state["threads"].get(b["thread"])):
+                    if b["folder"]:
+                        still.add(b["folder"])
+                    continue
             gone = [_stop(q, b["started"].get(q)) for q in b["pids"]]   # the board and any server its launcher started
             if all(gone):
                 stopped.append({k: b[k] for k in ("pid", "port", "thread", "stop")})
@@ -469,7 +514,7 @@ def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict
                 + (": " + ", ".join(f"pid {s['pid']} (thread {s['thread']}, {s['stop']})" for s in stopped) if stopped else ""))
         print(line, flush=True)
         try:
-            with open(LOG, "a", encoding="utf-8") as f:
+            with open(LOG, "a", encoding="utf-8", errors="backslashreplace") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         except OSError:
             pass

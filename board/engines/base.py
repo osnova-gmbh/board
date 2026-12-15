@@ -1,6 +1,10 @@
 """The contract between the board and an agent CLI (docs/engines.md, section 5). A driver builds a run; the board
 starts, reads and ends it. A driver never starts a process, never writes the thread's state beyond what plan_run
 says, and never decides whether a step is allowed: its gate asks the board's one command check."""
+import json
+import os
+import signal
+import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -32,6 +36,7 @@ class RunPlan:
     steer_dir: str = ""
     stop_file: str = ""
     prompt: str | None = None                         # what goes on the agent's stdin (a plain run: Claude's probe)
+    codex_config: dict[str, Any] | None = None        # trusted launch inputs for the board-side hook probe
     planned: bool = False                             # an "Opus plans, Sonnet executes" thread's planning run
 
 
@@ -49,3 +54,25 @@ class Engine(Protocol):
 
     def handover(self, thread: dict[str, Any], tid: str = "") -> str:
         """Where the work stands, for a thread another engine worked on until now."""
+
+
+def json_line(value: Any) -> str:
+    """Keep Unicode legible and replace isolated UTF-16 code units before writing UTF-8."""
+    return json.dumps(value, ensure_ascii=False).encode("utf-8", "replace").decode()
+
+
+def kill_child_tree(child: Any) -> None:
+    """Runner children own a POSIX session. Windows runners also inherit the board's job."""
+    try:
+        if os.name != "nt":
+            os.killpg(child.pid, signal.SIGKILL)
+            return
+        if child.poll() is not None:
+            return
+        if subprocess.run(["taskkill", "/PID", str(child.pid), "/T", "/F"], capture_output=True,
+                          timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0:
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if child.poll() is None:
+        child.kill()

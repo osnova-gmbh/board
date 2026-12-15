@@ -33,6 +33,9 @@ import threading
 import time
 import uuid
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # started with -I
+from board.engines.base import json_line, kill_child_tree
+
 OUT_LOCK = threading.Lock()
 EXIT_WAIT = float(os.environ.get("BOARD_RUNNER_EXIT_S") or 60)   # how long the agent may take to exit after its answer
 # the board reads the log as UTF-8; on Windows a redirected stdout would otherwise use the ANSI code page and fail on
@@ -47,7 +50,7 @@ def emit_line(s):
 
 
 def emit(ev):
-    emit_line(json.dumps(ev, ensure_ascii=True))
+    emit_line(json_line(ev))
 
 
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
@@ -77,7 +80,7 @@ class Adapter:
         self.finished = threading.Event()
 
     def write(self, obj):
-        self.proc.stdin.write(json.dumps(obj) + "\n")
+        self.proc.stdin.write(json_line(obj) + "\n")
         self.proc.stdin.flush()
 
     def finish(self):
@@ -138,8 +141,8 @@ class ClaudeAdapter(Adapter):
         try:
             emit_line(line)                          # Claude's own lines go to the board's log unchanged
         except (UnicodeError, ValueError):
-            # the same JSON in plain ASCII (\uXXXX escapes): the board still gets the line, the answer included
-            emit_line(json.dumps(ev, ensure_ascii=True) if ev is not None else line.encode("ascii", "replace").decode())
+            # Retry with isolated UTF-16 code units replaced.
+            emit_line(json_line(ev) if ev is not None else line.encode("ascii", "replace").decode())
         if not isinstance(ev, dict):
             return
         if self.switch and ev.get("type") == "assistant":
@@ -431,7 +434,7 @@ class AgyAdapter(Adapter):
         self.close_input()                           # agy ends after the turn it is in; the runner kills it after EXIT_WAIT
         time.sleep(1)
         try:
-            self.proc.terminate()
+            kill_child_tree(self.proc)
         except OSError:
             pass
 
@@ -540,7 +543,7 @@ def run(cfg):
     proc = subprocess.Popen(cls.argv(cfg["argv"]), cwd=cfg.get("cwd") or None, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE if errs else subprocess.DEVNULL, env=env,
                             text=True, encoding="utf-8", errors="replace", bufsize=1,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                            start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     ad = cls(proc)
     if errs:
         def err_reader():
@@ -586,7 +589,7 @@ def run(cfg):
         def watch_hook():
             while proc.poll() is None:
                 if guard.changed():
-                    proc.kill()                    # at once: the next tool call would pass unchecked
+                    kill_child_tree(proc)                    # at once: the next tool call would pass unchecked
                     ad._said(HOOK_CHANGED)
                     with ad.lock:
                         ad.finish()
@@ -600,8 +603,15 @@ def run(cfg):
             take_steers(steer_dir, ad)
             if stop_file.exists() and not stopped:
                 stopped = True
-                ad.stop()
+                try:
+                    ad.stop()
+                    ad.finished.wait(2)
+                finally:
+                    kill_child_tree(proc)
             ad.finished.wait(0.4)
+    except KeyboardInterrupt:
+        stopped = True
+        kill_child_tree(proc)
     except OSError as e:
         emit({"type": "board.note", "text": f"runner: {type(e).__name__}: {str(e)[:200]}"})
     ad.close_input()                               # Claude / Pi end once their input is closed
@@ -614,7 +624,7 @@ def run(cfg):
         time.sleep(0.4)
     if proc.poll() is None:
         emit({"type": "board.note", "text": f"the agent had not exited {int(EXIT_WAIT)} s after its last answer: ended"})
-        proc.kill()
+        kill_child_tree(proc)
     take_steers(steer_dir, ad)
     rd.join(10)
     if guard is not None:
