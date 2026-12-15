@@ -104,7 +104,10 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
     threads: dict[str, dict[str, Any]] = {}
     for tid, t in raw_threads.items():
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
-        nt["tab"] = status.board_tab(t, by.get(tid, []), perms)
+        # Classify the same projected messages the live page receives. Closed threads
+        # omit old answers; their missing summaries must not make the API say working.
+        visible = [m for m in by.get(tid, []) if id(m) in sent]
+        nt["tab"] = status.board_tab(t, visible, perms)
         nt["olderCount"] = older.get(tid, 0)
         nt["autoAllowed"] = auto.get(tid, 0)
         if tid in done_last and done_last[tid] > str(nt.get("updated") or ""):
