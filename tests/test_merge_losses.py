@@ -18,8 +18,8 @@ def lines(prefix, n):
 
 
 class Repo:
-    def __init__(self):
-        self.dir = pathlib.Path(tempfile.mkdtemp(prefix="board-merge-losses-"))
+    def __init__(self, directory: pathlib.Path | None = None) -> None:
+        self.dir = directory if directory is not None else pathlib.Path(tempfile.mkdtemp(prefix="board-merge-losses-"))
         self.git("init", "-q", "-b", "main")
         self.git("config", "user.email", "t@example.com")
         self.git("config", "user.name", "t")

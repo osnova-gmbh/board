@@ -2,7 +2,7 @@
 import json
 import os
 import pathlib
-import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -21,9 +21,9 @@ HEAD = "a" * 40
 
 
 class MergeLoss(unittest.TestCase):
-    def test_five_line_loss_requires_exact_directive(self):
-        r = Repo()
-        self.addCleanup(shutil.rmtree, r.dir, ignore_errors=True)
+    def test_five_line_loss_requires_exact_directive(self) -> None:
+        directory = self.enterContext(tempfile.TemporaryDirectory(prefix="board-merge-losses-"))
+        r = Repo(pathlib.Path(directory).resolve())
         files = {"static__board.js": lines("old", 2), "general.py": lines("base", 2)}
         r.commit("start", **files)
         r.git("branch", "feature")
@@ -39,6 +39,26 @@ class MergeLoss(unittest.TestCase):
             self.assertNotIn("general.py", out)
         self.assertEqual(r.check(body=directive), (0, ""))
         self.assertEqual(r.check(body="Updated board.js\r\n" + directive + " — replaced\r\n"), (0, ""))
+
+    def test_read_only_git_objects_are_removed_after_failure(self) -> None:
+        directories: list[pathlib.Path] = []
+
+        def fail_check(r: Repo, **_kwargs: str) -> tuple[int, str]:
+            directories.append(r.dir)
+            objects = [p for p in (r.dir / ".git" / "objects").glob("??/*") if p.is_file()]
+            self.assertTrue(objects)
+            for obj in objects:
+                obj.chmod(stat.S_IREAD)
+            raise AssertionError("deliberate assertion failure")
+
+        result = unittest.TestResult()
+        with patch.object(Repo, "check", autospec=True, side_effect=fail_check):
+            MergeLoss("test_five_line_loss_requires_exact_directive").run(result)
+        self.assertEqual(len(result.failures), 1)
+        self.assertIn("deliberate assertion failure", result.failures[0][1])
+        self.assertEqual(result.errors, [])
+        self.assertEqual(len(directories), 1)
+        self.assertFalse(directories[0].exists())
 
 
 class MainCI(unittest.TestCase):
