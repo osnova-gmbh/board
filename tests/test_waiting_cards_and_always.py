@@ -100,42 +100,41 @@ class Base(unittest.TestCase):
 
 class AlwaysIsRemembered(Base):
     def test_allow_once_stands_for_this_threads_goal_for_a_kind_of_step(self):
+        what, rid = self.ask("npm publish")
+        self.assertEqual(what, "card")
+        self.assertEqual(post("/api/permission", {"id": rid, "allow": True})[0], 200)
+        self.assertEqual(self.ask("npm publish --tag next")[0], "allow", "the rest of the step in the same run")
+        self.t["runId"] = "r2"
+        self.assertEqual(self.ask("npm publish", run="r2")[0], "allow", "a further step of that kind: no new card")
+        self.assertEqual(self.ask("npm publish --tag next", tid="T2")[0], "card", "another thread still asks")
+
+    def test_allow_once_for_a_per_step_kind_holds_for_this_run_only(self):
         what, rid = self.ask(PROD)
         self.assertEqual(what, "card")
         self.assertEqual(post("/api/permission", {"id": rid, "allow": True})[0], 200)
         self.assertEqual(self.ask(PROD2)[0], "allow", "the rest of the step in the same run")
         self.t["runId"] = "r2"
-        self.assertEqual(self.ask(PROD, run="r2")[0], "allow", "a further step of that kind: no new card")
-        self.assertEqual(self.ask(PROD2, tid="T2")[0], "card", "another thread still asks")
-
-    def test_allow_once_for_a_per_step_kind_holds_for_this_run_only(self):
-        with unittest.mock.patch.object(grants, "PER_STEP", (*grants.PER_STEP, "production")):   # as money or real people
-            what, rid = self.ask(PROD)
-            self.assertEqual(what, "card")
-            self.assertEqual(post("/api/permission", {"id": rid, "allow": True})[0], 200)
-            self.assertEqual(self.ask(PROD2)[0], "allow", "the rest of the step in the same run")
-            self.t["runId"] = "r2"
-            self.assertEqual(self.ask(PROD, run="r2")[0], "card", "a yes once is spent with its run")
+        self.assertEqual(self.ask(PROD, run="r2")[0], "card", "a yes once is spent with its run")
 
     def test_always_on_a_card_holds_for_this_kind_of_step_in_later_runs(self):
-        what, rid = self.ask(PROD)
+        what, rid = self.ask("npm publish")
         self.assertEqual(what, "card")
-        self.assertEqual(self.perm(rid)["policy"]["always"], policy.BY_ID["production"].title)
+        self.assertEqual(self.perm(rid)["policy"]["always"], policy.BY_ID["publish"].title)
         post("/api/permission", {"id": rid, "allow": True, "always": True})
         self.t["runId"] = "r2"
-        self.assertEqual(self.ask(PROD2, run="r2")[0], "allow", "a different command of the same kind, next run")
-        self.assertEqual(self.ask(PROD2, tid="T2")[0], "card", "chosen for this thread only: another thread still asks")
+        self.assertEqual(self.ask("npm publish --tag next", run="r2")[0], "allow", "a different command of the same kind, next run")
+        self.assertEqual(self.ask("npm publish --tag next", tid="T2")[0], "card", "chosen for this thread only: another thread still asks")
         self.assertNotIn("Bash", self.t["allowed"], "never more than the card named: not every command")
 
     def test_always_survives_a_restart(self):
-        _, rid = self.ask(PROD)
+        _, rid = self.ask("npm publish")
         post("/api/permission", {"id": rid, "allow": True, "always": True})
         saved = json.loads(json.dumps(store.state))           # what state.json holds
         store.state.clear()
         store.state.update(saved)
         self.t = store.state["threads"]["T1"]
         self.t["runId"] = "r9"
-        self.assertEqual(self.ask(PROD, run="r9")[0], "allow")
+        self.assertEqual(self.ask("npm publish", run="r9")[0], "allow")
 
     def test_production_never_granted_in_every_thread(self):
         _, rid = self.ask(PROD)

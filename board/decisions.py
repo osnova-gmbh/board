@@ -177,7 +177,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "checks and whether it touches a sensitive area): when the goal is reached, decide complete, not review.",
         "Go-aheads in force for this thread: " + (have or "none")
         + " (a yes covers every step of its kind in this thread until its goal is reached: also a further step, another"
-        " system, a fix, a second try. Only money, messages to real people and keys or sign-ins are the user's one step"
+        " system, a fix, a second try. Production changes, shared history rewrites, money, messages to real people and keys or sign-ins are the user's one step"
         " at a time: a yes for one of those is used up after the run that carried it out)",
         *(["Used up, so a further step of that kind needs the user's yes again (ask once, naming the step): " + gone]
           if gone else []),
@@ -623,7 +623,13 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                         d = cast(Decision, {**last, "ground": ON_REPORT}) if sent_on_before(tid, msgs, decs) else \
                             sent_on(last, textrules.waits_note(msg.get("answer") or "", textrules.not_finished(msg.get("answer") or "")))
                     elif brakes.norm_kind(last.get("decision")) == "ask-user":
-                        d = own_choice(last)   # asked twice about something the policy leaves to the orchestrator
+                        if str(still).startswith(SAID_YES):
+                            d = cast(Decision, {"decision": "continue", "classes": last.get("classes", ""),
+                                "reason": str(still), "message": "Your existing approval covers further steps of these "
+                                "kinds toward this thread's goal. Resolve the next step and check the result: "
+                                + str(last.get("ask_user") or "Continue the current goal.")})
+                        else:
+                            d = own_choice(last)   # the policy leaves the choice to the orchestrator
                     else:
                         d = last               # the instruction as it stands: apply_decision holds what is the user's
                     info = {} if failed2 else info2
@@ -794,8 +800,8 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
     """Why an ask-user reply of the engine may not go to the user ('' when it may): under the user's policy a
     question is theirs only when it is about a class the policy keeps for them, and they have not said yes to it
     already. Under the strict policy as shipped every question passes, as before. Under the lock.
-    again: the engine was given its question back and asks once more. A question about a step the policy keeps for
-    the user then goes to them, whatever yes stands: the board never turns such a question into an order of its own."""
+    again: the engine was given its question back and asks once more. A standing yes still answers the question;
+    per-step kinds that were used still require the user."""
     if brakes.norm_kind(d.get("decision")) != "ask-user":
         return ""
     pol = policy.load()
@@ -814,7 +820,7 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
     # answered with it. Only a kind that is always the user's per step (money, real people, keys: grants.PER_STEP) is
     # spent once a run acted on it, and then the question goes to the user
     have = grants.untouched(t)
-    if not again and steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
+    if (not again or all(c not in grants.PER_STEP for c in steps)) and steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
         return (SAID_YES + ", ".join(steps) + ") and that yes covers further steps of that kind in this thread: send the "
                 "agent on with the step")
     no = refused_now(t, theirs)
@@ -1224,6 +1230,14 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                            "in your own folder and with the keys already on this PC, and report what it returned. If it cannot "
                            "run, say why and what you tried instead.")
                 d["unparked"], d["options"] = True, []
+    gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
+    if gap and kind in ("complete", "park", "continue"):
+        kind, reason = "continue", "Live behavioral verification is still required: " + gap
+        message = ("Execute the live end-to-end verification for this operational change now. "
+                   "Exercise real behavior using a local server, git repository or SQLite database as applicable; "
+                   "mock-only tests do not establish completion. Report commands, outputs and remaining blockers. "
+                   "Do not dismiss the trial as outside scope. Admission: " + gap)
+        d["unparked"], d["options"] = True, []
     # before "accept as done" the board decides by itself whether an independent review is due (reviewgate.py): small
     # and green completes; otherwise the review runs first (the thread shows "working" meanwhile), its must-fix items
     # go back to the thread, and only an ok verdict lets the next "complete" through
@@ -1368,7 +1382,6 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             raised = set(useronly.named_classes(answer))
             named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
             grants.orchestrator_sent(t, mid, named)
-            grants.renew(t, [c for c in named if policy.tier(c) == policy.U])
         threads.enqueue(tid, "Decision: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
                         orch_kind="continue", orch_reason=reason, **({"ref": dec_id} if dec_id else {}))
     elif kind == "review":

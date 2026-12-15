@@ -3803,7 +3803,7 @@ def _trunk_refusal(command: str, cwd: str) -> str:
             if arg in ("-R", "--repo"):
                 repo = next(args, "")
             elif arg in ("--body", "-b"):
-                if next(args, "").strip() != "/trunk merge":
+                if " ".join(next(args, "").split()) not in ("/trunk merge", "/trunk merge --direct"):
                     break
             elif arg.isdecimal() and not selector:
                 selector = arg

@@ -873,7 +873,7 @@
     document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".board-menu")) shut(); });
     document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
-      if(it.dataset.menu==="who"){
+      if(it.dataset.menu==="settings"){
         // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
         say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
         return; }
@@ -934,6 +934,75 @@
   // the user is here: a click or a key tells the board (once a minute at most), so no update restarts under them
   { let sent=0; const seen=()=>{ const t=Date.now(); if(t-sent<60000) return; sent=t; post("/api/seen",{}).catch(()=>{}); };
     ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
+
+  let settingsData=null;
+  const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions"};
+  const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
+  function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
+  function settingField(it){
+    const attrs=`data-setting="${esc(it.key)}" id="setting-${esc(it.key)}"`;
+    let input;
+    if(it.type==="choice") input=`<select ${attrs}>${it.options.map(v=>`<option value="${esc(v)}"${v===it.value?" selected":""}>${esc(v==="local"?"this pc":v==="auto"&&it.key==="self_update.mode"?"auto with canary":v==="manual"?"manual — Update & Restart":v)}</option>`).join("")}</select>`;
+    else if(it.type==="routes") input=`<div ${attrs}>${Object.entries(it.value).map(([f,t])=>routeRow(f,t)).join("")}<button class="button" type="button" data-add-route>Add route</button></div>`;
+    else if(it.type==="mapping") input=`<textarea ${attrs} rows="3" placeholder='{"owner/repo":"trunk"}'>${esc(JSON.stringify(it.value,null,2))}</textarea>`;
+    else input=`<input ${attrs} type="${["int","number"].includes(it.type)?"number":"text"}" ${it.min!==undefined?`min="${it.min}"`:""} ${it.max!==undefined?`max="${it.max}"`:""} value="${esc(it.type==="order"?it.value.join(" → "):it.value)}">`;
+    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}</div>`;
+  }
+
+  async function settingsOpen(){
+    const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000); if(!r.ok) throw new Error("Could not load Settings");
+    settingsData=await r.json();
+    for(const [name,id] of Object.entries(settingsPanels)){
+      const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).map(settingField).join("");
+      if(name==="Decisions") $("settings-events").innerHTML=fields;
+      else $(id).innerHTML=fields;
+    }
+    $("settings-runs").insertAdjacentHTML("afterbegin",`<p id="settings-local-count">${settingsData.local_running} active local runs on this PC</p><p class="who-note">Size routing applies across all engines. Explicit thread models take priority.</p>`);
+    $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
+    $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
+    const u=await fetchWithin("/api/usage",{cache:"no-store"},5000); if(!u.ok) throw new Error("Could not load usage ledger");
+    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Subscription engines have no enforced USD tracking.</p>`);
+    const pol=await whoLoad(); settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
+    $("settings-status").textContent=settingsData.problem||"Changes apply to the next run.";
+    $("settings-runs").insertAdjacentHTML("beforeend",`<button class="button" type="button" id="settings-update">Update & Restart</button><p class="who-note">Manual updates also run the canary before restarting. Environment overrides for automatic updates still apply.</p>`);
+    $("settings-update").onclick=async()=>{try{const d=await post("/api/update-now",{},SLOW_WAIT);$("settings-status").textContent=d.why||d.state;if(d.state==="restarting")setTimeout(()=>location.reload(),3000);}catch(e){$("settings-status").textContent=e.message;}};
+    selectSettingsTab("Runs");
+  }
+  setInterval(async()=>{if(!$("who").open)return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();$("settings-local-count").textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
+  function selectSettingsTab(name){ for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
+    document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===name)); b.tabIndex=b.dataset.settingsTab===name?0:-1;}); }
+  document.querySelectorAll("[data-settings-tab]").forEach(b=>{
+    b.addEventListener("click",()=>selectSettingsTab(b.dataset.settingsTab));
+    b.addEventListener("keydown",e=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return; e.preventDefault(); const tabs=[...document.querySelectorAll("[data-settings-tab]")]; const i=e.key==="Home"?0:e.key==="End"?3:(tabs.indexOf(b)+(e.key==="ArrowRight"?1:3))%4; tabs[i].click(); tabs[i].focus();});
+  });
+  $("who").addEventListener("click",e=>{if(e.target.closest("[data-remove-route]"))e.target.closest(".settings-route").remove(); if(e.target.closest("[data-add-route]"))e.target.insertAdjacentHTML("beforebegin",routeRow());});
+  let settingsRules=[];
+  function drawRules(){
+    let box=$("settings-paths"); if(!box){box=document.createElement("article");box.id="settings-paths";box.className="settings-card";$("settings-limits").append(box);}
+    box.innerHTML=`<h3>Never Touch Paths</h3><p>Protect matching paths from agent writes. Use **/ for every repository, for example **/.env* or **/secrets/**.</p><div class="rule-chips">${settingsRules.map((r,i)=>`<button class="button" type="button" data-remove-rule="${i}" aria-label="Remove ${esc(r.glob)}">${esc(r.glob)} ×</button>`).join("")}</div>${settingsRules.map((r,i)=>`<div class="settings-rule-examples"><strong>${esc(r.glob)}</strong><label>Example protected path<input data-rule-match="${i}" value="${esc((r.match||[])[0]||"")}" placeholder="/repo/secrets/key.pem"></label><label>Example unprotected path<input data-rule-not-match="${i}" value="${esc((r.not_match||[])[0]||"")}" placeholder="/repo/src/app.py"></label></div>`).join("")}<div class="settings-inline"><input id="settings-path-new" aria-label="New protected path" placeholder="**/.env* or /absolute/path/**"><button class="button" id="settings-path-add" type="button">Add rule</button></div><div class="rule-chips">${[".env*","secrets/","*.pem","prod/"].map(p=>`<button class="button" type="button" data-preset="${p}">${p}</button>`).join("")}</div><label for="settings-path-test">Test a path against your rules</label><input id="settings-path-test" placeholder="/repo/secrets/key.pem"><p id="settings-path-result" role="status">Enter a path to verify protection before saving.</p>`;
+    box.querySelectorAll("[data-rule-match]").forEach(i=>i.oninput=()=>{settingsRules[Number(i.dataset.ruleMatch)].match=[i.value];});
+    box.querySelectorAll("[data-rule-not-match]").forEach(i=>i.oninput=()=>{settingsRules[Number(i.dataset.ruleNotMatch)].not_match=[i.value];});
+    box.querySelectorAll("[data-remove-rule]").forEach(b=>b.onclick=()=>{settingsRules.splice(Number(b.dataset.removeRule),1);drawRules();});
+    const add=v=>{if(v&&!/^(?:\*\*\/|\/|~\/|[A-Za-z]:)/.test(v))v="**/"+v;if(v.endsWith("/"))v+="**";if(v&&!settingsRules.some(r=>r.glob===v))settingsRules.push({glob:v});drawRules();};
+    box.querySelectorAll("[data-preset]").forEach(b=>b.onclick=()=>(()=>{const p=b.dataset.preset;const glob="**/"+p+(p.endsWith("/")?"**":"");if(!settingsRules.some(r=>r.glob===glob))settingsRules.push({glob,match:["/repo/"+(p===".env*"?".env.local":p==="*.pem"?"key.pem":p+"example.txt")],not_match:["/repo/src/app.py"]});drawRules();})());
+    $("settings-path-add").onclick=()=>add($("settings-path-new").value.trim());
+    let seq=0; $("settings-path-test").oninput=async()=>{const n=++seq;try{const d=await post("/api/never-touch-test",{rules:settingsRules,path:$("settings-path-test").value});if(n===seq)$("settings-path-result").textContent=d.problems.length?d.problems.join("; "):d.matches.length?"Protected by "+d.matches.join(", "):"No matching rule";}catch(e){if(n===seq)$("settings-path-result").textContent=e.message;}};
+  }
+  $("settings-save").addEventListener("click",async()=>{
+    const button=$("settings-save");button.disabled=true;
+    try{
+      for(const it of settingsData.groups.flatMap(g=>g.items)){
+        const el=document.querySelector(`[data-setting="${it.key}"]`); let value=el.value;
+        if(it.type==="routes"){value={};for(const row of el.querySelectorAll(".settings-route")){const [f,t]=row.querySelectorAll("select");if(value[f.value])throw new Error("Each From engine may appear only once");value[f.value]=t.value;}}
+        else if(it.type==="mapping")value=JSON.parse(value);
+        else if(it.type==="order")value=value.split(/\s*(?:→|,)\s*/).filter(Boolean);
+        else if(["int","number"].includes(it.type))value=Number(value);
+        if(JSON.stringify(value)!==JSON.stringify(it.value)){ await post("/api/run-settings",{key:it.key,value}); it.value=value; }
+      }
+      const d=await post("/api/policy",{never_touch:settingsRules}); if(d.policy)whoPol=d.policy;
+      $("settings-status").textContent="Settings saved";
+    }catch(e){$("settings-status").textContent="Save stopped: "+e.message+". Earlier changes may be saved.";}finally{button.disabled=false;}
+  });
 
   // ---- "who decides" (settings menu): the user's policy, shown and changed in a dialog. GET /api/policy describes it;
   // POST /api/policy saves one change and answers with the new description. The page's own words: "who decides" for a
@@ -1013,6 +1082,7 @@
     if(!j||!Array.isArray(j.groups)||!j.limits) throw new Error(OLD_SERVER);   // a 404: this server knows no policy yet
     return j; }
   async function whoOpen(){ const dlg=$("who"), body=$("who-body"); if(!dlg||!body) return;
+    await settingsOpen();
     whoPol=await whoLoad(); whoAsk=null; whoLooked=null; whoNote={again:[]};
     body.innerHTML=""; whoDraw(); if(!dlg.open) dlg.showModal(); body.scrollTop=0; }
   // the line at the bottom always says whether what you see is saved: a request on its way, a change the server
@@ -1870,6 +1940,7 @@ ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.revi
 ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")||"no account ran out")}
 </div>
 <div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
+  function usageHtml(d){ return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span>${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":"Tokens unknown"} · ${r.spend_runs?"$"+Number(r.estimated_spend).toFixed(2)+" estimated":"Spend unknown"}</span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured</small></div>`).join("")}</article>`; }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;
@@ -1880,7 +1951,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const rows=(d.breakdown||[]), maxr=Math.max(1,...rows.map(r=>r.runs));
     const table=rows.length?`<table class="dash-tab"><thead><tr><th>${esc(label(d.by))}</th><th>runs</th><th>threads</th><th>runs per thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-dash-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*r.runs/maxr).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${r.runs}</td><td>${r.threads}</td><td>${r.threads?(r.runs/r.threads).toFixed(1):"0"}</td></tr>`).join("")}</tbody></table>`:"";
     const note=t.backfilled?`<p class="dash-note">${t.backfilled} of these runs are from before the board kept a run ledger: their times come from the log files, and their model, effort or folder may be the thread's current one.</p>`:"";
-    return `<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
+    return usageHtml(d.usage||{engines:[]})+`<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
 <p class="dash-note st-how">each number is its average over the 7 days up to now; the period above sets how far back its curve and the runs chart go</p>
 <div class="dash-filters">${filt}</div>
 ${statsHtml(d.metrics)}

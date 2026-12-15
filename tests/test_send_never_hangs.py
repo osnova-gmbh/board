@@ -69,10 +69,10 @@ class BusyThreadSend(unittest.TestCase):
             store.state["threads"].pop("ORCH", None)
             store.state["messages"] = [m for m in store.state["messages"] if m["thread"] != "ORCH"]
 
-    def send(self, text):
+    def send(self, text, tid="ORCH", request_id=""):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        c.request("POST", "/api/send", body=json.dumps({"thread": "ORCH", "text": text, "by": "you"}),
+        c.request("POST", "/api/send", body=json.dumps({"thread": tid, "text": text, "by": "you", "request_id": request_id}),
                   headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
                            "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
         r = c.getresponse()
@@ -80,10 +80,79 @@ class BusyThreadSend(unittest.TestCase):
         c.close()
         return out
 
+    def test_blocked_launcher(self):
+        self.exercise_send(False)
+
+    def test_blocked_snapshot(self):
+        self.exercise_send(True)
+
+    def exercise_send(self, block_snapshot):
+        from unittest.mock import patch
+        payload = web.payload
+        tid = "T624"
+        store.state["threads"][tid] = {"id": tid, "driver": "board", "status": "need"}
+        store.flush()
+        self.addCleanup(store.state["threads"].pop, tid)
+        self.addCleanup(store.procs.pop, tid, None)
+        self.addCleanup(lambda: store.state["messages"].clear())
+        q = payload.feed.subscribe(store.state)
+        self.addCleanup(payload.feed.unsubscribe, q)
+        q.get(timeout=1)
+        blocked = threading.Event()
+        write = store._write_snapshot
+
+        def snapshot(snap):
+            blocked.set()
+            self.release.wait(10)
+            return write(snap)
+
+        def launch(thread, msg):
+            self.started.append(msg["id"])
+            if not block_snapshot:
+                blocked.set()
+                self.release.wait(10)
+            store.procs[thread] = object()
+
+        with patch.object(store, "background", True), patch.object(runs, "start_run", launch), \
+                patch.object(store, "_write_snapshot", snapshot if block_snapshot else write), \
+                patch.object(web.orch, "user_answered", wraps=web.orch.user_answered) as notify:
+            writer = threading.Thread(target=store.flush)
+            try:
+                if block_snapshot:
+                    writer.start()
+                    self.assertTrue(blocked.wait(2))
+                status, first = self.send("first", tid, "one")
+                self.assertEqual(status, 200)
+                self.assertTrue(first["queued"])
+                self.assertTrue(blocked.wait(2))
+                update = json.loads(q.get(timeout=1))
+                self.assertEqual(list(update["threads"]["set"]), [tid])
+                self.assertEqual(update["messages"]["set"][0]["id"], first["id"])
+                self.assertEqual(self.send("first", tid, "one")[1]["id"], first["id"])
+                self.assertEqual(self.send("first", tid)[0], 409)
+                second = self.send("second", tid, "two")[1]
+                self.assertEqual([m["id"] for m in store.load()["messages"] if m["thread"] == tid],
+                                 [first["id"], second["id"]])
+                with patch.object(store, "record_send", side_effect=OSError):
+                    self.assertEqual(self.send("third", tid)[0], 503)
+                self.assertFalse(self.release.is_set())
+            finally:
+                self.release.set()
+                if writer.ident:
+                    writer.join(3)
+                for th in threading.enumerate():
+                    if th.name == "after-send-" + tid:
+                        th.join(3)
+            self.assertEqual(self.started, [first["id"]])
+            self.assertEqual([c.args[1] for c in notify.call_args_list], ["first", "second"])
+            store.flush()
+            self.assertEqual(len([m for m in store.load()["messages"] if m["thread"] == tid]), 2)
+
     def test_a_follow_up_to_a_running_orchestrator_is_queued_at_once(self):
         t0 = time.monotonic()
         st, j = self.send("I can't send a follow-up")
         self.assertLess(time.monotonic() - t0, 2, "the answer must not wait for the run")
+        self.assertTrue(j.pop("id"))
         self.assertEqual((st, j), (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))   # its intake lane takes it
         self.assertEqual(self.started, [], "a busy thread's message waits in its queue; no run is started for it")
         queued = [m for m in store.state["messages"] if m["thread"] == "ORCH" and m["state"] == "queued"]
@@ -92,7 +161,9 @@ class BusyThreadSend(unittest.TestCase):
     def test_a_second_follow_up_is_queued_too(self):
         self.assertEqual(self.send("first")[0], 200)
         t0 = time.monotonic()
-        self.assertEqual(self.send("second"), (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))
+        st, j = self.send("second")
+        self.assertTrue(j.pop("id"))
+        self.assertEqual((st, j), (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))
         self.assertEqual(len(self.offered), 2)
         self.assertLess(time.monotonic() - t0, 2)
 
