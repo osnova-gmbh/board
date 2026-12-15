@@ -25,7 +25,10 @@ windows = sys.platform == "win32"
 child_code = """
 import pathlib, subprocess, sys, time
 leaf = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-pathlib.Path(sys.argv[1]).write_text(str(leaf.pid))
+marker = pathlib.Path(sys.argv[1])
+ready = marker.with_suffix(".tmp")
+ready.write_text(str(leaf.pid))
+ready.replace(marker)
 time.sleep(120)
 """
 leaf_handle = None

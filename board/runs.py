@@ -1693,7 +1693,9 @@ def _restart_board():
         store.flush()
     runtime = config.DATA / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
-    flags = (0x00000200 | 0x00000008) if os.name == "nt" else 0  # NEW_PROCESS_GROUP | DETACHED_PROCESS
+    # Keep the hidden console policy: DETACHED_PROCESS can make later children flash windows.
+    # Request job breakaway below, independently of console/process-group creation.
+    flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0
     fd, path = tempfile.mkstemp(dir=runtime, prefix="session-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handoff:
