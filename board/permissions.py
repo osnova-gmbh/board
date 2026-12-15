@@ -648,7 +648,7 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
     return "card", {}
 
 
-NO_ALWAYS = ("change-credentials",)     # reading out or changing keys and sign-ins is never allowed for good
+NO_ALWAYS = grants.PER_STEP     # these kinds always require a fresh yes for the next step
 
 
 def always_kinds(req: dict[str, Any]) -> list[str]:

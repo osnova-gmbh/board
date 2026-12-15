@@ -794,8 +794,8 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
     """Why an ask-user reply of the engine may not go to the user ('' when it may): under the user's policy a
     question is theirs only when it is about a class the policy keeps for them, and they have not said yes to it
     already. Under the strict policy as shipped every question passes, as before. Under the lock.
-    again: the engine was given its question back and asks once more. A question about a step the policy keeps for
-    the user then goes to them, whatever yes stands: the board never turns such a question into an order of its own."""
+    again: the engine was given its question back and asks once more. A standing yes still answers the question;
+    per-step kinds that were used still require the user."""
     if brakes.norm_kind(d.get("decision")) != "ask-user":
         return ""
     pol = policy.load()
@@ -814,7 +814,7 @@ def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
     # answered with it. Only a kind that is always the user's per step (money, real people, keys: grants.PER_STEP) is
     # spent once a run acted on it, and then the question goes to the user
     have = grants.untouched(t)
-    if not again and steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
+    if steps and len(steps) == len(theirs) and all(have.get(c) == "user" for c in steps):
         return (SAID_YES + ", ".join(steps) + ") and that yes covers further steps of that kind in this thread: send the "
                 "agent on with the step")
     no = refused_now(t, theirs)
@@ -1368,7 +1368,6 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             raised = set(useronly.named_classes(answer))
             named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
             grants.orchestrator_sent(t, mid, named)
-            grants.renew(t, [c for c in named if policy.tier(c) == policy.U])
         threads.enqueue(tid, "Decision: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
                         orch_kind="continue", orch_reason=reason, **({"ref": dec_id} if dec_id else {}))
     elif kind == "review":
