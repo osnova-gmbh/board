@@ -16,7 +16,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import cloudturns, config, limits, runs, store, web
-from board.engines import codex_cloud
+from board.engines import codex as local_codex, codex_cloud
 from board.engines.base import RunContext
 import codex_cloud_runner as relay
 
@@ -49,7 +49,7 @@ class Reconnect(unittest.TestCase):
     def legacy(self, events=()):
         folder = config.DATA / "runs" / f"{self.tid}-r1"
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "run.json").write_text(json.dumps({**self.cfg, "stop_file": str(folder / "stop")}), encoding="utf-8")
+        (folder / "run.json").write_text(json.dumps({**self.cfg, "standalone": False, "stop_file": str(folder / "stop")}), encoding="utf-8")
         log = config.LOGS / f"{self.tid}-r1.jsonl"
         log.write_text("\n".join(json.dumps(e) for e in events), encoding="utf-8")
         self.thread.update(runId="r1", log=str(log))
@@ -105,6 +105,13 @@ class Reconnect(unittest.TestCase):
         cfg = json.loads((folder / "run.json").read_text())
         cfg["thread"] = "other-thread"
         (folder / "run.json").write_text(json.dumps(cfg))
+        self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
+
+    def test_a_real_local_codex_launch_is_not_a_native_cloud_receipt(self):
+        folder = self.legacy()
+        cfg = local_codex.ENGINE._config(self.thread, "quoted: remote thread already has an active turn", folder)
+        (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
+        self.msg.update(state="failed", answer="Check Cloud thread X (message Y)")
         self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
 
     def test_abandonment_requires_page_identity_matching_run_and_dead_watcher(self):

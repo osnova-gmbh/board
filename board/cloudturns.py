@@ -58,7 +58,9 @@ def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
         return None
     try:
         cfg = json.loads((folder / "run.json").read_text(encoding="utf-8"))
-        if (not isinstance(cfg, dict) or not cfg.get("codex") or cfg.get("thread", tid) != tid
+        if (not isinstance(cfg, dict) or not cfg.get("codex") or not isinstance(cfg.get("standalone"), bool)
+                or not isinstance(cfg.get("session"), str) or not isinstance(cfg.get("environment"), str)
+                or "steer_dir" in cfg or cfg.get("thread", tid) != tid
                 or cfg.get("run", run) != run or str(cfg.get("stop_file")) != str(folder / "stop")):
             return None
         complete, failed = False, False
