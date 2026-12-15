@@ -74,7 +74,7 @@ class Wave2A(BoardCase):
             self.assertIn(f"Edit(/{spec}{suffix})", deny)
             self.assertIn(path + suffix, rules["deny_edit"])
         for name in ("state.pending.json", "state.tmp", "own-branches/T", "runtime/session-x"):
-            self.assertTrue(any(fnmatchcase((self.data / name).as_posix().lower(), p.lower()) for p in rules["deny_edit"]))
+            self.assertTrue(any(fnmatchcase((self.data.resolve() / name).as_posix().lower(), p.lower()) for p in rules["deny_edit"]))
 
     def test_git_options_and_commit(self):
         from board import cloud, config, continuity, reviewgate
