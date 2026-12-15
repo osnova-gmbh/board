@@ -17,8 +17,7 @@ answers None.
 
 Known limits: a process that something already running starts for an agent (the Windows shell over COM, a
 scheduled task, a service, WMI, a tmux server) carries no mark; a Linux process can start a program with an empty
-environment; a program asking explicitly to leave its job may (so that tools which need it keep working); runs a
-board started before its last restart keep only the parent walk on Windows. The command hook cards the usual ways
+environment. Closing the board ends runs contained in its Windows jobs. The command hook cards the usual ways
 to do this (board/policy.py), as a speed bump, not a wall."""
 import os
 import pathlib
@@ -63,6 +62,8 @@ def _win_tcp_owner(client_port: int, server_port: int) -> int | None:
     n = wintypes.DWORD.from_buffer(buf).value
     rows = (Row * n).from_buffer(buf, ctypes.sizeof(wintypes.DWORD))
     for r in rows:
+        if r.state != 5 or r.local_addr != 0x0100007F or r.remote_addr != 0x0100007F:  # MIB_TCP_STATE_ESTAB
+            continue
         if r.pid and socket.ntohs(r.local_port & 0xFFFF) == client_port and socket.ntohs(r.remote_port & 0xFFFF) == server_port:
             return int(r.pid)
     return None
@@ -130,8 +131,7 @@ def _linux_tcp_owner(client_port: int, server_port: int) -> int | None:
         f = ln.split()
         if len(f) < 10:
             continue
-        local, remote = f[1].split(":"), f[2].split(":")
-        if int(local[1], 16) == client_port and int(remote[1], 16) == server_port:
+        if f[3] == "01" and f[1] == f"0100007F:{client_port:04X}" and f[2] == f"0100007F:{server_port:04X}":
             inode = f[9]
             break
     if not inode or inode == "0":
@@ -306,7 +306,7 @@ def contain(proc: Any, tid: str) -> None:
                             ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
                             ("PeakJobMemoryUsed", ctypes.c_size_t)]
             info = Extended()
-            info.Basic.LimitFlags = 0x800                                    # JOB_OBJECT_LIMIT_BREAKAWAY_OK
+            info.Basic.LimitFlags = 0x2000                                   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             k32.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info))
             if k32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(int(handle))):
                 with _jobs_lock:

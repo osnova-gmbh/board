@@ -193,8 +193,11 @@ def tier(engine: str, level: str = "deep", t: dict[str, Any] | None = None) -> d
 
 
 def _git(cwd: str, *args: str, timeout: int = 20) -> str:
+    if args and args[0] == "diff":
+        # Request Git's built-in diff even when an external driver is configured.
+        args = ("diff", "--no-ext-diff", "--no-textconv", *args[1:])
     try:
-        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run(["git", *config.GIT_SAFE, "-C", cwd, *args], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return ""

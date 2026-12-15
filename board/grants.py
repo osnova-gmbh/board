@@ -283,6 +283,11 @@ def card_allowed(t: Thread, classes: list[str], run: str) -> None:
 ALWAYS = "you allowed it for good on a card"
 
 
+# Never accept these as standing permissions across threads, including from old state files.
+NO_ALWAYS = frozenset({"change-credentials", "skip-checks", "production", "delete-data", "rewrite-history",
+                       "machine-setup", "real-people", "spend-big"})
+
+
 def everywhere() -> dict[str, Any]:
     """What the user allowed for good in every thread (state["alwaysAllowed"]): {"classes": {class: {...}}, "tools":
     [tool names]}. state.json is a file other programs can write: only known classes and plain tool names count.
@@ -292,7 +297,7 @@ def everywhere() -> dict[str, Any]:
     kept, names = raw.get("classes"), raw.get("tools")
     cls = kept if isinstance(kept, dict) else {}
     tools = names if isinstance(names, list) else []
-    return {"classes": {c: g for c, g in cls.items() if c in policy.BY_ID},
+    return {"classes": {c: g for c, g in cls.items() if c in policy.BY_ID and c not in NO_ALWAYS},
             "tools": [x for x in tools if isinstance(x, str) and x.strip() and len(x) <= 200 and "," not in x]}
 
 
@@ -309,7 +314,7 @@ def card_always(t: Thread, classes: list[str], run: str, every_thread: bool = Fa
         allowed = everywhere()
         allowed["classes"].update({c: {"at": store.now(), "why": ALWAYS + ", for every thread", "from": t.get("id", ""),
                                        "title": policy.BY_ID[c].title}
-                                   for c in classes})
+                                   for c in classes if c not in NO_ALWAYS})
         store.state["alwaysAllowed"] = allowed
     return classes
 

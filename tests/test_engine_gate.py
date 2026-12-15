@@ -114,7 +114,7 @@ class Parity(unittest.TestCase):
             self.assertIn("live data", g[3])
 
     def test_a_git_hook_is_never_written_on_any_engine(self):
-        got = self.decide("write", str(TMP / ".git" / "hooks" / "pre-commit").replace("\\", "/"))
+        got = self.decide("write", str(TMP.parent / "repo" / ".git" / "hooks" / "pre-commit").replace("\\", "/"))
         self.same(got, 0, 1, 3)
         for g in got.values():
             self.assertEqual((g[0], g[1]), (True, 0))

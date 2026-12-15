@@ -280,7 +280,7 @@ class OneFurtherRun(Base):
             self.assertEqual(grants.missing(self.t, DEPLOY), {})
         self.assertEqual(grants.used_up(self.t), [])
 
-    def test_allowed_for_good_in_every_thread_is_never_shown_as_used_up(self):
+    def test_production_in_another_thread_does_not_restore_a_spent_yes(self):
         self.spoke("Deploy the fix to production.")
         self.ran("r1", "production")
         grants.renew(self.t, ["production"])
@@ -288,8 +288,8 @@ class OneFurtherRun(Base):
         self.assertEqual([g["class"] for g in grants.used_up(self.t)], ["production"])
         other = store.state["threads"]["ORCH"]
         grants.card_always(other, ["production"], "r9", every_thread=True)
-        self.assertEqual(grants.used_up(self.t), [], "it stands for every thread: nothing to ask again")
-        self.assertEqual(grants.missing(self.t, DEPLOY), {})
+        self.assertEqual([g["class"] for g in grants.used_up(self.t)], ["production"])
+        self.assertIn("production", grants.missing(self.t, DEPLOY))
 
     def test_a_yes_for_a_step_of_the_orchestrators_is_not_counted(self):
         self.spoke("Merge PR #12 into main.")

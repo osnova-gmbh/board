@@ -331,7 +331,7 @@ def model_for(engine: str, t: Thread) -> str:
 
 def _git(cwd: str, *args: str, timeout: float = 20) -> tuple[int, str]:
     try:
-        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=timeout,
+        p = subprocess.run(["git", *config.GIT_SAFE, "-C", cwd, *args], capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         return 1, ""
@@ -363,7 +363,7 @@ def wip_commit(tid: str, t: Thread, why: str) -> str:
     if not files or _git(cwd, "add", "--", *files)[0]:
         return ""
     title = " ".join(str(t.get("title") or "work in progress").split())[:60]
-    if _git(cwd, "commit", "-q", "-m", f"wip: {title} (cut off: {why})", timeout=60)[0]:
+    if _git(cwd, "commit", "--no-verify", "-q", "-m", f"wip: {title} (cut off: {why})", timeout=60)[0]:
         return ""
     return _git(cwd, "rev-parse", "--short", "HEAD")[1]
 

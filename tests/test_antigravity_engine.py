@@ -178,11 +178,11 @@ class StartingAgy(unittest.TestCase):
         for p in ("C:/r/.git/hooks/pre-commit", "/r/.git/hooks", "C:/r/.git/config", "/r/.git/worktrees/wt/config.worktree",
                   "C:/r/.git/worktrees/wt/hooks/post-checkout"):
             for tool in ("write_file", "edit_file", "sed_file"):
-                out = run_hook(agy_call(tool, {"TargetFile": p}))
+                out = run_hook(agy_call(tool, {"TargetFile": p}, cwd=str(HERE)))
                 self.assertEqual(out["decision"], "deny", (tool, p))
                 self.assertIn("makes git run a program", out["reason"])
         for p in ("C:/r/.git/HEAD", "/r/.git/refs/heads/x", "C:/r/src/config", "/r/.git/worktrees/wt/HEAD", "C:/r/hooks/a.py"):
-            self.assertEqual(run_hook(agy_call("write_file", {"TargetFile": p})), {"decision": "auto_approve"}, p)
+            self.assertEqual(run_hook(agy_call("write_file", {"TargetFile": p}, cwd=str(HERE))), {"decision": "auto_approve"}, p)
 
     def test_the_hook_runs_the_checked_gate(self):
         cmd, _ = hook_command()
@@ -233,9 +233,9 @@ class TheHook(unittest.TestCase):
     def test_an_ordinary_command_or_file_is_approved(self):
         self.assertEqual(run_hook(agy_call("run_command", {"CommandLine": "git status"})), {"decision": "auto_approve"})
         self.assertEqual(run_hook(agy_call("read_file", {"Path": "src/app.py"})), {"decision": "auto_approve"})
-        self.assertEqual(run_hook(agy_call("write_file", {"Path": "notes.md", "Content": "x"})), {"decision": "auto_approve"})
+        self.assertEqual(run_hook(agy_call("write_file", {"Path": "notes.md", "Content": "x"}, cwd=str(HERE))), {"decision": "auto_approve"})
         self.assertEqual(run_hook(agy_call("search_web", {"Query": "agy hooks"})), {"decision": "auto_approve"})
-        self.assertEqual(run_hook(agy_call("replace_file_content", {"TargetFile": (TMP / "a.py").as_uri()})),
+        self.assertEqual(run_hook(agy_call("replace_file_content", {"TargetFile": (HERE / "a.py").as_uri()})),
                          {"decision": "auto_approve"})
 
     def test_a_tool_the_gate_doesnt_know_is_denied(self):

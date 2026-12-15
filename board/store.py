@@ -3,6 +3,7 @@ and pushing it to the page (server-sent events), and the decisions log. Every mo
 import calendar
 import collections
 import json
+import os
 import pathlib
 import queue
 import re
@@ -44,10 +45,10 @@ def load() -> dict[str, Any]:
         if isinstance(got, dict) and isinstance(got.get("threads"), dict):
             if f != config.STATE_FILE:
                 print(f"state: loaded {f.name}, newer than state.json (a save could not replace it)", flush=True)
+            got.setdefault("messages", [])
+            got.setdefault("permissions", [])
             return got
-    if config.STATE_FILE.exists():           # nothing parses: fail loudly rather than start empty over the user's state
-        return json.loads(config.STATE_FILE.read_text(encoding="utf-8"))
-    return {"threads": {}, "messages": [], "permissions": []}
+    return {"threads": {}, "messages": [], "permissions": [], "alwaysAllowed": {}}
 
 
 state = load()
@@ -64,7 +65,15 @@ def check_settings(t: dict) -> None:
     for k in ("cwd", "where"):
         if k in t and not isinstance(t[k], str):
             t[k] = ""
-    if config.is_unc(t.get("cwd")) and t.get("driver") == "board":
+    cwd = t.get("cwd")
+    if t.get("driver") != "board" or not cwd:
+        return
+    try:
+        if not config.is_unc(cwd) and not config.is_unc(os.path.realpath(cwd)):
+            return
+    except (OSError, ValueError):
+        t["driver"], t["driverNote"] = "", "its folder path is invalid"
+    else:
         t["driver"], t["driverNote"] = "", "its folder is a network path: the board doesn't run agents there"
 
 
@@ -194,6 +203,12 @@ def save_and_push():
         clear_expired_snoozes()
         keep_orch_buttons()
         drop_old_live()
+        # Retire unsafe global grants inherited from an older board on the next save.
+        allowed = state.get("alwaysAllowed")
+        if isinstance(allowed, dict) and isinstance(allowed.get("classes"), dict):
+            from . import grants
+            for name in grants.NO_ALWAYS:
+                allowed["classes"].pop(name, None)
         # serialized once, compact: the same text goes to disk and to every open page. Before, it was written twice
         # (once indented) under this lock on every change, and at 9.7 MB every click on the page waited for it (11 Dec)
         payload = json.dumps(state)

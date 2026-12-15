@@ -6,6 +6,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import time
 from typing import Any
@@ -226,9 +227,39 @@ for d in (DATA, PENDING, DECISIONS, LOGS):
     d.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA / "state.json"
 PORT = int(os.environ.get("BOARD_PORT", "7820"))
-# The browser session (see web.py). A restart from the board's menu passes it on in env BOARD_SESSION; it is taken out
-# of the environment here, so agents and the programs they start never inherit it.
-_INHERITED = os.environ.pop("BOARD_SESSION", "")
+
+
+def is_unc(path: object) -> bool:
+    """A network path (\\\\server\\share or //server/share). Even a look at one makes Windows sign in to that
+    server with the user's credentials, so the board never touches one: no thread folder, no file link."""
+    s = str(path or "").strip().strip('"')
+    return s.replace("/", "\\").lower().startswith(("\\\\", "\\??\\unc"))
+
+
+def read_session_env() -> str:
+    """Consume the restart handoff before any subprocess can inherit it."""
+    path = os.environ.pop("BOARD_SESSION_FILE", "")
+    legacy = os.environ.pop("BOARD_SESSION", "")
+    if not path:
+        return legacy
+    try:
+        if is_unc(path) or is_unc(os.path.realpath(path)):
+            return ""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), encoding="utf-8") as f:
+            info = os.fstat(f.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                return ""
+            if os.name != "nt" and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600):
+                return ""
+            session = f.read().strip()
+        os.unlink(path)
+        return session
+    except (OSError, ValueError):
+        return ""
+
+
+_INHERITED = read_session_env()
 os.environ.pop("BOARD_AGENT_RUN", None)       # a board started from an agent run's shell: neither it nor its browser is one
 SESSION = _INHERITED or secrets.token_urlsafe(32)
 RESTARTED = bool(_INHERITED)                        # started from the board's menu: browsers are signed in already
@@ -281,13 +312,6 @@ def agy_model(t: dict[str, Any] | None = None) -> str:
 SETTING_MODES = ("default", "plan", "acceptEdits", "auto")
 
 
-def is_unc(path: object) -> bool:
-    """A network path (\\\\server\\share or //server/share). Even a look at one makes Windows sign in to that
-    server with the user's credentials, so the board never touches one: no thread folder, no file link."""
-    s = str(path or "").strip().strip('"')
-    return s.startswith(("\\\\", "//", "\\??\\UNC", "\\\\?\\UNC"))
-
-
 def refused_exe(exe: str) -> str:
     """Why an agent program can't be started ('' when it can). A .cmd or .bat file runs through cmd.exe, which reads
     its own meaning into the arguments (& | % ^): a message or a path could start another command."""
@@ -298,7 +322,7 @@ def refused_exe(exe: str) -> str:
 # every git option that makes a read run a program, switched off (with --no-pager, --no-ext-diff and --no-textconv)
 GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL" if os.name == "nt" else "core.hooksPath=/dev/null",
             "-c", "diff.external=", "-c", "core.pager=cat", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false",
-            "-c", "gpg.program=false", "--no-pager"]
+            "-c", "gpg.program=false", "-c", "core.sshCommand=false", "-c", "credential.helper=", "--no-pager"]
 
 
 NO_FAST = '{"fastMode": false}'   # never fast mode on board runs: it bills extra credits beyond the subscription (user, 3 Dec)

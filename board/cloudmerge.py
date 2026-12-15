@@ -173,4 +173,4 @@ def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
         except Exception as e:                  # a failed look is an answer too: the thread must hear something
             res = {"ok": False, "reason": f"the board hit an error ({type(e).__name__}); ask again", "commit": ""}
         parts.append(reply_text(repo, pr, sha, res))
-    threads.enqueue(tid, "\n\n".join(parts))
+    threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True)

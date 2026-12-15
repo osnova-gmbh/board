@@ -410,7 +410,7 @@ class CommandLines(unittest.TestCase):
         self.assertEqual(args[args.index("--permission-mode") + 1], "auto")
         self.assertNotIn("--no-session-persistence", args)                     # saved: the orchestrator may ask it more
         self.assertEqual(args[args.index("--model") + 1], "claude-opus-5-5")
-        self.assertIn("SendMessage,ListAgents", args)
+        self.assertIn("SendMessage,ListAgents,Edit,MultiEdit,Write,NotebookEdit", args)
 
     def test_a_codex_review_is_a_workspace_write_agent_in_the_reviewed_folder(self):
         rt = {"engine": "codex", "tier": "fast"}

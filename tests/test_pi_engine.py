@@ -137,7 +137,7 @@ class TheGate(unittest.TestCase):
     def test_an_ordinary_command_or_file_passes(self):
         self.assertEqual(run_gate({"tool": "bash", "input": {"command": "git status"}, "cwd": str(TMP)}), {"block": False})
         self.assertEqual(run_gate({"tool": "read", "input": {"path": "src/app.py"}, "cwd": str(TMP)}), {"block": False})
-        self.assertEqual(run_gate({"tool": "write", "input": {"path": "notes.md"}, "cwd": str(TMP)}), {"block": False})
+        self.assertEqual(run_gate({"tool": "write", "input": {"path": "notes.md"}, "cwd": str(HERE)}), {"block": False})
 
     def test_the_boards_live_data_is_never_edited(self):
         for p in (config.STATE_FILE, config.DATA / "runtime" / "x" / "policy_hook.py", config.DATA / "mcp-T1.json",
@@ -155,9 +155,9 @@ class TheGate(unittest.TestCase):
                 others.append(buf.value)
         for p in others:
             self.assertTrue(run_gate({"tool": "write", "input": {"path": p}, "cwd": str(TMP)})["block"], p)
-        # reading it is fine, and the data folder's other files are not live data
+        # reading it is fine, but the entire data folder is protected from writes
         self.assertFalse(run_gate({"tool": "read", "input": {"path": str(config.STATE_FILE)}, "cwd": str(TMP)})["block"])
-        self.assertFalse(run_gate({"tool": "write", "input": {"path": str(config.DATA / "notes.md")}, "cwd": str(TMP)})["block"])
+        self.assertTrue(run_gate({"tool": "write", "input": {"path": str(config.DATA / "notes.md")}, "cwd": str(TMP)})["block"])
 
     def test_a_changed_gate_blocks(self):
         g = gate_env()
