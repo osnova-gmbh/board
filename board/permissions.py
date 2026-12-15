@@ -1,6 +1,7 @@
 """Which tool calls a thread's agent may make without a permission card, and the loop that answers its requests."""
 import hashlib
 import json
+import logging
 import os
 import pathlib
 import re
@@ -977,7 +978,10 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
 def watch_permissions():
     from . import steps                             # here, not at the top: steps needs the engine, which needs this module
     while True:
-        for f in config.PENDING.glob("*.json"):
-            if take(f) == "orchestrator":
-                steps.decide_async(f.stem)           # the orchestrator decides it while the agent's tool call waits
+        try:
+            for f in config.PENDING.glob("*.json"):
+                if take(f) == "orchestrator":
+                    steps.decide_async(f.stem)           # the orchestrator decides it while the agent's tool call waits
+        except Exception:
+            logging.exception("Permission watcher failed, retrying")
         time.sleep(0.4)

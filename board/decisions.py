@@ -480,16 +480,19 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
     if on_hold(tid, msg):
         return "held"
     with store.lock:
-        if status.asks_user(tid) and not msg.get("review") and not msg.get("reviewThread"):
+        t0 = store.state["threads"].get(tid)
+        # Our own in-progress flag would mask the question we are checking.
+        if t0 and tid not in _engine_busy and not msg.get("review") and not msg.get("reviewThread") and status.asks_user(tid, dict(t0, deciding=False)):
             # its question is the user's and nothing is newer than it: this answer was decided already. Deciding it
             # again would re-ask or re-run the thread (14 Dec, T420: $10.50) until the user writes or clicks.
-            t0 = store.state["threads"][tid]
+            t0.pop("deciding", None)
             if t0.get("needs") == DECIDING_NOTE:
                 t0["needs"] = t0.get("asked") or ""
             if t0.get("status") == "working":
                 t0["status"] = "need"
             store.log_decision({"thread": tid, "decision": "ask-kept", "source": "rule", "inputs": {"run": msg.get("id")},
                                 "reason": "its question is the user's: not decided again until they write or click"})
+            store.save_and_push()
             return "asked"
     with store.lock:
         t = store.state["threads"].get(tid)
