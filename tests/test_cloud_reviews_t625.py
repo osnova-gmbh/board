@@ -1,5 +1,6 @@
 """Independent reviews use native cloud placement and retain read-only execution."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -76,8 +77,11 @@ def test_workflow_filter(tmp_path, path, ui):
     subprocess.run(['git', *config.GIT_SAFE, '-C', str(tmp_path), 'commit', '-m', 'change'], check=True, capture_output=True)
     output = tmp_path / 'output'
     output.touch()
-    subprocess.run(['bash', '-e', '-c', script], cwd=tmp_path,
-                   env={**os.environ, 'RUNNER_TEMP': str(tmp_path), 'GITHUB_OUTPUT': str(output)}, check=True)
+    # Windows' PATH may resolve bash to the WSL launcher. Use Git's own Bash.
+    bash = str(Path(shutil.which('git') or 'git').resolve().parents[1] / 'bin' / 'bash.exe') if os.name == 'nt' else 'bash'
+    result = subprocess.run([bash, '-e', '-c', script], cwd=tmp_path, capture_output=True, text=True,
+                            env={**os.environ, 'RUNNER_TEMP': tmp_path.as_posix(), 'GITHUB_OUTPUT': output.as_posix()})
+    assert result.returncode == 0, result.stderr + result.stdout
     assert ('ui=true' in output.read_text()) == ui
     assert "if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true'" in workflow
     assert 'ui: ${{ steps.paths.outputs.ui }}' in workflow
