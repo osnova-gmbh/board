@@ -44,7 +44,7 @@ const timePairs={
 const timeNames=['dispatch / queue wait','creation → first PR','first PR → merge','creation → accepted done'];
 const timeFields=['first_run_at − created_at','first_pr_at − created_at','merged_at − first_pr_at (same PR)','accepted_done_at − created_at'];
 const timeSources=['state thread.created + launched usage start.at','canonical GitHub PR.created_at + explicit owning thread','canonical same PR.merged_at + PR.created_at','new durable human acceptance event; engine complete is not acceptance'];
-const history=(p50,p90)=>[...Array(20).fill(p50),...Array(16).fill(p90),...Array(4).fill(2*p90)];
+const history=(p50,p90,tail=2*p90)=>[...Array(20).fill(p50),...Array(16).fill(p90),...Array(4).fill(tail)];
 const rank=(values,p)=>values.slice().sort((a,b)=>a-b)[Math.ceil(p*values.length)-1];
 const pairAt=(days,which,i)=>{const samples=history(...timePairs[days][which][i]);return [rank(samples,.5),rank(samples,.9)];};
 const signed=(a,b,unit)=>`${a-b>0?'+':''}${+(a-b).toFixed(2)} ${unit}`;
@@ -73,7 +73,7 @@ function renderTime(){
  document.getElementById('quota').innerHTML=['Claude','Codex','Gemini'].map((provider,i)=>{
   const cur=a.quota[i],old=b.quota[i];return `<tr><td>${provider}</td><td>${state.missing||cur===null?'unavailable':cur.toFixed(2)+' pp/day'}</td><td>${state.missing||old===null?'unavailable':old.toFixed(2)+' pp/day'}</td><td>${state.missing||cur===null?'—':signed(cur,100/7,'pp/day')}</td></tr>`;
  }).join('');
- const prHistory=history(15,25),doneHistory=history(60,100),age=5;
+ const prHistory=history(15,25,40),doneHistory=history(60,100,140),age=5;
  let eta;
  if(state.missing||etaScenario==='sparse')eta='<p class="notice">insufficient comparable history · exact n=4, largest fallback n=12 with 8 endpoints; minimum gates not met · no empirical p50/p90 ETA available</p>';
  else if(etaScenario==='blocked')eta='<p class="notice">ETA unavailable · awaiting human prerequisite with no bounded response time. No deadline inferred.</p>';
