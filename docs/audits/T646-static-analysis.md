@@ -1,7 +1,7 @@
 # T646 static analysis audit
 
 The audit starts from origin/main and covers all 291 tracked Python files plus
-static/board.js. Tools: Ruff 0.17.7, mypy 2.4.1, Vulture 2.15, ESLint 10.4.0,
+static/board.js. Tools: Ruff 0.17.7, mypy 2.4.1, Vulture 2.16, ESLint 10.4.0,
 Node 24.22.3. Ruff's S and B families provide the security and bugbear pass.
 
 ## Fixed and enforced

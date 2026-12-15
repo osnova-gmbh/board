@@ -21,3 +21,4 @@ prompts/decision-engine-REPORT.md
 /.agents/skills/
 /.claude/skills/
 node_modules/
+uat-artifacts/
