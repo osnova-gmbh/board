@@ -17,6 +17,8 @@ class WireModel(BaseModel):
 
 
 class OutcomeResult(WireModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
     kind: str | None = None
     label: str | None = None
     pr: str | None = None
@@ -84,7 +86,8 @@ def parse_outcome(report: str) -> ThreadOutcome | None:
                         break
                     return None
                 value[key] = json.loads(val) if val.startswith(("[", "{")) else val
-        return ThreadOutcome.model_validate(value)
+        result = ThreadOutcome.model_validate(value)
+        return result if result.model_fields_set else None
     except (ValueError, TypeError):
         return None
 

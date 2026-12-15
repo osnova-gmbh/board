@@ -932,6 +932,8 @@ class TypedConditions(Base):
         self.assertEqual(parse_outcome(report).data, {"count": 2})
         self.assertEqual(parse_outcome('OUTCOME: kind=build label="branch A" verdict=pass').label, "branch A")
         self.assertIsNone(parse_outcome('OUTCOME: {broken'))
+        self.assertIsNone(parse_outcome('OUTCOME: typo=A'))
+        self.assertIsNone(parse_outcome('OUTCOME: {}'))
         predicate = {"all_of": [{"kind": "build"}, {"any_of": [{"label": "A"}, {"label": "C"}]},
                                   {"not": {"verdict": "fail"}}, {"data": {"count": 2}}]}
         a, _ = self.new({"thread": "T02", "outcome": predicate})
