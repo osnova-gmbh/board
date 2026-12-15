@@ -115,10 +115,11 @@ class RowLine(unittest.TestCase):
     @unittest.skipUnless(page_replay.BROWSER, "no Chrome or Edge on this machine")
     def test_the_page_shows_in_review_by(self):
         st = state(review_open=True)
-        got = page_replay.run(st, filt="working")
+        got = page_replay.run(st, filt="waiting")
         if not got:
             self.skipTest("the browser on this machine gave no page at all: it does not run headless here")
-        self.assertIn("T1", got["tabs"]["working"])
+        self.assertIn("T1", got["tabs"]["waiting"])
+        self.assertNotIn("T1", got["tabs"]["working"])
         self.assertRegex(got["rows"]["T1"]["line"], re.compile(r"in review by T2", re.I))
 
     @unittest.skipUnless(page_replay.BROWSER, "no Chrome or Edge on this machine")
