@@ -1,26 +1,22 @@
-"""The page's own files (static/index.html and the rest of static/) as of the last commit, not as they are on disk right now.
-
-The board runs from the folder it is developed in. Serving the working tree put every half-saved edit straight into
-the open page (which reloads itself when the files it gets change), so work in progress flickered in and out of the
-user's browser. The page is served from git HEAD instead: an edit goes live when it is committed. When git can't be
-asked (no git, not a repository) or the file isn't in HEAD yet, the file on disk is served as before."""
+"""Serve page assets from the running release. In development without a startup pin, track HEAD."""
 from __future__ import annotations
 
 import hashlib
 import os
 import pathlib
+import shutil
 import subprocess
 import threading
 import time
 
-from . import config
+from . import config, selfupdate
 
 REPO: pathlib.Path = config.HERE       # tests point this at a throwaway repository
 HEAD_TTL = 1.0                          # seconds a looked-up HEAD id is trusted; the page asks every 4 s
 
 _lock = threading.Lock()
 _head: tuple[float, str | None] = (0.0, None)
-_cache: dict[tuple[str, str], bytes | None] = {}
+_cache: dict[tuple[str, str], bytes] = {}
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -39,30 +35,35 @@ def head() -> str | None:
         at, cid = _head
         if time.monotonic() - at < HEAD_TTL:
             return cid
-    r = _git("rev-parse", "--verify", "HEAD")
-    cid = r.stdout.decode().strip() if r is not None and r.returncode == 0 else None
-    with _lock:
+        r = _git("rev-parse", "--verify", "HEAD")
+        if r is not None and r.returncode == 0:
+            cid = r.stdout.decode().strip()
+        elif not cid and (REPO / ".git").exists() and shutil.which("git"):
+            raise OSError("Cannot resolve the board release")
         _head = (time.monotonic(), cid)
-    return cid
+        return cid
 
 
 def read(rel: str) -> bytes:
-    """rel is a fixed name from the server's own table ("static/index.html", "static/board.js"), never from a request."""
-    cid = None if os.environ.get("BOARD_PAGE_FROM_DISK") == "1" else head()  # browser tests exercise uncommitted edits
+    """Only fixed paths from the server's own table. Serialize misses so concurrent reloads share one git call."""
+    if os.environ.get("BOARD_PAGE_FROM_DISK") == "1":
+        return (REPO / rel).read_bytes()
+    cid = selfupdate.START or head()
     if cid:
         key = (cid, rel)
         with _lock:
-            hit = key in _cache
-            body = _cache.get(key)
-        if not hit:
+            if key in _cache:
+                return _cache[key]
             r = _git("cat-file", "blob", f"{cid}:{rel}")
-            body = r.stdout if r is not None and r.returncode == 0 else None
-            with _lock:
-                if len(_cache) > 64:
+            if r is not None and r.returncode == 0:
+                if len(_cache) >= 64:
                     _cache.clear()
-                _cache[key] = body
-        if body is not None:
-            return body
+                _cache[key] = r.stdout
+                return r.stdout
+            # Unpinned development servers allow new files only after git confirms their absence.
+            tree = _git("ls-tree", cid, "--", rel) if r is not None and not selfupdate.START else None
+            if tree is None or tree.returncode or tree.stdout:
+                raise OSError(f"Cannot read {rel} at {cid}")
     return (REPO / rel).read_bytes()
 
 

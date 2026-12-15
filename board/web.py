@@ -16,7 +16,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
-from . import pagefiles
+from . import adopt, pagefiles, quiet
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
@@ -42,7 +42,8 @@ _STATS_TTL = 60.0
 
 def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[str, Any]:
     with _STATS_LOCK:
-        usage.ensure_backfill()
+        if not store.CANARY:
+            usage.ensure_backfill()
         # Run and decision logs are appended independently of state saves.
         versions: list[tuple[int, int] | None] = []
         for path in (usage.LEDGER, store.DECISIONS_LOG):
@@ -340,6 +341,10 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if quiet.RESTARTING.is_set():
+            return self._json(503, {"error": "restarting"})
+        if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", *STATIC}:
+            return self._json(403, {"error": "read-only canary"})
         if self.headers.get("Host") not in HOSTS:
             return self._json(403, {"error": "unknown host"})
         from urllib.parse import parse_qs, urlparse
@@ -366,17 +371,20 @@ class H(BaseHTTPRequestHandler):
             pq = parse_qs(url.query)
             rid, proof = (pq.get("id") or [""])[0], (pq.get("proof") or [""])[0]
             give_up, closed = (pq.get("give_up") or [""])[0], None
-            with store.lock:
-                req = next((r for r in store.state["permissions"] if r.get("id") == rid), None)
-                if req and give_up in ("time", "withdrawn") and proof_ok(req, proof):
-                    # the bridge stops waiting: the card is closed, unless its answer came in at the last moment
-                    closed = permissions.no_answer(req, give_up, (pq.get("waited") or ["0"])[0])
-                req = dict(req) if req else None
-            if not req or not proof_ok(req, proof):
-                return self._json(403, {"error": "unknown request"})
-            if closed:
-                store.log_decision(closed)
-                store.save_and_push()
+            with quiet.doing("answer", rid):
+                if quiet.RESTARTING.is_set():
+                    return self._json(503, {"error": "restarting"})
+                with store.lock:
+                    req = next((r for r in store.state["permissions"] if r.get("id") == rid), None)
+                    if req and give_up in ("time", "withdrawn") and proof_ok(req, proof):
+                        # the bridge stops waiting: the card is closed, unless its answer came in at the last moment
+                        closed = permissions.no_answer(req, give_up, (pq.get("waited") or ["0"])[0])
+                    req = dict(req) if req else None
+                if not req or not proof_ok(req, proof):
+                    return self._json(403, {"error": "unknown request"})
+                if closed:
+                    store.log_decision(closed)
+                    store.save_and_push()
             if req.get("state") in ("allowed", "denied"):
                 # the user's own no on a card is told to the agent as what it is: a no to this step, not a blocked tool
                 theirs = req["state"] == "denied" and not req.get("auto")
@@ -858,6 +866,14 @@ class H(BaseHTTPRequestHandler):
         return self._json(200, {"ok": True, "hold": h, "stopped": stopped, "dropped": dropped})
 
     def do_POST(self):
+        if store.CANARY:
+            return self._refuse(403, "read-only canary")
+        with quiet.doing("request", self.path):
+            if quiet.RESTARTING.is_set():
+                return self._refuse(503, "restarting")
+            return self._post()
+
+    def _post(self):
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         if self.headers.get("Host") not in HOSTS:
@@ -915,6 +931,8 @@ class H(BaseHTTPRequestHandler):
                 current = bool(t) and t.get("run") == "running" and run == str(t.get("runId") or "")
                 if tid == "ORCH" and run and run == intake.run_id():
                     current = True                       # the orchestrator's intake run, next to its main run
+            if not current:
+                current = adopt.take(tid, run, adopt.asker(self)) in ("current", "adopted")
             self._looked_up = False
             who = self._agent() if current else ""
             # a lookup that can't say counts for nothing here (the bridge is a process on this machine, always found);

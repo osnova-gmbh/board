@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-selfupdate-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -52,6 +53,8 @@ class SelfUpdate(unittest.TestCase):
         self.saved = (selfupdate.REPO, selfupdate.LOG, selfupdate.main_checks, runs.restart_board, store.state,
                       selfupdate.SETTLE, selfupdate.MIN_GAP, selfupdate.QUIET)
         selfupdate.REPO, selfupdate.LOG = self.live, TMP / f"updates-{id(self)}.jsonl"
+        # These tiny fixtures have no server.py. Real worktree probes live in test_selfupdate_canary_wave4a.
+        self.canary = self.enterContext(mock.patch.object(selfupdate, "canary_check", return_value=(True, "")))
         selfupdate.main_checks = lambda c: ""
         self._green = selfupdate.main_green
         selfupdate.main_green = lambda c: False
@@ -126,6 +129,7 @@ class SelfUpdate(unittest.TestCase):
         self.assertEqual(self.tick(150), "current")
         self.assertEqual(self.head(), new)
         self.assertEqual(self.restarts, [])
+        self.canary.assert_called_once_with(new)
         self.assertEqual(self.events()[0]["restart"], False)
 
     def test_active_user_gets_update_ready_instead(self):
@@ -332,10 +336,10 @@ class OnlyTheFoldersOwnBoard(unittest.TestCase):
         if flag is not None:
             os.environ["BOARD_SELF_UPDATE"] = flag
 
-    def test_own_data_folder_updates(self):
+    def test_own_data_folder_requires_opt_in(self):
         config.HERE = TMP / "home"
         config.DATA = TMP / "home" / "data"
-        self.assertTrue(selfupdate.enabled())
+        self.assertFalse(selfupdate.enabled())
 
     def test_other_data_folder_leaves_the_folder_alone(self):
         config.HERE = TMP / "home"
