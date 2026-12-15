@@ -61,7 +61,7 @@ def plan_run(ctx: RunContext) -> RunPlan:
     """Use native exec's JSONL stream and stdin, keeping remote and local conversation IDs separate."""
     from .. import cloud, fence, threads
     with store.lock:
-        blocked = cloudturns.reason(ctx.tid, ctx.thread)
+        blocked = cloudturns.reason(ctx.tid, ctx.thread, str(ctx.message.get("id") or ""))
     if blocked:
         raise RuntimeError(blocked)
     why = missing()

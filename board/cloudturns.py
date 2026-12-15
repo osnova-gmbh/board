@@ -21,19 +21,25 @@ def guard(tid: str) -> pathlib.Path:
     return config.DATA / "cloud-requests" / hashlib.sha256(tid.encode()).hexdigest()
 
 
-def reason(tid: str, thread: dict[str, Any]) -> str:
+def collected(path: pathlib.Path, message: str) -> pathlib.Path:
+    return path.parent / "collected" / (path.name + "-" + hashlib.sha256(message.encode()).hexdigest() + ".json")
+
+
+def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
     """Under store.lock in Board; no subprocess or network I/O. Include pre-upgrade failures."""
     if not thread.get("cloud") or thread.get("cloudProvider", thread.get("engine")) != "codex":
         return ""
     if guard(tid).exists():
         return WAIT
+    if message and collected(guard(tid), message).exists():
+        return "Cloud request already collected: repeated execution of the same Board message is blocked."
     for msg in reversed(store.state["messages"]):
         if msg.get("thread") != tid:
             continue
         text = str(msg.get("answer") or "")
         if ("remote thread already has an active turn" in text or CHECK.search(text)
                 or (thread.get("cloudSid") and (msg.get("remoteCancelConfirmed") is False
-                    or msg.get("brokeOff") or msg.get("stalled")))):
+                    or ("launchSkills" in msg and (msg.get("brokeOff") or msg.get("stalled")))))):
             return WAIT
     return ""
 
@@ -44,6 +50,8 @@ def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
         return None  # older run configs and standalone relay callers
     path = pathlib.Path(cfg["request_guard"])
     path.parent.mkdir(parents=True, exist_ok=True)
+    if collected(path, str(cfg.get("message") or "")).exists():
+        raise FileExistsError("this Board message already completed; repeated submission blocked")
     path.mkdir()  # FileExistsError: another run owns this thread, even if its watcher died
     record = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
     record.update(provider="codex", status="unknown")
@@ -71,5 +79,9 @@ def receipt(path: pathlib.Path | None, **facts: Any) -> None:
 def completed(path: pathlib.Path | None) -> None:
     if path is not None:
         # Called only by the owning relay after its matching native exec completed and exited.
-        (path / "request.json").unlink()
+        record = json.loads((path / "request.json").read_text(encoding="utf-8"))
+        archive = collected(path, str(record["message"]))
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        receipt(path, status="completed")
+        (path / "request.json").replace(archive)
         path.rmdir()

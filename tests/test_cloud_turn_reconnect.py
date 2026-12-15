@@ -76,6 +76,9 @@ class Reconnect(unittest.TestCase):
         self.assertFalse(any(e.get("is_error") for e in events))
         self.assertFalse(cloudturns.guard(self.tid).exists())
         self.assertEqual(sum(e['type'] == 'board.finished' for e in events), 1)
+        with self.assertRaises(FileExistsError):
+            cloudturns.claim({**self.cfg, "run": "duplicate"})
+        self.assertIn("already collected", cloudturns.reason(self.tid, self.thread, "m1"))
         path = cloudturns.claim({**self.cfg, "run": "r2", "message": "m2"})
         self.assertEqual(json.loads((path / "request.json").read_text())["message"], "m2")
 
@@ -87,6 +90,23 @@ class Reconnect(unittest.TestCase):
         self.assertTrue(cloudturns.guard(self.tid).exists())
         record = json.loads((cloudturns.guard(self.tid) / "request.json").read_text())
         self.assertEqual(record["session"], "remote")
+
+    def test_watcher_death_with_partial_output_is_failed_and_never_retried(self):
+        cloudturns.claim(self.cfg)
+        self.thread.update(run="running", title="repair", status="working")
+        self.msg.update(state="running", at=store.now())
+        events = [{"type": "item.completed", "item": {"type": "agent_message", "text": "plausible partial answer"}}]
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(e) for e in events)), \
+                mock.patch.object(store, "save_and_push"), \
+                mock.patch.object(runs.summaries, "summarize_then_settle", side_effect=AssertionError("not an answer")):
+            runs.read_run(self.tid, self.msg, 0, self.folder / "run.jsonl")
+        self.assertEqual(self.msg["state"], "failed")
+        self.assertIn("unresolved", self.msg["answer"])
+        self.assertNotIn("autoContinue", self.thread)
+        self.assertNotIn("limit", self.thread)
+        self.assertFalse(any(o.get("label") == "continue" for o in self.thread["options"]))
+        with mock.patch.object(runs, "_enqueue", side_effect=AssertionError("no retry")):
+            runs.auto_continue(self.tid, "m1", 1)
 
     def test_expired_retry_cannot_erase_legacy_uncertain_receipt(self):
         text = "Check Cloud thread remote-1 (message message-1) before retrying submission"
@@ -133,6 +153,10 @@ class Reconnect(unittest.TestCase):
                 codex_cloud.plan_run(RunContext(self.tid, self.thread, self.msg, "r2", "new text"))
         self.assertEqual(self.thread["cloudSid"], "remote")
 
+    def test_historical_local_disconnect_does_not_block_a_healthy_cloud_session(self):
+        self.msg.update(state="failed", brokeOff=True)
+        self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
+
     def test_prelaunch_stop_does_not_claim_or_submit(self):
         pathlib.Path(self.cfg["stop_file"]).touch()
         with mock.patch.object(relay.subprocess, "Popen", side_effect=AssertionError("stopped")), mock.patch.object(relay, "emit"):
@@ -145,7 +169,7 @@ class Reconnect(unittest.TestCase):
                       {"remoteCancelConfirmed": False}, {"brokeOff": True}, {"stalled": 10}):
             with self.subTest(facts=facts):
                 self.msg.clear()
-                self.msg.update(id="m1", thread=self.tid, state="failed", **facts)
+                self.msg.update(id="m1", thread=self.tid, state="failed", launchSkills=[], **facts)
                 self.assertIn("unresolved", cloudturns.reason(self.tid, self.thread))
                 self.assertFalse(limits.retry_run(self.tid, self.thread, self.msg, "retry"))
 

@@ -248,7 +248,7 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold") or t.get("held"):
         return False
     from . import cloudturns
-    blocked = cloudturns.reason(tid, t)
+    blocked = cloudturns.reason(tid, t, str(msg.get("id") or ""))
     if blocked:
         t["needs"] = blocked
         t.pop("limit", None)
@@ -313,7 +313,7 @@ def resume_due(now: str | None = None) -> list[str]:
             if not t or not msg or t.get("limit") != lim or tid in store.procs:
                 continue
             from . import cloudturns
-            blocked = cloudturns.reason(tid, t)
+            blocked = cloudturns.reason(tid, t, str(msg.get("id") or ""))
             if blocked:
                 t["needs"] = blocked
                 t.pop("limit", None)

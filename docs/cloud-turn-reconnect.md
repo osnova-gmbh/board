@@ -42,6 +42,7 @@ provider, model and environment. Thread-start events and uncertain-submit diagno
 empty, torn or abandoned guards still block. Competing relays cannot both claim admission. Changing model or
 environment cannot evade the unresolved guard and create a replacement session.
 
+Collected request receipts remain on disk by Board message id, so replaying a completed message cannot submit it twice.
 Only matching stream completion followed by a successful child exit and no reported error releases admission.
 Stop, EOF, unknown errors, uncertain acknowledgement and active-turn rejection keep it blocked. A mismatched
 native thread stops collection before another turn's output can be attributed. An error or local stop no longer
@@ -49,7 +50,7 @@ emits a false `board.finished`/remote-request-finished receipt. Even a known pre
 retains the guard: availability is sacrificed where exec supplies no dependable acceptance receipt.
 
 Run admission, retry scheduling and expired retries respect the blocked wait. Legacy active/uncertain errors,
-unconfirmed remote stops and saved disconnections also block without altering their saved messages. User stop
+unconfirmed remote stops and saved cloud disconnections also block without altering their saved messages. User stop
 holds and closed (`status: done`) threads are preserved. No local execution, new session or paid API fallback
 is introduced. T614's saved model/environment selection remains intact. T630 PR #563 at
 `37df3763325c73712c3330bc8ebb5ea3e9cdf188` was inspected: it changes `board/cloudmerge.py`,
