@@ -40,6 +40,15 @@ class TheSetting(unittest.TestCase):
         self.assertEqual(cloud.github_url("not a repo"), "")
         self.assertEqual(cloud.github_url("https://gitlab.com/a/b"), "")
 
+    def test_effort_change_starts_a_fresh_claude_cloud_session(self):
+        t = thread(cloud=True, cloudSid="session_existing", cloudModel="claude-sonnet-5-5",
+                   cloudPick="claude-sonnet-5-5", cloudEffort="low", effort="low")
+        self.assertEqual(cloud.session(t), "session_existing")
+        t["effort"] = "high"
+        self.assertEqual(cloud.session(t), "")
+        cfg = cloud.run_config("T5", t, "read-only review")
+        self.assertEqual((cfg["model"], cfg["effort"], cfg["session"]), ("claude-sonnet-5-5", "high", ""))
+
     def test_on_with_extra_repos_and_off_forgets_the_session(self):
         t = thread()
         self.assertEqual(cloud.set_cloud("T5", True, ["https://github.com/osnova-gmbh/cogit-core.git"]), "")

@@ -1,0 +1,157 @@
+{
+  "screenshots": [
+    {
+      "path": "settings-1440-decisions.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Decisions"
+    },
+    {
+      "path": "settings-1440-limits.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Limits & Safety"
+    },
+    {
+      "path": "settings-1440-paths.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Never Touch Paths"
+    },
+    {
+      "path": "settings-1440-repository-error.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: visible repository error"
+    },
+    {
+      "path": "settings-1440-repository.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: repository controls"
+    },
+    {
+      "path": "settings-1440-reviews.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Reviews"
+    },
+    {
+      "path": "settings-1440-runs.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Runs"
+    },
+    {
+      "path": "settings-390-decisions.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Decisions"
+    },
+    {
+      "path": "settings-390-limits.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Limits & Safety"
+    },
+    {
+      "path": "settings-390-paths.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Never Touch Paths"
+    },
+    {
+      "path": "settings-390-repository-error.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: visible repository error"
+    },
+    {
+      "path": "settings-390-repository.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: repository controls"
+    },
+    {
+      "path": "settings-390-reviews.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Reviews"
+    },
+    {
+      "path": "settings-390-runs.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Runs"
+    }
+  ],
+  "videos": [
+    "settings-videos/page@60f3a39b9a0f39670b7c9556a53a3cd9.webm",
+    "settings-videos/page@67ad7b32b5bbe52635eba812aeff878a.webm"
+  ],
+  "settings_verification": {
+    "1440": {
+      "revision": "4f3aa818594cfa16b3b76d10f2e8ee068be46bff",
+      "url": "http://127.0.0.1:60763",
+      "settings_file": "/tmp/pytest-of-agent/pytest-28/test_settings_four_tabs_persis0/settings.json",
+      "policy_file": "/tmp/pytest-of-agent/pytest-28/test_settings_four_tabs_persis0/policy.json",
+      "browser_errors": [],
+      "video": "settings-videos/page@60f3a39b9a0f39670b7c9556a53a3cd9.webm",
+      "restart_persistence": "pass"
+    },
+    "390": {
+      "revision": "4f3aa818594cfa16b3b76d10f2e8ee068be46bff",
+      "url": "http://127.0.0.1:32965",
+      "settings_file": "/tmp/pytest-of-agent/pytest-28/test_settings_four_tabs_persis1/settings.json",
+      "policy_file": "/tmp/pytest-of-agent/pytest-28/test_settings_four_tabs_persis1/policy.json",
+      "browser_errors": [],
+      "video": "settings-videos/page@67ad7b32b5bbe52635eba812aeff878a.webm",
+      "restart_persistence": "pass"
+    }
+  },
+  "test_authenticity": {
+    "server": "python -I server.py, repository browser fixture",
+    "state": "isolated BOARD_DATA, settings, policy, usage ledger",
+    "browser": "real Chromium /usr/bin/chromium, no intercepted HTTP",
+    "caps": "real /api/send-now + disk + /api/state + restart; seeded ledger costs; no paid model called",
+    "routing": "real tier/request/argument functions; existing deterministic provider-transport tests; no authenticated provider job executed"
+  },
+  "results": {
+    "browser": "7 passed",
+    "focused_regressions": "83 passed, 4 subtests",
+    "ruff": "passed",
+    "mypy": "passed (88 source files)",
+    "javascript": "passed",
+    "encoding": "passed",
+    "strict_signals": "9 passed"
+  },
+  "visual_review": "See README.md; four-tab structure preserved, repository row and fixed feedback checked at 1440 and 390."
+}

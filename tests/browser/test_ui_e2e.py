@@ -419,6 +419,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         routes.nth(1).get_by_label("From engine", exact=True).select_option("codex")
         routes.nth(1).get_by_label("To engine", exact=True).select_option("antigravity")
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
+        page.get_by_label("Pi per-thread cap (USD)", exact=True).fill("6")
+        page.get_by_label("Pi per-day cap (USD)", exact=True).fill("21")
         page.locator('[data-preset=".env*"]').click()
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
         expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
@@ -460,6 +462,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
         saved = json.loads((tmp_path / "settings.json").read_text())
         assert saved["local_runs_max"] == 7
+        assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
         assert saved["review_routing"]["matrix"]["claude"] == "codex"
         policy = json.loads((tmp_path / "policy.json").read_text())
         assert "t669-production" in policy["production_names"]
@@ -598,13 +601,19 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
     (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False,
         "cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
     (tmp_path / "usage.jsonl").write_text(json.dumps({"ev": "start", "run": "past-paid-run", "thread": tid if cap_kind == "per_thread" else "Tother",
-        "engine": "pi", "cost": 5 if cap_kind == "per_thread" else 20, "at": time.time()}) + "\n")
+        "engine": "pi", "cost": 5 if cap_kind == "per_thread" else 10, "at": time.time()}) + "\n"
+        + (json.dumps({"ev": "call", "engine": "pi", "cost": 10, "at": time.time()}) + "\n" if cap_kind == "per_day" else ""))
     with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page()
         page.goto(url)
         response = page.request.post(url + "/api/send-now", data={"id": "cap-message"}, headers={"Origin": url})
         assert response.status == 200, response.text()
+        usage = page.request.get(url + "/api/usage").json()
+        paid = next(r for r in usage["engines"] if r["engine"] == "pi")
+        assert paid["estimated_spend"] == (5 if cap_kind == "per_thread" else 20)
+        assert paid["measured_calls"] == (0 if cap_kind == "per_thread" else 1)
+        assert usage == page.request.get(url + "/api/stats").json()["usage"]
         disk = json.loads((tmp_path / "state.json").read_text())
         saved = next(m for m in disk["messages"] if m["id"] == "cap-message")
         assert saved["state"] == "failed" and cap_kind.replace("_", " ") in saved["answer"]

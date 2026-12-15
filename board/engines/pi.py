@@ -10,7 +10,7 @@ import sys
 import uuid
 from typing import Any
 
-from .. import agents, config, continuity
+from .. import agents, config
 from .caps import CAPS
 from .oneshot import PI_READ_TOOLS, reply, thinking
 from .wording import SIGNATURES as _WORDING
@@ -57,6 +57,7 @@ class Pi:
         return agents.takeover(tid, thread, "pi")
 
     def _runner(self, tid: str, t: dict[str, Any], run_id: str, text: str, **more: Any) -> tuple[RunPlan, pathlib.Path]:
+        from .. import continuity
         why = continuity.over_cap("pi", str(t.get("reviewOf") or tid))
         if why:
             raise RuntimeError(why)
@@ -90,6 +91,7 @@ class Pi:
         """One read-only call (the decision engine's; DeepSeek through OpenRouter by default): one print-mode run, no
         saved session, read-only tools, no extensions or skills from the folder. The prompt goes on stdin."""
         from .. import usage      # (here: these import the board's runs, which import the drivers)
+        from .. import continuity
         why = continuity.over_cap("pi", summary_thread or "")
         if why:
             return "", {"error": why, "secs": 0.0}
