@@ -14,6 +14,8 @@ import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import run_tmp
+
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-self-cleanup-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -458,11 +460,10 @@ class Marks(unittest.TestCase):
 
 class TheTestRunItself(unittest.TestCase):
     def test_this_run_puts_its_temp_files_in_one_folder_removed_at_the_end(self):
-        import run_tmp as conftest
-        self.assertEqual(pathlib.Path(tempfile.gettempdir()), conftest.RUN_TMP)
-        self.assertTrue(conftest.RUN_TMP.name.startswith("board-testrun-"))
-        self.assertTrue(TMP.is_relative_to(conftest.RUN_TMP))
-        self.assertEqual(os.environ["TMPDIR"], str(conftest.RUN_TMP))   # what a test starts puts its files there too
+        self.assertEqual(pathlib.Path(tempfile.gettempdir()), run_tmp.RUN_TMP)
+        self.assertTrue(run_tmp.RUN_TMP.name.startswith("board-testrun-"))
+        self.assertTrue(TMP.is_relative_to(run_tmp.RUN_TMP))
+        self.assertEqual(os.environ["TMPDIR"], str(run_tmp.RUN_TMP))   # what a test starts puts its files there too
 
 
 if __name__ == "__main__":
