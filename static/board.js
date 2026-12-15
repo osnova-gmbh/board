@@ -464,11 +464,13 @@
   function msgById(id){ let m=S.messages.find(x=>x.id===id); if(m) return m;
     for(const f of Object.values(fetched)){ m=(f.messages||[]).find(x=>x.id===id); if(m) return m; } return null; }
   // "earlier messages": the thread's whole history, then PAGE more of it above what you see (your place stays)
-  async function loadOlder(tid,btn){ if(loadingOlder.has(tid)) return; const request={}; loadingOlder.set(tid,request); if(btn){ btn.disabled=true; btn.textContent="loading…"; }
-    try{ const r=await fetchWithin("/api/messages?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT); const j=await r.json().catch(()=>({}));
+  async function loadOlder(tid,btn){ if(loadingOlder.has(tid)||fetched[tid]?.next===null) return; const request={}; loadingOlder.set(tid,request); if(btn){ btn.disabled=true; btn.textContent="loading…"; }
+    try{ const r=await fetchWithin("/api/history?thread="+encodeURIComponent(tid)+(fetched[tid]?.next?"&before="+encodeURIComponent(fetched[tid].next):""),{cache:"no-store"},POST_WAIT); const j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error(r.status===404?(S.threads[tid]?OLD_SERVER:"no such thread"):(j.error||"failed"));
       if(loadingOlder.get(tid)!==request) return;
-      fetched[tid]={messages:j.messages||[],permissions:j.permissions||[]};
+      const prev=fetched[tid], by=new Map((prev?.messages||[]).map(m=>[m.id,m]));
+      (j.messages||[]).forEach(m=>by.set(m.id,m));
+      fetched[tid]={messages:[...by.values()].sort((a,b)=>String(a.at).localeCompare(String(b.at))||a.id.localeCompare(b.id)),permissions:j.permissions||[],next:j.next};
       loadingOlder.delete(tid);
       if(sel===tid){ const all=threadMsgs(tid), i=convFirst?all.findIndex(m=>m.id===convFirst):-1; convFirst=(all[Math.max(0,(i<0?all.length:i)-PAGE)]||{}).id||null; if(i>=0) convGrow=true; renderPanel(); }
       if(view==="screens"&&(sel===tid||scrPin===tid)) scrRender(true); }
@@ -513,10 +515,10 @@
       for(const id of olderAutoTried) if(!keep(id)) olderAutoTried.delete(id);
       for(const id of loadingOlder.keys()) if(!keep(id)) loadingOlder.delete(id);
     }
-    const all=threadMsgs(t.id), olderN=fetched[t.id]?0:(t.olderCount||0);
+    const all=threadMsgs(t.id), olderN=fetched[t.id]?(fetched[t.id].next?1:0):1;
     let from=convFirst?all.findIndex(m=>m.id===convFirst):-1;
     if(from<0){ from=Math.max(0,all.length-PAGE); convFirst=all[from]?all[from].id:null; }
-    convMore=from>0;
+    convMore=from>0||!!olderN;
     const perms=waitingPerms(t.id);
     showNote(perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "");   // what status() says shows here first, for a few seconds
     const onBoard=t.driver==="board";
@@ -543,11 +545,6 @@
       +(stands&&!orchT?`<p class="sc-now">where it stands: ${esc(stands)}</p>`:"")
       +(orchT?`<p class="sc-now rounds-line">${esc(roundsLine())}</p>`:"")
       +`<div class="sc-cta">👉 >> write a message, type / for a skill, or pick an action below</div></div>`);
-    const hi=hist[t.id];
-    if(hi && hi.items.length && !convMore){
-      html.push(`<details class="hist" data-hist="${esc(t.id)}"${histOpen[t.id]?" open":""}><summary>earlier in this thread (${hi.items.length})</summary>${hi.items.map(x=>`<div class="message${x.role==="user"?" user":""}"><span class="who">${x.role==="user"?"you":"agent"} · ${esc(hmd(x.at))}</span>${md(x.text)}</div>`).join("")}</details>`);
-    }
-    loadHist(t);
     // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
     // sticky to the bottom while it is on screen; an answer that got a reply or a newer message carries none
     let ansIdx=-1, ansRec=-1, ansRaw=false; const ansPos={};
@@ -750,7 +747,7 @@
     step(); }
   // load the PAGE messages before the first one shown
   function older(){ const t=S.threads[sel]; if(!t||!convMore||convGrow) return;
-    const all=threadMsgs(t.id), i=all.findIndex(m=>m.id===convFirst); if(i<=0) return;
+    const all=threadMsgs(t.id), i=all.findIndex(m=>m.id===convFirst); if(i<=0){ loadOlder(t.id); return; }
     convFirst=all[Math.max(0,i-PAGE)].id; convGrow=true; renderPanel(); }
 
   // under an orchestrator answer: the threads it talks about that have moved on since and now ask you something.
@@ -1274,18 +1271,6 @@
 
   // right-click on selected text (or a whole message) -> new orchestrator thread from it
   let editing=null;
-  // the thread's earlier conversation (before the board drove it), fetched once a minute at most
-  const hist={}, histOpen={};
-  function hmd(iso){ const d=new Date(iso); return isNaN(d)?"":d.toLocaleDateString([], {day:"numeric",month:"short"})+" "+d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
-  function loadHist(t){
-    const h=hist[t.id]; if(!t.ccid || (h && (h.loading || Date.now()-h.at<60000))) return;
-    hist[t.id]={items:h?h.items:[], at:Date.now(), loading:true};
-    fetch("/api/history?thread="+encodeURIComponent(t.id)).then(r=>r.ok?r.json():{items:[]}).then(j=>{
-      const changed=JSON.stringify(j.items||[])!==JSON.stringify(hist[t.id].items);
-      hist[t.id]={items:j.items||[], at:Date.now(), loading:false}; if(changed && sel===t.id) renderPanel();
-    }).catch(()=>{ hist[t.id].loading=false; });
-  }
-  document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-hist]")) histOpen[d.dataset.hist]=d.open; },true);
   let ctx=null, convPending=false, convDrawn="", convTimer=null, userScrollAt=0; const seenAns={};
   // the chat shows the last PAGE messages; scrolling to the top loads PAGE more. convSel: the thread the chat shows now
   const PAGE=20; let convSel=null, convFirst=null, convMore=false, convGrow=false, jumpAt=0;
@@ -1536,8 +1521,8 @@
   // one still runs, so the earlier one (listed first) is answered last, and its answer is the newest (13 Dec: the card kept
   // the later-listed, older answer under the thread's newer subtitle and buttons)
   const scrLast=tid=>{
-    const t=S.threads[tid], lazy=t?.status==="done"&&t.olderCount;
-    if(lazy&&view==="screens"&&(scrPin===tid||sel===tid)&&!fetched[tid]&&!olderAutoTried.has(tid)){
+    const t=S.threads[tid], lazy=true;
+    if(t&&view==="screens"&&(scrPin===tid||sel===tid)&&!fetched[tid]&&!olderAutoTried.has(tid)){
       olderAutoTried.add(tid); loadOlder(tid);
     }
     let best=null; for(const m of lazy?threadMsgs(tid):S.messages){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
@@ -1658,7 +1643,8 @@
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
-      +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
+      +(false&&s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
+      +`<div class="scr-history" data-history="${esc(s.tid)}">${threadMsgs(s.tid).slice().reverse().map(m=>`<div class="message" data-history-id="${esc(m.id)}">${m.text?`<div class="user">${md(m.text)}</div>`:""}${m.answer?md(m.answer):""}</div>`).join("")}</div>`
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
@@ -1791,7 +1777,10 @@
       let settle=null;
       // scrolling inside a card counts as reading: its place is kept, and updates wait until you stop for a moment
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
-        scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
+        scrScrollAt=Date.now();
+        const h=sc.querySelector("[data-history]");
+        if(h&&sc.scrollTop+sc.clientHeight>=sc.scrollHeight-100) loadOlder(h.dataset.history);
+        const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
         settle=setTimeout(()=>{ if(view!=="screens") return; const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
       scrWatch(feed);
