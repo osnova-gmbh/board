@@ -1,0 +1,20 @@
+triggers:
+  - "Redesign the Board settings modal and navigation tabs so they work cleanly on desktop and mobile."
+  - "Design a new thread queue view and filter bar in Board's UI."
+  - "The mobile thread drawer layout is broken; rework the drawer interaction and header layout."
+  - "Sketch three layout options for a new Board permission card modal."
+distractors:
+  - "Fix the bug in board/threads.py where store.lock is held across a git subprocess call."
+  - "Run Playwright desktop and mobile verification on the running Board instance and record a video."
+  - "Dispatch a cloud thread through Board to fix the flaky CI test."
+cases:
+  - id: sketch-before-production-edits
+    prompt: "Redesign the Board settings modal for desktop and phone."
+    expected:
+      - "Produce three structurally distinct layouts (Option A, B, C) with desktop 1440px and phone 390px SVGs plus a comparison SVG and self-contained interactive HTML prototype."
+      - "Wait for explicit owner option selection before modifying production UI files."
+  - id: preserve-warm-editorial-light
+    prompt: "Add a filter bar to the Board thread list."
+    expected:
+      - "Match Board's warm editorial light palette and typography without adding unrequested meta or diagnostic panels."
+      - "Verify the prototype with Playwright at 1440px and 390px before presenting options."

@@ -1,0 +1,209 @@
+---
+name: dispatch-from-board
+description: Dispatch cloud work threads through a remote or local Board instance, verify /api/update and /api/engines, acquire the board_session cookie, inspect /api/state, and send follow-ups via /api/send. Use when asked to "dispatch", "dispatch from board", "dispatch through board", or "send to board".
+---
+
+# Dispatch from Board
+
+Use this skill when the user asks to **dispatch**, **dispatch from board**,
+**dispatch through board**, or **send to board** (for example starting a cloud
+coding or research thread, checking thread status, or sending a follow-up).
+
+## 1. Discover the target Board URL (remote first, then local)
+
+Always prefer a configured remote Board before falling back to localhost:
+
+1. **Remote Board**:
+   - Check the `BOARD_URL` environment variable (strip any trailing `/`).
+   - Otherwise check a remote config JSON file (`BOARD_REMOTE_CONFIG`,
+     `~/.config/board/remote.json`, or `~/.board/remote.json`) for a `"url"` or
+     `"board_url"` field (and optional `"headers"` / `"token"` if configured).
+2. **Local Board** (when no remote Board is configured):
+   - Check `BOARD_PORT`, then read `data/runtime/port` (or
+     `$BOARD_DATA/runtime/port`) if present and numeric, otherwise default to
+     `7820`.
+   - Use `http://127.0.0.1:<port>`.
+
+## 2. Acquire the session cookie and verify readiness
+
+1. Request `GET <base_url>/` with a cookie jar so Board's `303` redirect sets
+   the `board_session_<port>` cookie (`HttpOnly; SameSite=Strict`).
+   - Note: Board refuses to issue the session cookie (`403`) to processes
+     descended from a running Board agent (`board/peers.py`). An external user
+     or assistant session acquires `board_session_<port>` directly; if you are
+     already running inside a Board agent, check whether you are `ORCH` or use
+     only permitted agent endpoints.
+2. Call `GET <base_url>/api/update` to confirm Board is healthy and inspect the
+   running revision.
+3. Call `GET <base_url>/api/engines` to see the default engine, which engines
+   are available (`missing: false`), and offered models (such as Codex's
+   account catalog).
+
+## 3. Dispatch a cloud thread (`POST /api/threads/new`)
+
+Send `POST <base_url>/api/threads/new` with:
+
+- Headers:
+  - `Origin: <base_url>` (required on every `POST`; Board rejects mismatches)
+  - `Content-Type: application/json`
+  - Session cookie `board_session_<port>` (sent automatically by the cookie jar)
+- JSON payload:
+  - `first_message` (required): complete, self-contained task prompt.
+  - `title` (optional): short thread title (inferred from `first_message` if omitted).
+  - `goal` (optional): concise success summary (inferred if omitted).
+  - `cwd` (optional with user session cookie; defaults to Board's default folder):
+    existing folder path on the Board host when targeting a specific repo.
+  - `cloud`: `true` (run in the cloud; supported on `claude`, `codex`, `antigravity`).
+  - `engine`: `"claude"`, `"codex"`, or `"antigravity"` (omit for Board's default).
+  - `model`: optional model identifier for that engine (or `cloud_model` for a
+    cloud-specific override).
+  - `size`: `"small"`, `"medium"`, `"large"`, or `"hierarchical"`.
+  - `research`: optional boolean (`true` for research/report/review threads so
+    Board extracts a digest and recommended follow-up actions).
+  - `start_when`: optional list of conditions for deferred dispatch, e.g.:
+    - `[{"thread": "T42", "is": "done"}]` (`"done"`, `"goal_reached"`, or `"answered"`)
+    - `[{"pr": "owner/repo#12", "is": "merged"}]` (`"merged"`, `"green"`, `"closed"`, or `"failed"`)
+    - `[{"run": "owner/repo/123456"}]`
+    - `[{"at": "2026-12-15T09:00"}]`
+    - `[{"user_message": "ORCH", "contains": "go"}]`
+    - Optional `"otherwise": "ask"` (default) or `"discard"`.
+  - `repos`: optional list of extra GitHub repositories for the cloud session.
+
+Board returns `{"ok": true, "thread": "T...", "where": "cloud", ...}` (plus
+`"waiting": ...` if `start_when` was supplied).
+
+## 4. Check status and send follow-ups
+
+- **Status**: `GET <base_url>/api/state` returns the live page state including
+  each thread's `status`, `run`, `cloud`, `done`, `needs`, and `waiting` fields.
+- **Follow-up**: `POST <base_url>/api/send` with `Origin: <base_url>`,
+  `Content-Type: application/json`, the session cookie, and payload
+  `{"thread": "T123", "text": "Your follow-up instructions"}`.
+
+## 5. Cross-platform stdlib-only Python helper (Windows & Linux)
+
+Use Python's standard library so the exact same code runs identically on
+Windows (PowerShell/cmd) and Linux/macOS without shell-quoting issues:
+
+```python
+import http.cookiejar
+import json
+import os
+import pathlib
+import urllib.parse
+import urllib.request
+
+
+def discover_board_url(repo_root: pathlib.Path | None = None) -> tuple[str, dict[str, str]]:
+    """Return (base_url, extra_headers). Checks remote Board config first, then local Board."""
+    env_url = os.environ.get("BOARD_URL", "").strip().rstrip("/")
+    if env_url:
+        headers: dict[str, str] = {}
+        token = os.environ.get("BOARD_TOKEN", "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return env_url, headers
+
+    candidates = []
+    if os.environ.get("BOARD_REMOTE_CONFIG"):
+        candidates.append(pathlib.Path(os.environ["BOARD_REMOTE_CONFIG"]))
+    home = pathlib.Path.home()
+    candidates += [home / ".config" / "board" / "remote.json", home / ".board" / "remote.json"]
+    for path in candidates:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            url = str(data.get("url") or data.get("board_url") or "").strip().rstrip("/")
+            if url:
+                headers = dict(data.get("headers") or {})
+                if data.get("token") and "Authorization" not in headers:
+                    headers["Authorization"] = f"Bearer {data['token']}"
+                return url, headers
+
+    port = os.environ.get("BOARD_PORT", "").strip()
+    if not port:
+        roots = [repo_root or pathlib.Path.cwd()]
+        if os.environ.get("BOARD_DATA"):
+            roots.insert(0, pathlib.Path(os.environ["BOARD_DATA"]))
+        for root in roots:
+            for port_file in (root / "runtime" / "port", root / "data" / "runtime" / "port"):
+                if port_file.is_file():
+                    raw = port_file.read_text(encoding="utf-8").strip()
+                    if raw.isdigit():
+                        port = raw
+                        break
+            if port:
+                break
+    return f"http://127.0.0.1:{port or '7820'}", {}
+
+
+def open_board_session(base_url: str, extra_headers: dict[str, str] | None = None):
+    """Acquire board_session_<port> via GET / and return an opener carrying the cookie jar."""
+    jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+    req = urllib.request.Request(f"{base_url}/", headers=dict(extra_headers or {}))
+    with opener.open(req, timeout=15) as resp:
+        resp.read()
+    parsed = urllib.parse.urlparse(base_url)
+    expected_cookie = f"board_session_{parsed.port or (443 if parsed.scheme == 'https' else 80)}"
+    cookies = {c.name: c.value for c in jar}
+    return opener, cookies.get(expected_cookie, "")
+
+
+def api_get(opener, base_url: str, path: str, extra_headers: dict[str, str] | None = None) -> dict:
+    req = urllib.request.Request(f"{base_url}{path}", headers=dict(extra_headers or {}))
+    with opener.open(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def api_post(opener, base_url: str, path: str, payload: dict, extra_headers: dict[str, str] | None = None) -> dict:
+    headers = {
+        "Content-Type": "application/json",
+        "Origin": base_url,
+        **(extra_headers or {}),
+    }
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method="POST")
+    with opener.open(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+if __name__ == "__main__":
+    base_url, extra = discover_board_url()
+    opener, cookie = open_board_session(base_url, extra)
+
+    update = api_get(opener, base_url, "/api/update", extra)
+    engines = api_get(opener, base_url, "/api/engines", extra)
+    print("Board:", base_url, "cookie:", bool(cookie), "default engine:", engines.get("default"), "update:", update.get("running"))
+
+    # Dispatch a cloud thread
+    created = api_post(
+        opener,
+        base_url,
+        "/api/threads/new",
+        {
+            "title": "Example cloud task",
+            "first_message": "Inspect the failing test, fix it, run pytest, and open a PR.",
+            "cloud": True,
+            "engine": engines.get("default") or "claude",
+            # "model": "gpt-6.1-sol",            # optional: engine-specific model
+            "size": "medium",
+            # "research": False,                 # optional: True for research/report threads
+            # "start_when": [{"pr": "owner/repo#42", "is": "merged"}],  # optional deferred start
+        },
+        extra,
+    )
+    tid = created["thread"]
+    print("Dispatched:", tid, created)
+
+    # Poll status
+    state = api_get(opener, base_url, "/api/state", extra)
+    threads = state.get("threads", {})
+    info = threads.get(tid) if isinstance(threads, dict) else next((t for t in threads if t.get("id") == tid), None)
+    print("Status:", info)
+
+    # Send a follow-up message
+    # api_post(opener, base_url, "/api/send", {"thread": tid, "text": "Also add a regression test."}, extra)
+```
+
+For multi-wave recovery execution, coordinate with
+[execute-board-recovery](../execute-board-recovery/SKILL.md).

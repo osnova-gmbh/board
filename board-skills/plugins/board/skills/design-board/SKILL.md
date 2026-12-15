@@ -1,6 +1,6 @@
 ---
 name: design-board
-description: Design or significantly change any Board UI view, modal, tab, navigation, or interaction using three sketch-first options and owner selection before production edits.
+description: Design or significantly change any Board UI view, modal, tab, navigation, or interaction using three sketch-first options and owner selection before production edits. Use when designing, redesigning, or changing Board UI views, modals, tabs, navigation, or interactions.
 ---
 
 # Sketch first
