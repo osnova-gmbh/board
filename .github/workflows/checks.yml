@@ -2,16 +2,20 @@ name: checks
 
 on:
   push:
-    branches: [main, 'trunk-merge/**']
+    # Trunk Merge Queue tests speculative commits via temporary draft PRs on
+    # trunk-merge/** (pull_request), so omit trunk-merge/** here to avoid
+    # running the full suite twice per queued PR.
+    branches: [main]
   pull_request:
   merge_group:
   workflow_dispatch:
 
-# A newer push to the same pull request supersedes its run. Main runs are not
-# cancelled once started, but a burst of merges queues only the newest one.
+# A newer push to the same regular pull request supersedes its run. Main and
+# Trunk queue runs are not cancelled once started; a burst of merges queues
+# only the newest main run.
 concurrency:
   group: checks-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') }}
 
 permissions:
   contents: read
@@ -29,7 +33,7 @@ jobs:
       # On pull_request HEAD is the test merge and its first parent is the base.
       # Disabling rename detection checks both old and new names.
       - id: paths
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
         run: |
           git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           if grep -zEq '^(board/(agents|peers|app|cleanup|reviewgate)\.py|board/engines/.*|policy_hook\.py|pi_gate\.py|.*_runner\.py|start-board\.cmd)$' "$RUNNER_TEMP/changed"; then
@@ -48,7 +52,7 @@ jobs:
 
   ui-gate:
     needs: lint
-    if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true'
+    if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true' || startsWith(github.head_ref, 'trunk-merge/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -72,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && needs.lint.outputs.windows != 'true' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && needs.lint.outputs.windows != 'true' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
