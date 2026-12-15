@@ -328,12 +328,12 @@ class UsedByWhateverLetsItThrough(Base):
     def yes(self):
         return self.t["goAheads"]["user"]["production"]
 
-    def test_a_step_the_threads_own_settings_let_through_uses_the_yes(self):
-        # 6 Dec: a push allowed once went through this way, was never booked as used, and the yes stood on
+    def test_the_threads_own_settings_do_not_cover_a_chained_step(self):
         self.spoke("Deploy the fix to production.")
         self.t["allowed"] = ["Bash"]
-        self.assertEqual(permissions.take(self.request(self.PROD + " 2>&1 | tee deploy.log")), "allow")
-        self.assertEqual(store.state["permissions"][-1]["by"], "rule", "not the clean path: the thread's own settings")
+        self.assertEqual(permissions.take(self.request(self.PROD + " 2>&1 | tee deploy.log")), "deny")
+        self.assertFalse(self.yes().get("used"))
+        self.assertEqual(permissions.take(self.request(self.PROD)), "allow")
         self.assertEqual(self.yes().get("used"), "r1")
         self.t["runId"] = "r2"
         self.assertEqual(permissions.take(self.request(self.PROD, run="r2")), "card", "the next run needs a new yes")

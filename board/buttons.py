@@ -203,8 +203,8 @@ def control_message(text: str) -> bool:
 
 def board_option(o: dict[str, Any]) -> bool:
     """The button is one of the board's own, not a next step the agent or its answer named."""
-    label = " ".join(str(o.get("label") or "").split())
-    return bool(o.get("review") or o.get("batch") or o.get("matched") or BOARD_LABEL.match(label))
+    # parse_summary constructs only label/text/rec. A familiar label is never proof of origin.
+    return bool(o.get("_board") is True or o.get("review") or o.get("batch") or o.get("matched"))
 
 
 def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -274,9 +274,10 @@ def add_generated(tid: str | None, msg: dict[str, Any]) -> bool:
             or t.get("deciding") or t.get("status") == "done" or _latest_answer(tid or "") is not msg):
         return False
     opts = [o for o in t.get("options") or [] if isinstance(o, dict)]
-    if any(not board_option(o) and not o.get("gen") for o in opts):
-        return False                                  # the agent's own next steps stand
+    # A fallback label can be replaced for display, but never exempts a button from vet().
     board = [o for o in opts if not o.get("gen") and not FALLBACK_ONLY.match(" ".join(str(o.get("label") or "").split()))]
+    if any(not board_option(o) for o in board):
+        return False                                  # the agent's own next steps stand
     new = generated_buttons(gen, board) + board
     if new == opts:
         return False

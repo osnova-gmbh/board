@@ -64,15 +64,15 @@ class SecondLook(unittest.TestCase):
     def perm(self, rid):
         return next(p for p in store.state["permissions"] if p["id"] == rid)
 
-    def test_a_misread_step_goes_through_once_without_a_card(self):
+    def test_a_production_flag_stays_a_card_even_if_the_engine_reports_a_misread(self):
         what, rid = self.take(COHORT)
         self.assertEqual(what, "orchestrator")
         self.assertEqual(self.t["status"], "working", "no card, the row stays working")
         self.reply = "STEP: allow\nREASON: it runs the local release cohort check, nothing is deployed"
         steps.decide(rid)
         p = self.perm(rid)
-        self.assertEqual((p["state"], p["by"]), ("allowed", "orchestrator"))
-        self.assertIn("release cohort check", p["policy"]["why"])
+        self.assertEqual(p["state"], "waiting")
+        self.assertIn("production", p["policy"]["classes"])
         self.assertEqual(grants.current(self.t), {}, "no go-ahead for production: the next one is looked at again")
         self.assertIn("ONLY THE USER decides", self.calls[0])
         self.assertIn(COHORT, self.calls[0])
@@ -117,7 +117,7 @@ class SecondLook(unittest.TestCase):
         self.assertIn("PRODUCTION SYSTEMS", self.calls[0])
         self.assertIn("Every change to it is the user's", self.calls[0])
 
-    def test_a_read_in_a_thread_about_a_live_system_goes_through_without_a_card(self):
+    def test_a_credential_read_in_a_live_thread_stays_a_card(self):
         # T07, 9 Dec: a read-only Gmail search with the mailbox's key file was the user's card, only for the name
         self.t["title"] = "invoice processor: your live finance agent"     # its commands don't name it
         what, rid = self.take(HASH)
@@ -125,10 +125,10 @@ class SecondLook(unittest.TestCase):
         self.reply = "STEP: allow\nREASON: it prints a hash of the file, no secret and no change to the live system"
         steps.decide(rid)
         p = self.perm(rid)
-        self.assertEqual((p["state"], p["by"]), ("allowed", "orchestrator"))
+        self.assertEqual(p["state"], "waiting")
         self.assertNotIn("live", p["policy"])
         self.assertIn("PRODUCTION SYSTEMS", self.calls[0])
-        self.assertEqual(self.t["status"], "working")
+        self.assertEqual(self.t["status"], "need")
 
     def test_a_read_heavy_run_gets_its_second_looks_beyond_the_plain_cap(self):
         # 13 Dec: one run asked 29 steps one by one; past the plain cap four cards went to the user unlooked-at
@@ -136,7 +136,7 @@ class SecondLook(unittest.TestCase):
         _, rid = self.take(HASH)
         self.reply = "STEP: allow\nREASON: it prints a hash of the file, no secret"
         steps.decide(rid)
-        self.assertEqual(self.perm(rid)["state"], "allowed")
+        self.assertEqual(self.perm(rid)["state"], "waiting")
         self.assertEqual(len(self.calls), 1, "the orchestrator looked")
         steps._count["T1:r1"] = steps.CHECKS_PER_RUN
         _, rid = self.take(HASH, rid="d" * 12)
@@ -245,13 +245,13 @@ class StrictAsksEverything(SecondLook):
         self.assertEqual(self.take(COHORT)[0], "card")
         self.assertEqual(self.calls, [])
 
-    test_a_misread_step_goes_through_once_without_a_card = None          # type: ignore[assignment]
+    test_a_production_flag_stays_a_card_even_if_the_engine_reports_a_misread = None          # type: ignore[assignment]
     test_a_step_that_really_is_the_users_is_their_card = None            # type: ignore[assignment]
     test_no_answer_or_a_deny_is_the_users_card = None                    # type: ignore[assignment]
     test_the_users_no_stands_without_a_second_look = None                # type: ignore[assignment]
     test_own_patterns_money_and_people_go_straight_to_the_user = None    # type: ignore[assignment]
     test_a_change_to_a_live_system_is_looked_at_under_the_live_rule_and_stays_the_users = None  # type: ignore[assignment]
-    test_a_read_in_a_thread_about_a_live_system_goes_through_without_a_card = None  # type: ignore[assignment]
+    test_a_credential_read_in_a_live_thread_stays_a_card = None  # type: ignore[assignment]
     test_a_step_off_production_gets_no_live_rule = None                  # type: ignore[assignment]
     test_a_read_heavy_run_gets_its_second_looks_beyond_the_plain_cap = None  # type: ignore[assignment]
 

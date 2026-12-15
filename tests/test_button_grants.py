@@ -58,7 +58,7 @@ class Vet(unittest.TestCase):
         self.assertTrue(out[0]["grants"], "the button says what it grants")
 
     def test_the_boards_own_and_generated_buttons_pass_as_they_are(self):
-        mine = [{"label": "accept as done", "text": DEPLOY, "rec": False},
+        mine = [{"label": "accept as done", "text": DEPLOY, "rec": False, "_board": True},
                 {"label": "Go on", "text": DEPLOY, "gen": True},
                 {"label": "quality review", "text": DEPLOY, "review": "quality"}]
         self.assertEqual(buttons.vet("T1", mine), mine)

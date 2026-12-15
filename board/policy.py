@@ -3501,6 +3501,13 @@ def never_spelled(path: str, cwd: str = "", resolve: bool = True) -> str:
     if not s:
         return ""
     s = re.sub(r"\$\{?(?:HOME|USERPROFILE)\}?(?=/|\\|$)", "~", s)
+
+    def windows_folder(match: re.Match[str]) -> str:
+        name = (match[1] or match[2]).upper()
+        return os.environ.get(name) or ("~" if name == "USERPROFILE" else match[0])
+
+    s = re.sub(r"(?i)^(?:%(USERPROFILE|APPDATA|LOCALAPPDATA)%|\$env:(USERPROFILE|APPDATA|LOCALAPPDATA))(?=/|\\|$)",
+               windows_folder, s).replace("\\", "/")
     p = pathlib.Path(os.path.expanduser(s))
     if not p.is_absolute():
         p = pathlib.Path(cwd or ".") / p
@@ -3678,8 +3685,8 @@ def never_folder_holds(rules: list[dict[str, Any]], cwd: str) -> dict[str, Any] 
         dirs[:] = [d for d in dirs if d not in NT_SKIP]
         for n in [*dirs, *files]:
             seen += 1
-            if seen > NT_SCAN_LIMIT:
-                return None
+            if seen >= NT_SCAN_LIMIT:
+                return deep[0]  # incomplete scan: keep the folder read-only
             p = _nt_fold(os.path.join(root, n).replace("\\", "/"))
             for r in deep:
                 if _nt_covers(r, p) or _nt_covers(r, p + "/_"):
