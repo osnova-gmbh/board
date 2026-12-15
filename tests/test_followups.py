@@ -295,6 +295,11 @@ class Record(Base):
             self.assertEqual(len(self.pending()), event_count)
         self.assertEqual([a["thread"] for a in recorded["actions"]], ["T31", "T30"])
         self.assertEqual([a["where"] for a in recorded["actions"]], ["starts", "user"])
+        self.answer("T05", REPORT)
+        self.assertEqual(followups.watch(), ["T05"])
+        self.assertEqual([a["thread"] for a in t["followups"]["actions"][:2]], ["T31", "T30"])
+        self.assertEqual(followups.watch(), [])
+        self.assertEqual(len(self.pending()), event_count + 1)
 
     def test_record_superseded_only_by_a_different_valid_report(self):
         t = self.thread(status="done")
@@ -313,6 +318,16 @@ class Record(Base):
         self.assertEqual(followups.watch(), [])
         self.assertEqual(len(self.pending()), 1)
         self.assertEqual(t["status"], "done")
+
+    def test_new_valid_report_can_explicitly_recommend_no_actions(self):
+        t = self.thread(complete=True)
+        self.assertEqual(self.post({"thread": "T05", **self.DIGEST})[0], 200)
+        self.answer("T05", '```follow-ups\n{"found":"All addressed", "actions":[]}\n```')
+        self.assertEqual(followups.watch(), ["T05"])
+        self.assertEqual(t["followups"]["actions"], [])
+        self.assertEqual(t["followups"]["found"], "All addressed")
+        self.assertEqual(followups.watch(), [])
+        self.assertIn("no recommended actions", self.pending()[0]["line"])
 
     def test_legacy_record_without_report_signature_survives_missing_report(self):
         t = self.thread(complete=True)
