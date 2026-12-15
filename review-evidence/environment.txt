@@ -1,0 +1,17 @@
+python --version
+Python 3.12.14
+
+python -m pytest --version
+pytest 9.2.0
+
+python -m ruff --version
+ruff 0.17.7
+
+python -m mypy --version
+mypy 2.4.1 (compiled: yes)
+
+chromium --version
+Chromium 156.0.8078.79 built on Debian GNU/Linux 13 (trixie)
+
+ffmpeg -version
+ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers

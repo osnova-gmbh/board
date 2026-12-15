@@ -1,0 +1,206 @@
+{
+  "screenshots": [
+    {
+      "path": "01_desktop_1440_main.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "02_desktop_1440_screens.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "screens"
+    },
+    {
+      "path": "03_desktop_1440_done_chat.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "done chat"
+    },
+    {
+      "path": "04_desktop_1440_stats.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats"
+    },
+    {
+      "path": "05_desktop_1440_new_thread.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "new thread"
+    },
+    {
+      "path": "06_narrow_970_main.png",
+      "viewport": {
+        "width": 970,
+        "height": 800
+      },
+      "view": "main"
+    },
+    {
+      "path": "07_mobile_390_main.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "main"
+    },
+    {
+      "path": "08_desktop_1440_grouped.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "grouped"
+    },
+    {
+      "path": "09_desktop_1280_main.png",
+      "viewport": {
+        "width": 1280,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "09_desktop_1440_waiting.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "waiting"
+    },
+    {
+      "path": "10_accept_disabled.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "accepted"
+    },
+    {
+      "path": "settings-1440-decisions.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Decisions"
+    },
+    {
+      "path": "settings-1440-limits.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Limits & Safety"
+    },
+    {
+      "path": "settings-1440-paths.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Never Touch Paths"
+    },
+    {
+      "path": "settings-1440-reviews.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Reviews"
+    },
+    {
+      "path": "settings-1440-runs.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Runs"
+    },
+    {
+      "path": "settings-390-decisions.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Decisions"
+    },
+    {
+      "path": "settings-390-limits.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Limits & Safety"
+    },
+    {
+      "path": "settings-390-paths.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Never Touch Paths"
+    },
+    {
+      "path": "settings-390-reviews.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Reviews"
+    },
+    {
+      "path": "settings-390-runs.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Runs"
+    }
+  ],
+  "videos": [
+    "settings-videos/page@378310b1b8a83efc7ab9d281f4279a25.webm",
+    "settings-videos/page@ff125b49bd9b31ce54071d8a20c73be2.webm",
+    "videos/page@625443bb22c5daf0325c11b500f4dbbc.webm"
+  ],
+  "timings_ms": {
+    "cold_load_median": 447.0605099995737,
+    "stats_warm": 24.71571600108291
+  },
+  "payload_bytes": {
+    "state_gzip": 18558,
+    "initial_sse": 256620
+  },
+  "errors": [],
+  "settings_verification": {
+    "1440": {
+      "revision": "ca8c4f040e5c49740f82b9c8643f0d9e040c3b89",
+      "url": "http://127.0.0.1:44297",
+      "settings_file": "/tmp/pytest-of-agent/pytest-8/test_settings_four_tabs_persis0/settings.json",
+      "policy_file": "/tmp/pytest-of-agent/pytest-8/test_settings_four_tabs_persis0/policy.json",
+      "browser_errors": [],
+      "video": "settings-videos/page@378310b1b8a83efc7ab9d281f4279a25.webm",
+      "restart_persistence": "pass"
+    },
+    "390": {
+      "revision": "ca8c4f040e5c49740f82b9c8643f0d9e040c3b89",
+      "url": "http://127.0.0.1:57157",
+      "settings_file": "/tmp/pytest-of-agent/pytest-8/test_settings_four_tabs_persis1/settings.json",
+      "policy_file": "/tmp/pytest-of-agent/pytest-8/test_settings_four_tabs_persis1/policy.json",
+      "browser_errors": [],
+      "video": "settings-videos/page@ff125b49bd9b31ce54071d8a20c73be2.webm",
+      "restart_persistence": "pass"
+    }
+  }
+}

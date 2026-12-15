@@ -6,7 +6,7 @@ Tested source: `ca8c4f040e5c49740f82b9c8643f0d9e040c3b89`.
 Merged main: `9941432ba3b7b6b8fa85cd0e8291e42419c24506`.
 Previous reviewed head: `f300f9e6c90ad8184dca06cc55ed4f36ed46f378`.
 
-This evidence commit is separate from the deliverable PR head. Its parent is the tested source commit; it adds only this evidence directory. The PR source was unchanged throughout the recorded final-head runs. No new PR or merge is needed.
+This evidence commit is separate from the deliverable PR head. Its branch starts at the tested source commit and adds only this evidence directory. The PR source was unchanged throughout the recorded final-head runs. No new PR or merge is needed.
 
 ## Retained material
 

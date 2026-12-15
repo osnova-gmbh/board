@@ -1,0 +1,23 @@
+[
+  {
+    "path": "review-evidence/source-identifiers.json",
+    "bytes": 292,
+    "git_blob": "4eab199e18051b45f7be40efd4dc2dbc73d0b42c",
+    "sha256": "6dc317855f1b85bfdc3a63fe2ac9178a2133d89a48bb4c9f709d237f54015e7a",
+    "read_via": "GitHub REST contents/git blobs API"
+  },
+  {
+    "path": "review-evidence/changes.patch",
+    "bytes": 52101,
+    "git_blob": "9933e95eb73fedbb31511ca573da7492d2491563",
+    "sha256": "823f73b5f000edcf91eae3a325a051d10a8c8e41d3275cf384469ce1eb3efe82",
+    "read_via": "GitHub REST contents/git blobs API"
+  },
+  {
+    "path": "review-evidence/source.tar.gz",
+    "bytes": 3176392,
+    "git_blob": "cc83007d8d8849c29f59281b02b88240f7ae4014",
+    "sha256": "648a3d37b59040b598dbd4608361a69dcd49c49b65e47902d516304ece1f5a17",
+    "read_via": "GitHub REST contents/git blobs API"
+  }
+]
