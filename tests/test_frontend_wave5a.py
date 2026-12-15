@@ -32,6 +32,18 @@ class Frontend(unittest.TestCase):
         """)
         self.assertEqual(got, ["First", "Second", "Second", None])
 
+    def test_flat_default_with_batch_metadata(self):
+        html = ui.page_run("""
+            threads=[{...t,id:"T2",batch:"b"},t,{...t,id:"T3",batch:"b"}];
+            S.threads=Object.fromEntries(threads.map(x=>[x.id,x]));
+            S.batches={b:{topic:"First"}};
+            renderTable0();
+            console.log(JSON.stringify($("rows").innerHTML));
+        """)
+        self.assertEqual(re.findall(r'<tr data-t="([^"]+)"', html), ["T2", "T1", "T3"])
+        self.assertNotIn("batch-head", html)
+        self.assertNotIn("in-batch", html)
+
     def test_inline_code_never_splices_markup_into_attributes(self):
         for fn in ("inl", "md"):
             html = ui.run(f'console.log(JSON.stringify({fn}("[site](https://a.org/x`y`) https://b.org/`<tag>`")));')
