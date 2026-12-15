@@ -612,5 +612,6 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width):
         browser.close()
     manifest_path = OUT / "manifest.json"
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    manifest.setdefault("screenshots", []).extend(screenshots)
+    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
+    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
