@@ -88,8 +88,13 @@ def change_engine(tid: str, engine: str, model: str) -> str:
 ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "answer"}   # board-made work for a thread
 
 
-def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Message | None:
+def enqueue(tid: str, text: str, read_as: str | None = None, *,
+            eligible: Callable[[], bool] | None = None, on_admit: Callable[[], None] | None = None,
+            consent: Callable[[], Message] | None = None, expected_wait: dict[str, Any] | None = None,
+            **flags: Any) -> Message | None:
     """Add a message to a thread and start it if the thread is idle. Two backstops for messages the board itself writes:
+    eligible, consent (a non-mutating thread preview) and on_admit run under the admission lock.
+    Only a fresh append commits side effects. A merge returns the original message unchanged.
     - one that affirms something only the user may do is never sent: the thread waits for the user instead;
     - a thread waiting for its probe gets nothing started meanwhile (only the probe's own result may start it);
     - a thread on hold (board/holds.py) gets nothing at all: the message is logged and dropped.
@@ -113,13 +118,6 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
                                 "message": textrules.short(text, 200),
                                 "reason": "its question is the user's: the board's own message waits for them to write or click"})
             return None
-    if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH":
-        with store.lock:                             # a step the user already said yes to is not held again
-            need = grants.missing(store.state["threads"].get(tid), text if read_as is None else read_as,
-                                  flags.get("classes") or ())
-        if need:
-            hold_for_user(tid, text, flags.get("orch_kind", ""))
-            return None
     with store.lock:
         if startwhen.waiting(store.state["threads"].get(tid)) and not flags.get("review"):
             kept = True                              # waits to start: only its own start condition starts it
@@ -132,15 +130,37 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
         return None
     who = orders.decider_of(flags)
     with store.lock:
-        verdict, other = (orders.check(store.state["messages"], tid, text, who, time.time(), store.ts)
-                          if tid != "ORCH" and who else ("ok", None))
-        if verdict != "ok" and other is not None:
-            held = orders.held_entry(tid, who, verdict, other, text, textrules.short)
-        else:
-            held = None
-            msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
-                   "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
-            store.state["messages"].append(msg)
+        current = store.state["threads"].get(tid)
+        if eligible and not eligible():
+            return None
+        if tid != "ORCH" and (holds.hold_of(current) or (startwhen.waiting(current) and not flags.get("review"))):
+            return None
+        if expected_wait is not None and (not current or current.get("waitFor") is not expected_wait
+                                          or current.get("status") == "done" or current.get("run") == "running"
+                                          or tid in store.procs or status.asks_user(tid)):
+            return None
+        need = {}
+        if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH":
+            need = grants.missing(consent() if consent else current, text if read_as is None else read_as,
+                                  flags.get("classes") or ())
+        if not need:
+            verdict, other = (orders.check(store.state["messages"], tid, text, who, time.time(), store.ts)
+                              if tid != "ORCH" and who else ("ok", None))
+            if verdict != "ok" and other is not None:
+                held = orders.held_entry(tid, who, verdict, other, text, textrules.short)
+            else:
+                held = None
+                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
+                       "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
+                if on_admit:
+                    on_admit()
+                if expected_wait is not None and current:
+                    current.pop("waitFor", None)
+                store.state["messages"].append(msg)
+    if need:
+        if not eligible or flags.get("orch_kind") == "review-fix":
+            hold_for_user(tid, text, flags.get("orch_kind", ""), eligible)
+        return None
     if held is not None:
         # one decider at a time (board/orders.py): a repeat of the sender's own open message is merged into it, the
         # other kind's open order or decision holds the thread until it is answered
@@ -157,15 +177,15 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
     return msg
 
 
-def hold_for_user(tid: str, text: str, kind: str) -> None:
+def hold_for_user(tid: str, text: str, kind: str, eligible: Callable[[], bool] | None = None) -> None:
     """A board-made message that affirms a user-only action: logged, not sent; the thread waits for the user."""
     reason = f"the board kept this for you: a {kind or 'board'} message touches something only you may approve"
-    store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "ask_user": textrules.short(text, 300),
-                  "source": "guard", "held": kind, "importance": events.event_level("ask-user", "")})
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t:
+        if not t or (eligible and not eligible()):
             return
+        store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "ask_user": textrules.short(text, 300),
+                            "source": "guard", "held": kind, "importance": events.event_level("ask-user", "")})
         if tid not in store.procs:
             t["status"] = "need"
         t["needs"] = f"{reason}: {textrules.short(text, 160)}"
@@ -324,7 +344,8 @@ def estimate_size(first: str) -> str:
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
-               start_by: str = "orchestrator", start_otherwise: str = "", **extra: Any) -> str:
+               start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
+               **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -337,6 +358,8 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     if model is None:
         model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
     with store.lock:
+        if eligible and not eligible():
+            return ""
         nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
         tid = f"T{max(nums or [0]) + 1:02d}"
         where = " ".join(str(where or cwd).split())

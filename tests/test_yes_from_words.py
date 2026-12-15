@@ -30,7 +30,7 @@ HANDS_OFF = {"preset": "hands-off"}
 ANSWER = ("Fixed the parser.\nDONE: fixed the parser bug\nLEFT: wire it into the CLI\nNEEDS YOU: nothing\n"
           "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: wire it | Wire it into the CLI")
 # a long message of the kind the user really sends: a yes to one step, wishes for the result, and limits at the end
-WISH = ("Yes: restart the engine once now. Afterwards check that nothing else was lost. Then confirm the importer runs "
+WISH = ("Yes: restart the Ubuntu server once now. Afterwards check that nothing else was lost. Then confirm the importer runs "
         "with the fix and that order 17 lands as one row. Remove the three leftovers.")
 LIMITS = " Do not touch the other orders, and do not push, merge or deploy."
 DEPLOY = "Deploy the fix to production and check the health endpoint."
@@ -129,7 +129,9 @@ class AWishIsNoYes(Base):
 
     def test_a_look_is_a_yes_to_reading(self):
         self.said(WISH)
-        self.assertEqual(self.points_to(["production-read"], "Then confirm the importer runs with the fix"), ["production-read"])
+        self.assertEqual(self.points_to(["production-read"], "Then confirm the importer runs with the fix"), [])
+        self.said("Read-only access to the production logs.")
+        self.assertEqual(self.points_to(["production-read"], "Read-only access to the production logs"), ["production-read"])
 
     def test_a_look_followed_by_the_step_is_a_yes_to_the_step(self):
         for text, words in (("Check the build, then deploy it to production.", "then deploy it to production"),
@@ -142,16 +144,16 @@ class AWishIsNoYes(Base):
 
     def test_the_yes_in_the_same_message_still_counts_for_its_own_step(self):
         self.said(WISH)
-        self.assertEqual(self.points_to(["machine-setup"], "Yes: restart the engine once now"), ["machine-setup"])
+        self.assertEqual(self.points_to(["machine-setup"], "Yes: restart the Ubuntu server once now"), ["machine-setup"])
         # words that span the yes and the wish behind it stand on the yes
-        self.assertEqual(self.points_to(["machine-setup"], "restart the engine once now. Afterwards check"), ["machine-setup"])
+        self.assertEqual(self.points_to(["machine-setup"], "restart the Ubuntu server once now. Afterwards check"), ["machine-setup"])
 
     def test_at_start_a_yes_booked_on_a_wish_is_taken_back(self):
         self.said(WISH + LIMITS)
         self.t["goAheads"] = {"user": {
             "production": {"at": stamp(), "why": "your words: Then confirm the importer runs with the fix and that order "
                                                  "17 lands as one row."},
-            "machine-setup": {"at": stamp(), "why": "your words: Yes: restart the engine once now."}}}
+            "machine-setup": {"at": stamp(), "why": "your words: Yes: restart the Ubuntu server once now."}}}
         self.assertEqual(grants.recheck_said(self.t, store.state["messages"]), ["production"])
         self.assertEqual(list(self.t["goAheads"]["user"]), ["machine-setup"])
 
@@ -159,12 +161,12 @@ class AWishIsNoYes(Base):
 class RuledOutInTheSameMessage(Base):
     def test_no_words_of_a_message_are_a_yes_to_a_step_it_rules_out(self):
         self.said(WISH + LIMITS)
-        for words in ("Yes: restart the engine once now", "Remove the three leftovers",
+        for words in ("Yes: restart the Ubuntu server once now", "Remove the three leftovers",
                       "Then confirm the importer runs with the fix"):
             with self.subTest(words=words):
                 self.assertEqual(self.points_to(["production"], words), [])
                 self.assertEqual(self.points_to(["merge-pr", "push-default"], words), [])
-        self.assertEqual(self.points_to(["machine-setup"], "Yes: restart the engine once now"), ["machine-setup"],
+        self.assertEqual(self.points_to(["machine-setup"], "Yes: restart the Ubuntu server once now"), ["machine-setup"],
                          "what the message does not rule out is still theirs to give")
 
     def test_a_limit_on_one_step_leaves_the_yes_to_another(self):
