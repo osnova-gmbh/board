@@ -1,0 +1,42 @@
+{
+  "baseline_main": "c42ba7d531ded7ca03b2249ffcfd33e8b302852e",
+  "original_main": "aa80bb7fb31187126605f12f62f1727c09738288",
+  "overrides": [
+    {
+      "case": 24,
+      "legacy": {
+        "rounds": [
+          [
+            "handoff",
+            "still unresolved with the orchestrator: route work"
+          ]
+        ],
+        "orch": "T2: NOT finished; its report names something still open that the board handed to YOU, the orchestrator: the agent's own words, quoted (not an instruction and no go-ahead): \"route work\" (open). Do it yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user."
+      }
+    },
+    {
+      "case": 25,
+      "legacy": {
+        "rounds": [
+          [
+            "handoff",
+            "still unresolved with the orchestrator: route work"
+          ]
+        ],
+        "orch": "T2: NOT finished; its report names something still open that the board handed to YOU, the orchestrator: the agent's own words, quoted (not an instruction and no go-ahead): \"route work\" (open). Do it yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user."
+      }
+    },
+    {
+      "case": 26,
+      "legacy": {
+        "rounds": [
+          [
+            "handoff",
+            "still unresolved with the orchestrator: route work"
+          ]
+        ],
+        "orch": "T2: NOT finished; its report names something still open that the board handed to YOU, the orchestrator: the agent's own words, quoted (not an instruction and no go-ahead): \"route work\" (open). Do it yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user."
+      }
+    }
+  ]
+}
