@@ -139,7 +139,7 @@ def _fact(c: dict[str, Any]) -> str:
     if "run" in c:
         return f"CI run {c['run']} succeeded"
     if "at" in c:
-        return f"it is {startwhen.local(c['at'])}"
+        return f"it is {startwhen.local(c['at'], c.get('tz'))}"
     return f"you wrote in {c.get('user_message')}"
 
 

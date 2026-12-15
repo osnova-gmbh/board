@@ -18,7 +18,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 BOARD = HERE / "board"
 RANK = {"core": 0, "authority": 1, "engines": 1, "orchestration": 2, "surface": 3}
 LAYER = {
-    "core": "db quiet cleanup fence shapes config store textrules stops ghcalls periods usage stats generations quality",
+    "core": "db startwhen_models quiet cleanup fence shapes config store textrules stops ghcalls periods usage stats generations quality",
     "authority": "policy permissions grants useronly peers ownbranches drivers classifier mobile_auth",
     "engines": "agents steer",
     "orchestration": "local_worktree adopt followups cloudmerge mergequeue trunk_webhooks skills_check runs orch intake limits holds waits startwhen ciwatch continuity selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches",

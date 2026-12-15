@@ -892,5 +892,78 @@ class Branches(Base):
         self.assertNotIn("blocked", store.state["threads"][z]["startWhen"])   # Y runs: Z waits for it again
 
 
+class TypedConditions(Base):
+    def test_explicit_timezones_and_roundtrip(self):
+        from board.startwhen_models import CONDITION, TimeCondition, condition_dict
+        for wall, zone, expected in (
+            ("2026-01-12T09:00", "Europe/Berlin", "2026-01-12T08:00:00Z"),
+            ("2026-07-12T09:00", "Europe/Berlin", "2026-07-12T07:00:00Z"),
+            ("2026-07-12T09:00", "America/New_York", "2026-07-12T13:00:00Z"),
+            ("2026-07-12T09:00+01:00", "Europe/Berlin", "2026-07-12T08:00:00Z"),
+            ("2026-07-12T09:00Z", "UTC", "2026-07-12T09:00:00Z"),
+            ("2026-10-25T02:30", "Europe/Berlin", "2026-10-25T00:30:00Z"),
+            ("2026-10-25T02:30+01:00", "Europe/Berlin", "2026-10-25T01:30:00Z"),
+        ):
+            with self.subTest(wall=wall, zone=zone):
+                c = TimeCondition(at=wall, tz=zone)
+                self.assertEqual(c.at, expected)
+                self.assertEqual(condition_dict(CONDITION.validate_json(c.model_dump_json())), c.model_dump())
+                self.assertIn(zone, startwhen.words(c.model_dump()))
+
+    def test_board_default_and_bad_zones(self):
+        settings = TMP / "timezone-settings.json"
+        settings.write_text(json.dumps({"timezone": "Europe/Berlin"}), encoding="utf-8")
+        old = config.SETTINGS_FILE
+        self.addCleanup(setattr, config, "SETTINGS_FILE", old)
+        config.SETTINGS_FILE = settings
+        out, err = startwhen.check({"at": "2026-07-12T09:00"})
+        self.assertEqual(err, "")
+        self.assertEqual(out, [{"at": "2026-07-12T07:00:00Z", "tz": "Europe/Berlin"}])
+        for bad in ({"at": "2026-07-12T09:00", "tz": "Mars/Olympus"},
+                    {"at": "2026-03-29T02:30", "tz": "Europe/Berlin"},
+                    {"at": 123}, {"thread": "T02", "pr": "a/b#1"},
+                    {"thread": "T02", "outcome": {"any_of": []}},
+                    {"thread": "T02", "outcome": {"typo": "A"}}):
+            self.assertTrue(startwhen.check(bad)[1], bad)
+
+    def test_composable_branches_discard_only_after_terminal_result(self):
+        from board.startwhen_models import parse_outcome
+        report = 'OUTCOME: {"kind":"build","label":"A","pr":"a/b#1","verdict":"pass","artifacts":["report.txt"],"data":{"count":2}}'
+        self.assertEqual(parse_outcome(report).data, {"count": 2})
+        self.assertEqual(parse_outcome('OUTCOME: kind=build label="branch A" verdict=pass').label, "branch A")
+        self.assertIsNone(parse_outcome('OUTCOME: {broken'))
+        predicate = {"all_of": [{"kind": "build"}, {"any_of": [{"label": "A"}, {"label": "C"}]},
+                                  {"not": {"verdict": "fail"}}, {"data": {"count": 2}}]}
+        a, _ = self.new({"thread": "T02", "outcome": predicate})
+        b, _ = self.new({"thread": "T02", "outcome": "B"})
+        for tid in (a, b):
+            self.assertEqual(orch_call("/api/threads/start-when", {
+                "thread": tid, "action": "change", "start_when": store.state["threads"][tid]["startWhen"]["conds"],
+                "otherwise": "discard"})[0], 200)
+        startwhen.due()
+        self.assertFalse(self.started)
+        self.assertNotIn("discarded", store.state["threads"][b])
+        store.state["messages"].append({"thread": "T02", "answer": report, "state": "answered"})
+        store.state["threads"]["T02"].update(status="done", complete=False)
+        self.assertEqual(startwhen.due(), [a])
+        self.assertTrue(store.state["threads"][b]["discarded"])
+        self.assertFalse(self.runs_of(b))
+
+    def test_legacy_state_roundtrip_and_wire_shapes(self):
+        legacy = [{"thread": "T02", "is": "done"}, {"pr": "a/b#1"}, {"run": "a/b/123"},
+                  {"at": "2020-01-01T00:00:00Z"}, {"user_message": "ORCH"}]
+        for c in legacy:
+            out, err = startwhen.check(c)
+            self.assertEqual(err, "")
+            self.assertEqual(out, [c])
+        tid, _ = self.new({"at": "2020-01-01T00:00:00Z"})
+        # The old state format has no discriminator or timezone. Reload it from disk unchanged.
+        path = TMP / "legacy-state.json"
+        path.write_text(json.dumps(store.state), encoding="utf-8")
+        store.state.clear()
+        store.state.update(json.loads(path.read_text(encoding="utf-8")))
+        self.assertEqual(startwhen.due(), [tid])
+
+
 if __name__ == "__main__":
     unittest.main()
