@@ -646,8 +646,26 @@ def _ready() -> None:
         _load_index()
 
 
+def invalidate_decision(t: dict[str, Any]) -> None:
+    """Invalidate outstanding engine and child requests, even after release/reopen. Under lock."""
+    t["decisionRevision"] = t.get("decisionRevision", 0) + 1
+
+
+def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, Any]:
+    """When timestamps tie, the last appended user message begins the current turn."""
+    return max((m for m in reversed(msgs) if m.get("thread") == tid and m.get("state") != "deleted"
+                and not (m.get("by_orch") or m.get("auto") or m.get("from_agent"))),
+               key=lambda m: m.get("at") or "", default={})
+
+
 def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
+    thread = entry.get("thread")
+    if entry.get("decision") in ("continue", "approve", "answer", "review", "ask-user", "complete", "park", "pause", "spawn"):
+        with lock:
+            entry["userMessageId"] = last_user_message(thread, state["messages"]).get("id")
+            if entry["decision"] not in ("approve", "answer"):
+                state["threads"].get(thread, {}).pop("decisionRests", None)
     with _dec_lock:
         _ready()
         if entry["at"][:7] != _month[0]:

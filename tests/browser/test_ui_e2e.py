@@ -23,7 +23,7 @@ OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
 @contextmanager
-def server(data, reset=True):
+def server(data, reset=True, *, settings=None, overrides=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -32,8 +32,9 @@ def server(data, reset=True):
     env.update(BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "settings.json"),
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
                BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
+    env.update(overrides or {})
     if reset or not (data / "settings.json").exists():
-        (data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+        (data / "settings.json").write_text(json.dumps({"ci_watch": False, **(settings or {})}), encoding="utf-8")
     if reset or not (data / "policy.json").exists():
         (data / "policy.json").write_text(json.dumps({"preset": "strict"}), encoding="utf-8")
     log = data / "stderr.log"

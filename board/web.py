@@ -17,6 +17,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
+from . import local_worktree
 from . import cycle, measurements, scorecard, statscache, adopt, pagefiles, quiet
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
@@ -716,6 +717,7 @@ class H(BaseHTTPRequestHandler):
                         or status.waiting_review(t) or status.asks_user(tid, t)):
                     continue
                 cycle.close(tid, t, "bulk", True)
+                store.invalidate_decision(t)
                 t.update(status="done", complete=False, updated=store.now())
                 t.pop("snoozeUntil", None)
                 t.pop("parked", None)
@@ -747,6 +749,7 @@ class H(BaseHTTPRequestHandler):
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
                 measurements.emit("created", thread=tid, episodeId=t["episodeId"])
+            store.invalidate_decision(t)
             t["status"], t["complete"], t["updated"] = to, False, store.now()
             t.pop("snoozeUntil", None)
             t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
@@ -768,6 +771,8 @@ class H(BaseHTTPRequestHandler):
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
                             orch_reason=f"probe {tid} was closed without a result")
+        if to == "done":
+            local_worktree.cleanup(tid)
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
         return self._json(200, {"ok": True})
@@ -1330,6 +1335,8 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
                                and textrules.close_request(text))
+            if self._user() and local_worktree.answer(tid, text):
+                return self._json(200, {"ok": True})
             if words_close:
                 # the user's own words tell the board to close the thread ("close this", "accept as done", "schließ das"):
                 # the same as the click on "accept as done", and nothing is sent to the agent
@@ -1710,7 +1717,7 @@ class H(BaseHTTPRequestHandler):
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._flags() or None, engine=engine, model=model,
-                                     on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     on_created=made, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             if lane == "intake":
