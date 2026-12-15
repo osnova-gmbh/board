@@ -44,7 +44,7 @@ class CliSupport(unittest.TestCase):
     def test_all_probes_accept_either_output_stream(self):
         for stderr in (False, True):
             with self.subTest(stderr=stderr):
-                def output(text):
+                def output(text, stderr=stderr):
                     return ("", text) if stderr else (text, "")
                 self.assertTrue(self.probe(version=output("1.5.30"),
                                            help_=output("--remote-agent"), acp=output("--stdio")))
