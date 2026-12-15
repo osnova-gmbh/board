@@ -649,6 +649,9 @@ def not_finished(answer: str, summary: str = "") -> str:
     the text is read by the note's writer, who has to name what it leaves undone or unproven (prompts.SUMMARY_PROMPT,
     "open"): a wording rule over a whole answer misfires ("0 failed", "left in place"), a model reading it does not.
     A remainder that is only a board restart is nothing left (only_restart_left)."""
+    gap = verification_gap(answer, summary)
+    if gap:
+        return gap
     found = _open_items(answer, summary)
     return "" if found and not _open_items(without_restart(answer), without_restart(summary)) else found
 
@@ -819,3 +822,23 @@ def usage_limit_at(text: str) -> str:
     """The 'try again at ...' time from Codex's usage-limit error in text, else ''."""
     m = wording.CODEX_TRY_AGAIN.findall(text or "")
     return m[-1] if m else ""
+
+
+LIVE_VERIFY = re.compile(r"(?i)\b(?:live|end-to-end|e2e|runtime|queue|integration|real)\b[^.!?\n]{0,65}\b(?:tests?|trials?|verification|checks?|runs?|verifying|merging)\b|\blive queue trial\b")
+VERIFY_SKIPPED = re.compile(r"(?i)\b(?:skip(?:ped)?|defer(?:red)?|outside scope|out of scope|not required|not needed|neither|did not|not run|not performed|not executed)\b")
+MOCK_ONLY = re.compile(
+    r"(?i)\b(?:tests?|coverage)\s+(?:(?:are|is|was|were|use|uses|used|rely on|consist of)\s+)?"
+    r"(?:only|solely|pure)\b[^.!?\n]{0,65}\b(?:mocks?|mocked|FakeRequest|stubbed handlers|source-text|regex assertions)\b"
+    r"|\b(?:tests?|coverage) (?:are|is|was|were) mock-only\b")
+
+
+def verification_gap(answer: str, summary: str = "") -> str:
+    """An explicit admission of missing operational proof cannot be scoped away."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", answer + "\n" + summary):
+        if re.search(r"(?i)\b(?:no|neither) (?:live |real )?(?:verification|tests?|checks?|trials?) (?:was |were )?(?:skipped|deferred)\b", sentence):
+            continue
+        if re.search(r"(?i)\bnot (?:skipped|deferred)\b", sentence):
+            continue
+        if (LIVE_VERIFY.search(sentence) and VERIFY_SKIPPED.search(sentence)) or MOCK_ONLY.search(sentence):
+            return short(sentence, 300)
+    return ""
