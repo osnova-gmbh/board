@@ -379,10 +379,12 @@ def _write_snapshot(snap):
     backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
     if not backup.exists() and repository.read_state() is None:
         # Preserve the complete recovered state before the first DB transaction.
-        with backup.open("x", encoding="utf-8") as f:
+        backup_tmp = backup.with_suffix(".tmp")
+        with backup_tmp.open("w", encoding="utf-8") as f:
             json.dump(snap, f)
             f.flush()
             os.fsync(f.fileno())
+        backup_tmp.replace(backup)
     repository.write_state(snap)
     if os.environ.get("BOARD_STORE_SHADOW") == "1":
         verify_parity(repository, snap)

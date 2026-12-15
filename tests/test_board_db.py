@@ -43,6 +43,29 @@ def test_large_lossless_round_trip_and_archive(tmp_path):
         verify_parity(store, {})
 
 
+def test_unchanged_snapshot_does_not_rewrite_finished_rows(tmp_path):
+    changes = []
+
+    class CountedStore(SqliteBoardStore):
+        @contextmanager
+        def _transaction(self):
+            with super()._transaction() as con:
+                yield con
+                changes.append(con.total_changes)
+
+    store = CountedStore(tmp_path / "board.db")
+    state = {"threads": {"T": {"title": "before"}},
+             "messages": [{"id": "m", "thread": "T", "state": "answered", "text": "immutable"}],
+             "permissions": [], "unknown": True}
+    store.write_state(state)
+    store.write_state(state)
+    assert changes[-1] == 0
+    state["threads"]["T"]["title"] = "after"
+    store.write_state(state)
+    assert changes[-1] == 1
+    assert store.read_state() == state
+
+
 def test_cas_across_independent_connections(tmp_path):
     path = tmp_path / "board.db"
     store = SqliteBoardStore(path)
