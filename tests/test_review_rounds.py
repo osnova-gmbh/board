@@ -204,6 +204,7 @@ class TabClassification(Base):
             ({"hold": {"by": "user"}}, [], [{"state": "waiting"}], "waiting"),
             ({"run": "running", "snoozeUntil": "2099-01-01T00:00:00Z"}, [], [{"state": "waiting"}], "waiting"),
             ({"status": "done", "handoff": {"item": "old"}}, [], [], "done"),
+            ({"status": "done"}, [{"state": "answered", "answer": "closed just now", "answeredAt": stamp()}], [], "done"),
             ({}, [{"state": "answered", "answer": "ok", "answeredAt": stamp()}], [], "working"),
             ({}, [{"state": "answered", "answer": "ok", "answeredAt": stamp(600)}], [], "need"),
         ]
@@ -214,7 +215,8 @@ class TabClassification(Base):
                 ps = [{"thread": "T01", "id": "p1", **p} for p in permissions]
                 page = payload.page_state({"threads": {"T01": t}, "messages": ms, "permissions": ps})
                 self.assertEqual(page["threads"]["T01"]["tab"], expected)
-                script = (f"S.messages={json.dumps(ms)}; S.permissions={json.dumps(ps)};"
+                visible_messages, visible_permissions = page["messages"], page["permissions"]
+                script = (f"S.messages={json.dumps(visible_messages)}; S.permissions={json.dumps(visible_permissions)};"
                           f"console.log(JSON.stringify(tabOf({json.dumps(t)})));")
                 self.assertEqual(ui.run(script), expected)
 
