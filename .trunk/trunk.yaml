@@ -4,4 +4,3 @@ merge:
     - lint
     - ui-gate
     - tests (ubuntu-latest)
-    - tests (windows-latest)

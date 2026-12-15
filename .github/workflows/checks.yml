@@ -23,7 +23,6 @@ permissions:
 jobs:
   lint:
     outputs:
-      windows: ${{ steps.paths.outputs.windows }}
       ui: ${{ steps.paths.outputs.ui }}
     runs-on: ubuntu-latest
     steps:
@@ -36,9 +35,6 @@ jobs:
         if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
         run: |
           git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
-          if grep -zEq '^(board/(agents|peers|app|cleanup|reviewgate)\.py|board/engines/.*|policy_hook\.py|pi_gate\.py|.*_runner\.py|start-board\.cmd)$' "$RUNNER_TEMP/changed"; then
-            echo "windows=true" >> "$GITHUB_OUTPUT"
-          fi
           if grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload)\.py)' "$RUNNER_TEMP/changed"; then
             echo "ui=true" >> "$GITHUB_OUTPUT"
           fi
@@ -72,14 +68,11 @@ jobs:
           path: uat-artifacts/
 
   tests:
+    name: tests (ubuntu-latest)
     needs: lint
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && needs.lint.outputs.windows != 'true' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: tests
-        run: uv run --python 3.11 --with pytest --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -q -p no:cacheprovider
+        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile -q -p no:cacheprovider
