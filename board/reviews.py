@@ -70,17 +70,17 @@ def review_ready(e):
     """Whether an engine can run a review now: this PC has it, its account is not out (a usage limit, a spent quota or
     a sign-in that failed marks it out until its reset: continuity.mark_out) and its model is available."""
     return (e in REVIEW_ENGINES and e in agents.ENGINES and not agents.engine_missing(e) and not continuity.is_out(e)
-            and not continuity.model_unavailable(e))
+            and not continuity.model_unavailable(e) and not continuity.over_cap(e))
 
 
-def review_candidates(reviewed="", skip=(), visual=False):
+def review_candidates(reviewed="", skip=(), visual=False, tid=""):
     """Available subscriptions first, including the author before paid Pi as a last resort."""
     preferred = config.setting("vision_order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX]) if visual else continuity.order("review")
     if not isinstance(preferred, list):
         preferred = []
     order = []
     for e in [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI]:
-        if e not in order and e not in skip and review_ready(e) and (not visual or e != engines.PI):
+        if e not in order and e not in skip and review_ready(e) and not continuity.over_cap(e, tid) and (not visual or e != engines.PI):
             order.append(e)
     own = continuity.account(reviewed) if reviewed else ""
     return [e for e in order if e != own and e != engines.PI] + [e for e in order if e == own and e != engines.PI] + [e for e in order if e == engines.PI]
@@ -93,7 +93,7 @@ def work_engine(t):
 def reviewer_engine(t=None, visual=False):
     """Auto distributes independent subscription reviews; the editable matrix can prefer a route."""
     own = work_engine(t) if t is not None else ""
-    ready = review_candidates(own, visual=visual)
+    ready = review_candidates(own, visual=visual, tid=str((t or {}).get("id") or ""))
     independent = [e for e in ready if e != own and e != engines.PI]
     if visual and independent:
         return independent[0]
@@ -137,7 +137,7 @@ def engine_fallback(tid, rt, msg, sig, eng):
     if old not in tried:
         tried.append(old)
     parent = store.state["threads"].get(rt.get("reviewOf") or "") or rt
-    new = next(iter(review_candidates(work_engine(parent), skip=tried, visual=bool(rt.get("visionReview")) or (rt.get("reviewKind") == "quality" and bool((rt.get("reviewSeen") or {}).get("uiFiles"))))), "")
+    new = next(iter(review_candidates(work_engine(parent), skip=tried, tid=str(rt.get("reviewOf") or ""), visual=bool(rt.get("visionReview")) or (rt.get("reviewKind") == "quality" and bool((rt.get("reviewSeen") or {}).get("uiFiles"))))), "")
     rt["engineTries"] = tried
     if not new:
         return False

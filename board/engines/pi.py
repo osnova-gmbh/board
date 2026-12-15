@@ -10,7 +10,7 @@ import sys
 import uuid
 from typing import Any
 
-from .. import agents, config
+from .. import agents, config, continuity
 from .caps import CAPS
 from .oneshot import PI_READ_TOOLS, reply, thinking
 from .wording import SIGNATURES as _WORDING
@@ -57,6 +57,9 @@ class Pi:
         return agents.takeover(tid, thread, "pi")
 
     def _runner(self, tid: str, t: dict[str, Any], run_id: str, text: str, **more: Any) -> tuple[RunPlan, pathlib.Path]:
+        why = continuity.over_cap("pi", str(t.get("reviewOf") or tid))
+        if why:
+            raise RuntimeError(why)
         rdir = config.DATA / "runs" / f"{tid}-{run_id}"
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
         argv = args(tid, t, run_id)
@@ -87,6 +90,9 @@ class Pi:
         """One read-only call (the decision engine's; DeepSeek through OpenRouter by default): one print-mode run, no
         saved session, read-only tools, no extensions or skills from the folder. The prompt goes on stdin."""
         from .. import usage      # (here: these import the board's runs, which import the drivers)
+        why = continuity.over_cap("pi", summary_thread or "")
+        if why:
+            return "", {"error": why, "secs": 0.0}
         cmd = config.pi_command()
         info: dict[str, Any] = {}
         t0 = time.time()
@@ -97,7 +103,6 @@ class Pi:
         if summary_thread is not None:
             args[args.index("--tools")] = "--no-tools"
             args.remove(PI_READ_TOOLS)
-        usage.record_call("summary" if summary_thread is not None else "decider", usage.facts_of(args), cwd, summary_thread or "")
         env = dict(os.environ)
         for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(k, None)
@@ -112,6 +117,7 @@ class Pi:
                 info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"
         except Exception as e:
             info["error"] = type(e).__name__
+        usage.record_call("summary" if summary_thread is not None else "decider", {**usage.facts_of(args), **info}, cwd, summary_thread or "")
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 

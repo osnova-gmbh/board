@@ -423,6 +423,35 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
         expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
         page.get_by_role("tab", name="Decisions", exact=True).click()
+        # Real repository CRUD, visible error feedback, and focused mobile geometry.
+        repo_input = page.get_by_label("repository (owner/name)", exact=True)
+        repo_input.fill("not a repository")
+        page.locator("[data-who-rule-add]").click()
+        expect(page.locator("#settings-status")).to_contain_text("a repository is owner/name")
+        expect(page.locator("#settings-status")).to_be_in_viewport()
+        capture(page, screenshots, f"settings-{viewport_width}-repository-error.png", "Settings: visible repository error")
+        repo_input.fill("t669-verification/disposable")
+        page.get_by_label("note for the new rule", exact=True).fill("real browser trial")
+        page.locator("[data-who-rule-add]").click()
+        expect(page.locator(".who-rule .who-title")).to_contain_text("t669-verification/disposable")
+        page.locator("[data-who-rule-add]").focus()
+        page.locator("[data-who-rule-add]").scroll_into_view_if_needed()
+        assert page.locator(".settings-content").evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollLeft === 0")
+        assert page.locator("#who-body").evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.locator("[data-who-rule-step]").click()
+        expect(page.locator("#settings-status")).to_contain_text("a rule allows one step at least")
+        expect(page.locator("#settings-status")).to_be_in_viewport()
+        expect(page.locator("[data-who-rule-step]")).to_be_checked()
+        note = page.get_by_label("note for t669-verification/disposable", exact=True)
+        note.fill("persists after reload and restart")
+        note.press("Enter")
+        expect(page.locator("#who-foot")).to_contain_text("saved")
+        capture(page, screenshots, f"settings-{viewport_width}-repository.png", "Settings: repository controls")
+        assert page.request.get(url + "/api/policy").json()["repo_rules"][0]["note"] == "persists after reload and restart"
+        page.evaluate("document.fonts.ready")
+        for family in ("DM Sans", "JetBrains Mono", "Newsreader"):
+            assert page.evaluate("family => document.fonts.check('14px \"' + family + '\"')", family)
+        assert page.locator("body").evaluate("el => getComputedStyle(el).fontFamily").startswith('"DM Sans"')
         page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
         page.get_by_label("the name of a production system", exact=True).fill("t669-production")
         page.locator("[data-who-name-add]").click()
@@ -446,6 +475,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("120")
         expect(page.locator(".who-name")).to_contain_text("t669-production")
+        expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         for width in (viewport_width,):
             page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
             for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
@@ -490,6 +520,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.locator(".who-name")).to_contain_text("t669-production")
+        expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         browser.close()
 
     manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"

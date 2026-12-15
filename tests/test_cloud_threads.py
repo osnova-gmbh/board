@@ -473,7 +473,7 @@ class TheRunner(unittest.TestCase):
     def test_a_new_session_then_the_message_then_its_answer(self):
         cfg = {"claude": "claude", "name": "board T5: x", "repos": ["https://github.com/osnova-gmbh/board",
                "https://github.com/osnova-gmbh/agent-db"], "model": "claude-sonnet-5-5", "env_id": "env_1",
-               "text": "carry on", "session": "", "poll": 1}
+               "text": "carry on", "session": "", "poll": 1, "effort": "low"}
         made = {}
 
         def create(inp):
@@ -483,11 +483,12 @@ class TheRunner(unittest.TestCase):
                    "list_runs": lambda i: 'HTTP 200\n{"data":[{"id":"cse_1","url":"https://claude.ai/code/session_1"}]}',
                    "get_run_log": lambda i: LOG}
         out, sent = self.run_main(cfg, answers)
+        self.assertEqual(made["job_config"]["ccr"]["session_context"]["effort"], "low")
         srcs = made["job_config"]["ccr"]["session_context"]["sources"]
         self.assertEqual([s["git_repository"]["url"] for s in srcs], cfg["repos"])
         self.assertEqual(out[0], {"type": "board.cloud", "session": "session_1", "url": "https://claude.ai/code/session_1",
                                   "trigger": "trig_9", "model": "claude-sonnet-5-5",
-                                  "env": "env_1"})
+                                  "env": "env_1", "effort": "low"})
         self.assertEqual([(sid, t.split(cloud_runner.USAGE_STEP[:20])[0]) for sid, t in sent], [("session_1", "carry on")])
         self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")     # the full reply, not the cut one
         self.assertNotIn("ready.", json.dumps(out))                                     # the opener's reply is not the task's
