@@ -834,6 +834,8 @@ def verification_gap(answer: str, summary: str = "") -> str:
     for sentence in re.split(r"(?<=[.!?])\s+|\n", answer + "\n" + summary):
         if re.search(r"(?i)\b(?:no|neither) (?:live |real )?(?:verification|tests?|checks?|trials?) (?:was |were )?(?:skipped|deferred)\b", sentence):
             continue
+        if re.search(r"(?i)\bnot (?:skipped|deferred)\b", sentence):
+            continue
         if (LIVE_VERIFY.search(sentence) and VERIFY_SKIPPED.search(sentence)) or MOCK_ONLY.search(sentence):
             return short(sentence, 300)
     return ""

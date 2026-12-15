@@ -351,6 +351,14 @@ class OneAcceptButton(Base):
         self.assertEqual(t["lastDecision"]["kind"], "continue")
         self.assertIn("SQLite database", store.state["messages"][-1]["text"])
 
+    def test_late_summary_with_missing_trial_withdraws_complete_and_continues(self):
+        t = store.state["threads"]["T1"]
+        m = self.msg(answer=DONE_ANSWER, summary="Live queue trial was skipped.")
+        t.update(complete=True, run="idle", status="need")
+        summaries.uncomplete_if_open(m)
+        self.assertFalse(t["complete"])
+        self.assertIn("Run the live behavioral verification", store.state["messages"][-1]["text"])
+
     def test_close_label(self):
         for lb in ("Accept as done", "close thread", "Move to done.", "Mark as done"):
             self.assertTrue(status.close_label({"label": lb}), lb)
