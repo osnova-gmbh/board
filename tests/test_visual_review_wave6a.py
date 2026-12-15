@@ -1,4 +1,10 @@
-"""Wave 6A review decisions, rendered evidence and browser contract."""
+"""Wave 6A review decisions and rendered evidence.
+
+The former test_removed_browser_thresholds inspected test source and banned geometry
+and computed-style checks. It was retired because those checks are needed to catch
+real accept-button overflow. tests/browser/test_ui_e2e.py now verifies the rendered
+text containment, responsive layout, and real accept clicks instead of test spelling.
+"""
 import json
 import os
 import sys
