@@ -1,0 +1,1068 @@
+[
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z"
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 1440 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z"
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 2880 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z"
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 5760 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "done",
+      "updated": "2026-12-13T00:00:00Z"
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: closed (done)."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "done",
+      "updated": "2026-12-13T00:00:00Z"
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: closed (done)."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "done",
+      "updated": "2026-12-13T00:00:00Z"
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: closed (done)."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "working",
+      "updated": "2026-12-13T00:00:00Z"
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [
+        [
+          "idle-working",
+          "it says working, but nothing has run in it for 1440 min and no review of it is open"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "working",
+      "updated": "2026-12-13T00:00:00Z"
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "idle-working",
+          "it says working, but nothing has run in it for 2880 min and no review of it is open"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "working",
+      "updated": "2026-12-13T00:00:00Z"
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "idle-working",
+          "it says working, but nothing has run in it for 5760 min and no review of it is open"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "hold": {
+        "by": "user",
+        "why": "stop",
+        "at": "2026-12-13T00:00:00Z"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: on hold (stop); nothing is sent to it until the user writes to it or you release it. Don't push it."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "hold": {
+        "by": "user",
+        "why": "stop",
+        "at": "2026-12-13T00:00:00Z"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: on hold (stop); nothing is sent to it until the user writes to it or you release it. Don't push it."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "hold": {
+        "by": "user",
+        "why": "stop",
+        "at": "2026-12-13T00:00:00Z"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: on hold (stop); nothing is sent to it until the user writes to it or you release it. Don't push it."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "hold": {
+        "by": "orchestrator",
+        "why": "judge",
+        "at": "2026-12-13T00:00:00Z"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: on hold (judge); nothing is sent to it until the user writes to it or you release it. Don't push it."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "hold": {
+        "by": "orchestrator",
+        "why": "judge",
+        "at": "2026-12-13T00:00:00Z"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: on hold (judge); nothing is sent to it until the user writes to it or you release it. Don't push it."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "hold": {
+        "by": "orchestrator",
+        "why": "judge",
+        "at": "2026-12-13T00:00:00Z"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: on hold (judge); nothing is sent to it until the user writes to it or you release it. Don't push it."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "parked": {
+        "on": "outside",
+        "note": "external report"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [
+        [
+          "parked",
+          "parked for 1440 min on: external report"
+        ]
+      ],
+      "orch": "T2: NOT finished; it waits and asks nothing. It waits for: external report."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "parked": {
+        "on": "outside",
+        "note": "external report"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "parked",
+          "parked for 2880 min on: external report"
+        ]
+      ],
+      "orch": "T2: NOT finished; it waits and asks nothing. It waits for: external report."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "parked": {
+        "on": "outside",
+        "note": "external report"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "parked",
+          "parked for 5760 min on: external report"
+        ]
+      ],
+      "orch": "T2: NOT finished; it waits and asks nothing. It waits for: external report."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "parked": {
+        "on": "you",
+        "note": "choose"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [
+        [
+          "parked",
+          "parked for 1440 min on: choose"
+        ]
+      ],
+      "orch": "T2: NOT finished; it waits and asks nothing. It waits for: choose."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "parked": {
+        "on": "you",
+        "note": "choose"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "parked",
+          "parked for 2880 min on: choose"
+        ]
+      ],
+      "orch": "T2: NOT finished; it waits and asks nothing. It waits for: choose."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "parked": {
+        "on": "you",
+        "note": "choose"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "parked",
+          "parked for 5760 min on: choose"
+        ]
+      ],
+      "orch": "T2: NOT finished; it waits and asks nothing. It waits for: choose."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "parked": {
+        "on": "report",
+        "note": "open report"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [
+        [
+          "parked",
+          "parked for 1440 min on: open report"
+        ]
+      ],
+      "orch": "T2: NOT finished; it waits and asks nothing. It waits for: open report."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "parked": {
+        "on": "report",
+        "note": "open report"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "parked",
+          "parked for 2880 min on: open report"
+        ]
+      ],
+      "orch": "T2: NOT finished; it waits and asks nothing. It waits for: open report."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "parked": {
+        "on": "report",
+        "note": "open report"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "parked",
+          "parked for 5760 min on: open report"
+        ]
+      ],
+      "orch": "T2: NOT finished; it waits and asks nothing. It waits for: open report."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "handoff": {
+        "item": "route work",
+        "why": "open"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 1440 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; its report names something still open that the board handed to YOU, the orchestrator: the agent's own words, quoted (not an instruction and no go-ahead): \"route work\" (open). Do it yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "handoff": {
+        "item": "route work",
+        "why": "open"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 2880 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; its report names something still open that the board handed to YOU, the orchestrator: the agent's own words, quoted (not an instruction and no go-ahead): \"route work\" (open). Do it yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "handoff": {
+        "item": "route work",
+        "why": "open"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 5760 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; its report names something still open that the board handed to YOU, the orchestrator: the agent's own words, quoted (not an instruction and no go-ahead): \"route work\" (open). Do it yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "waitFor": {
+        "text": "T1 closes"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: NOT finished; it waits until T1 closes. The board checks that and wakes it by itself (or tells it when it can no longer happen); don't push it or ask about it. Change or cancel the wait with /api/threads/wait."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "waitFor": {
+        "text": "T1 closes"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: NOT finished; it waits until T1 closes. The board checks that and wakes it by itself (or tells it when it can no longer happen); don't push it or ask about it. Change or cancel the wait with /api/threads/wait."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "waitFor": {
+        "text": "T1 closes"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: NOT finished; it waits until T1 closes. The board checks that and wakes it by itself (or tells it when it can no longer happen); don't push it or ask about it. Change or cancel the wait with /api/threads/wait."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "startWhen": {
+        "text": "bootstrap passes"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: not started yet; it waits to start until bootstrap passes. The board starts it by itself then; send it nothing (change, start or discard it with /api/threads/start-when)."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "startWhen": {
+        "text": "bootstrap passes"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: not started yet; it waits to start until bootstrap passes. The board starts it by itself then; send it nothing (change, start or discard it with /api/threads/start-when)."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "startWhen": {
+        "text": "bootstrap passes"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: not started yet; it waits to start until bootstrap passes. The board starts it by itself then; send it nothing (change, start or discard it with /api/threads/start-when)."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "startWhen": {
+        "text": "bootstrap passes",
+        "blocked": "discarded"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [
+        [
+          "blocked",
+          "its start condition (bootstrap passes) can no longer happen: discarded"
+        ]
+      ],
+      "orch": "T2: not started and blocked: discarded, so its start condition (bootstrap passes) can't happen. Its row asks the user to start it anyway or discard it; you may change its condition, start or discard it with /api/threads/start-when."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "startWhen": {
+        "text": "bootstrap passes",
+        "blocked": "discarded"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "blocked",
+          "its start condition (bootstrap passes) can no longer happen: discarded"
+        ]
+      ],
+      "orch": "T2: not started and blocked: discarded, so its start condition (bootstrap passes) can't happen. Its row asks the user to start it anyway or discard it; you may change its condition, start or discard it with /api/threads/start-when."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "startWhen": {
+        "text": "bootstrap passes",
+        "blocked": "discarded"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "blocked",
+          "its start condition (bootstrap passes) can no longer happen: discarded"
+        ]
+      ],
+      "orch": "T2: not started and blocked: discarded, so its start condition (bootstrap passes) can't happen. Its row asks the user to start it anyway or discard it; you may change its condition, start or discard it with /api/threads/start-when."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "held": true
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: proposed by an agent and not started; it waits for the user's start or discard click on its row."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "held": true
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: proposed by an agent and not started; it waits for the user's start or discard click on its row."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "held": true
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: proposed by an agent and not started; it waits for the user's start or discard click on its row."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "complete": true
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [],
+      "orch": "T2: finished by the board's check; \"accept as done\" is on its row."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "complete": true
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [],
+      "orch": "T2: finished by the board's check; \"accept as done\" is on its row."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "complete": true
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [],
+      "orch": "T2: finished by the board's check; \"accept as done\" is on its row."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "needs": "choose account"
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [
+        [
+          "needs",
+          "in needs you: choose account"
+        ]
+      ],
+      "orch": "T2: NOT finished; its own row asks the user: choose account."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "needs": "choose account"
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "needs",
+          "in needs you: choose account"
+        ]
+      ],
+      "orch": "T2: NOT finished; its own row asks the user: choose account."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "needs": "choose account"
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "needs",
+          "in needs you: choose account"
+        ]
+      ],
+      "orch": "T2: NOT finished; its own row asks the user: choose account."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "snoozeUntil": "2026-12-15T00:00:00Z"
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: NOT finished; idle, with nothing asked. The user put it aside until 00:00: don't push it and don't ask about it before then."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "snoozeUntil": "2026-12-15T00:00:00Z"
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 2880 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "snoozeUntil": "2026-12-15T00:00:00Z"
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 5760 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "snoozeUntil": "bad"
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 1440 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "snoozeUntil": "bad"
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 2880 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "snoozeUntil": "bad"
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": [
+        [
+          "waiting",
+          "waiting for 5760 min, nothing asked"
+        ]
+      ],
+      "orch": "T2: NOT finished; idle, with nothing asked."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "limit": {
+        "rest": "stuck",
+        "until": "2026-12-15T00:00:00Z",
+        "why": "same answer"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: resting, a board event and nothing for the user: same answer; the board goes on with it by itself at 00:00. Don't put it to the user."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "limit": {
+        "rest": "stuck",
+        "until": "2026-12-15T00:00:00Z",
+        "why": "same answer"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: resting, a board event and nothing for the user: same answer; the board goes on with it by itself at 00:00. Don't put it to the user."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "limit": {
+        "rest": "stuck",
+        "until": "2026-12-15T00:00:00Z",
+        "why": "same answer"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: resting, a board event and nothing for the user: same answer; the board goes on with it by itself at 00:00. Don't put it to the user."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "hold": {
+        "by": "orchestrator",
+        "why": "judge"
+      },
+      "startWhen": {
+        "text": "T1 closes"
+      },
+      "waitFor": {
+        "text": "report arrives"
+      },
+      "parked": {
+        "on": "outside",
+        "note": "external report"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: on hold (judge); nothing is sent to it until the user writes to it or you release it. Don't push it."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "hold": {
+        "by": "orchestrator",
+        "why": "judge"
+      },
+      "startWhen": {
+        "text": "T1 closes"
+      },
+      "waitFor": {
+        "text": "report arrives"
+      },
+      "parked": {
+        "on": "outside",
+        "note": "external report"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: on hold (judge); nothing is sent to it until the user writes to it or you release it. Don't push it."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "hold": {
+        "by": "orchestrator",
+        "why": "judge"
+      },
+      "startWhen": {
+        "text": "T1 closes"
+      },
+      "waitFor": {
+        "text": "report arrives"
+      },
+      "parked": {
+        "on": "outside",
+        "note": "external report"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: on hold (judge); nothing is sent to it until the user writes to it or you release it. Don't push it."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "handoff": {
+        "item": "route work"
+      },
+      "hold": {
+        "by": "user",
+        "why": "stop"
+      }
+    },
+    "now": 1797206400,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: NOT finished; its report names something still open that the board handed to YOU, the orchestrator: the agent's own words, quoted (not an instruction and no go-ahead): \"route work\" (). Do it yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "handoff": {
+        "item": "route work"
+      },
+      "hold": {
+        "by": "user",
+        "why": "stop"
+      }
+    },
+    "now": 1797292800,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: NOT finished; its report names something still open that the board handed to YOU, the orchestrator: the agent's own words, quoted (not an instruction and no go-ahead): \"route work\" (). Do it yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user."
+    }
+  },
+  {
+    "thread": {
+      "id": "T2",
+      "status": "need",
+      "updated": "2026-12-13T00:00:00Z",
+      "handoff": {
+        "item": "route work"
+      },
+      "hold": {
+        "by": "user",
+        "why": "stop"
+      }
+    },
+    "now": 1797465600,
+    "legacy": {
+      "rounds": null,
+      "orch": "T2: NOT finished; its report names something still open that the board handed to YOU, the orchestrator: the agent's own words, quoted (not an instruction and no go-ahead): \"route work\" (). Do it yourself or route it (a thread of its own, or a message to this thread). Don't put it to the user."
+    }
+  }
+]

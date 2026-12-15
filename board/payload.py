@@ -21,7 +21,11 @@ from __future__ import annotations
 
 import json
 import queue
+import time
+from dataclasses import asdict
 from typing import Any
+
+from . import stops
 
 ORCH_KEEP = 20
 ACTIVE = ("queued", "running", "steering", "pending", "held")
@@ -100,9 +104,15 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             auto[tid] = auto.get(tid, 0) + 1
         if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
             perms.append(p)
+    now = time.time()
+    cards = {str(p.get("thread")) for p in perms if p.get("state") == "waiting"}
     threads: dict[str, dict[str, Any]] = {}
     for tid, t in raw_threads.items():
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
+        facts = stops.Facts(running=t.get("run") == "running", deciding=bool(t.get("deciding")),
+                            summarizing=bool(t.get("needAfterSummary")),
+                            queued=any(m.get("state") in ("queued", "running", "steering", "pending", "intake") for m in by.get(tid, [])), permission=tid in cards)
+        nt["effective"] = asdict(stops.effective_state(t, now, facts))
         nt["olderCount"] = older.get(tid, 0)
         nt["autoAllowed"] = auto.get(tid, 0)
         if tid in done_last and done_last[tid] > str(nt.get("updated") or ""):
