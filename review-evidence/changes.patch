@@ -1,0 +1,897 @@
+diff --git a/board/engines/claude.py b/board/engines/claude.py
+index cbe3d3b..97ab41d 100644
+--- a/board/engines/claude.py
++++ b/board/engines/claude.py
+@@ -159,7 +159,7 @@ class Claude:
+                    "timeout": agents.HOOK_TIMEOUT,
+                    # a hook that times out or crashes blocks the command instead of letting it through (Claude Code 2.1.295 on)
+                    **({"onFailure": "block"} if self.hook_fails_closed() else {})}
+-            s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
++            s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit")]}
+             env = policy.auto_mode_environment(cwd, go_aheads)
+             if env:
+                 s["autoMode"] = {"environment": ["$defaults", *env]}
+diff --git a/board/permissions.py b/board/permissions.py
+index b0f3e91..411458f 100644
+--- a/board/permissions.py
++++ b/board/permissions.py
+@@ -591,6 +591,18 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
+     no = grants.refusal_of(t, step_text(req))
+     if no:
+         return said_no(no)
++    if tool in policy.FILE_TOOLS:
++        key = policy.FILE_TOOLS[tool]
++        path = inp.get(key)
++        folder = str(t.get("cwd") or "")
++        file_input = inp
++        if isinstance(path, str) and path.strip() and not re.match(r"^(?:[/\\~$%]|[A-Za-z]:)", path.strip().strip("\"'")):
++            file_input = {key: os.path.join(str(req.get("cwd") or folder), path)}
++        v = policy.file_verdict(tool, file_input, folder, str(config.DATA))
++        if v.action == "refuse":
++            return "deny", {"message": v.why, "by": "file policy", "classes": v.classes}
++        if v.action == "allow":
++            return "allow", {"by": "policy", "classes": v.classes, "why": v.why}
+     if secret_request(tool, inp) and not keys_read_by_policy(tool, inp):
+         return keys_file(t, req)
+     run = str(req.get("run") or "") or None
+@@ -811,6 +823,9 @@ REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256", "c
+ def request_fields(raw: dict[str, Any]) -> dict[str, Any]:
+     """Keep the bridge envelope; the execution folder is context, never a new file permission."""
+     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
++    if req.get("tool") in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
++        key = policy.FILE_TOOLS[req["tool"]]
++        req["input"] = {key: req["input"].get(key)}
+     cwd = req.get("cwd")
+     if not isinstance(cwd, str) or not cwd.strip() or config.is_unc(cwd) or any(ord(c) < 32 for c in cwd):
+         req.pop("cwd", None)
+@@ -950,9 +965,16 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
+     on: it is booked as an allowed step, and the hook tells Claude Code "allow", so the auto-mode classifier does not
+     second-guess what the board approved. Anything else (a no, a card, the orchestrator's look) is left to the normal
+     path: nothing is booked, no card shown, and the hook goes on as before. Returns {"allow": bool, "why": str}."""
+-    req = {k: raw[k] for k in REQUEST_KEYS if k in raw and k != "proof_sha256"}
+-    if req.get("tool") not in ("Bash", "PowerShell") or not isinstance(req.get("input", {}), dict):
++    req = request_fields(raw)
++    req.pop("proof_sha256", None)
++    if req.get("tool") not in ("Bash", "PowerShell", *policy.FILE_TOOLS) or not isinstance(req.get("input", {}), dict):
+         return {"allow": False}
++    if req["tool"] in policy.FILE_TOOLS:
++        key = policy.FILE_TOOLS[req["tool"]]
++        path = req.get("input", {}).get(key)
++        if not isinstance(path, str) or not path.strip():
++            return {"allow": False}
++        req["input"] = {key: path}                  # file content is neither permission metadata nor an audit record
+     req["id"] = uuid.uuid4().hex[:12]
+     req["proof_sha256"] = hashlib.sha256(secrets.token_bytes(16)).hexdigest()    # nobody fetches an answer to this
+     memo = look_ahead(req)
+diff --git a/board/policy.py b/board/policy.py
+index 45cdac7..f545392 100644
+--- a/board/policy.py
++++ b/board/policy.py
+@@ -3908,3 +3908,63 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) ->
+         return Verdict("allow", ids, ("it has a go-ahead: " + titles(went_ahead)) if went_ahead
+                        else ("the policy allows it: " + titles(ids)), True)
+     return Verdict("pass", ids, "", is_clean)
++
++
++FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
++
++
++SOURCE_FILE_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".c", ".h", ".cpp", ".hpp",
++                       ".cs", ".java", ".kt", ".rb", ".php", ".swift", ".sh", ".ps1", ".ipynb"}
++SSH_KEY_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss", "id_ecdsa_sk", "id_ed25519_sk"}
++
++
++def file_names_keys(path: str) -> bool:
++    """Check credential paths without treating ordinary id_* source filenames as private keys."""
++    name = posixpath.basename(path)
++    stem, suffix = posixpath.splitext(name.lower())
++    if stem.startswith("id_") and suffix in SOURCE_FILE_SUFFIXES and stem not in SSH_KEY_NAMES:
++        path = posixpath.join(posixpath.dirname(path), "source" + suffix)
++    return names_keys(path)
++
++
++def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdict:
++    """Classify a file mutation without interpreting its content as a shell command.
++
++    Check both the spelling and resolved target, so symlinks cannot escape the folder or
++    hide a never-touch/protected path. Refusals never qualify for the hook's approval peek.
++    """
++    path = inp.get(FILE_TOOLS[tool]) if isinstance(inp, dict) else None
++    if not isinstance(path, str) or not path.strip() or not cwd:
++        return Verdict("user", ["flagged-step"], "the file tool has no readable path or working folder")
++    pol = load()
++    hit = never_hit(pol.get("never_touch") or [], path, cwd)
++    if hit:
++        return Verdict("refuse", ["never-touch"], f"{hit['glob']} is on the user's never-touch list")
++    # A Windows drive is absolute policy context, even on a host that cannot resolve it.
++    # Do not let pathlib reinterpret it as a child of the local board data directory.
++    if os.name != "nt" and _DRIVE.match(_unquote(path.strip())):
++        return Verdict("user", ["flagged-step"], "the Windows file path cannot be resolved on this host")
++    forms = never_forms(path, cwd)
++    data = never_spelled(data_folder or os.environ.get("BOARD_DATA") or str(HERE / "data"))
++    rights = {never_spelled(str(HERE / name)) for name in ("policy.json", "authority.md", "board-settings.json")}
++    pfile = os.environ.get("BOARD_POLICY") or ""
++    if pfile and pfile not in PRESETS:
++        rights.add(never_spelled(pfile))
++    if any(f == data or f.startswith(data.rstrip("/") + "/") for f in forms):
++        return Verdict("refuse", ["machine-setup"], "the board's live data is protected")
++    if any(f in rights or re.search(r"(?:^|/)\.git/(?:config$|hooks(?:/|$))", f) for f in forms):
++        return Verdict("user", ["machine-setup"], "the file is protected board rights or Git setup")
++    if not inside_folder(path, cwd) or not forms:
++        return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
++    # Compare like spellings: Windows short names and a symlinked cwd can differ from their
++    # resolved names. A lexical target belongs under the lexical cwd, a real target under the real cwd.
++    relative_forms = []
++    for resolve in (True, False):
++        target = never_spelled(path, cwd, resolve=resolve)
++        base = never_spelled(cwd, resolve=resolve)
++        if target != base and not target.startswith(base.rstrip("/") + "/"):
++            return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
++        relative_forms.append(posixpath.relpath(target, base))
++    if any(_dotfile(f) or file_names_keys(f) for f in relative_forms):
++        return Verdict("user", ["flagged-step"], "the file is a protected dotfile or credential file")
++    return Verdict("allow", ["local-work"], "work in the thread's own folder", True)
+diff --git a/perm_mcp.py b/perm_mcp.py
+index 13b6e6a..2ebfe0a 100644
+--- a/perm_mcp.py
++++ b/perm_mcp.py
+@@ -160,13 +160,22 @@ class AwakeClock:
+         return t - self.start - self.slept
+ 
+ 
++FILE_TOOL_PATHS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
++
++
++def permission_input(tool, inp):
++    """File permissions concern the target path; the original edit stays in the bridge for updatedInput."""
++    key = FILE_TOOL_PATHS.get(tool)
++    return {key: inp.get(key)} if key and isinstance(inp, dict) else {} if key else inp
++
++
+ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
+     """One question: written for the board, then asked for until the board has its answer, the time is up (limit
+     seconds, CARD_WAIT when not given; 0 waits without end) or Claude Code withdrew it (gone is set). patience: how
+     long the board is then tried for its last word (stop_waiting)."""
+     rid = uuid.uuid4().hex[:12]
+     proof = secrets.token_urlsafe(32)
+-    req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": args.get("input", {}),
++    req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": permission_input(args.get("tool_name"), args.get("input", {})),
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "proof_sha256": hashlib.sha256(proof.encode()).hexdigest()}
+     if isinstance(args.get("cwd"), str) and args["cwd"].strip():
+diff --git a/policy_hook.py b/policy_hook.py
+index 11c5d6c..058acfa 100644
+--- a/policy_hook.py
++++ b/policy_hook.py
+@@ -1,4 +1,4 @@
+-"""The board's check on every shell command an agent wants to run (a Claude Code PreToolUse hook).
++"""The board's check on shell commands and file mutations an agent wants to run (a Claude Code PreToolUse hook).
+ 
+ It reads the hook's JSON on stdin, sorts the command into the action classes of the user's policy (board/policy.py,
+ loaded by its path: this runs with `python -I`, once per command, so it stays small and needs nothing installed) and
+@@ -27,6 +27,8 @@ import importlib.util
+ import json
+ import os
+ import pathlib
++import re
++import shlex
+ import sys
+ import threading
+ import time
+@@ -87,7 +89,14 @@ def board_approves(event: dict, command: str) -> str:
+     port = os.environ.get("BOARD_PORT", "")
+     if not (thread and run and port.isdigit()):
+         return ""
+-    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command}, "cwd": str(event.get("cwd") or ""),
++    tool = event.get("tool_name")
++    inp = {"command": command}
++    context = {"cwd": str(event.get("cwd") or "")}
++    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
++        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
++        raw = event.get("tool_input")
++        inp = {key: raw.get(key) if isinstance(raw, dict) else None}
++    body = json.dumps({"thread": thread, "run": run, "tool": tool, "input": inp, **context,
+                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
+     end = time.monotonic() + PEEK_WAIT
+     for _attempt in range(2):
+@@ -112,12 +121,231 @@ def board_approves(event: dict, command: str) -> str:
+     return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
+ 
+ 
++CLI_PROGRAMS = {"git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm"}
++
++
++CLI_WRAPPERS = {"env", "watch", "doas", "su", "runuser", "builtin"}
++WRAPPER_VALUES = {"env": {"-u", "--unset", "-C", "--chdir", "-a", "--argv0"}, "watch": {"-n", "--interval"},
++                  "doas": {"-u", "-C"}, "runuser": {"-u", "--user", "-g", "--group", "-G", "--supp-group"}}
++
++
++def unwrap_cli(policy: ModuleType, words: list[str]) -> list[str]:
++    """Read the command argument of common launchers; never execute the wrapper or its payload."""
++    program = policy._prog(words)
++    if program not in CLI_WRAPPERS:
++        return []
++    if program in {"su", "runuser"}:
++        for i, word in enumerate(words[1:], 1):
++            if word in {"-c", "--command", "--session-command"}:
++                return shlex.split(words[i + 1]) if i + 1 < len(words) else []
++            if word.startswith(("--command=", "--session-command=")):
++                return shlex.split(word.split("=", 1)[1])
++            if word.startswith("-c") and len(word) > 2:
++                return shlex.split(word[2:])
++    i = 1
++    while i < len(words):
++        word = words[i]
++        if word == "--":
++            return words[i + 1:]
++        if program == "env" and word in {"-S", "--split-string"}:
++            return shlex.split(words[i + 1]) + words[i + 2:] if i + 1 < len(words) else []
++        if program == "env" and word.startswith("--split-string="):
++            return shlex.split(word.split("=", 1)[1]) + words[i + 1:]
++        if program == "env" and word.startswith("-S") and len(word) > 2:
++            return shlex.split(word[2:]) + words[i + 1:]
++        if word in WRAPPER_VALUES.get(program, set()):
++            i += 2
++        elif word.startswith("-") or (program == "env" and re.match(r"^[A-Za-z_]\w*=", word)):
++            i += 1
++        else:
++            return words[i:]
++    return []
++
++
++CLI_SHELLS = {"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd"}
++CLI_ARGUMENT_DATA_TOOLS = {"echo", "printf", "write-output", "write-host", "rg", "grep", "egrep", "fgrep", "cat", "type",
++                           "head", "tail", "wc", "less", "more", "select-string", "sls", "get-content", "gc", "ls", "dir",
++                           "get-childitem", "gci", "pwd", "which", "where", "stat", "test-path"}
++PARALLEL_VALUE_OPTIONS = {"-j", "--jobs", "-S", "--sshlogin", "--env", "-a", "--arg-file", "--joblog", "--colsep",
++                          "--tagstring", "--results"}
++
++
++def launcher_payload(policy: ModuleType, words: list[str]) -> str | None:
++    """The shell text a launcher executes, kept intact so chained commands are read again."""
++    program = policy._prog(words)
++    if program not in CLI_SHELLS | {"su", "runuser"}:
++        return None
++    for i, word in enumerate(words[1:], 1):
++        low = word.lower()
++        if low in {"-c", "--command", "--session-command", "-command", "/c"} or (
++                program in CLI_SHELLS and re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", word)):
++            if i + 1 >= len(words):
++                return ""
++            return " ".join(words[i + 1:]) if program in {"pwsh", "powershell", "cmd"} else words[i + 1]
++        if low.startswith(("--command=", "--session-command=")):
++            return word.split("=", 1)[1]
++        if program in {"su", "runuser"} and word.startswith("-c") and len(word) > 2:
++            return word[2:]
++    return None
++
++
++def cli_programs(policy: ModuleType, command: str) -> set[str]:
++    """Read executable arguments and recursively re-read shell payloads without running them."""
++    programs: set[str] = set()
++    seen_text: set[str] = set()
++    seen_words: set[tuple[str, ...]] = set()
++
++    def budget(depth: int) -> None:
++        if depth > 12 or len(seen_text) + len(seen_words) > 256:
++            raise ValueError("command launcher nesting exceeds the policy check limit")
++
++    def read_words(words: list[str], depth: int) -> None:
++        budget(depth)
++        key = tuple(words)
++        if not words or key in seen_words:
++            return
++        seen_words.add(key)
++        program = policy._prog(words)
++        programs.add(program)
++        payload = launcher_payload(policy, words)
++        if payload is not None:
++            read_text(payload, depth + 1)
++            return
++        if program == "busybox" and len(words) > 1:
++            read_words(words[1:], depth + 1)
++            return
++        if program == "rg":
++            for i, word in enumerate(words[1:], 1):
++                if word == "--pre" and i + 1 < len(words):
++                    read_text(words[i + 1], depth + 1)
++                elif word.startswith("--pre="):
++                    read_text(word.split("=", 1)[1], depth + 1)
++        if program == "find":
++            for i, word in enumerate(words):
++                if word in {"-exec", "-execdir", "-ok", "-okdir"}:
++                    end = next((j for j in range(i + 1, len(words)) if words[j] in {";", "+", "\\;"}), len(words))
++                    read_words(words[i + 1:end], depth + 1)
++            return
++        if program == "parallel":
++            i = 1
++            while i < len(words) and words[i].startswith("-") and words[i] != "--":
++                i += 2 if words[i] in PARALLEL_VALUE_OPTIONS else 1
++            if i < len(words) and words[i] == "--":
++                i += 1
++            end = next((j for j in range(i, len(words)) if words[j] in {":::", "::::"}), len(words))
++            read_text(" ".join(words[i:end]), depth + 1)
++            return
++        unwrapped = unwrap_cli(policy, words)
++        if unwrapped:
++            read_text(shlex.join(unwrapped), depth + 1)
++            return
++        rendered = shlex.join(words)
++        bare = policy._bare(rendered, wide=True)
++        if bare != rendered:
++            read_text(bare, depth + 1)
++        if program not in CLI_PROGRAMS | CLI_ARGUMENT_DATA_TOOLS:
++            # An unknown launcher cannot establish that a literal CLI argument is harmless data.
++            # Known text/read tools retain their normal path; their nested commands are read separately.
++            for argument in words[1:]:
++                candidate = policy._prog(policy._words(argument.split("=", 1)[-1]))
++                if candidate in CLI_PROGRAMS:
++                    programs.add(candidate)
++
++    def read_text(text: str, depth: int) -> None:
++        budget(depth)
++        if text in seen_text:
++            return
++        seen_text.add(text)
++        for spelled in policy.spelled_commands(text):
++            read_text(spelled, depth + 1)
++        for part in set(policy._started(text)):
++            bare = policy._bare(part, wide=True)
++            read_words(policy._words(part), depth)
++            read_words(policy._words(bare), depth)
++            for form in {part, bare}:
++                try:
++                    words = shlex.split(form)
++                except ValueError:
++                    continue                    # the policy spelling still sees an unterminated CLI command
++                read_words(words, depth)
++
++    read_text(command, 0)
++    return programs
++
++
++def sensitive_cli(policy: ModuleType, command: str) -> bool:
++    if not hasattr(policy, "_started"):
++        # Older policy copies can still leave unrelated tools alone; a named CLI cannot bypass the check.
++        return bool(re.search(r"(?i)(?<![\w-])(?:git|gh|docker|ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.(?:exe|cmd|bat|ps1|com))?(?![\w.-])", command))
++    return bool(cli_programs(policy, command) & CLI_PROGRAMS)
++
++
++
++def additional_read(policy: ModuleType, command: str) -> bool:
++    """A few plain read-only forms absent from the policy's existing harmless-glue table."""
++    if re.search(r"[;$`%|&<>(){}\n\r]", command) or policy.names_keys(command):
++        return False
++    words = shlex.split(command)
++    if not words:
++        return False
++    program = policy._prog(words)
++    if program == "git":
++        if words[1:3] == ["worktree", "list"]:
++            return all(w in {"--porcelain", "-z", "--verbose", "-v"} for w in words[3:])
++        if words[1:2] == ["grep"]:
++            return not any(w.startswith("-O") or (w.startswith("--") and len(w.split("=", 1)[0]) > 2 and
++                           any(bad.startswith(w.split("=", 1)[0]) for bad in ("--open-files-in-pager", "--textconv")))
++                           for w in words[2:])
++    if program == "gh" and words[1:3] == ["issue", "view"]:
++        return not any(w.split("=", 1)[0] in {"-w", "--web"} for w in words[3:])
++    if program == "curl":
++        head = False
++        for word in words[1:]:
++            if word == "--head":
++                head = True
++            elif re.fullmatch(r"-[sSIL]+", word):
++                head |= "I" in word
++            elif word in {"--silent", "--show-error", "--location"}:
++                continue
++            elif not re.fullmatch(r"https?://[^\s@]+", word):
++                return False
++        return head
++    return False
++
++
++def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
++    """Existing clean local work and plain Docker reads need no fallback question."""
++    try:
++        shlex.split(command)
++        shlex.split(command, posix=False)
++    except ValueError:
++        return False
++    words = policy._words(command)
++    program = policy._prog(words)
++    if program in CLI_PROGRAMS and (words[1:] == ["--version"] or (program, tuple(words[1:])) in {
++            ("ssh", ("-V",)), ("terraform", ("version",)), ("pulumi", ("version",)),
++            ("helm", ("version",)), ("gcloud", ("version",)), ("az", ("version",)),
++            ("kubectl", ("version", "--client")), ("kubectl", ("version", "--client=true"))}):
++        return True
++    if additional_read(policy, command):
++        return True
++    if cli_programs(policy, command) & (CLI_PROGRAMS - {"git", "gh", "docker"}):
++        return False
++    if policy.clean(command, [], cwd=cwd) and all(policy._glue(policy._bare(part)) for part in policy.segments(command)):
++        return True
++    if re.search(r"[;$`%|&<>(){}\n\r]", command):
++        return False
++    words = policy._words(command)
++    return bool(words and policy._prog(words) == "docker" and policy._docker_read(words))
++
++
+ def decide(event: dict, expect: str = "") -> dict | None:
+     """The hook's answer for one event, or None for 'nothing to say'."""
+-    if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell"):
++    if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit"):
+         return None
++    file_tool = event.get("tool_name") in ("Write", "Edit", "MultiEdit", "NotebookEdit")
+     command = (event.get("tool_input") or {}).get("command")
+-    if not isinstance(command, str) or not command.strip():
++    if not file_tool and (not isinstance(command, str) or not command.strip()):
+         return None
+     source = POLICY_PY.read_bytes()
+     if expect and hashlib.sha256(source).hexdigest() != expect:
+@@ -126,10 +354,16 @@ def decide(event: dict, expect: str = "") -> dict | None:
+                                        "permissionDecisionReason": "the board's policy code changed since it started: "
+                                                                    "the board decides this command"}}
+     policy = load_policy(source if expect else None)
+-    verdict = policy.command_verdict(command, str(event.get("cwd") or ""))
++    cwd = str(event.get("cwd") or "")
++    if file_tool:
++        verdict = policy.file_verdict(event["tool_name"], event.get("tool_input"), cwd)
++    else:
++        verdict = policy.command_verdict(command, cwd)
++        if verdict.action in SILENT and sensitive_cli(policy, command) and not cli_understood(policy, command, cwd):
++            return failed("the rule parser cannot fully classify this network or CLI command")
+     if verdict.action == "allow":
+         answer, why = "allow", verdict.why
+-    elif verdict.action in ("orchestrator", "user", "pass") and (approved := board_approves(event, command)):
++    elif verdict.action in ("orchestrator", "user", "pass") and (approved := board_approves(event, command or "")):
+         answer, why = "allow", approved
+     elif verdict.action in ("orchestrator", "user", "refuse"):     # the board says no to a refused merge itself
+         answer, why = "ask", verdict.why
+diff --git a/tests/test_agent_boundaries.py b/tests/test_agent_boundaries.py
+index b577692..b70fd8e 100644
+--- a/tests/test_agent_boundaries.py
++++ b/tests/test_agent_boundaries.py
+@@ -170,6 +170,113 @@ class Base(unittest.TestCase):
+         return out
+ 
+ 
++class FileHookApprovals(Base):
++    """The real authenticated HTTP route and permission router, called by the actual hook subprocess."""
++
++    def setUp(self):
++        super().setUp()
++        folder = tempfile.TemporaryDirectory(prefix="board-file-hook-approval-")
++        self.addCleanup(folder.cleanup)
++        self.folder = pathlib.Path(folder.name)
++        self.repo = self.folder / "repo"
++        self.repo.mkdir()
++        self.rules = {"preset": "strict", "never_touch": ["**/keep/**"]}
++        self.policy_file = self.folder / "policy.json"
++        self.policy_file.write_text(json.dumps(self.rules), encoding="utf-8")
++        old = policy.FORCED
++        policy.FORCED = self.rules
++        self.addCleanup(setattr, policy, "FORCED", old)
++        self.t = self.as_agent_run()
++        self.t["cwd"] = str(self.repo)
++
++    def hook(self, tool, path, run="r1"):
++        key = policy.FILE_TOOLS[tool]
++        event = {"hook_event_name": "PreToolUse", "tool_name": tool, "cwd": str(self.repo),
++                 "tool_input": {key: path, "content": "private file contents", "edits": [{"new_string": "private edit"}]}}
++        env = dict(os.environ, BOARD_POLICY=str(self.policy_file), BOARD_HOME=str(HERE), BOARD_DATA=str(TMP),
++                   BOARD_THREAD="T1", BOARD_RUN=run, BOARD_PORT=str(self.port))
++        result = subprocess.run([sys.executable, "-I", str(HERE / "policy_hook.py")], input=json.dumps(event),
++                                capture_output=True, text=True, timeout=30, env=env)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
++
++    def test_real_peek_approves_each_file_tool_and_records_only_path(self):
++        self.t["allowed"] = list(policy.FILE_TOOLS)
++        for tool, key in policy.FILE_TOOLS.items():
++            self.assertEqual(self.hook(tool, "../outside.txt"), "allow")
++            record = store.state["permissions"][-1]
++            self.assertEqual(record["input"], {key: "../outside.txt"})
++            self.assertTrue(record["hook"])
++            self.assertEqual(record["state"], "allowed")
++
++    def test_real_peek_needs_approval_and_rejects_stale_runs(self):
++        self.assertEqual(self.hook("Edit", "../outside.txt"), "ask")
++        self.t["allowed"] = ["Edit"]
++        self.assertEqual(self.hook("Edit", "../outside.txt", run="old"), "ask")
++        self.assertEqual(store.state["permissions"], [])
++
++    def test_real_peek_cannot_bypass_never_touch_even_with_a_standing_permission(self):
++        self.t["allowed"] = list(policy.FILE_TOOLS)
++        for tool, key in policy.FILE_TOOLS.items():
++            got = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": tool,
++                                                      "input": {key: "keep/file.txt", "content": "private"}})
++            self.assertEqual(got["status"], 200, got)
++            self.assertFalse(json.loads(got["body"])["allow"])
++        self.assertEqual(store.state["permissions"], [])
++
++    def test_real_peek_resolves_paths_from_execution_cwd_without_expanding_the_thread_folder(self):
++        foreign = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": "Edit",
++                                                        "input": {"file_path": "C:/elsewhere/code.py"}, "cwd": str(self.repo)})
++        self.assertEqual(foreign["status"], 200, foreign)
++        self.assertFalse(json.loads(foreign["body"])["allow"])
++        outside = self.folder / "outside"
++        outside.mkdir()
++        req = {"thread": "T1", "run": "r1", "tool": "Edit", "input": {"file_path": "code.py"}, "cwd": str(outside)}
++        got = self.child("POST", "/api/perm/peek", req)
++        self.assertEqual(got["status"], 200, got)
++        self.assertFalse(json.loads(got["body"])["allow"])
++        sub = self.repo / "subdir"
++        sub.mkdir()
++        req["cwd"] = str(sub)
++        got = self.child("POST", "/api/perm/peek", req)
++        self.assertEqual(got["status"], 200, got)
++        self.assertTrue(json.loads(got["body"])["allow"])
++
++    def test_real_peek_protects_configured_live_data_even_if_environment_changes(self):
++        self.t["allowed"] = ["Write"]
++        with mock.patch.dict(os.environ, {"BOARD_DATA": str(self.folder / "other-data")}):
++            got = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": "Write",
++                                                      "input": {"file_path": str(config.DATA / "state.json")}})
++        self.assertEqual(got["status"], 200, got)
++        self.assertFalse(json.loads(got["body"])["allow"])
++        self.assertEqual(store.state["permissions"], [])
++
++    def test_real_card_endpoint_records_file_metadata_without_contents(self):
++        for n, (tool, key) in enumerate(policy.FILE_TOOLS.items()):
++            private = "content-that-must-not-be-in-board-state-" + tool
++            payload = {"id": f"{n + 1:012x}", "thread": "T1", "run": "r1", "tool": tool,
++                       "input": {key: "../card-" + tool + ".txt", "content": private,
++                                 "edits": [{"new_string": private}], "new_source": private},
++                       "proof_sha256": hashlib.sha256(b"bridge-proof").hexdigest()}
++            got = self.child("POST", "/api/perm/ask", payload)
++            self.assertEqual(got["status"], 200, got)
++            card = store.state["permissions"][-1]
++            self.assertEqual(card["state"], "waiting")
++            self.assertEqual(card["input"], {key: payload["input"][key]})
++            saved = config.STATE_FILE.read_text(encoding="utf-8")
++            self.assertNotIn(private, saved)
++            disk_card = json.loads(saved)["permissions"][-1]
++            self.assertEqual(disk_card["input"], card["input"])
++
++    def test_real_peek_sanitizes_input_even_when_called_without_the_hook(self):
++        self.t["allowed"] = ["Write"]
++        got = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": "Write",
++                                                  "input": {"file_path": "../outside.txt", "content": "private", "edits": ["private"]}})
++        self.assertEqual(got["status"], 200, got)
++        self.assertTrue(json.loads(got["body"])["allow"])
++        self.assertEqual(store.state["permissions"][-1]["input"], {"file_path": "../outside.txt"})
++
++
+ @unittest.skipUnless(LINUX_OR_WINDOWS, "the process lookup is for Windows and Linux")
+ class WhoAsks(Base):
+     def test_the_lookup_finds_a_child_of_a_run(self):
+@@ -483,7 +590,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
+         import policy_hook
+         with mock.patch.object(engines.get("claude"), "hook_fails_closed", return_value=True):      # a Claude Code that knows the field
+             hooks = json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
+-        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell"})
++        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit"})
+         for h in hooks:
+             cmd = h["hooks"][0]
+             self.assertEqual(cmd["onFailure"], "block")
+diff --git a/tests/test_bridge_restart.py b/tests/test_bridge_restart.py
+index 1822173..55bd6a7 100644
+--- a/tests/test_bridge_restart.py
++++ b/tests/test_bridge_restart.py
+@@ -119,6 +119,18 @@ NO_ANSWER_WORDS = (200, {"answered": True, "allow": False, "message": "nobody an
+ 
+ 
+ class TheBridgeWaitsOutARestart(Stand):
++    def test_file_tool_cards_send_paths_and_return_original_inputs(self):
++        for tool, key in (("Write", "file_path"), ("Edit", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")):
++            script = Script(ask=[OK], answer=[YES])
++            pm = self.bridge(script)
++            original = {key: "../private.txt", "content": "private file contents", "edits": [{"new_string": "private edit"}],
++                        "new_source": "private notebook source"}
++            result = pm.ask({"tool_name": tool, "input": original}, wait=0.01, limit=2)
++            self.assertEqual(result, {"behavior": "allow", "updatedInput": original})
++            self.assertEqual(self.asks(script)[0]["input"], {key: "../private.txt"})
++            self.assertNotIn("private file contents", json.dumps(script.seen))
++            self.assertNotIn("private notebook source", json.dumps(script.seen))
++
+     def test_truncated_ask_and_answer_responses_keep_the_same_question(self):
+         s = Script(ask=["partial", OK], answer=["partial", YES])
+         result = self.ask(self.bridge(s))
+diff --git a/tests/test_hook_allows_go_aheads.py b/tests/test_hook_allows_go_aheads.py
+index 186ac6c..4507901 100644
+--- a/tests/test_hook_allows_go_aheads.py
++++ b/tests/test_hook_allows_go_aheads.py
+@@ -146,8 +146,8 @@ class BoardAnswersTheLook(unittest.TestCase):
+         grants.run_started(self.t, {"id": "m1"}, "r1")
+         self.assertTrue(self.look("gh pr merge 12 --merge")["allow"])
+ 
+-    def test_only_shell_commands_and_never_another_threads_state(self):
+-        self.assertEqual(permissions.peek({"thread": "T1", "run": "r1", "tool": "Write", "input": {"file_path": "x"}}), {"allow": False})
++    def test_only_supported_tools_and_never_another_threads_state(self):
++        self.assertEqual(permissions.peek({"thread": "T1", "run": "r1", "tool": "Read", "input": {"file_path": "x"}}), {"allow": False})
+         self.assertEqual(permissions.peek({"thread": "T9", "run": "r1", "tool": "Bash", "input": {"command": "ls"}}), {"allow": False})
+ 
+     def test_a_run_that_is_not_the_current_one_gets_no_yes(self):
+diff --git a/tests/test_policy_flow.py b/tests/test_policy_flow.py
+index b2fff74..f1d1da3 100644
+--- a/tests/test_policy_flow.py
++++ b/tests/test_policy_flow.py
+@@ -803,7 +803,7 @@ class Rules(Base):
+     def test_every_run_gets_the_command_hook(self):
+         s = json.loads(agents.claude_settings())
+         hooks = s["hooks"]["PreToolUse"]
+-        self.assertEqual([h["matcher"] for h in hooks], ["Bash", "PowerShell"])
++        self.assertEqual([h["matcher"] for h in hooks], ["Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit"])
+         args = hooks[0]["hooks"][0]["args"]
+         self.assertEqual(args[:4], ["-I", "-S", "-c", agents.LAUNCH])
+         self.assertTrue(args[4].endswith("policy_hook.py"))
+diff --git a/tests/test_policy_hook.py b/tests/test_policy_hook.py
+index e7a8988..06eaf72 100644
+--- a/tests/test_policy_hook.py
++++ b/tests/test_policy_hook.py
+@@ -8,6 +8,7 @@ Run:  python -I tests\\test_policy_hook.py
+ import atexit
+ import concurrent.futures
+ import json
++import importlib.util
+ import os
+ import pathlib
+ import shutil
+@@ -120,7 +121,6 @@ class SaysNothing(HookCase):
+     def test_tools_that_are_not_a_shell(self):
+         events = [
+             {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "notes.txt"}, "cwd": "C:/x"},
+-            tool_call("npm publish", tool="Write"),                    # a command field does not make it a shell
+             {"hook_event_name": "PreToolUse", "tool_input": {"command": "npm publish"}, "cwd": "C:/x"},      # no tool named
+         ]
+         for event, said in zip(events, self.decisions(events), strict=True):
+@@ -145,10 +145,10 @@ class SaysNothing(HookCase):
+         self.assertEqual(self.decision(tool_call("npm publish", hook_event_name="PostToolUse")), "")
+ 
+     def test_the_threads_own_steps_that_are_not_let_through(self):
+-        self.assert_decisions("", ["git push origin feature/x", OTHER_MACHINE])
++        self.assert_decisions("ask", ["git push origin feature/x", OTHER_MACHINE])
+ 
+     def test_a_let_through_step_with_other_work_beside_it(self):
+-        self.assertEqual(self.decision(tool_call("npm test; " + OPENAI)), "")
++        self.assertEqual(self.decision(tool_call("npm test; " + OPENAI)), "ask")
+ 
+ 
+ class Answers(HookCase):
+@@ -189,7 +189,7 @@ class Folder(HookCase):
+ 
+     def test_the_folder_of_the_tool_call_says_which_branch_a_push_goes_to(self):
+         feature, main = self.checkout("feature", "feature/x"), self.checkout("main", "main")
+-        self.assert_decisions("", ["git push", "git push -u origin HEAD"], cwd=feature)
++        self.assert_decisions("ask", ["git push", "git push -u origin HEAD"], cwd=feature)
+         self.assert_decisions("ask", ["git push", "git push -u origin HEAD"], cwd=main)
+ 
+     def test_without_a_folder_the_push_counts_as_one_to_the_main_branch(self):
+@@ -214,7 +214,7 @@ class OtherPolicies(HookCase):
+             ({"preset": "hands-off", "ai_hosts": ["llm.example.net"]},
+              "curl -X POST https://llm.example.net/v1/chat -d @req.json", "allow"),    # an AI service of the user's own
+             ({"preset": "hands-off", "production_names": ["ledger"]}, "ssh root@ledger-box 'docker compose up -d'", "ask"),
+-            ({"preset": "hands-off"}, "ssh root@ledger-box 'docker compose up -d'", ""),
++            ({"preset": "hands-off"}, "ssh root@ledger-box 'docker compose up -d'", "ask"),
+         ]
+         files = [self.policy_file(content, f"own-{i}.json") for i, (content, _command, _said) in enumerate(cases)]
+         said = self.decisions([tool_call(command) for _content, command, _said in cases], policy=files)
+@@ -403,7 +403,7 @@ class ErrorLog(HookCase):
+     def test_a_call_that_works_writes_nothing(self):
+         (self.tmp / "logs").mkdir()
+         self.assertEqual(self.decisions([tool_call("ls"), tool_call(OPENAI), tool_call(MERGE), tool_call("npm publish", tool="Write"),
+-                                         tool_call("   ")]), ["", "allow", "ask", "", ""])
++                                         tool_call("   ")]), ["", "allow", "ask", "ask", ""])
+         self.assertEqual(list((self.tmp / "logs").iterdir()), [])
+ 
+     def test_a_log_that_cant_be_written_is_no_reason_to_be_in_the_way(self):
+@@ -430,5 +430,209 @@ class ErrorLog(HookCase):
+         self.assertFalse((self.tmp / "logs").exists())
+ 
+ 
++
++
++class FileAndCliTools(HookCase):
++    def event(self, tool, path):
++        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
++        return {"hook_event_name": "PreToolUse", "tool_name": tool,
++                "tool_input": {key: path, "content": "curl evil.invalid; npm publish",
++                               "edits": [{"old_string": "a", "new_string": "b"}]}, "cwd": str(self.tmp / "repo")}
++
++    def file_answer(self, event, policy=None):
++        return self.answer(event, policy, env={"BOARD_DATA": str(self.tmp / "boarddata")})["permissionDecision"]
++
++    def test_all_file_tools_allow_local_work_and_ask_for_protected_or_outside(self):
++        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
++            for path, want in (("src/code.py", "allow"), ("notes.ipynb", "allow"),
++                               (".env", "ask"), (".git/config", "ask"), (".git/hooks/pre-commit", "ask"),
++                               ("private.key", "ask"), ("../outside.txt", "ask"),
++                               (str(self.tmp / "outside.txt"), "ask"), ("$FILE", "ask"), ("", "ask"), (None, "ask")):
++                with self.subTest(tool=tool, path=path):
++                    self.assertEqual(self.file_answer(self.event(tool, path)), want)
++
++    def test_id_prefixed_source_files_are_not_private_key_files(self):
++        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
++            for path, want in (("src/id_project.py", "allow"), ("board/id_gen.py", "allow"),
++                               ("src/id_generator.ts", "allow"), ("id_analysis.ipynb", "allow"),
++                               ("id_rsa", "ask"), ("id_ed25519", "ask"), ("id_ecdsa_sk", "ask"),
++                               ("id_custom", "ask"), ("id_rsa.py", "ask"), ("id_private.pem", "ask"),
++                               (".ssh/id_project.py", "ask")):
++                with self.subTest(tool=tool, path=path):
++                    self.assertEqual(self.file_answer(self.event(tool, path)), want)
++
++    def test_parent_folder_names_do_not_protect_ordinary_project_files(self):
++        for parent in (".worktrees", ".hidden", ".ssh", "id_project", "project.key"):
++            repo = self.tmp / parent / "repo"
++            repo.mkdir(parents=True)
++            for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
++                for path, want in (("src/code.py", "allow"), (str(repo / "src" / "code.py"), "allow"),
++                                   (".env", "ask"), ("nested/private.key", "ask")):
++                    event = self.event(tool, path)
++                    event["cwd"] = str(repo)
++                    with self.subTest(parent=parent, tool=tool, path=path):
++                        self.assertEqual(self.file_answer(event), want)
++
++    def test_never_touch_applies_to_every_file_tool_and_read_only_rule(self):
++        policy = self.policy_file({"preset": "hands-off", "never_touch": [{"glob": "**/keep/**", "read": False}]})
++        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
++            self.assertEqual(self.file_answer(self.event(tool, "keep/secret.txt"), policy), "ask")
++
++    def test_board_rights_and_live_data_are_protected(self):
++        for path in (str(HERE / "policy.json"), str(HERE / "authority.md"),
++                     str(HERE / "board-settings.json"), str(self.tmp / "boarddata" / "state.json"), self.hands_off):
++            self.assertEqual(self.file_answer(self.event("Write", path)), "ask")
++
++    def test_symlink_cannot_escape_folder_or_hide_never_touch(self):
++        repo = self.tmp / "repo"
++        repo.mkdir()
++        outside = self.tmp / "outside"
++        outside.mkdir()
++        # Windows runners may not grant symlink creation; a directory junction exercises the same resolution.
++        if os.name == "nt":
++            subprocess.run(["cmd", "/c", "mklink", "/J", str(repo / "link"), str(outside)], check=True, capture_output=True)
++        else:
++            (repo / "link").symlink_to(outside, target_is_directory=True)
++        self.assertEqual(self.file_answer(self.event("Edit", "link/file.txt")), "ask")
++        policy = self.policy_file({"preset": "hands-off", "never_touch": [str(outside).replace("\\", "/") + "/**"]})
++        self.assertEqual(self.file_answer(self.event("Edit", "link/file.txt"), policy), "ask")
++
++    def test_safe_file_under_an_aliased_working_folder_is_allowed(self):
++        real = self.tmp / "real-repo"
++        real.mkdir()
++        alias = self.tmp / "alias-repo"
++        if os.name == "nt":
++            subprocess.run(["cmd", "/c", "mklink", "/J", str(alias), str(real)], check=True, capture_output=True)
++        else:
++            alias.symlink_to(real, target_is_directory=True)
++        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
++            event = self.event(tool, "src/code.py")
++            event["cwd"] = str(alias)
++            self.assertEqual(self.file_answer(event), "allow")
++
++    def test_unknown_cli_and_broken_shell_syntax_ask_in_both_shells(self):
++        programs = ("git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm")
++        for tool in ("Bash", "PowerShell"):
++            for program in programs:
++                for command in (f"{program} frobnicate", f'{program} "unterminated', f'env X=1 {program} frobnicate'):
++                    with self.subTest(tool=tool, command=command):
++                        self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
++
++    def test_cli_program_spellings_and_wrappers_are_checked(self):
++        self.assert_decisions("ask", ["gh.cmd frobnicate", "docker.bat frobnicate", "git.exe frobnicate",
++                                      "helm.ps1 frobnicate", "git.com frobnicate", "g'i't frobnicate",
++                                      "g\\it frobnicate", "timeout 30 gh frobnicate", "bash -c 'gh frobnicate'",
++                                      "/usr/bin/gh frobnicate", '& "C:/Program Files/GitHub CLI/gh.exe" frobnicate'])
++
++    def test_listed_clis_behind_additional_wrappers_ask(self):
++        wrappers = ("env -i {}", "env -u TOKEN {}", "env -S '{}'", "env --split-string='{}'", "env -S'{}'", "watch -n 2 {}", "doas -u root {}",
++                    "su root -c '{}'", "su root -c'{}'", "runuser -u root -- {}", "runuser -c '{}' root", "builtin {}")
++        for tool in ("Bash", "PowerShell"):
++            for wrapper in wrappers:
++                for program in ("git", "gh", "docker", "curl", "aws", "terraform"):
++                    command = wrapper.format(program + " frobnicate")
++                    with self.subTest(tool=tool, command=command):
++                        self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
++
++    def test_shell_payloads_and_command_launchers_are_read_recursively(self):
++        commands = ["env -i sh -c 'gh frobnicate'", "env -u X sh -c 'gh frobnicate'",
++                    *[f"{shell} -c 'gh frobnicate'" for shell in ("zsh", "dash", "ksh", "fish", "busybox sh")],
++                    "find . -exec gh frobnicate ;", "parallel gh frobnicate ::: x",
++                    "env -i sh -c 'echo ok; gh frobnicate'", "env -i nohup zsh -c 'gh frobnicate'",
++                    "find . -exec sh -c 'echo ok; gh frobnicate' {} ;",
++                    "find . -exec echo ok ';' -exec gh frobnicate ';'",
++                    "parallel --jobs 2 env -i zsh -c 'gh frobnicate' ::: x",
++                    "parallel 'echo ok; gh frobnicate' ::: x"]
++        for tool in ("Bash", "PowerShell"):
++            self.assert_decisions("ask", commands, tool=tool)
++        self.assert_decisions("", ["zsh -c 'echo gh'", "find . -name gh", "find . -exec echo gh ;", "parallel echo ::: gh"])
++
++    def test_unknown_launchers_with_cli_arguments_fail_closed(self):
++        self.assert_decisions("ask", ["taskset -c 0 gh frobnicate", "custom-launcher gh frobnicate",
++                                      "custom-launcher --command='gh frobnicate'", "env -i custom-launcher gh frobnicate",
++                                      "rg --pre='gh frobnicate' needle"])
++        self.assert_decisions("", ["wc gh", "cat git", "echo gh", "busybox printf gh", "rg --pre='echo gh' needle"])
++
++    def test_nested_shell_discovery_finds_every_listed_cli(self):
++        spec = importlib.util.spec_from_file_location("hook_cli_t652", HOOK)
++        hook = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(hook)
++        policy = hook.load_policy()
++        for program in hook.CLI_PROGRAMS:
++            for template in ("env -i zsh -c '{}'", "find . -exec sh -c '{}' ;", "parallel {} ::: x"):
++                with self.subTest(program=program, template=template):
++                    self.assertIn(program, hook.cli_programs(policy, template.format(program + " frobnicate")))
++
++    def test_wrapper_nesting_limit_fails_closed(self):
++        self.assert_decisions("ask", ["env -i " * 13 + "git frobnicate"])
++
++    def test_additional_safe_reads_stay_fast_and_writes_still_ask(self):
++        self.assert_decisions("", ["git worktree list", "git worktree list --porcelain", "git grep needle",
++                                   "gh issue view 12", "curl -sI https://example.com", "curl -sI"])
++        self.assert_decisions("ask", ["git grep -Oless needle", "git grep --textconv needle", "git grep --open-f=cat needle",
++                                      "gh issue view 12 --web", "gh issue view 12 --web=true", "curl -sI https://example.com -o outside.txt",
++                                      "curl -sI -X POST https://example.com", "curl -sI https://example.com; git frobnicate"])
++
++    def test_safe_reads_keep_fast_passthrough(self):
++        self.assert_decisions("", ["git status", "git log -3", "gh pr view 12", "gh pr checks 12", "docker ps", "docker logs web", 'echo "ssh frobnicate"',
++                                   'rg "curl" .', 'git commit -m "fix ssh behavior"'])
++        self.assert_decisions("ask", ['git status "unterminated', 'docker ps "unterminated'])
++        self.assert_decisions("", ["git --version", "gh --version", "docker --version", "curl --version", "ssh -V",
++                                   "aws --version", "az version", "gcloud version", "kubectl version --client",
++                                   "terraform version", "pulumi version", "helm version"])
++        self.assert_decisions("ask", ["curl --version; ssh frobnicate", "terraform version; git frobnicate"])
++
++    def test_fallback_covers_none_and_pass_verdicts(self):
++        for action in ("none", "pass"):
++            # Keep the real parser/clean check; override only the verdict returned to exercise both fallback paths.
++            source = (HERE / "board" / "policy.py").read_text(encoding="utf-8")
++            source += "\ndef command_verdict(command, cwd):\n    return Verdict(" + repr(action) + ", [], '')\n"
++            hook = self.hook_copy(source)
++            self.assertEqual(self.decision(tool_call("aws frobnicate"), hook=hook), "ask")
++
++    def test_direct_policy_calls_match_subprocess_file_decisions(self):
++        spec = importlib.util.spec_from_file_location("hook_unit_t620", HOOK)
++        hook = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(hook)
++        with unittest.mock.patch.dict(os.environ, {"BOARD_POLICY": self.hands_off, "BOARD_DATA": str(self.tmp / "boarddata")}):
++            for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
++                for path in ("src/code.py", "../outside.txt", ".env"):
++                    event = self.event(tool, path)
++                    self.assertEqual(hook.decide(event)["hookSpecificOutput"]["permissionDecision"], self.file_answer(event))
++
++    def test_board_approval_receives_only_file_path_metadata(self):
++        import http.server
++        import threading
++        received = []
++
++        class Peek(http.server.BaseHTTPRequestHandler):
++            def do_POST(self):
++                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
++                self.send_response(200)
++                self.end_headers()
++                self.wfile.write(b'{"allow": true, "why": "approved file edit"}')
++
++            def log_message(self, *args):
++                pass
++
++        server = http.server.HTTPServer(("127.0.0.1", 0), Peek)
++        thread = threading.Thread(target=server.serve_forever)
++        thread.start()
++        try:
++            env = {"BOARD_THREAD": "T620", "BOARD_RUN": "run", "BOARD_PORT": str(server.server_port),
++                   "BOARD_DATA": str(self.tmp / "boarddata")}
++            event = self.event("Edit", "../outside.txt")
++            self.assertEqual(self.answer(event, env=env)["permissionDecision"], "allow")
++            self.assertEqual(received[0]["input"], {"file_path": "../outside.txt"})
++            self.assertEqual(received[0]["cwd"], event["cwd"])
++            policy = self.policy_file({"preset": "hands-off", "never_touch": ["**/keep/**"]})
++            self.assertEqual(self.answer(self.event("Write", "keep/file.txt"), policy, env=env)["permissionDecision"], "ask")
++            self.assertEqual(len(received), 1)
++        finally:
++            server.shutdown()
++            thread.join()
++            server.server_close()
++
++
+ if __name__ == "__main__":
+     unittest.main()

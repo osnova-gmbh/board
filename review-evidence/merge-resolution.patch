@@ -1,0 +1,35 @@
+commit ca8c4f040e5c49740f82b9c8643f0d9e040c3b89
+Merge: f300f9e 9941432
+Author:     ai@enterpriseai <ai@enterpriseai.consulting>
+AuthorDate: Tue Dec 15 22:17:58 2026 +0000
+Commit:     ai@enterpriseai <ai@enterpriseai.consulting>
+CommitDate: Tue Dec 15 22:17:58 2026 +0000
+
+    Merge current main into T620 and preserve shell cwd plus minimal file approvals
+
+diff --git a/policy_hook.py b/policy_hook.py
+remerge CONFLICT (content): Merge conflict in policy_hook.py
+index cc5e0cd..058acfa 100644
+--- a/policy_hook.py
++++ b/policy_hook.py
+@@ -89,19 +89,14 @@ def board_approves(event: dict, command: str) -> str:
+     port = os.environ.get("BOARD_PORT", "")
+     if not (thread and run and port.isdigit()):
+         return ""
+-<<<<<<< f300f9e (Read text-tool preprocessor commands while preserving search data)
+     tool = event.get("tool_name")
+     inp = {"command": command}
+-    context = {}
++    context = {"cwd": str(event.get("cwd") or "")}
+     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+         raw = event.get("tool_input")
+         inp = {key: raw.get(key) if isinstance(raw, dict) else None}
+-        context = {"cwd": str(event.get("cwd") or "")}
+     body = json.dumps({"thread": thread, "run": run, "tool": tool, "input": inp, **context,
+-=======
+-    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command}, "cwd": str(event.get("cwd") or ""),
+->>>>>>> 9941432 (T680: reject invalid trunk_direct values, tighten policy parsing and timestamp SHA dedup (#610))
+                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
+     end = time.monotonic() + PEEK_WAIT
+     for _attempt in range(2):
