@@ -17,8 +17,8 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
-from . import adopt, pagefiles, quiet
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import cycle, measurements, scorecard, statscache, adopt, pagefiles, quiet
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -71,6 +71,7 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[
 def warm_stats() -> None:
     """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
     try:
+        statscache.start()
         _stats_payload("week", "engine", {d: [] for d in usage.DIMS})
     except Exception:
         pass
@@ -88,6 +89,8 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them; and
 # the board's own GitHub call counts and limits (board/ghcalls.py).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github"}
+# how the page says the user answered: a click on a button of the board, or words typed into the text box
+VIA = ("button", "typed")
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
@@ -264,6 +267,9 @@ class H(BaseHTTPRequestHandler):
         use_gzip = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
         if use_gzip:
             body = gzip.compress(body, compresslevel=4)
+        if getattr(self,"_sample_stats",False):
+            measurements.emit("statsLatencyMs", phase=self._sample_stats, fixture="live", cacheAge=self._cache_age,
+                              value=(time.perf_counter()-self._received)*1000)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         if use_gzip:
@@ -401,6 +407,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
             return self._json(503, {"error": "restarting"})
         if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", *STATIC}:
@@ -550,16 +557,35 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't list skills: {type(e).__name__}"})
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
-        elif url.path == "/api/stats/quality":
-            return self._json(200, quality.summary())
-        elif url.path == "/api/stats":
+        elif url.path == "/api/stats/tokens":
+            from . import tokenstats
+            try:
+                return self._json(200, tokenstats.report())
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
+        elif url.path in ("/api/stats", "/api/stats/quality"):
             # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
             # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
             pq = parse_qs(url.query)
             try:
                 period, by = (pq.get("period") or ["week"])[0], (pq.get("by") or ["engine"])[0]
                 filters = {d: pq.get(d) or [] for d in usage.DIMS}
-                out = _stats_payload(period, by, filters)
+                warm = statscache.current() is not None
+                facts = statscache.ensure(wait=1.5)
+                progress = statscache.progress()
+                if not facts:
+                    return self._json(200, {"building": True, "progress": progress})
+                card = scorecard.report(facts, 1 if period=="day" else 7, filters, (pq.get("baseline") or [""])[0])
+                if url.path.endswith("/quality"):
+                    return self._json(200, {**facts["legacy"], "scorecard": card})
+                if "scorecard" in pq:
+                    out = usage.stats(period, by, filters, facts["runs"], facts["at"])
+                    out.update(metrics=stats.report(period, filters, facts["stats"], facts["at"], facts["legacy"]), usage=facts["usage"])
+                else:
+                    out = _stats_payload(period, by, filters)
+                self._sample_stats = "warm" if warm else "building"
+                self._cache_age = time.time()-facts["at"]
+                out = dict(out, scorecard=card, progress=progress, stale=self._cache_age>65 or bool(progress.get("error")))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
@@ -634,7 +660,9 @@ class H(BaseHTTPRequestHandler):
                             break
                     try:
                         data = q.get(timeout=15)
-                        self.wfile.write(f"data: {data}\n\n".encode())
+                        frame = f"data: {data}\n\n".encode()
+                        self.wfile.write(frame)
+                        measurements.emit("ssePayloadKB", value=len(frame)/1000, fixture="live", eventType="state")
                     except queue.Empty:
                         self.wfile.write(b"event: ping\ndata: 1\n\n")
                     self.wfile.flush()
@@ -681,6 +709,7 @@ class H(BaseHTTPRequestHandler):
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
                         or status.waiting_review(t) or status.asks_user(tid, t)):
                     continue
+                cycle.close(tid, t, "bulk", True)
                 t.update(status="done", complete=False, updated=store.now())
                 t.pop("snoozeUntil", None)
                 t.pop("parked", None)
@@ -707,6 +736,11 @@ class H(BaseHTTPRequestHandler):
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
         with store.lock:
+            if to == "done":
+                cycle.close(tid, t, "words" if self.path == "/api/send" else "single", self._authed and by == "you")
+            elif t.get("status") == "done":
+                t["episodeId"] = uuid.uuid4().hex
+                measurements.emit("created", thread=tid, episodeId=t["episodeId"])
             t["status"], t["complete"], t["updated"] = to, False, store.now()
             t.pop("snoozeUntil", None)
             t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
@@ -1477,6 +1511,8 @@ class H(BaseHTTPRequestHandler):
                         msg["from_thread"] = peer
                     if ordered:
                         msg["stop_order"] = True
+                    if self._authed and body.get("via") in VIA:
+                        msg["via"] = body["via"]
                     rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
                     if rv:
                         msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent

@@ -83,7 +83,8 @@ class Claude:
                     "--effort", agents.claude_effort(effort), "--output-format", "json",
                     "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
                     "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
-        usage.record_call("summary" if summary_thread is not None else "decider", usage.facts_of(args), cwd, summary_thread or "")
+        kind = "summary" if summary_thread is not None else "decider"
+        call_id = usage.record_call(kind, usage.facts_of(args), cwd, summary_thread or "")
         env = dict(os.environ)
         for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(k, None)
@@ -97,6 +98,9 @@ class Claude:
                 out = json.loads((r.stdout or "").strip().splitlines()[-1])
             except Exception:
                 out = {}
+            spent = usage.TokenCount(fresh=True)          # what the call used, for the run ledger
+            spent.see(out if isinstance(out, dict) else {})
+            usage.record_call_use(kind, usage.facts_of(args), spent, summary_thread or "", call_id)
             if not out.get("is_error"):
                 final = (out.get("result") or "").strip()
             if out.get("total_cost_usd") is not None:

@@ -360,6 +360,9 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             msg["state"] = "pending"
             startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)
         store.state["messages"].append(msg)
+        if th.get("kind") not in ("review", "probe"):
+            from . import measurements
+            measurements.emit("created", thread=tid, episodeId=tid)
         if on_created:
             on_created(tid)
     if start_when:

@@ -866,6 +866,7 @@ def _carry(run_id, off, final, live, cost, errored, told, codex_sid, agy_sid, re
             # the tool calls a refusal after the restart may name (the newest ones: a refusal answers a recent call)
             "uses": {k: [n, _small(i)] for k, (n, i) in list(refused.uses.items())[-CARRY_USES:]},
             "tokens": {"total": tokens.claude, "turns": tokens.turns, "since": dict(tokens.since) if tokens.since is not None else None,
+                       "use": {k: v.copy() for k, v in tokens.use.items()}, "useOk": tokens.use_ok,
                        "lastCum": dict(tokens.last_cum), "agentTurns": tokens.agent_turns},
             "remotePending": act.remote_pending,
             "tools": sorted(act.tools)[:200], "finished": bool(act.finished_at), "commanded": bool(act.command_at),
@@ -917,6 +918,10 @@ def _restore(carry, tokens, act, watch):
     """Put a saved carry back into the reader's helpers. Raises on anything malformed (the caller then reads the log
     from its start)."""
     tk = carry["tokens"]
+    if "use" not in tk:
+        raise ValueError("pre-token-share carry requires replay")
+    tokens.use = {str(k): dict(v) for k, v in tk["use"].items()}
+    tokens.use_ok = tk["useOk"]
     tokens.claude = None if tk.get("total") is None else int(tk["total"])
     tokens.turns, tokens.agent_turns = int(tk.get("turns") or 0), int(tk.get("agentTurns") or 0)
     tokens.since = None if tk.get("since") is None else {str(k): float(v) for k, v in tk["since"].items()}
@@ -941,6 +946,7 @@ def _size(path):
 def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
+    call_id = ""
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
@@ -1079,9 +1085,15 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
         elif ev.get("type") == "board.engine":            # the engine's own report of its model and effort (Pi)
             if not quiet:
                 usage.seen(run_id, ev)
+        elif ev.get("type") == "board.usage" and ev.get("kind") and isinstance(ev.get("modelUsage"), dict):
+            if not quiet:
+                helper = usage.TokenCount(fresh=True)
+                helper.see({"type": "result", "modelUsage": ev["modelUsage"]})
+                usage.record_call_use(str(ev["kind"]), {"engine": usage.engine_of(store.state["threads"].get(tid) or {}),
+                                      "model": next(iter(ev["modelUsage"]), "")}, helper, tid, call_id)
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
             if not quiet:
-                usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
+                call_id = usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
         elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
             if not quiet:
                 usage.seen(run_id, ev)

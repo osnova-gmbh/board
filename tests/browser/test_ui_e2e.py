@@ -15,6 +15,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
 from scale_state_500 import INTERNAL, PARENT, build
 
@@ -78,6 +79,7 @@ def check_payload(page):
     print(f"state gzip {size} bytes, warm stats {elapsed:.1f} ms")
     assert response.status == 200
     stats = response.json()
+    assert elapsed < 1000
     assert stats["buckets"] and stats["metrics"]
     metrics = stats["metrics"]
     for key in ("turnsPerThread", "tokensPerThread"):
@@ -220,6 +222,30 @@ def check_threads(page, zombie, screenshots):
 
 def check_controls(page, screenshots):
     page.locator("#dash-open").click()
+    cards = page.locator(".sc-grid > details")
+    expect(cards).to_have_count(4)
+    expect(page.locator(".sc details[open]")).to_have_count(0)
+    capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
+    cards.first.locator("summary").press("Enter")
+    expect(cards.first.locator("p").first).to_contain_text("API-equivalent")
+    page.locator('[data-dash-period="day"]').click()
+    expect(page.locator('[data-dash-period="day"]')).to_have_attribute("aria-pressed", "true")
+    expect(cards.first).to_have_attribute("open", "")
+    page.locator('[data-evidence="leading"] > summary').click()
+    expect(page.locator('[data-evidence="leading"] tbody tr')).to_have_count(9)
+    desktop = page.viewport_size
+    page.set_viewport_size({"width":390,"height":844})
+    page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
+    expect(cards.first).to_be_in_viewport()
+    assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
+    page.set_viewport_size(desktop)
+    for name in ("cycle", "wip", "tokens"):
+        page.locator(f'[data-evidence="{name}"] > summary').click()
+    expect(page.locator('[data-evidence="tokens"] h4')).to_have_count(2)
+    page.locator('[data-dash-period="week"]').click()
+    expect(page.locator('[data-dash-period="week"]')).to_have_attribute("aria-pressed", "true")
+    page.locator('[data-evidence="runs"] > summary').click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
     expect(page.locator("#group-batches")).to_be_hidden()
@@ -227,7 +253,6 @@ def check_controls(page, screenshots):
     for label in ("turns per thread", "tokens per thread"):
         trend = grid.locator(".st-card").filter(has_text=label).locator(".st-trend.bad:not(.good)")
         expect(trend).to_contain_text("▲")
-    capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
     page.locator("#dash-open").click()
     expect(grid).to_be_hidden()
     page.locator("#new-thread").click()
