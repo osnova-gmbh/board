@@ -1175,13 +1175,21 @@
   const OUT_KEY="board.outbox"; let outbox=[];
   try{ outbox=JSON.parse(localStorage.getItem(OUT_KEY)||"[]"); }catch(e){}
   function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox)); }catch(e){} }
-  function queueOffline(tid,text,items){ outbox.push({tid,text,at:new Date().toISOString()}); saveOut(); if(sel===tid){ $("msg").value=""; delete drafts[tid]; saveDrafts(); } clearAttachments(tid,items); status("",false); renderPanel(); }
+  function queueOffline(tid,text,items,request_id,typed){
+    const waiting=outbox.length;
+    outbox.push({tid,text,request_id,at:new Date().toISOString()}); saveOut();
+    if(sel===tid&&draftFor===tid&&$("msg").value===typed){ $("msg").value=""; delete drafts[tid]; saveDrafts(); }
+    clearAttachments(tid,items); status("",false); renderPanel();
+    if(connected&&!waiting) setTimeout(flushOutbox,15000);
+  }
   let flushing=false;
   async function flushOutbox(){
     if(flushing||!outbox.length||!connected) return; flushing=true;
     try{ while(outbox.length&&connected){ const o=outbox[0];
-        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you"}); }
-        catch(e){ if(e instanceof TypeError) break; status(o.tid+": "+e.message,true); }   // refused: drop it, say why
+        if(!o.request_id){ o.request_id=crypto.getRandomValues(new Uint32Array(4)).join("-"); saveOut(); }
+        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you",request_id:o.request_id}); }
+        catch(e){ if(e instanceof TypeError||e.timeout||e.status>=500){ setTimeout(flushOutbox,15000); break; }
+          status(o.tid+": "+e.message,true); }   // refused: drop it, say why
         outbox.shift(); saveOut(); }
     } finally{ flushing=false; renderPanel(); }
   }
@@ -1252,13 +1260,15 @@
     const sentAtts=atts.length;
     if(sentAtts) text=(text?text+"\n":"")+atts.map(a=>"[attached: "+a.path+"]").join("\n");
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
-    if(!connected){ queueOffline(sel,text,atts); return; }
+    // Keep the same admission key if the reply is lost after the server saves the message.
+    const request_id=crypto.getRandomValues(new Uint32Array(4)).join("-");
+    if(!connected||outbox.some(o=>o.tid===sel)){ queueOffline(sel,text,atts,request_id,typed); return; }
     const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
     try{
       let j;
-      try{ j=await post("/api/send",{thread:tid,text,by:"you"}); }
-      catch(e){ if(e instanceof TypeError){ queueOffline(tid,text,atts); return; } throw e; }   // network failure, not a refusal
+      try{ j=await post("/api/send",{thread:tid,text,by:"you",request_id}); }
+      catch(e){ if(e instanceof TypeError||e.timeout){ queueOffline(tid,text,atts,request_id,typed); return; } throw e; }   // network failure, not a refusal
       // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
       // way stay (11 Dec: they were wiped)
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }

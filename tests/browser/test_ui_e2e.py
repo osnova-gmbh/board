@@ -22,7 +22,7 @@ OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
 @contextmanager
-def server(data, reset=True, *, settings=None, overrides=None):
+def server(data, reset=True, *, settings=None, overrides=None, claude=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -31,6 +31,8 @@ def server(data, reset=True, *, settings=None, overrides=None):
     env.update(BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "settings.json"),
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
                BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
+    if claude is not None:
+        env["BOARD_CLAUDE"] = str(claude)
     env.update(overrides or {})
     if reset or not (data / "settings.json").exists():
         (data / "settings.json").write_text(json.dumps({"ci_watch": False, **(settings or {})}), encoding="utf-8")
@@ -626,3 +628,33 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width):
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def test_orch_lost_receipt(tmp_path):
+    """Drop the reply after real admission, then replay after a terminal launch failure."""
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
+    with server(tmp_path, reset=False, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        receipts = []
+
+        def lose_reply(route):
+            response = route.fetch()
+            receipts.append(response.json())
+            route.abort()
+
+        page.route("**/api/send", lose_reply, times=1)
+        page.goto(url + "/#ORCH")
+        page.locator("#msg").fill("Check this invoice once")
+        page.locator("#orb").click()
+        page.wait_for_function("JSON.parse(localStorage.getItem('board.outbox') || '[]').length === 1")
+        expect(page.locator("#rows")).to_contain_text("without an answer", timeout=20000)
+        with page.expect_response("**/api/send") as replay:
+            page.reload()
+        retry = replay.value.json()
+        assert retry["id"] == receipts[0]["id"]
+        page.wait_for_function("localStorage.getItem('board.outbox') === '[]'")
+        expect(page.locator("#rows")).to_contain_text("without an answer", timeout=20000)
+        messages = page.request.get(url + "/api/state").json()["messages"]
+        assert [(m["thread"], m["id"], m["state"]) for m in messages] == [("ORCH", retry["id"], "failed")]
+        browser.close()
