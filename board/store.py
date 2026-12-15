@@ -95,6 +95,7 @@ for _m in state["messages"]:              # messages "steered" into a run that i
         else:
             # an answer of the thread names its order id: the agent had read it, so it is not delivered a second time
             _m["state"] = "answered" if orders.answered_in(state["messages"], _m) else "queued"
+
 def _alive(pid: int) -> bool | None:
     """Is there a process pid? None when this system can't say (then it may be there)."""
     if sys.platform == "win32":
@@ -146,6 +147,12 @@ def reattachable(tid: str, t: dict[str, Any], messages: list[dict[str, Any]]) ->
 
 
 CUT_OFF_ANSWER = "the run ended while the board was down."
+
+def _find_pidless_run(tid: str, known: set[int]) -> tuple[int, str, str] | None:
+    from . import adopt
+    return adopt.find_run(tid, skip=known)
+
+
 REATTACH = []
 _known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
@@ -154,19 +161,16 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
         if m and not t.get("pid"):
             # its start was under way when the board stopped: its process id was never saved. A process of it that
             # runs is found by its mark (board/adopt.py) and re-attached; never continued beside it as cut off
-            from . import adopt
-            got = adopt.find_run(tid, skip=_known)
+            got = _find_pidless_run(tid, _known)
             if got:
                 t["pid"], t["log"], t["runId"] = got
                 t["pidStarted"] = peers.started(got[0])
                 _known.add(got[0])
-        running = m
-        m = reattachable(tid, t, state["messages"])
-        if m:
-            REATTACH.append((tid, m, t["pid"], t["log"]))
+        attached = reattachable(tid, t, state["messages"])
+        if attached:
+            REATTACH.append((tid, attached, t["pid"], t["log"]))
         else:
             t["run"] = "idle"
-            m = running
             if m:                                # its process ended while no board was there to read it: the board
                 m.update(state="stopped", live="", answeredAt=now(),     # goes on with it at start (app.continue_cut_off)
                          answer=CUT_OFF_ANSWER)

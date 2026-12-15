@@ -156,7 +156,8 @@ class SelfUpdate(unittest.TestCase):
         self.put("board/app.py", "x = 6\n")
         self.push("code")
         store.state["threads"]["T1"]["deciding"] = True
-        store.state["threads"]["T2"] = {"run": "running", "pid": 42}     # its run goes on: the card comes back
+        store.state["threads"]["T2"] = {"run": "running", "pid": 42, "log": "T2.jsonl"}   # its run goes on and is
+        store.state["messages"].append({"id": "m2", "thread": "T2", "state": "running"})   # re-attached: the card comes back
         store.state["permissions"].append({"id": "p1", "thread": "T2", "state": "waiting"})
         self.tick()
         # T465: a decision under way makes the automatic restart wait a while (the card never does), but not forever

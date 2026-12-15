@@ -103,6 +103,14 @@ class NeverRefused(unittest.TestCase):
         self.assertIn("1 card is waiting; it comes back after the restart", notes)
         self.assertIn("1 card belongs to a run that has ended; it is closed at the restart", notes)
 
+    def test_a_card_of_a_run_that_cant_be_reattached_is_not_promised_back(self):
+        # a process id alone is not enough: no log to read, or no running message, and the next start can't re-attach
+        # it (store.reattachable), so the load closes its card
+        store.state["threads"]["T1"].pop("log")
+        notes = runs.restart_notes()
+        self.assertIn("1 card belongs to a run that has ended; it is closed at the restart", notes)
+        self.assertFalse(any("comes back" in n and "card" in n for n in notes), notes)
+
     def test_runs_without_a_process_id_are_named_in_one_sentence_that_fits_them(self):
         store.state["threads"]["T4"] = {"run": "running"}
         self.assertIn("T4 has no process id yet; if it still has none, it waits for you after the restart",
@@ -133,6 +141,8 @@ started = []
 runs.start_run = lambda tid, m: started.append(tid)
 out["cutOff"] = sorted(tid for tid, t in store.state["threads"].items() if t.get("cutOff"))
 out["continued"] = app.continue_cut_off()
+out["buttons"] = app.stopped_buttons()        # app.main's own pass over stopped runs
+out["T4buttons"] = [o["label"] for o in store.state["threads"]["T4"].get("options") or []]
 out["T4"] = {"run": store.state["threads"]["T4"]["run"], "needs": store.state["threads"]["T4"].get("needs"),
              "msg": next(m["state"] for m in store.state["messages"] if m["id"] == "m4")}
 resumed, redecided = [], []
@@ -155,9 +165,16 @@ class ComesBackAfterTheRestart(unittest.TestCase):
                                   "status": "working", "run": "running", "options": []}
         state["messages"].append({"id": "m4", "thread": "T4", "text": "do it", "at": "2026-12-13T19:00:00Z",
                                   "state": "running"})
+        # T5's run has a process id but no log: the next start can't re-attach it, so its card closes
+        state["threads"]["T5"] = {"id": "T5", "title": "T5", "goal": "g", "cwd": str(TMP), "driver": "board",
+                                  "status": "working", "run": "running", "pid": os.getpid(), "options": []}
+        state["messages"].append({"id": "m5", "thread": "T5", "text": "do it", "at": "2026-12-13T19:00:00Z",
+                                  "state": "running"})
+        state["permissions"].append(dict(CARD, id="c5", thread="T5"))
         saved, store.state = store.state, state
         try:
             cls.settled = runs.settle_pidless()      # what restart_board does just before it saves
+            cls.notes = runs.restart_notes()         # what the page says with the restart
         finally:
             store.state = saved
         (data / "state.json").write_text(json.dumps(state), encoding="utf-8")
@@ -183,10 +200,21 @@ class ComesBackAfterTheRestart(unittest.TestCase):
 
     def test_a_run_without_a_process_id_waits_for_the_user_and_never_runs_twice(self):
         self.assertEqual(self.settled, ["T4"])
-        self.assertEqual(self.after["cutOff"], [], "not cut off: app.continue_cut_off would start it again")
+        self.assertNotIn("T4", self.after["cutOff"], "not cut off: app.continue_cut_off would start it again")
         self.assertNotIn("T4", self.after["continued"])
         # a stopped last message on an idle row: app.main gives it "continue" and "where did you stop?"
         self.assertEqual(self.after["T4"], {"run": "idle", "needs": runs.PIDLESS_NOTE, "msg": "stopped"})
+
+    def test_the_pidless_run_gets_continue_and_where_did_you_stop_from_the_start_pass(self):
+        self.assertIn("T4", self.after["buttons"])
+        self.assertEqual(self.after["T4buttons"][:2], ["continue", "where did you stop?"])
+
+    def test_the_note_promises_back_exactly_the_cards_the_new_board_keeps(self):
+        kept = [p["id"] for p in self.after["permissions"] if p["state"] == "waiting"]
+        closed = [p["id"] for p in self.after["permissions"] if p["state"] == "expired"]
+        self.assertEqual((kept, closed), (["c1"], ["c5"]))
+        self.assertIn("1 card is waiting; it comes back after the restart", self.notes)
+        self.assertIn("1 card belongs to a run that has ended; it is closed at the restart", self.notes)
 
     def test_buttons_come_back_as_they_were(self):
         self.assertEqual(self.after["options"]["T3"], BUTTONS)
