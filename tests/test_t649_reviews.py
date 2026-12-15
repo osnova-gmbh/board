@@ -14,7 +14,7 @@ for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
 
-from board import config, decisions, limits, reviews, store
+from board import config, decisions, limits, reviews, runs, store
 
 assert config.DATA == TMP
 
@@ -42,7 +42,7 @@ def test_late_review_preserves_parent(parent, change, must):
     elif change == "wait":
         t.update(waitFor={"conditions": [{"thread": "T2"}]}, status="need")
     elif change == "stop":
-        store.invalidate_decision(t)
+        runs.stop_run("T1")
     elif change == "done":
         t.update(status="done", complete=True)
     else:
@@ -90,3 +90,14 @@ def test_rests_survive_journal_eviction_and_reset_by_identity(parent):
         assert limits.rests_in_a_row("T1", "brake") == 1
         store.state["messages"].append(dict(user, id="u2", at=t["brakeRests"]["at"]))
         assert limits.rests_in_a_row("T1", "brake") == 0
+
+
+def test_stopped_review_timer_cannot_restart_a_decision(parent):
+    t, msg = parent
+    t.pop("waitingReview")
+    with store.lock:
+        limits.rest("T1", t, msg, time.time(), "engine", "unavailable", event=False)
+    runs.stop_run("T1")
+    assert not limits.resume_due("9999")
+    assert "limit" not in t
+    assert "handoff" not in t

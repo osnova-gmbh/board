@@ -279,6 +279,8 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         # what is queued behind the message waits its turn; anything else after it means somebody went on
         moved_on = (at < 0 or any(m.get("state") != "queued" for m in mine[at + 1:]) or t.get("status") == "done"
                     or t.get("held") or mine[at].get("state") != ("answered" if lim.get("what") == "decision" else "failed"))
+        if at >= 0 and mine[at].get("review") and mine[at].get("reviewRevision", 0) != t.get("decisionRevision", 0):
+            moved_on = True
         if moved_on:
             t.pop("limit", None)
         elif tid not in store.procs and str(lim.get("until") or "") <= now:

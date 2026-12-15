@@ -185,6 +185,8 @@ def spawn_review(tid, msg, kind):
     def attach(child):
         msg.update(state="answered", answeredAt=store.now(), reviewThread=child, reviewRevision=revision,
                    answer=f"the {kind} review runs independently in {child}; its verdict comes back here.")
+        if t.get("decisionRevision", 0) != revision or t.get("waitFor") or status.asks_user(tid, t):
+            return
         t["options"] = [o for o in (t.get("options") or []) if o.get("review") != kind]
         t["waitingReview"] = child
         if t.get("run") != "running" and (textrules.is_none(t.get("needs")) or t.get("complete")):
@@ -287,10 +289,13 @@ def review_handback(rtid, t, msg):
 
 def _can_return(parent, pt, pm, revision):
     """A verdict can still be recorded after the parent moves on, but must not steer it."""
+    # Standalone findings can reopen an already finished thread. A queued review request
+    # cannot undo a later closure, including a closure followed by a manual reopen.
+    standalone = pm is not None and not pm.get("review") and "reviewRevision" not in pm
     return (store.state["threads"].get(parent) is pt and pt.get("decisionRevision", 0) == revision
             and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded") or pt.get("held")
                      or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
-            and (pt.get("status") != "done" or (pm is not None and not pm.get("review") and "reviewRevision" not in pm))
+            and (pt.get("status") != "done" or standalone)
             and (pm is None or (pm.get("state") == "answered" and status.is_latest(parent, pm))))
 
 
@@ -304,7 +309,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         if not pt:
             return
         pm = next((m for m in reversed(store.state["messages"]) if m["thread"] == parent and m.get("reviewThread") == rtid), None)
-        revision = (pm or {}).get("reviewRevision", pt.get("decisionRevision", 0))
+        revision = pm.get("reviewRevision", 0) if pm else pt.get("decisionRevision", 0)
         verdict, must, ask = (s.get("verdict") or "").lower(), (s.get("must_fix") or "").strip(), (s.get("needs") or "").strip()
         if rt is not None:
             rt.pop("reviewReturning", None)
@@ -445,8 +450,8 @@ def without_user_steps(text, t):
 
 
 def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
-    """Every finding of a review goes to the reviewed thread, which fixes them. A thread already done is reopened
-    for them: a finding never stays behind in the review's report. A thread the board must not run (discarded, on
+    """Every finding goes to the still-eligible reviewed thread. A standalone review can reopen a done thread
+    for fixes. A thread the board must not run (discarded, on
     hold, waiting for its start condition) is left as it is: the findings go to the orchestrator, which routes them.
     A step in them that only the user may take is split off and named as theirs, so the rest is never held back with
     it. Returns whether the thread got them."""
