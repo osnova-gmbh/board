@@ -14,7 +14,6 @@ import time
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-import run_tmp
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-self-cleanup-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent

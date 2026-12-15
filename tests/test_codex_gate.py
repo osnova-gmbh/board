@@ -457,7 +457,7 @@ class TheCheckRecordsWhatItLetsThrough(unittest.TestCase):
         call = gate.codex_call(event("exec_command", {"cmd": "git status", "workdir": cwd}, cwd=str(TMP)))
         rules = {"home": str(HERE), "port": 1, "data": str(TMP), "thread": "T9", "run": "r9", "expect": "",
                  "sha": {"policy_hook.py": "fixture", "perm_mcp.py": "fixture"}}
-        with mock.patch.object(gate, "load", side_effect=lambda name, sha: hook if name == "policy_hook.py" else bridge):
+        with mock.patch.dict(os.environ), mock.patch.object(gate, "load", side_effect=lambda name, sha: hook if name == "policy_hook.py" else bridge):
             self.assertEqual(gate.gate(call, rules), {"block": False})
         self.assertEqual(questions[0]["cwd"], cwd)
         self.assertEqual(questions[0]["input"]["command"], "git status")

@@ -6,7 +6,6 @@ Run:  python -I tests\\test_ci_watch.py
 """
 import json
 import os
-import json
 import pathlib
 import subprocess
 import sys

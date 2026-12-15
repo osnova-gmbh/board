@@ -95,7 +95,7 @@ class Newest(unittest.TestCase):
             link.symlink_to(target, target_is_directory=True)
         except OSError:
             self.skipTest("directory symlinks are unavailable")
-        self.assertEqual(agents.codex_paths.resolve_executable(str(link / "codex.exe")), self.exes["path"])
+        self.assertEqual(agents.codex_paths.resolve_executable(str(link / "codex.exe")), str(pathlib.Path(self.exes["path"]).resolve()))
 
     def test_a_pre_release_ranks_below_its_release(self):
         self.assertEqual(self.pick({"app": "0.177.4-alpha.1", "npm": "0.177.4", "path": "0.163.0"}), self.exes["npm"])
