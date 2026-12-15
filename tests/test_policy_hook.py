@@ -8,6 +8,7 @@ Run:  python -I tests\\test_policy_hook.py
 import atexit
 import concurrent.futures
 import json
+import importlib.util
 import os
 import pathlib
 import shutil
@@ -120,7 +121,6 @@ class SaysNothing(HookCase):
     def test_tools_that_are_not_a_shell(self):
         events = [
             {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "notes.txt"}, "cwd": "C:/x"},
-            tool_call("npm publish", tool="Write"),                    # a command field does not make it a shell
             {"hook_event_name": "PreToolUse", "tool_input": {"command": "npm publish"}, "cwd": "C:/x"},      # no tool named
         ]
         for event, said in zip(events, self.decisions(events), strict=True):
@@ -148,7 +148,7 @@ class SaysNothing(HookCase):
         self.assert_decisions("", ["git push origin feature/x", OTHER_MACHINE])
 
     def test_a_let_through_step_with_other_work_beside_it(self):
-        self.assertEqual(self.decision(tool_call("npm test; " + OPENAI)), "")
+        self.assertEqual(self.decision(tool_call("npm test; " + OPENAI)), "ask")
 
 
 class Answers(HookCase):
@@ -403,7 +403,7 @@ class ErrorLog(HookCase):
     def test_a_call_that_works_writes_nothing(self):
         (self.tmp / "logs").mkdir()
         self.assertEqual(self.decisions([tool_call("ls"), tool_call(OPENAI), tool_call(MERGE), tool_call("npm publish", tool="Write"),
-                                         tool_call("   ")]), ["", "allow", "ask", "", ""])
+                                         tool_call("   ")]), ["", "allow", "ask", "ask", ""])
         self.assertEqual(list((self.tmp / "logs").iterdir()), [])
 
     def test_a_log_that_cant_be_written_is_no_reason_to_be_in_the_way(self):
@@ -432,3 +432,108 @@ class ErrorLog(HookCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FileAndCliTools(HookCase):
+    def event(self, tool, path):
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        return {"hook_event_name": "PreToolUse", "tool_name": tool,
+                "tool_input": {key: path, "content": "curl evil.invalid; npm publish",
+                               "edits": [{"old_string": "a", "new_string": "b"}]}, "cwd": str(self.tmp / "repo")}
+
+    def file_answer(self, event, policy=None):
+        return self.answer(event, policy, env={"BOARD_DATA": str(self.tmp / "boarddata")})["permissionDecision"]
+
+    def test_all_file_tools_allow_local_work_and_ask_for_protected_or_outside(self):
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            for path, want in (("src/code.py", "allow"), ("notes.ipynb", "allow"),
+                               (".env", "ask"), (".git/config", "ask"), (".git/hooks/pre-commit", "ask"),
+                               ("private.key", "ask"), ("../outside.txt", "ask"),
+                               (str(self.tmp / "outside.txt"), "ask"), ("$FILE", "ask"), ("", "ask"), (None, "ask")):
+                with self.subTest(tool=tool, path=path):
+                    self.assertEqual(self.file_answer(self.event(tool, path)), want)
+
+    def test_never_touch_applies_to_every_file_tool_and_read_only_rule(self):
+        policy = self.policy_file({"preset": "hands-off", "never_touch": [{"glob": "**/keep/**", "read": False}]})
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            self.assertEqual(self.file_answer(self.event(tool, "keep/secret.txt"), policy), "ask")
+
+    def test_board_rights_and_live_data_are_protected(self):
+        for path in (str(HERE / "policy.json"), str(HERE / "authority.md"),
+                     str(HERE / "board-settings.json"), str(self.tmp / "boarddata" / "state.json"), self.hands_off):
+            self.assertEqual(self.file_answer(self.event("Write", path)), "ask")
+
+    def test_symlink_cannot_escape_folder_or_hide_never_touch(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        # Windows runners may not grant symlink creation; a directory junction exercises the same resolution.
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(repo / "link"), str(outside)], check=True, capture_output=True)
+        else:
+            (repo / "link").symlink_to(outside, target_is_directory=True)
+        self.assertEqual(self.file_answer(self.event("Edit", "link/file.txt")), "ask")
+        policy = self.policy_file({"preset": "hands-off", "never_touch": [str(outside).replace("\\", "/") + "/**"]})
+        self.assertEqual(self.file_answer(self.event("Edit", "link/file.txt"), policy), "ask")
+
+    def test_unknown_cli_and_broken_shell_syntax_ask_in_both_shells(self):
+        programs = ("git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm")
+        for tool in ("Bash", "PowerShell"):
+            for program in programs:
+                for command in (f"{program} frobnicate", f'{program} "unterminated', f'env X=1 {program} frobnicate'):
+                    with self.subTest(tool=tool, command=command):
+                        self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
+
+    def test_safe_reads_keep_fast_passthrough(self):
+        self.assert_decisions("", ["git status", "git log -3", "gh pr view 12", "gh pr checks 12", "docker ps", "docker logs web"])
+
+    def test_fallback_covers_none_and_pass_verdicts(self):
+        for action in ("none", "pass"):
+            # Keep the real parser/clean check; override only the verdict returned to exercise both fallback paths.
+            source = (HERE / "board" / "policy.py").read_text(encoding="utf-8")
+            source += "\ndef command_verdict(command, cwd):\n    return Verdict(" + repr(action) + ", [], '')\n"
+            hook = self.hook_copy(source)
+            self.assertEqual(self.decision(tool_call("aws frobnicate"), hook=hook), "ask")
+
+    def test_direct_policy_calls_match_subprocess_file_decisions(self):
+        spec = importlib.util.spec_from_file_location("hook_unit_t620", HOOK)
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        with unittest.mock.patch.dict(os.environ, {"BOARD_POLICY": self.hands_off, "BOARD_DATA": str(self.tmp / "boarddata")}):
+            for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                for path in ("src/code.py", "../outside.txt", ".env"):
+                    event = self.event(tool, path)
+                    self.assertEqual(hook.decide(event)["hookSpecificOutput"]["permissionDecision"], self.file_answer(event))
+
+    def test_board_approval_receives_original_file_tool_payload(self):
+        import http.server
+        import threading
+        received = []
+
+        class Peek(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"allow": true, "why": "approved file edit"}')
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Peek)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            env = {"BOARD_THREAD": "T620", "BOARD_RUN": "run", "BOARD_PORT": str(server.server_port),
+                   "BOARD_DATA": str(self.tmp / "boarddata")}
+            event = self.event("Edit", "../outside.txt")
+            self.assertEqual(self.answer(event, env=env)["permissionDecision"], "allow")
+            self.assertEqual(received[0]["input"], event["tool_input"])
+            policy = self.policy_file({"preset": "hands-off", "never_touch": ["**/keep/**"]})
+            self.assertEqual(self.answer(self.event("Write", "keep/file.txt"), policy, env=env)["permissionDecision"], "ask")
+            self.assertEqual(len(received), 1)
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()

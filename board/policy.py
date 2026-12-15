@@ -3895,3 +3895,38 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
         return Verdict("allow", ids, ("it has a go-ahead: " + titles(went_ahead)) if went_ahead
                        else ("the policy allows it: " + titles(ids)), True)
     return Verdict("pass", ids, "", is_clean)
+
+
+FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+
+
+def file_verdict(tool: str, inp: Any, cwd: str) -> Verdict:
+    """Classify a file mutation without interpreting its content as a shell command.
+
+    Check both the spelling and resolved target, so symlinks cannot escape the folder or
+    hide a never-touch/protected path. Refusals never qualify for the hook's approval peek.
+    """
+    path = inp.get(FILE_TOOLS[tool]) if isinstance(inp, dict) else None
+    if not isinstance(path, str) or not path.strip() or not cwd:
+        return Verdict("user", ["flagged-step"], "the file tool has no readable path or working folder")
+    pol = load()
+    hit = never_hit(pol.get("never_touch") or [], path, cwd)
+    if hit:
+        return Verdict("refuse", ["never-touch"], f"{hit['glob']} is on the user's never-touch list")
+    forms = never_forms(path, cwd)
+    data = never_spelled(os.environ.get("BOARD_DATA") or str(HERE / "data"))
+    rights = {never_spelled(str(HERE / name)) for name in ("policy.json", "authority.md", "board-settings.json")}
+    pfile = os.environ.get("BOARD_POLICY") or ""
+    if pfile and pfile not in PRESETS:
+        rights.add(never_spelled(pfile))
+    if any(f == data or f.startswith(data.rstrip("/") + "/") for f in forms):
+        return Verdict("refuse", ["machine-setup"], "the board's live data is protected")
+    if any(f in rights or re.search(r"(?:^|/)\.git/(?:config$|hooks(?:/|$))", f) for f in forms):
+        return Verdict("user", ["machine-setup"], "the file is protected board rights or Git setup")
+    base = never_spelled(cwd)
+    if not inside_folder(path, cwd) or not forms or any(
+            f != base and not f.startswith(base.rstrip("/") + "/") for f in forms):
+        return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
+    if any(_dotfile(f) or names_keys(f) for f in [path, *forms]):
+        return Verdict("user", ["flagged-step"], "the file is a protected dotfile or credential file")
+    return Verdict("allow", ["local-work"], "work in the thread's own folder", True)

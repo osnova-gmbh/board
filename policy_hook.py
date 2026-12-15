@@ -27,6 +27,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import sys
 import threading
 import time
@@ -87,7 +88,7 @@ def board_approves(event: dict, command: str) -> str:
     port = os.environ.get("BOARD_PORT", "")
     if not (thread and run and port.isdigit()):
         return ""
-    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command},
+    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": event.get("tool_input") or {},
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
     end = time.monotonic() + PEEK_WAIT
     for _attempt in range(2):
@@ -112,12 +113,31 @@ def board_approves(event: dict, command: str) -> str:
     return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
 
 
+def sensitive_cli(command: str) -> bool:
+    """Conservative fallback even when shell quoting or nesting could not be parsed.
+
+    False positives only ask the board; clean policy reads still take the normal fast path.
+    """
+    return bool(re.search(r"(?i)(?<![\w-])(?:git|gh|docker|ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.exe)?(?![\w.-])", command))
+
+
+def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
+    """Existing clean local work and plain Docker reads need no fallback question."""
+    if policy.clean(command, [], cwd=cwd):
+        return True
+    if re.search(r"[;$`|&<>(){}\n\r]", command):
+        return False
+    words = policy._words(command)
+    return bool(words and policy._prog(words) == "docker" and policy._docker_read(words))
+
+
 def decide(event: dict, expect: str = "") -> dict | None:
     """The hook's answer for one event, or None for 'nothing to say'."""
-    if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell"):
+    if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit"):
         return None
+    file_tool = event.get("tool_name") in ("Write", "Edit", "MultiEdit", "NotebookEdit")
     command = (event.get("tool_input") or {}).get("command")
-    if not isinstance(command, str) or not command.strip():
+    if not file_tool and (not isinstance(command, str) or not command.strip()):
         return None
     source = POLICY_PY.read_bytes()
     if expect and hashlib.sha256(source).hexdigest() != expect:
@@ -126,10 +146,16 @@ def decide(event: dict, expect: str = "") -> dict | None:
                                        "permissionDecisionReason": "the board's policy code changed since it started: "
                                                                    "the board decides this command"}}
     policy = load_policy(source if expect else None)
-    verdict = policy.command_verdict(command, str(event.get("cwd") or ""))
+    cwd = str(event.get("cwd") or "")
+    if file_tool:
+        verdict = policy.file_verdict(event["tool_name"], event.get("tool_input"), cwd)
+    else:
+        verdict = policy.command_verdict(command, cwd)
+        if verdict.action in SILENT and sensitive_cli(command) and not cli_understood(policy, command, cwd):
+            return failed("the rule parser cannot fully classify this network or CLI command")
     if verdict.action == "allow":
         answer, why = "allow", verdict.why
-    elif verdict.action in ("orchestrator", "user", "pass") and (approved := board_approves(event, command)):
+    elif verdict.action in ("orchestrator", "user", "pass") and (approved := board_approves(event, command or "")):
         answer, why = "allow", approved
     elif verdict.action in ("orchestrator", "user", "refuse"):     # the board says no to a refused merge itself
         answer, why = "ask", verdict.why
