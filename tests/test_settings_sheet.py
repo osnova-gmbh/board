@@ -80,7 +80,6 @@ def test_auto_matrix_and_subscription_first_failover(tmp_path, monkeypatch):
     # Only the readiness boundary is controlled; routing and fallback execute their real functions.
     available = {"codex", "claude", "antigravity", "pi"}
     monkeypatch.setattr(reviews, "review_ready", lambda e: e in available)
-    assert runsettings.save("review_routing.mode", "auto") == ""
     choices = {reviews.reviewer_engine({"id": f"T{i}", "engine": "codex"}) for i in range(10)}
     assert choices == {"claude", "antigravity"}
     assert reviews.review_candidates("claude")[-1] == "pi"

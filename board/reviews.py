@@ -103,13 +103,6 @@ def reviewer_engine(t=None, vision=False):
         want = matrix.get(own) if isinstance(matrix, dict) else None
         if want in independent:
             return want
-    elif routing is None:
-        # Preserve a previously explicit preference until the user chooses the new routing controls.
-        want = config.setting("review_engine", "")
-        if want not in REVIEW_ENGINES:
-            want = agents.agents_engine()
-        if want in independent:
-            return want
     if independent:
         if vision:
             return independent[0]

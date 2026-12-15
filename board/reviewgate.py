@@ -6,7 +6,7 @@ Reviews run where they pay off (the user, 13 Dec, after the night of 12 Dec: 94 
   only when nothing can be measured;
 - the first review: none for documentation, tests or data alone, none for a report without code, none for small work
   (at most 3 code files and 150 changed code lines, checks green, no risk category or UI changes). Anything else gets one thorough
-  quality review (the large model, high effort). There is no light level any more: light reviews found nothing;
+  quality review (the coding tier and effort). There is no light level any more: light reviews found nothing;
 - the security review: once per thread, at the end (after the quality review passed or was not needed), on the whole
   diff, and only when the change touches a risk category (RISKS: board authority, outside text reaching prompts or
   decisions, download and artifact integrity, customer or confidential data, secrets, network exposure, deleting data);

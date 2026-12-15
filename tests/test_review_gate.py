@@ -492,10 +492,10 @@ class ReviewThreads(Base):
         self.assertIn("INDEPENDENT reviewer", text)
         self.assertIn("Fix the parser so the CLI reads dates.", text)
 
-    def test_reviewer_engine_setting(self):
+    def test_auto_without_a_parent_uses_an_active_subscription(self):
         self.settings["review_engine"] = "nonsense"
         with mock.patch.object(reviews, "review_ready", return_value=True):      # whatever CLIs this machine has
-            self.assertEqual(reviews.reviewer_engine(), "codex")
+            self.assertIn(reviews.reviewer_engine(), ("claude", "codex", "antigravity"))
 
 
 class Delivery(Base):
