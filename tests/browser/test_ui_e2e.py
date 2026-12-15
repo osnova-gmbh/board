@@ -183,6 +183,7 @@ def test_chat_selection_survives_pending_screen_scroll(tmp_path: Path) -> None:
             page.clock.install(time=0)
             page.clock.pause_at(1000)
             page.goto("/")
+            page.locator("#rows tr[data-t]").first.wait_for()
             expect(page.locator("#scr-pos")).to_be_visible()
             # Queue the deck's real scroll handler, then switch and select in one
             # task, before its 250 ms settle callback can run. Network stays real.
