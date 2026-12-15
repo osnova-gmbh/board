@@ -88,5 +88,5 @@ def test_rests_survive_journal_eviction_and_reset_by_identity(parent):
         store.log_decision({"thread": "T1", "decision": "continue"})
         assert limits.rests_in_a_row("T1", "engine") == limits.rests_in_a_row("T1", "stuck") == 0
         assert limits.rests_in_a_row("T1", "brake") == 1
-        store.state["messages"].append(dict(user, id="u2"))
+        store.state["messages"].append(dict(user, id="u2", at=t["brakeRests"]["at"]))
         assert limits.rests_in_a_row("T1", "brake") == 0

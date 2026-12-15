@@ -376,7 +376,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             pt["status"] = "need"          # its review broke off and nothing else can move it: back as it stood
     store.save_and_push()
     if go:
-        kwargs = {"expected_revision": revision} if "reviewRevision" in pm else {}
+        kwargs = {"expected_revision": revision} if pm and "reviewRevision" in pm else {}
         threading.Thread(target=decisions.decide_next, args=(parent, pm, {} if failed else s),
                          kwargs=kwargs, daemon=True).start()
 

@@ -133,7 +133,7 @@ CAPPED_RESTS = ("brake", "stuck", "engine")
 
 
 def _user_id(tid: str) -> str:
-    user = brakes.last_user_message(tid, store.state["messages"])
+    user = store.last_user_message(tid, store.state["messages"])
     return str(user.get("id") or user.get("at") or "")
 
 
@@ -143,7 +143,9 @@ def rests_in_a_row(tid: str, kind: str) -> int:
     t = store.state["threads"].get(tid, {})
     if kind == "brake" and "brakeRests" in t:
         saved = t["brakeRests"]
-        return int(saved["count"]) if saved["user"] == _user_id(tid) else 0
+        # A delayed answer may be appended after the rest for a message sent before it.
+        same_series = saved["user"] == _user_id(tid) or brakes.user_spoke_at(tid, store.state["messages"]) < saved["at"]
+        return int(saved["count"]) if same_series else 0
     if kind in t.get("decisionRests", {}):
         return int(t["decisionRests"][kind])
     # Seed old threads from the available journal once. Further rests survive log rotation.
@@ -177,7 +179,7 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
                 from_agent=False)
         return
     if kind == "brake":
-        t["brakeRests"] = {"user": _user_id(tid), "count": before + 1}
+        t["brakeRests"] = {"user": _user_id(tid), "count": before + 1, "at": store.now()}
     elif kind in CAPPED_RESTS:
         t.setdefault("decisionRests", {})[kind] = before + 1
     urgent = before + 1 >= ESCALATE_AFTER
