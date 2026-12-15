@@ -574,10 +574,10 @@ def order_of(msg: dict[str, Any]) -> str:
     count)."""
     text = str(msg.get("text") or "")
     engine = (msg.get("by_orch") and msg.get("orch_kind") == "continue" and msg.get("decider") == "engine"
-              and not msg.get("wake") and text.startswith("Decision:"))
+              and not msg.get("wake"))
     orch = (msg.get("from_orch") and not msg.get("by_orch") and not msg.get("from_agent")
-            and text.startswith("Orchestrator:"))
-    if not (engine or orch) or RELAYS.search(text[:200]):
+            and not msg.get("orch_kind"))
+    if not (engine or orch) or msg.get("relay") or msg.get("from_agent") or msg.get("review") or RELAYS.search(text[:200]):
         return ""
     return own_words(text)
 

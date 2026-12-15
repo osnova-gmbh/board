@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from . import (agents, config, continuity, decisions, engines, events, fence, grants, holds, prompts, reviewgate, runs, startwhen, status,
-               store, textrules, threads, useronly)
+               store, textrules, threads, usage, useronly)
 
 # Independent reviews at decision points. Each kind runs one of the user's own skills, in a fresh read-only agent
 # that did not do the work. The board decides WHEN (its rules plus the agent's CHECKPOINT line); the kind decides WHICH.
@@ -166,7 +166,9 @@ def spawn_review(tid, msg, kind):
         pick = reviewgate.tier(engine, "deep", t)
         model = pick["model"]
         effort = pick["effort"] if level else (t.get("effort") or pick["effort"])
-        rtid = threads.new_thread(f"{kind} review of {tid}", f"independent {kind} review of {tid}: {t.get('title', '')}",
+        repo = t.get("repo") or usage.repo_of(t["cwd"]).removeprefix("folder: ")
+        title = f"{kind} review of {tid} — {t.get('title') or tid} ({repo})"
+        rtid = threads.new_thread(title, f"independent {kind} review of {tid}: {t.get('title', '')}",
                           t["cwd"], f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})",
                           f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
                           msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},

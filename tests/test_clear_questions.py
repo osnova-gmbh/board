@@ -45,14 +45,14 @@ class EveryAgent(unittest.TestCase):
 
     def test_never_ask_what_was_ordered_or_the_board_can_do(self):
         for s in ("Never ask what the user already ordered", "Never ask the user to change a setting",
-                  "One question per card", "ignored twice you decide yourself", "After \"what do you mean\""):
+                  "One question per card", "Silence is never consent. Leave user-only decisions open until the user answers.", "After \"what do you mean\""):
             self.assertIn(s, self.rules)
 
 
 class Engine(unittest.TestCase):
     def test_engine_paths(self):
         engine = flat(" ".join(prompts.ENGINE_PATHS))
-        for s in ("An order that covers it", "One question per card", "left unclicked twice", "'not now' and 'I'll do it myself'",
+        for s in ("An order that covers it", "One question per card", "Silence is never consent. Leave user-only decisions open until the user answers.", "'not now' and 'I'll do it myself'",
                   "No button states something that is not true yet", "Never ask the user to change a setting"):
             self.assertIn(s, engine)
 
@@ -65,7 +65,7 @@ class Orchestrator(unittest.TestCase):
     def test_the_prompt_file(self):
         text = flat((HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8"))
         for s in ("Writing to the user:", "starts with the task in their own words", "two decisions are two cards",
-                  "never show the card a third time", "Fix these", "Later, report as is"):
+                  "Silence is never consent. Leave user-only decisions open until the user answers.", "Fix these", "Later, report as is"):
             self.assertIn(s, text)
 
 

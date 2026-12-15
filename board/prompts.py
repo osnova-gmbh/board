@@ -71,7 +71,7 @@ CLEAR = """Writing to the user (what they read and click):
 - A label names its object ("Merge PR 413", never "Merge", "Yes" or "Continue"); its message holds the whole step: the action, the target, how, and what to report.
 - After a review with findings, one button is "Fix these"; after finished work with leftovers, one button cleans them up, naming the folder or branch. Never the same generic labels on every card: a label names this thread's own thing.
 - Never ask what the user already ordered (check their last messages and the orchestrator's first: "run it in the cloud" is done, not asked). Never ask the user to change a setting, switch a mode, move a thread to the cloud or restart something you or the board can do: do it, say what you did. Never ask about the wording of your own report or about harmless leftovers: decide, with a reason line.
-- One question per card. Two decisions are two cards; a question the user ignored twice you decide yourself, with "Assumption: ...", and do not show it a third time.
+- One question per card. Two decisions are two cards. Silence is never consent. Leave user-only decisions open until the user answers.
 - After "what do you mean": explain in two sentences, answer what they asked, and reword the question if it is still open; never ask it again unchanged."""
 
 # 11 Dec: main went red five times in a day after merges, and nobody looked: the agent's turn ended with its merge.
@@ -135,8 +135,7 @@ ENGINE_PATHS = [
     "13. Read the user's last messages (this thread and the orchestrator's) before any question. An order that covers it",
     "   ('run it in the cloud', 'use the admin merge') is done, not asked, and your instruction says so.",
     "14. One question per card. Two decisions are two cards; the part that is yours or the agent's goes into your",
-    "   instruction, and only the user's own decision is the question. A question the user left unclicked twice is",
-    "   not theirs: take the recommended option, write 'Assumption: ...' and never show the card a third time.",
+    "   instruction, and only the user's own decision is the question. Silence is never consent. Leave user-only decisions open until the user answers.",
     "15. A question starts with the task in the user's words, explains every internal name, and has a button for each",
     "   real answer, 'not now' and 'I'll do it myself' too, and one for 'Fix these' when a review found something. No",
     "   button states something that is not true yet ('Board restarted' before the restart).",

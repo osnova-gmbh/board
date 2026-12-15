@@ -671,11 +671,13 @@ class WhatTheReviewSaw(Base):
     def test_spawn_review_keeps_the_snapshot_and_delivery_uses_it(self):
         self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": "", "sig": "s1"}
         work = self.answered()
+        store.state["threads"]["T1"].update(title="Repair queue", repo="org/board")
         made = {}
         old_new, old_engine = threads.new_thread, reviews.reviewer_engine
         reviews.reviewer_engine = lambda t=None: "claude"
 
         def new_thread(*a, **kw):
+            self.assertEqual(a[0], "quality review of T1 — Repair queue (org/board)")
             made.update(kw)
             store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "cwd": str(WORK), **kw}
             return "T9"
