@@ -7,6 +7,7 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -146,6 +147,105 @@ class Reconnect(unittest.TestCase):
         self.thread["hold"] = {"by": "user", "why": "wait for my decision", "at": "original", "stop": False}
         self.assertEqual(self.abandon_request()[0], 200)
         self.assertEqual(self.thread["hold"], {"by": "user", "why": "wait for my decision", "at": "original", "stop": True})
+
+    def damaged_request(self, *, empty=False):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        record = json.loads((path / "request.json").read_text())
+        self.legacy()
+        self.thread["pid"] = record["watcher_pid"]
+        if empty:
+            (path / "request.json").unlink()
+        else:
+            (path / "request.json").write_text("{")
+        return path
+
+    def recover_damage(self, *, empty=False):
+        path = self.damaged_request(empty=empty)
+        info = cloudturns.request_info(self.tid)
+        self.assertTrue(info["damaged"])
+        self.assertTrue(info["can_abandon"])
+        self.assertEqual(self.abandon_request()[0], 409)  # a damaged guard needs its exact page snapshot
+        self.assertTrue(path.exists())
+        self.assertEqual(self.abandon_request(version=info["version"])[0], 200)
+        self.assertFalse(path.exists())
+        archive = cloudturns.abandoned_run(path, "r1")
+        record = json.loads((archive / "request.json").read_text())
+        self.assertEqual(record["receipt_state"], "damaged-reconstructed-from-native-launch")
+        self.assertEqual(record["remote_status"], "unknown")
+        self.assertTrue(self.thread["hold"]["stop"])
+        with self.assertRaises(FileExistsError):
+            cloudturns.claim(self.cfg)
+
+    def test_torn_guard_recovers_from_its_native_launch_and_dead_watcher(self):
+        self.recover_damage()
+
+    def test_empty_guard_recovers_from_its_native_launch_and_dead_watcher(self):
+        self.recover_damage(empty=True)
+
+    def test_damaged_guard_recovery_rejects_stale_snapshot_and_missing_provenance(self):
+        path = self.damaged_request()
+        info = cloudturns.request_info(self.tid)
+        (path / "request.json").write_text("{changed")
+        self.assertEqual(self.abandon_request(version=info["version"])[0], 409)
+        self.thread.pop("runId")
+        info = cloudturns.request_info(self.tid)
+        self.assertFalse(info["can_abandon"])
+        self.assertEqual(self.abandon_request(version=info["version"])[0], 409)
+        self.assertTrue(path.exists())
+
+    def test_retention_compacts_old_messages_without_losing_replay_protection(self):
+        path = cloudturns.claim(self.cfg)
+        cloudturns.completed(path)
+        marker = cloudturns.collected(path, "m1")
+        old = time.time() - cloudturns.FULL_RECEIPT_KEEP_S - 10
+        os.utime(marker, (old, old))
+        self.assertGreaterEqual(cloudturns.compact(), 1)
+        self.assertFalse(marker.exists())
+        self.assertTrue(cloudturns.seen(path, "m1"))
+        with self.assertRaises(FileExistsError):
+            cloudturns.claim(self.cfg)
+
+    def test_retention_compacts_released_guard_but_keeps_its_audit_and_retired_run(self):
+        self.dead_claim()
+        self.assertEqual(self.abandon_request()[0], 200)
+        path = cloudturns.guard(self.tid)
+        archive = cloudturns.abandoned_run(path, "r1")
+        old = time.time() - cloudturns.FULL_RECEIPT_KEEP_S - 10
+        for entry in (archive / "request.json", archive / "released.json", cloudturns.collected(path, "m1")):
+            os.utime(entry, (old, old))
+        cloudturns.compact()
+        self.assertFalse(archive.exists())
+        self.assertTrue(cloudturns.retired(path, "r1"))
+        self.assertTrue(cloudturns.seen(path, "m1"))
+        self.legacy()
+        self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
+        self.assertIn("blocked", cloudturns.reason(self.tid, self.thread, "m1"))
+        connection = cloudturns.sqlite3.connect(cloudturns._index_file())
+        try:
+            row = connection.execute("SELECT payload FROM receipts WHERE kind='run' AND key=?", (archive.name,)).fetchone()
+            self.assertEqual(json.loads(row[0])["by"], "user")
+            self.assertEqual(json.loads(row[0])["remote_status"], "unknown")
+        finally:
+            connection.close()
+
+    def test_retention_leaves_active_recent_malformed_and_unreleased_artifacts(self):
+        path = cloudturns.claim(self.cfg)
+        before = (path / "request.json").read_bytes()
+        recent = cloudturns.collected(path, "recent")
+        cloudturns._write_json(recent, {"thread": self.tid, "message": "recent", "run": "recent", "status": "completed"})
+        malformed = cloudturns.collected(path, "malformed")
+        malformed.write_text("{")
+        old = time.time() - cloudturns.FULL_RECEIPT_KEEP_S - 10
+        os.utime(malformed, (old, old))
+        archive = cloudturns.abandoned_run(path, "r1")
+        cloudturns._write_json(archive / "request.json", {"thread": self.tid, "run": "r1", "by": "user", "status": "abandoned"})
+        os.utime(archive / "request.json", (old, old))
+        cloudturns.compact()
+        self.assertEqual((path / "request.json").read_bytes(), before)
+        self.assertTrue(recent.exists())
+        self.assertTrue(malformed.exists())
+        self.assertTrue(archive.exists())
 
     def test_explicit_abandonment_archives_unknown_request_and_never_replays_it(self):
         self.dead_claim()

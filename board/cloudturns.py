@@ -8,6 +8,8 @@ import json
 import os
 import pathlib
 import re
+import sqlite3
+import time
 from typing import Any
 
 from . import config, store
@@ -32,8 +34,8 @@ def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
         return ""
     if guard(tid).exists():
         return WAIT
-    if message and collected(guard(tid), message).exists():
-        return "Cloud request already collected or retired: repeated execution of the same Board message is blocked."
+    if message and seen(guard(tid), message):
+        return "Cloud request already collected/retired or replay history unavailable: submission of this Board message is blocked."
     return WAIT if legacy_receipt(tid, thread) else ""
 
 
@@ -41,7 +43,7 @@ def abandoned_run(path: pathlib.Path, run: str) -> pathlib.Path:
     return path.parent / "abandoned" / (path.name + "-" + hashlib.sha256(run.encode()).hexdigest())
 
 
-def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
+def launch_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
     """Only a native launch configuration and its own Board log establish a pre-guard run.
 
     Never interpret agent answers, user messages, or errors quoted inside agent messages as receipts.
@@ -49,8 +51,6 @@ def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
     """
     run = str(thread.get("runId") or "")
     if not all(re.fullmatch(r"[A-Za-z0-9_-]{1,80}", part) for part in (tid, run)):
-        return None
-    if (abandoned_run(guard(tid), run) / "released.json").exists():
         return None
     folder = config.DATA / "runs" / f"{tid}-{run}"
     log = config.LOGS / f"{tid}-{run}.jsonl"
@@ -63,29 +63,95 @@ def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
                 or "steer_dir" in cfg or cfg.get("thread", tid) != tid
                 or cfg.get("run", run) != run or str(cfg.get("stop_file")) != str(folder / "stop")):
             return None
-        complete, failed = False, False
-        try:
-            lines = log.read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeError):
-            lines = []  # the native launch receipt exists; a missing stream is not completion
-        for line in lines:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(event, dict):
-                continue
-            complete |= event.get("type") == "turn.completed"
-            failed |= event.get("type") in ("error", "turn.failed") or (event.get("type") == "result" and event.get("is_error") is True)
-        if complete and not failed:
-            return None
     except (OSError, ValueError):
         return None
-    record = {k: cfg.get(k, "") for k in ("message", "session", "model", "environment")}
-    return {**record, "thread": tid, "run": run, "provider": "codex", "status": "unknown", "source": "legacy-launch"}
+    record = {k: cfg.get(k, "") for k in ("message", "session", "model", "environment", "request_guard")}
+    return {**record, "thread": tid, "run": run, "provider": "codex", "status": "unknown", "source": "native-launch"}
 
 
-def abandon(tid: str, expected_run: str, why: str) -> str:
+def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
+    record = launch_receipt(tid, thread)
+    if not record or retired(guard(tid), record["run"]):
+        return None
+    complete, failed = False, False
+    try:
+        lines = pathlib.Path(thread["log"]).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        lines = []
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        complete |= event.get("type") == "turn.completed"
+        failed |= event.get("type") in ("error", "turn.failed") or (event.get("type") == "result" and event.get("is_error") is True)
+    return None if complete and not failed else record
+
+
+def guard_version(path: pathlib.Path) -> str:
+    """Snapshot of this exact guard, including a torn/missing request file; no request text is authority."""
+    digest = hashlib.sha256()
+    if path.exists():
+        if _linked(path) or _linked(path.parent):
+            raise ValueError("unsafe guard location")
+        info = path.stat()
+        digest.update(str((info.st_ino, info.st_mtime_ns, info.st_ctime_ns)).encode())
+        for entry in sorted(path.iterdir()):
+            if entry.is_symlink() or entry.is_dir():
+                raise ValueError("unsafe guard contents")
+            info = entry.stat()
+            digest.update(str((entry.name, info.st_ino, info.st_mtime_ns, info.st_size)).encode())
+            if entry.name == "request.json":
+                digest.update(entry.read_bytes())
+    return digest.hexdigest()
+
+
+def request_info(tid: str) -> dict[str, Any]:
+    """Read-only page description; its version is required to recover a damaged guard."""
+    from . import cloud, runs
+    t = store.state["threads"].get(tid) or {}
+    path = guard(tid)
+    out: dict[str, Any] = {"available": False, "can_abandon": False, "remote_status": "unknown"}
+    if not t.get("cloud") or cloud.provider(t) != "codex":
+        return out
+    damaged = False
+    try:
+        if path.exists():
+            out.update(available=True, version=guard_version(path))
+            try:
+                record = json.loads((path / "request.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                record, damaged = None, True
+            if not isinstance(record, dict) or not record:
+                record, damaged = None, True
+            if damaged:
+                record = launch_receipt(tid, t)
+                if record and record.get("request_guard") != str(path):
+                    record = None
+        else:
+            record = legacy_receipt(tid, t)
+            if record:
+                out.update(available=True, version=guard_version(path))
+    except (OSError, ValueError):
+        out.update(available=True, error="guard contents cannot be safely inspected")
+        return out
+    out["damaged"] = damaged
+    if not record or record.get("thread") != tid or record.get("provider") != "codex" or not record.get("run"):
+        out["error"] = "no trusted native launch identity for this guard; it remains blocked"
+        return out
+    out["run"] = record["run"]
+    pid = record.get("watcher_pid") or (t.get("pid") if t.get("runId") == record["run"] else None)
+    if (tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or t.get("held")
+            or not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or runs.pid_alive(pid)):
+        out["error"] = "the local watcher must be verifiably gone; closed or proposed work cannot be changed here"
+        return out
+    out["can_abandon"] = True
+    return out
+
+
+def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -> str:
     """Authenticated page action only. Under store.lock; retire locally, hold, and never submit/cancel.
 
     Permanent message tombstones prevent replay. The archived receipt records unknown remote status.
@@ -97,10 +163,18 @@ def abandon(tid: str, expected_run: str, why: str) -> str:
     if tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or t.get("held"):
         return "the watcher must end first; held or closed work cannot be changed here"
     path = guard(tid)
+    info = request_info(tid)
+    if not info.get("can_abandon"):
+        return str(info.get("error") or "no unresolved request")
+    if (expected_version and expected_version != info.get("version")) or (info.get("damaged") and not expected_version):
+        return "the guard changed or needs a fresh page confirmation"
     try:
-        record = json.loads((path / "request.json").read_text(encoding="utf-8")) if path.exists() else legacy_receipt(tid, t)
+        record = (launch_receipt(tid, t) if info.get("damaged") else
+                  json.loads((path / "request.json").read_text(encoding="utf-8")) if path.exists() else legacy_receipt(tid, t))
     except (OSError, ValueError):
-        return "unreadable request receipt: automatic release is unsafe"
+        return "the request changed while it was inspected"
+    if info.get("damaged") and isinstance(record, dict):
+        record["receipt_state"] = "damaged-reconstructed-from-native-launch"
     if (not isinstance(record, dict) or record.get("thread") != tid or record.get("provider") != "codex"
             or not expected_run or record.get("run") != expected_run):
         return "the unresolved request changed or has no matching receipt"
@@ -120,6 +194,11 @@ def abandon(tid: str, expected_run: str, why: str) -> str:
         path.mkdir(parents=True)
         _write_json(path / "request.json", record)
     archive.mkdir(parents=True, exist_ok=True)
+    if info.get("damaged"):
+        original = path / "request.json"
+        if original.exists():
+            original.rename(archive / ("damaged-" + str(time.time_ns()) + ".json"))
+        _write_json(original, record)
     # The audit and tombstones are durable BEFORE removing admission protection.
     _write_json(archive / "request.json", record)
     for mid in mids:
@@ -177,13 +256,13 @@ def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
         return None  # older run configs and standalone relay callers
     path = pathlib.Path(cfg["request_guard"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    if collected(path, str(cfg.get("message") or "")).exists():
-        raise FileExistsError("this Board message already completed; repeated submission blocked")
+    if seen(path, str(cfg.get("message") or "")):
+        raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     path.mkdir()  # FileExistsError: another run owns this thread, even if its watcher died
     # Completion can race the first archive check and release the guard just before mkdir.
-    if collected(path, str(cfg.get("message") or "")).exists():
+    if seen(path, str(cfg.get("message") or "")):
         path.rmdir()
-        raise FileExistsError("this Board message already completed; repeated submission blocked")
+        raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     record = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
     record.update(provider="codex", status="unknown", watcher_pid=os.getpid())
     with (path / "request.json").open("w", encoding="utf-8") as out:
@@ -216,3 +295,141 @@ def completed(path: pathlib.Path | None) -> None:
         receipt(path, status="completed")
         (path / "request.json").replace(archive)
         path.rmdir()
+
+
+FULL_RECEIPT_KEEP_S = 30 * 86400
+COMPACT_BATCH = 500
+
+
+def _index_file() -> pathlib.Path:
+    return config.DATA / "cloud-requests" / "history.sqlite3"
+
+
+def _linked(path: pathlib.Path) -> bool:
+    try:
+        return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)()) or bool(
+            getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return True
+
+
+def _indexed(kind: str, key: str, *, uncertain: bool) -> bool:
+    db = _index_file()
+    if not db.exists():
+        return False
+    if _linked(db) or _linked(db.parent):
+        return uncertain
+    try:
+        connection = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+        try:
+            return connection.execute("SELECT 1 FROM receipts WHERE kind=? AND key=?", (kind, key)).fetchone() is not None
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return uncertain  # never forget replay protection on an unreadable index
+
+
+def seen(path: pathlib.Path, message: str) -> bool:
+    marker = collected(path, message)
+    return marker.exists() or _indexed("message", marker.stem, uncertain=True)
+
+
+def retired(path: pathlib.Path, run: str) -> bool:
+    archive = abandoned_run(path, run)
+    return (archive / "released.json").exists() or _indexed("run", archive.name, uncertain=False)
+
+
+def compact(now: float | None = None) -> int:
+    """Hourly bounded retention: old full receipts become durable compact replay/audit records.
+
+    Minimal identity records do not expire: expiring them would authorize an old request twice.
+    Active, unreleased, malformed or linked artifacts are never removed.
+    """
+    root = config.DATA / "cloud-requests"
+    if not root.exists() or _linked(root):
+        return 0
+    cutoff = (time.time() if now is None else now) - FULL_RECEIPT_KEEP_S
+    db = _index_file()
+    if db.exists() and _linked(db):
+        return 0
+    connection = sqlite3.connect(db, timeout=5)
+    count = 0
+    try:
+        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("CREATE TABLE IF NOT EXISTS receipts (kind TEXT, key TEXT, payload TEXT, PRIMARY KEY(kind,key))")
+        connection.commit()
+        folder = root / "collected"
+        if folder.is_dir() and not _linked(folder):
+            for path in folder.glob("*.json"):
+                if count >= COMPACT_BATCH:
+                    break
+                try:
+                    if _linked(path) or path.stat().st_mtime > cutoff:
+                        continue
+                    record = json.loads(path.read_text(encoding="utf-8"))
+                    if (not isinstance(record, dict) or not record.get("thread") or not record.get("message")
+                            or record.get("status") not in ("completed", "abandoned")
+                            or collected(guard(str(record["thread"])), str(record["message"])) != path):
+                        continue
+                    minimal = {k: record[k] for k in ("thread", "message", "run", "status", "at") if k in record}
+                    with connection:
+                        connection.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", ("message", path.stem, json.dumps(minimal)))
+                    path.unlink()  # only after the index transaction committed
+                    count += 1
+                except (OSError, ValueError):
+                    continue
+        folder = root / "abandoned"
+        if folder.is_dir() and not _linked(folder):
+            for archive in folder.iterdir():
+                if count >= COMPACT_BATCH:
+                    break
+                try:
+                    audit, released = archive / "request.json", archive / "released.json"
+                    if (not archive.is_dir() or _linked(archive) or not released.is_file() or _linked(released)
+                            or not audit.is_file() or _linked(audit) or max(audit.stat().st_mtime, released.stat().st_mtime) > cutoff):
+                        continue
+                    record = json.loads(audit.read_text(encoding="utf-8"))
+                    if (not isinstance(record, dict) or record.get("by") != "user" or record.get("status") != "abandoned"
+                            or not record.get("thread") or not record.get("run")
+                            or abandoned_run(guard(str(record["thread"])), str(record["run"])) != archive
+                            or guard(str(record["thread"])).exists()):
+                        continue
+                    payloads = []
+                    safe = True
+                    for entry in archive.iterdir():
+                        if _linked(entry):
+                            safe = False
+                            break
+                        if entry.is_dir():
+                            if entry.name != "guard":
+                                safe = False
+                                break
+                            for child in entry.iterdir():
+                                if _linked(child) or not child.is_file() or child.name not in ("request.json", "request.tmp"):
+                                    safe = False
+                                    break
+                                payloads.append(child)
+                        elif entry.is_file() and (entry.name in ("request.json", "released.json") or re.fullmatch(r"damaged-[0-9]+\.json", entry.name)):
+                            payloads.append(entry)
+                        else:
+                            safe = False
+                            break
+                    if not safe:
+                        continue
+                    minimal = {k: record[k] for k in ("thread", "run", "session", "provider", "by", "reason", "at", "remote_status", "status") if k in record}
+                    with connection:
+                        for mid in record.get("blocked_messages") or []:
+                            marker = collected(guard(str(record["thread"])), str(mid))
+                            connection.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", ("message", marker.stem, '{"status":"abandoned"}'))
+                        connection.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", ("run", archive.name, json.dumps(minimal)))
+                    for entry in payloads:
+                        entry.unlink()
+                    if (archive / "guard").exists():
+                        (archive / "guard").rmdir()
+                    archive.rmdir()
+                    count += 1
+                except (OSError, ValueError):
+                    continue
+    finally:
+        connection.close()
+    return count

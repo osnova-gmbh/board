@@ -129,7 +129,7 @@ def run(cfg: dict[str, Any]) -> int:
     except FileExistsError:
         path = pathlib.Path(cfg["request_guard"])
         note = ("Cloud request already collected or retired: repeated execution of the same Board message is blocked."
-                if cloudturns.collected(path, str(cfg.get("message") or "")).exists() else cloudturns.WAIT)
+                if cloudturns.seen(path, str(cfg.get("message") or "")) else cloudturns.WAIT)
         emit({"type": "result", "is_error": True, "result": "the run ended with an error: " + note})
         return 1
     env = dict(os.environ)

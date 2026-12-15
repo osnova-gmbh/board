@@ -697,6 +697,12 @@ class H(BaseHTTPRequestHandler):
                 store.clear_expired_snoozes()
                 page = payload.page_state(store.state)
             self._json(200, page)
+        elif url.path == "/api/threads/cloud-request":
+            from . import cloudturns
+            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            with store.lock:
+                result = cloudturns.request_info(tid)
+            self._json(200, result)
         elif url.path == "/api/messages":
             # all of one thread's messages: the page asks when the user opens its earlier messages
             tid = (parse_qs(url.query).get("thread") or [""])[0]
@@ -1233,7 +1239,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "acknowledge that remote execution may still be running"})
             from . import cloudturns
             with store.lock:
-                why = cloudturns.abandon(thread_id, str(body.get("run") or ""), str(body.get("reason") or ""))
+                why = cloudturns.abandon(thread_id, str(body.get("run") or ""), str(body.get("reason") or ""),
+                                         str(body.get("version") or ""))
             if why:
                 return self._json(409, {"error": why})
             store.save_and_push()

@@ -1475,6 +1475,27 @@
     const others=t.kind==="probe"||t.run==="running"?[]:["claude","codex","pi","antigravity"].filter(x=>x!==t.engine);
     const where=t.kind==="probe"||t.run==="running"?"":t.cloud?`<button role="menuitem" data-cloud="0">run on this PC</button>`:["claude","codex","antigravity"].includes(t.engine||"claude")?`<button role="menuitem" data-cloud="1">run in the cloud</button>`:"";
     ctx.innerHTML=`<button role="menuitem" data-rename>rename</button>`+others.map(x=>`<button role="menuitem" data-engine="${x}">run on ${x}</button>`).join("")+where;
+    if(t.cloud&&(t.cloudProvider||t.engine)==="codex"&&t.run!=="running"&&t.status!=="done"&&!t.held){
+      const menu=ctx;
+      fetch("/api/threads/cloud-request?thread="+encodeURIComponent(tid),{cache:"no-store"}).then(r=>r.ok?r.json():null).then(info=>{
+        if(ctx!==menu||!info||!info.available) return;
+        const b=document.createElement("button"); b.setAttribute("role","menuitem"); b.dataset.cloudAbandon="";
+        b.textContent="abandon local cloud wait";
+        b.onclick=async()=>{ closeCtx();
+          try{
+            const r=await fetch("/api/threads/cloud-request?thread="+encodeURIComponent(tid),{cache:"no-store"});
+            const fresh=await r.json(); if(!r.ok||!fresh.can_abandon) throw new Error(fresh.error||"No unresolved local request");
+            const reason=prompt(tid+": abandon local result collection. Remote work may still be running. Queued work will stop and the thread will stay on hold. Reason:","");
+            if(reason===null) return; if(!reason.trim()) throw new Error("A reason is required");
+            if(!confirm("Abandon this local wait? This does not cancel remote work. Old messages cannot be retried; fresh work requires separately releasing the hold.")) return;
+            await post("/api/threads/cloud-request/abandon",{thread:tid,run:fresh.run,version:fresh.version,reason:reason.trim(),acknowledge_remote_unknown:true},SLOW_WAIT);
+            status(tid+": local wait abandoned; remote status unknown; thread held",false);
+          }catch(err){ status(err.message,true); }
+        };
+        menu.appendChild(b);
+        const r=menu.getBoundingClientRect(); menu.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
+      }).catch(()=>{});
+    }
     ctx.querySelectorAll("[data-cloud]").forEach(b=>b.onclick=async()=>{ closeCtx(); const on=b.dataset.cloud==="1";
       let repos, model;
       if(on){ const got=prompt(tid+" runs through its provider's cloud subscription with its folder's GitHub repository. Other repositories it needs (owner/repo, comma-separated), or leave empty:", (t.cloudRepos||[]).map(u=>u.replace("https://github.com/","")).join(", "));

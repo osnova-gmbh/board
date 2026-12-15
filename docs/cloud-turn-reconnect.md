@@ -79,22 +79,47 @@ Remote completion still requires a supported interface binding the original requ
 
 ### Explicit local abandonment
 
-The authenticated Board page may POST `/api/threads/cloud-request/abandon` with
-`{"thread":"T123","run":"<receipt run>","reason":"<user reason>","acknowledge_remote_unknown":true}`.
-This is an explicit user decision to abandon local result collection, not a provider terminal-status receipt.
-Agents, the orchestrator and a forged `source: "user"` cannot authorize it. The expected run must match the
-native receipt; the local watcher must be verifiably gone. Unreadable receipts, unknown watcher identity,
-running/closed/proposed work and stale requests remain blocked. No actual request was abandoned during development.
+For an idle native Codex cloud thread with an unresolved request, right-click its table row and choose
+**abandon local cloud wait**. The page reads `/api/threads/cloud-request?thread=<id>`, asks for a reason, and
+requires confirmation that remote work may still be running, old messages cannot be retried, and the thread
+will remain on hold. Healthy threads do not acquire a new menu control.
+
+The authenticated page POSTs `/api/threads/cloud-request/abandon` with the run and exact guard snapshot
+`version`, the reason, and `acknowledge_remote_unknown: true`. This is a local abandonment decision, not a
+provider terminal-status receipt. Agents, the orchestrator and a forged `source: "user"` cannot authorize it.
+The expected run must match and the local watcher must be verifiably gone. Running/closed/proposed work and
+stale requests remain blocked. No live request was abandoned during development.
+
+A torn JSON receipt or an empty guard directory can be recovered through this same page control when Board's
+saved native launch configuration identifies that exact guard/thread/run and its saved local watcher PID is
+verifiably gone. The original damaged bytes are retained; the audit records reconstruction from the native
+launch, and remote status remains unknown. Damaged guards require their exact freshly inspected snapshot.
+A guard with no trustworthy native launch/PID evidence still fails closed: silently erasing an unidentifiable
+request would lose duplicate-execution protection. The page explains that refusal instead of claiming recovery.
 
 Abandonment records a `cloud-request-abandoned` user decision and archives the receipt/guard under
-`BOARD_DATA/cloud-requests/abandoned/`. It retains permanent message tombstones under `collected/`, stops queued
+`BOARD_DATA/cloud-requests/abandoned/`. It retains permanent message replay identities, stops queued
 messages, and persists a user stop hold before releasing the guard. If saving fails, the guard stays blocked.
 Existing user holds and provider/model/environment/session settings are preserved; an orchestrator hold is
 superseded by the user stop hold, with the previous hold retained in the audit. No remote request is submitted,
 resumed or cancelled, no session is replaced, and remote status remains **unknown**. Old message IDs cannot run
 again. The user must separately release the hold and give fresh instructions before new work can start; this
-may still encounter the provider's active-turn rejection. Retained audit receipts are deliberate records, not
-an automatic cleanup target. A malformed receipt still needs supported recovery or separate audited maintenance.
+may still encounter the provider's active-turn rejection.
+
+### Receipt retention
+
+The existing hourly cleanup loop runs a bounded compaction pass. Full collected receipts and released abandonment
+archives older than **30 days** are migrated into `cloud-requests/history.sqlite3`, then their owned full payload
+files/directories are removed, up to 500 receipts per pass. The SQLite transaction commits with full synchronization
+before deletion. Recent records, active guards, unreleased/partially saved abandonment records, malformed records,
+links/junctions and archives containing unknown files are left untouched.
+
+The compact index permanently retains message replay keys and the run's minimal user-decision audit (who, reason,
+time, session and unknown remote status). Replay checks and legacy-run retirement consult this index, so cleanup
+cannot make an old request executable or turn a retired run back into a blocked legacy run. Minimal replay keys
+cannot safely have a time-to-live: removing them would permit old requests to execute twice. This bounds full
+receipt retention and filesystem growth while retaining the small safety ledger. A missing/unreadable index
+never authorizes replay; compaction failure keeps full records. No live receipt cleanup was performed here.
 
 Synthetic subprocess regressions cover active turns, uncertain acknowledgement, matching result collection,
 wrong-thread rejection, EOF/unknown status, stop-before-launch, legacy failures, held/closed work, concurrent
