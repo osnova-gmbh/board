@@ -7,13 +7,14 @@ of the board's guardrails sit? The board has three needs:
 
 1. **Deterministic guardrails the user sets.** For example, files that may never be touched are always refused.
 2. **Model-based checks for meaning.**
-3. **Two review findings** from `docs/architecture-review.md`:
-   - **P1:** a check that errors lets the command through.
+3. **Two original findings** from the [architecture review](../architecture-review.md):
+   - **P1:** a failed command check could let a command through. Section 1 separates the fix from remaining coverage gaps.
    - **I1:** text an agent read, from PRs or CI logs, can steer the decision engine into a go-ahead.
 
-**How the sources were read.** Several official documentation hosts could not be fetched from the research session.
+**How the sources were read.** The initial review could not fetch several official documentation hosts.
 These were docs.nvidia.com, guardrailsai.com, docs.lakera.ai, cursor.com, openpolicyagent.org, docs.cedarpolicy.com,
-console.groq.com, developers.cloudflare.com and developers.openai.com. Where possible, the same documents were read
+console.groq.com, developers.cloudflare.com and developers.openai.com. The December 15 update checked vendor pages
+where available, including Cloudflare pricing and gateway behavior. Where possible, the same documents were read
 from the projects' own GitHub repositories. Claims that rest only on search snippets or third-party pages are marked
 *(unverified)*. Versions, prices and model lists change quickly, so re-check any number before relying on it.
 
@@ -31,6 +32,11 @@ The findings above describe the original review. These are the controls in the r
 | Pi and agy | [Tool checks](../../pi_gate.py) apply command and file rules. | Check failures block execution. Unknown agy tools are denied. |
 | Codex | [Codex runner](../../board/engines/codex.py) registers a per-run shell hook using `pi_gate.py --codex`. | Registration and trust do not guarantee that the host blocks a hook that never starts. |
 | Decisions | [Decision code](../../board/decisions.py) marks outside text with [per-prompt delimiters](../../board/fence.py). | Declared classes count. A class inferred from prose must also appear in the report. Section 7 proposes a stricter test. |
+
+**Remaining P1 risk.** [#259](https://github.com/osnova-gmbh/board/pull/259) already returned `ask` on exceptions
+when the research merged. A successful check can still classify a command as `none`. In that case the
+[Claude hook](../../policy_hook.py) returns no decision and Claude's own permissions apply. An unrecognized
+operation can therefore proceed without board review. Section 7 proposes asking when it could affect an external system.
 
 ---
 
@@ -95,6 +101,20 @@ Apache-2.0 ([license](https://github.com/openai/codex/blob/main/LICENSE)).
 - **For the board:**
   - The board already uses a shell hook. Test whether a missing or timed-out hook blocks the action on each client.
   - The board could also borrow execpolicy's self-testing examples for its own command rules.
+
+#### How the board handles Codex sandbox approvals
+
+The [command check](../../pi_gate.py) records a permitted script and its working directory for the run.
+When Codex asks to go beyond the sandbox, [`board_approved`](../../codex_runner.py) requires a matching
+directory and a record no more than 600 seconds old. It compares the complete trimmed command or the complete
+script decoded from a recognized shell wrapper. Each matching record can be used once. Missing or unmatched
+records cause a refusal, even if a policy check previously permitted the action.
+
+PowerShell display quoting can prevent a match. In two recorded cases, a test invocation and a cleanup command,
+the displayed arguments split into four and seven pieces respectively instead of the expected three
+(`pwsh`, `-Command`, script). Neither matched. These are false refusals. They do not establish that a person
+rejected either action. Prefer structured arguments where available. Any future decoder should preserve exact
+script and directory checks and reject extra arguments, expired records and reuse.
 
 ### Cursor
 
@@ -356,9 +376,14 @@ Apache-2.0 *(core crate license unverified)*.
 - **Cloudflare Workers AI** ([Llama Guard 3 8B](https://developers.cloudflare.com/workers-ai/models/llama-guard-3-8b/),
   [pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/),
   [AI Gateway guardrails](https://developers.cloudflare.com/ai-gateway/features/guardrails/usage-considerations/)).
-  - Llama Guard 3 8B costs $0.484 input and $0.030 output per million tokens, with 10,000 free neurons daily.
+  - [Published rates](https://developers.cloudflare.com/workers-ai/platform/pricing/) checked 15 December 2026 for
+    Llama Guard 3 8B were $0.484 per million input tokens and $0.030 per million output tokens.
     [Quota or capacity errors](https://developers.cloudflare.com/workers-ai/platform/errors/) can return HTTP 429. A retry is not approval.
-  - The AI Gateway guardrails add about 500 ms per request and leave out S14, the code-abuse category.
+  - [Cloudflare's gateway guidance](https://developers.cloudflare.com/ai-gateway/features/guardrails/usage-considerations/)
+    estimates about 500 ms of added latency per Llama Guard 3 8B request. The board did not benchmark this.
+    The gateway covers S1–S14, including code interpreter abuse. Prompt Guard 2 checks injection separately.
+    If Workers AI gives no response, any hazard category set to `block` stops the request. With flagging alone,
+    the request can proceed unevaluated.
 - **TypeSafe AI Jev ("System One")**: an optional extra entry, added after the main research.
   - [Vendor pricing](https://help.typesafe.ai/articles/5187202169-how-much-does-jev-cost) confirms $0.042 per million input tokens,
     free output and HTTP 402 on exhausted credit. Other claims below are secondary evidence
@@ -431,7 +456,7 @@ an explicit valid decision before execution. The following sources clarify the l
 | Cedar | det., verified | – | default deny, skips errored policies | local evaluation | Apache-2.0 | semantics yes, library later |
 | Groq (gpt-oss-safeguard-20b) | model | via your policy | API failure gives no decision | $0.17 / $0.36 | Apache-2.0 model + hosted service | optional, narrow |
 | TypeSafe AI Jev | model, typed output | not stated | 402 on exhausted credit | $0.042 / $0 | proprietary, API only | avoid external disclosure |
-| Cloudflare Workers AI | model | depends on detector | 429 on quota or capacity limit | Llama Guard 3 8B $0.484 / $0.030 | hosted | no |
+| Cloudflare Workers AI | model | Prompt Guard 2 via gateway | direct API can return 429. Gateway blocks on missing response if any category blocks, otherwise flagging can pass | [listed rates](https://developers.cloudflare.com/workers-ai/platform/pricing/) $0.484 / $0.030 for Llama Guard 3 8B | hosted | no |
 
 **Design recommendations for the board**
 
@@ -489,9 +514,8 @@ These are as before (P3), and every harness above agrees with them.
   Keep tests for missing, late and malformed replies.
 - **Wider matcher.** Also register the hook for `Write|Edit|MultiEdit|NotebookEdit`, and later for `mcp__.*` and
   `WebFetch`, so that the L1 path list and the board's rights-file rules are checked in one place for every tool.
-- **A `none` verdict** on a command whose program is git, gh, docker, ssh, scp, curl, a cloud CLI or an IaC tool
-  becomes `ask` rather than silence. Each case is logged, so the board sees what it doesn't read. Plain local commands
-  keep `none`, so threads don't drown in cards.
+- **Proposed handling of `none`.** Ask and log when an unclassified command can reach external systems,
+  for example through git, gh, docker, ssh, scp, curl or a cloud CLI. Keep routine local operations quiet.
 - **Codex.** The board uses a per-run shell hook. Test a host-side timeout separately from a failure
   inside the running check. Require both to block or ask before execution.
 
@@ -550,7 +574,7 @@ agent read from steering it:
 
 | Priority | Control | Status on 15 December 2026 |
 |---|---|---|
-| 1 | Failed command checks (P1) | Implemented. [#312](https://github.com/osnova-gmbh/board/pull/312) handles bad replies and [#352](https://github.com/osnova-gmbh/board/pull/352) blocks hook failures where supported. |
+| 1 | Failed command checks (P1) | [#259](https://github.com/osnova-gmbh/board/pull/259) added `ask` on exceptions. [#312](https://github.com/osnova-gmbh/board/pull/312) handles bad replies and [#352](https://github.com/osnova-gmbh/board/pull/352) blocks hook failures where supported. Item 5 covers remaining silent decisions. |
 | 2 | Permission classes (I1) | Partial. [#291](https://github.com/osnova-gmbh/board/pull/291) restricts prose-derived grants. Requiring both declaration and request remains a proposal. |
 | 3 | Untrusted prompt text (I1) | [#360](https://github.com/osnova-gmbh/board/pull/360) added markers. Check review verdict coverage and standalone incomplete marker lines separately. |
 | 4 | User-protected paths | [#356](https://github.com/osnova-gmbh/board/pull/356) implemented `never_touch`. |
