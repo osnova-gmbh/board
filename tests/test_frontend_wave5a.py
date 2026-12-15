@@ -82,16 +82,19 @@ class Frontend(unittest.TestCase):
     def test_preview_lifetime(self):
         got = ui.page_run("""
             const revoked=[]; URL.revokeObjectURL=url=>revoked.push(url);
-            URL.createObjectURL=()=>"failed";
+            URL.createObjectURL=file=>file.name;
             renderPanel=renderTray=scrRender=status=noop;
-            const list=pendingAtt.T1=[{preview:"removed"}];
-            removeAttachment(list,list[0]);
-            list.push({preview:"queued",path:"a"}); connected=false; await send("a",true);
+            fetchWithin=async()=>({ok:true,json:async()=>({path:"a"})});
+            const upload=name=>uploadFiles([{name,type:"image/png"}]);
+            await upload("removed");
+            const list=pendingAtt.T1;
+            list[0].remove();
+            await upload("queued"); connected=false; await send("a",true);
             connected=true; post=async()=>({});
-            list.push({preview:"sent",path:"b"}); await send("b",true);
-            list.push({preview:"cleared"}); await clearHistory("T1");
+            await upload("sent"); await send("b",true);
+            await upload("cleared"); await clearHistory("T1");
             fetchWithin=async()=>{throw Error("failed")};
-            await uploadFiles([{type:"image/png"}]);
+            await upload("failed");
             console.log(JSON.stringify([revoked,list.length]));
         """)
         self.assertEqual(got, [["removed", "queued", "sent", "cleared", "failed"], 0])

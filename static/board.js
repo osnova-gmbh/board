@@ -1090,13 +1090,8 @@
   }
   // pending attachments per thread, shown as thumbnails above the box until the message is sent
   const pendingAtt={};
-  function removeAttachment(list,a){
-    const i=list.indexOf(a); if(i<0) return;
-    list.splice(i,1);
-    if(a.preview){ URL.revokeObjectURL(a.preview); delete a.preview; }
-  }
   function clearAttachments(tid,items=[...(pendingAtt[tid]||[])]){
-    for(const a of items) removeAttachment(pendingAtt[tid],a);
+    for(const a of items) a.remove();
     renderTray();
   }
   function renderTray(){
@@ -1110,6 +1105,11 @@
     const list=pendingAtt[t.id]=pendingAtt[t.id]||[];
     for(const f of files){
       const a={name:f.name||"screenshot.png", img:/^image\//.test(f.type||""), busy:true};
+      a.remove=()=>{
+        const i=list.indexOf(a); if(i<0) return;
+        list.splice(i,1);
+        if(a.preview){ URL.revokeObjectURL(a.preview); delete a.preview; }
+      };
       if(a.img) a.preview=URL.createObjectURL(f);
       list.push(a); renderTray();
       try{
@@ -1118,12 +1118,12 @@
           .catch(e=>{ throw e.timeout?new Error("the board didn't answer within a minute: attach it again"):e; });
         const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"upload failed");
         Object.assign(a,{path:j.path,url:j.url,busy:false});
-      }catch(e){ removeAttachment(list,a); status(a.name+": "+e.message,true); }
+      }catch(e){ a.remove(); status(a.name+": "+e.message,true); }
       renderTray();
     }
     $("msg").focus();
   }
-  document.addEventListener("click",e=>{ const x=e.target.closest("[data-att-x]"); if(!x) return; const list=pendingAtt[sel]||[]; removeAttachment(list,list[+x.dataset.attX]); renderTray(); });
+  document.addEventListener("click",e=>{ const x=e.target.closest("[data-att-x]"); if(!x) return; const list=pendingAtt[sel]||[]; list[+x.dataset.attX]?.remove(); renderTray(); });
   document.addEventListener("paste",e=>{ if(e.target.id!=="msg") return; const files=[...(e.clipboardData&&e.clipboardData.files||[])]; if(files.length){ e.preventDefault(); uploadFiles(files); } });
   document.addEventListener("dragover",e=>{ if(e.target.closest&&e.target.closest(".panel")&&[...(e.dataTransfer&&e.dataTransfer.types||[])].includes("Files")){ e.preventDefault(); document.querySelector(".composer").classList.add("drop"); } });
   document.addEventListener("dragleave",e=>{ if(!e.relatedTarget) document.querySelector(".composer").classList.remove("drop"); });
