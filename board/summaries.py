@@ -178,8 +178,18 @@ def uncomplete_if_open(msg, at_start=False):
         box["pending"] = [e for e in box["pending"] if not (e.get("thread") == tid and e.get("decision") == "complete")]
         if t.get("run") == "running":                 # only the stale mark goes: the running turn keeps its status
             return
-        entry = settle_unfinished(tid, t, msg, found, ask, "complete withdrawn")
+        gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
+        if gap:
+            t["lastDecision"] = {"kind": "continue", "words": "continue", "short": "Live verification required",
+                                 "reason": gap, "at": store.now(), "source": "summary", "run": msg.get("id")}
+            entry = {"thread": tid, "decision": "continue", "source": "summary", "reason": gap}
+        else:
+            entry = settle_unfinished(tid, t, msg, found, ask, "complete withdrawn")
     store.log_decision(entry)
+    if gap:
+        from . import threads
+        threads.enqueue(tid, "Run the live behavioral verification before claiming completion. Report commands and outputs. " + gap,
+                        auto=True, by_orch=True)
 
 
 def settle_unfinished(tid: str, t: Any, msg: Any, found: str, ask: str, why: str) -> dict[str, Any]:

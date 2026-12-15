@@ -26,7 +26,8 @@ from typing import Any
 from . import mergequeue, ownbranches, policy, store
 
 REQUEST = re.compile(r"(?im)^[\s>*_`-]*MERGE REQUEST:\s*([\w.-]+/[\w.-]+)\s*#\s*(\d{1,7})\s+([0-9a-f]{40})\b")
-PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release(?:[/-].*)?)$", re.I)
+PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
+PR_REFERENCE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,7})\b", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
 
 
@@ -69,7 +70,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
                 "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
     info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
-                 "state,headRefName,headRefOid,isCrossRepository,baseRefName,statusCheckRollup"], cwd)
+                 "state,headRefName,headRefOid,isCrossRepository,baseRefName,statusCheckRollup,createdAt,author,commits"], cwd)
     if not isinstance(info, dict):
         return f"the board could not read pull request #{pr} of {repo} from GitHub; ask again in a minute", ""
     # only into the repository's default branch: a green pull request into staging or a release branch is the user's
@@ -81,15 +82,22 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if str(info.get("baseRefName") or "") != default:
         return (f"pull request #{pr} goes into {info.get('baseRefName') or '(unknown)'}, not into {default}: the board "
                 f"merges only into {default}; the user or the orchestrator merges this one"), ""
-    branch = str(info.get("headRefName") or "")
-    if info.get("isCrossRepository") or PROTECTED.match(branch) or branch not in ownbranches.of(tid):
-        return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
-                "thread made and pushed"), ""
     if info.get("state") != "OPEN":
         return f"pull request #{pr} is not open (it is {str(info.get('state') or 'unknown').lower()})", ""
     if str(info.get("headRefOid") or "").lower() != sha:
         return (f"the head of pull request #{pr} is {str(info.get('headRefOid'))[:10]}, not {sha[:10]}: it moved; "
                 "wait for green on the new head and ask again with its sha"), ""
+    branch = str(info.get("headRefName") or "")
+    from . import cloud
+    native = cloud.provider(t) in ("codex", "antigravity")
+    owned = branch in ownbranches.of(tid)
+    if (native or not owned) and not info.get("isCrossRepository") and not PROTECTED.match(branch):
+        user = VIEW(["api", "user"], cwd)
+        login = str(user.get("login") or "") if isinstance(user, dict) else ""
+        owned = ownbranches.verify_cloud(tid, t, repo, pr, info, login)
+    if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
+        return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
+                "thread made and pushed"), ""
     state, base = policy.pr_check(str(pr), rules[0]["repo"], cwd, sha)
     mode = mergequeue.mode_for(repo, pr_info=info)
     if pr_info is not None:
@@ -159,6 +167,11 @@ def handle(tid: str, msg: dict[str, Any]) -> bool:
     """Called with a finished cloud run: starts the work for each merge request its answer holds (once per message).
     True when there was one."""
     reqs = parse(str(msg.get("answer") or "")) if msg.get("state") == "answered" else []
+    if msg.get("state") == "answered" and not msg.get("ownershipChecked"):
+        refs = list(dict.fromkeys((m.group(1), int(m.group(2))) for m in PR_REFERENCE.finditer(str(msg.get("answer") or ""))))
+        if refs:
+            msg["ownershipChecked"] = True
+            threading.Thread(target=_attribute_references, args=(tid, refs[:MAX_REQUESTS]), daemon=True).start()
     if not reqs or msg.get("mergeAsked"):
         return False
     msg["mergeAsked"] = True
@@ -176,3 +189,28 @@ def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
             res = {"ok": False, "reason": f"the board hit an error ({type(e).__name__}); ask again", "commit": ""}
         parts.append(reply_text(repo, pr, sha, res))
     threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True)
+
+
+def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
+    """Record explicit PR links in a cloud reply without requesting a landing operation."""
+    from . import cloud
+    with store.lock:
+        thread = dict(store.state["threads"].get(tid) or {})
+    if not thread.get("cloud") or cloud.provider(thread) not in ("codex", "antigravity"):
+        return
+    cwd = str(thread.get("cwd") or "")
+    for repo, pr in refs:
+        try:
+            if policy.repo_identity(cwd) != repo.lower():
+                continue
+            info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
+                         "state,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,author,commits"], cwd)
+            meta = VIEW(["api", f"repos/{repo}"], cwd)
+            user = VIEW(["api", "user"], cwd)
+            if (isinstance(info, dict) and isinstance(meta, dict) and isinstance(user, dict)
+                    and info.get("state") == "OPEN" and meta.get("default_branch")
+                    and info.get("baseRefName") == meta["default_branch"]):
+                ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""))
+        except Exception as exc:
+            store.log_decision({"thread": tid, "decision": "cloud-branch-attribution-refused", "source": "rule",
+                                "repo": repo, "pr": pr, "reason": type(exc).__name__})

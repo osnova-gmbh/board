@@ -138,6 +138,7 @@ class Feed:
     def __init__(self) -> None:
         self.threads: dict[str, str] = {}
         self.messages: dict[str, str] = {}
+        self.mthread: dict[str, str] = {}
         self.morder: list[str] = []
         self.perms: dict[str, str] = {}
         self.porder: list[str] = []
@@ -184,6 +185,7 @@ class Feed:
                 out.append(part + "}")
             if key == "messages":
                 self.messages, self.morder = now, ids
+                self.mthread = {i: x.get("thread", "") for i, x in zip(ids, items, strict=True)}
             else:
                 self.perms, self.porder = now, ids
         al = _dumps(page["alwaysAllowed"])
@@ -207,6 +209,31 @@ class Feed:
                 + '},"messages":[' + ",".join(self.messages[i] for i in self.morder)
                 + '],"permissions":[' + ",".join(self.perms[i] for i in self.porder)
                 + f'],"batches":{self.batches},"alwaysAllowed":{self.allowed}}}')
+
+    def publish_thread(self, state: dict[str, Any], tid: str) -> None:
+        """Apply just this thread to the mirror, retaining the order of every other message."""
+        self.stats_version += 1
+        if not self.listeners:
+            self.ready = False
+            return
+        page = page_state({**state, "threads": {tid: state["threads"][tid]},
+                           "messages": [m for m in state["messages"] if m.get("thread") == tid]})
+        thread = page["threads"][tid]
+        self.threads[tid] = _dumps(thread)
+        now, ids, changed = self._list(page["messages"], self.messages)
+        gone = [i for i in self.morder if self.mthread.get(i) == tid and i not in now]
+        for i in gone:
+            self.messages.pop(i)
+            self.mthread.pop(i)
+            self.morder.remove(i)
+        self.morder.extend(i for i in ids if i not in self.messages)
+        self.messages.update(now)
+        self.mthread.update(dict.fromkeys(ids, tid))
+        self.seq += 1
+        self._broadcast(_dumps({"seq": self.seq, "threads": {"set": {tid: thread}, "del": []},
+                                "messages": {"set": [json.loads(now[i]) for i in changed],
+                                             **({"order": self.morder} if gone else {})}}))
+
 
     def publish(self, state: dict[str, Any], *, live_only: bool = False) -> None:
         """After a change (store.save_and_push, under store.lock): what changed goes to every open page."""
