@@ -419,7 +419,7 @@ def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
             return False, f"worktree: {why[:200]}"
         data.mkdir()
         if config.STATE_FILE.is_file():
-            shutil.copyfile(config.STATE_FILE, data / "state.json")
+            (data / "state.json").write_text(json.dumps(store.state), encoding="utf-8")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]

@@ -18,7 +18,8 @@ class Persistence(BoardCase):
         self.path = self.data / "state.json"
 
     def disk_state(self):
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        from board.db import SqliteBoardStore
+        return SqliteBoardStore(self.data / "board.db").read_state()
 
     def test_round_trip(self):
         self.store.state.update(permissions=[dict(id="p", thread="T", state="allowed")],
@@ -31,6 +32,8 @@ class Persistence(BoardCase):
     def test_newest_valid_sibling(self):
         self.store.save_and_push()
         old = self.disk_state()
+        (self.data / "board.db").unlink()
+        self.path.write_text(json.dumps(old), encoding="utf-8")
         pending = self.data / "state.pending.json"
         new = dict(old, messages=[])
         pending.write_text(json.dumps(new), encoding="utf-8")

@@ -1,0 +1,250 @@
+"""Portable persistence contract and the local SQLite implementation.
+
+Bodies retain every legacy field; projected columns are indexes, never a lossy schema.
+Connections live for one operation so Windows never needs to replace an open database.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any, Protocol
+import uuid
+
+
+def canonical(value: Any) -> str:
+    """Deterministic JSON for Board's JSON-only envelopes (not arbitrary RFC 8785 numbers)."""
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+class RevisionConflict(Exception):
+    status = 409
+
+
+class IdempotencyConflict(Exception):
+    status = 409
+    code = "idempotency_conflict"
+
+
+class BoardStore(Protocol):
+    def read_state(self) -> dict[str, Any] | None: ...
+    def write_state(self, state: dict[str, Any]) -> None: ...
+    def get_thread(self, thread_id: str) -> tuple[dict[str, Any], int] | None: ...
+    def put_thread(self, thread_id: str, body: dict[str, Any], expected_rev: int) -> int: ...
+    def accept(self, scope: str, principal_id: str, op: str, key: str,
+               envelope: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]: ...
+
+
+def verify_parity(store: BoardStore, state: dict[str, Any]) -> None:
+    if store.read_state() != state:
+        raise ValueError("BoardStore export differs from source state")
+
+
+def import_json(store: BoardStore, source: Path) -> None:
+    state = json.loads(source.read_text(encoding="utf-8"))
+    store.write_state(state)
+    verify_parity(store, state)
+
+
+def export_json(store: BoardStore, target: Path) -> None:
+    state = store.read_state()
+    if state is None:
+        raise ValueError("BoardStore is empty")
+    # Export is explicitly requested, never a hot-path rewrite of message history.
+    target.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+
+
+class SqliteBoardStore:
+    """All SQL, connection setup and migrations stay inside this adapter.
+
+    Snapshot writes are serialized with BEGIN IMMEDIATE. Explicit CAS is available
+    for independent clients; the legacy application still has one serialized writer.
+    No process-wide connection, checkpoint-on-replace, or governance triggers.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connection() as con:
+            version = con.execute("PRAGMA user_version").fetchone()[0]
+            if version > 1:
+                raise ValueError(f"Unsupported Board database schema {version}")
+            if version == 0:
+                con.executescript('''
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE IF NOT EXISTS threads (
+                        id TEXT PRIMARY KEY, rev INTEGER NOT NULL, status TEXT, updated_at TEXT,
+                        owner_principal_id TEXT, body_json TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS messages (
+                        id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), seq INTEGER NOT NULL UNIQUE,
+                        state TEXT, created_at TEXT, body_json TEXT NOT NULL);
+                    CREATE INDEX IF NOT EXISTS messages_thread_seq ON messages(thread_id, seq);
+                    CREATE TABLE IF NOT EXISTS permissions (
+                        id TEXT PRIMARY KEY, thread_id TEXT REFERENCES threads(id), seq INTEGER NOT NULL UNIQUE,
+                        state TEXT, created_at TEXT, body_json TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS kv (
+                        key TEXT PRIMARY KEY, rev INTEGER NOT NULL, updated_at TEXT, value_json TEXT NOT NULL);
+                    CREATE TABLE IF NOT EXISTS principals (
+                        principal_id TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,
+                        kind TEXT, role TEXT, status TEXT, meta_json TEXT, revoked_at TEXT, UNIQUE(issuer, subject));
+                    CREATE TABLE IF NOT EXISTS capability_grants (
+                        grant_id TEXT PRIMARY KEY, principal_id TEXT REFERENCES principals(principal_id),
+                        capability TEXT, scope_json TEXT, revoked_at TEXT);
+                    CREATE TABLE IF NOT EXISTS inbox (
+                        seq INTEGER PRIMARY KEY, scope TEXT NOT NULL, principal_id TEXT NOT NULL, op TEXT NOT NULL,
+                        idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL, expires_at TEXT, retain_until TEXT,
+                        state TEXT NOT NULL, envelope_json TEXT NOT NULL, receipt_json TEXT NOT NULL, created_at TEXT,
+                        UNIQUE(scope, principal_id, op, idempotency_key));
+                    CREATE TABLE IF NOT EXISTS outbox (
+                        delivery_id TEXT PRIMARY KEY, target_board TEXT, thread_id TEXT, request_id TEXT,
+                        expected_rev INTEGER, intent_sha256 TEXT, envelope_json TEXT, outcome TEXT,
+                        attempts INTEGER, next_attempt_at TEXT, expires_at TEXT, receipt_json TEXT, updated_at TEXT);
+                    CREATE TABLE IF NOT EXISTS changes (
+                        seq INTEGER PRIMARY KEY, thread_id TEXT, rev INTEGER, kind TEXT, summary_json TEXT, created_at TEXT);
+                    CREATE TABLE IF NOT EXISTS remote_threads (
+                        board_id TEXT, thread_id TEXT, rev INTEGER, status TEXT, title TEXT, needs TEXT,
+                        waiting_cards INTEGER, spend_usd REAL, last_seq INTEGER, updated_at TEXT, summary_json TEXT,
+                        PRIMARY KEY(board_id, thread_id));
+                    CREATE TABLE IF NOT EXISTS audit_events (
+                        seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE, thread_id TEXT, actor_principal_id TEXT,
+                        effective_principal_id TEXT, correlation_id TEXT, causation_id TEXT, kind TEXT,
+                        payload_json TEXT, record_hash TEXT, created_at TEXT);
+                    PRAGMA user_version=1;
+                    COMMIT;
+                ''')
+
+    @contextmanager
+    def _connection(self):
+        con = sqlite3.connect(self.path, timeout=5)
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("PRAGMA synchronous=NORMAL")
+            con.execute("PRAGMA busy_timeout=5000")
+            con.execute("PRAGMA foreign_keys=ON")
+            yield con
+        finally:
+            con.close()
+
+    @contextmanager
+    def _transaction(self):
+        with self._connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                yield con
+                con.commit()
+            except BaseException:
+                con.rollback()
+                raise
+
+    def read_state(self) -> dict[str, Any] | None:
+        with self._connection() as con:
+            con.execute("BEGIN")
+            marker = con.execute("SELECT value_json FROM kv WHERE key=?", ("@snapshot",)).fetchone()
+            if marker is None:
+                return None
+            keys = json.loads(marker[0])
+            state = {k.removeprefix("state:"): json.loads(v) for k, v in con.execute("SELECT key, value_json FROM kv WHERE key<>?", ("@snapshot",))}
+            if "threads" in keys:
+                state["threads"] = {k: json.loads(v) for k, v in con.execute("SELECT id, body_json FROM threads")}
+            for table in ("messages", "permissions"):
+                if table in keys:
+                    state[table] = [json.loads(v) for (v,) in con.execute(f"SELECT body_json FROM {table} ORDER BY seq")]  # noqa: S608 -- fixed table names
+            return state
+
+    def write_state(self, state: dict[str, Any]) -> None:
+        # Serialization is outside the write transaction; unchanged history is never updated.
+        threads = {k: canonical(v) for k, v in state.get("threads", {}).items()}
+        lists = {table: [canonical(v) for v in state.get(table, [])] for table in ("messages", "permissions")}
+        values = {"state:" + k: canonical(v) for k, v in state.items() if k not in ("threads", "messages", "permissions")}
+        values["@snapshot"] = canonical(list(state))
+        with self._transaction() as con:
+            for tid, body in threads.items():
+                self._put_thread(con, tid, body)
+            for table, bodies in lists.items():
+                old = {seq: (rid, body) for rid, seq, body in con.execute(f"SELECT id, seq, body_json FROM {table}")}  # noqa: S608 -- fixed table names
+                for seq, body in enumerate(bodies):
+                    if seq in old and old[seq][1] == body:
+                        continue
+                    item = json.loads(body)
+                    tid = item.get("thread") if item.get("thread") in threads else None
+                    rid = old[seq][0] if seq in old else str(uuid.uuid4())
+                    con.execute(f"INSERT INTO {table} (id, thread_id, seq, state, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?) "  # noqa: S608 -- fixed table names
+                                "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, state=excluded.state, "
+                                "created_at=excluded.created_at, body_json=excluded.body_json",
+                                (rid, tid, seq, item.get("state"), item.get("at"), body))
+                con.execute(f"DELETE FROM {table} WHERE seq>=?", (len(bodies),))  # noqa: S608 -- fixed table names
+            for (tid,) in con.execute("SELECT id FROM threads").fetchall():
+                if tid not in threads:
+                    con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (tid,))
+                    con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (tid,))
+                    con.execute("DELETE FROM threads WHERE id=?", (tid,))
+            for key, value in values.items():
+                con.execute("INSERT INTO kv (key, rev, value_json) VALUES (?, 1, ?) "
+                            "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, value_json=excluded.value_json "
+                            "WHERE kv.value_json<>excluded.value_json", (key, value))
+            for (key,) in con.execute("SELECT key FROM kv").fetchall():
+                if key not in values:
+                    con.execute("DELETE FROM kv WHERE key=?", (key,))
+
+    def _put_thread(self, con, tid: str, body: str) -> None:
+        item = json.loads(body)
+        con.execute("INSERT INTO threads (id, rev, status, updated_at, body_json) VALUES (?, 1, ?, ?, ?) "
+                    "ON CONFLICT(id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
+                    "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE threads.body_json<>excluded.body_json",
+                    (tid, item.get("status"), item.get("updatedAt"), body))
+
+    def get_thread(self, thread_id: str) -> tuple[dict[str, Any], int] | None:
+        with self._connection() as con:
+            row = con.execute("SELECT body_json, rev FROM threads WHERE id=?", (thread_id,)).fetchone()
+            return (json.loads(row[0]), row[1]) if row else None
+
+    def put_thread(self, thread_id: str, body: dict[str, Any], expected_rev: int) -> int:
+        encoded = canonical(body)
+        with self._transaction() as con:
+            row = con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()
+            if (row[0] if row else 0) != expected_rev:
+                raise RevisionConflict(thread_id)
+            self._put_thread(con, thread_id, encoded)
+            return con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()[0]
+
+    def accept(self, scope: str, principal_id: str, op: str, key: str,
+               envelope: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
+        """Durable receipt contract only; dispatch/mutation integration belongs to Phase 2."""
+        encoded = canonical(envelope)
+        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        with self._transaction() as con:
+            row = con.execute("SELECT request_hash, receipt_json FROM inbox WHERE scope=? AND principal_id=? "
+                              "AND op=? AND idempotency_key=?", (scope, principal_id, op, key)).fetchone()
+            if row:
+                if row[0] != digest:
+                    raise IdempotencyConflict(key)
+                return json.loads(row[1])
+            seq = con.execute("SELECT COALESCE(MAX(seq), 0)+1 FROM inbox").fetchone()[0]
+            con.execute("INSERT INTO inbox (seq, scope, principal_id, op, idempotency_key, request_hash, state, "
+                        "envelope_json, receipt_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (seq, scope, principal_id, op, key, digest, "settled", encoded, canonical(receipt)))
+            return receipt
+
+
+def main() -> None:
+    """Offline migration tool: stop Board before importing; export is a consistent read."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Import, export or verify a lossless Board snapshot")
+    parser.add_argument("operation", choices=("import", "export", "verify"))
+    parser.add_argument("database", type=Path)
+    parser.add_argument("json_file", type=Path)
+    args = parser.parse_args()
+    repository: BoardStore = SqliteBoardStore(args.database)
+    if args.operation == "import":
+        import_json(repository, args.json_file)
+    elif args.operation == "export":
+        export_json(repository, args.json_file)
+    else:
+        verify_parity(repository, json.loads(args.json_file.read_text(encoding="utf-8")))
+
+
+if __name__ == "__main__":
+    main()
