@@ -2,16 +2,20 @@ name: checks
 
 on:
   push:
-    branches: [main, 'trunk-merge/**']
+    # Trunk Merge Queue tests speculative commits via temporary draft PRs on
+    # trunk-merge/** (pull_request), so omit trunk-merge/** here to avoid
+    # running the full suite twice per queued PR.
+    branches: [main]
   pull_request:
   merge_group:
   workflow_dispatch:
 
-# A newer push to the same pull request supersedes its run. Main runs are not
-# cancelled once started, but a burst of merges queues only the newest one.
+# A newer push to the same regular pull request supersedes its run. Main and
+# Trunk queue runs are not cancelled once started; a burst of merges queues
+# only the newest main run.
 concurrency:
   group: checks-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') }}
 
 permissions:
   contents: read
@@ -19,7 +23,6 @@ permissions:
 jobs:
   lint:
     outputs:
-      windows: ${{ steps.paths.outputs.windows }}
       ui: ${{ steps.paths.outputs.ui }}
     runs-on: ubuntu-latest
     steps:
@@ -29,12 +32,9 @@ jobs:
       # On pull_request HEAD is the test merge and its first parent is the base.
       # Disabling rename detection checks both old and new names.
       - id: paths
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
         run: |
           git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
-          if grep -zEq '^(board/(agents|peers|app|cleanup|reviewgate)\.py|board/engines/.*|policy_hook\.py|pi_gate\.py|.*_runner\.py|start-board\.cmd)$' "$RUNNER_TEMP/changed"; then
-            echo "windows=true" >> "$GITHUB_OUTPUT"
-          fi
           if grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload)\.py)' "$RUNNER_TEMP/changed"; then
             echo "ui=true" >> "$GITHUB_OUTPUT"
           fi
@@ -48,7 +48,7 @@ jobs:
 
   ui-gate:
     needs: lint
-    if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true'
+    if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true' || startsWith(github.head_ref, 'trunk-merge/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -68,14 +68,11 @@ jobs:
           path: uat-artifacts/
 
   tests:
+    name: tests (ubuntu-latest)
     needs: lint
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ github.event_name == 'pull_request' && needs.lint.outputs.windows != 'true' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: tests
-        run: uv run --python 3.11 --with pytest --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -q -p no:cacheprovider
+        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile -q -p no:cacheprovider

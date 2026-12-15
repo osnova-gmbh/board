@@ -1,0 +1,18 @@
+triggers:
+  - "From this Board audit ledger, create rollback anchors, severity rankings, and conflict-free cloud recovery waves."
+  - "Plan how to sequence these five Board fixes across cloud workers without file conflicts and define live pass/fail checks."
+  - "Draft a Board recovery plan with rollback anchors and PR scope before we dispatch any cloud workers."
+distractors:
+  - "Launch the Wave 1 cloud recovery threads now and supervise them until their PRs pass CI."
+  - "Audit Board's runner state and test authenticity to find current bugs."
+  - "Capture Playwright screenshots and video of the running Board to verify the release."
+cases:
+  - id: conflict-free-waves
+    prompt: "Turn these verified Board findings into an execution plan."
+    expected:
+      - "Record rollback anchors, severity priorities, disjoint file ownership per cloud wave, and explicit live pass/fail criteria."
+      - "Do not dispatch workers during planning."
+  - id: ui-approval-gate
+    prompt: "Plan a recovery wave that includes a Board navigation redesign."
+    expected:
+      - "Include design-board and explicit owner option selection as a dependency before production UI edits."

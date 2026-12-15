@@ -96,6 +96,131 @@ class Base(unittest.TestCase):
         return m
 
 
+class ForgottenHandoff(Base):
+    def test_ignored_handoff_resurfaces_then_escalates(self):
+        t = self.thread("T01", ago=3600, handoff={"item": "finish deployment"},
+                        parked={"on": "orchestrator", "note": "finish deployment"})
+        first = rounds.run_round(force=True)
+        self.assertIn("still unresolved", first)
+        second = rounds.run_round(force=True)
+        self.assertIn("still unresolved", second)
+        self.assertTrue(t["handoff"])
+        self.assertIn("still unresolved", rounds.run_round(force=True))
+        self.assertTrue(t["handoff"])
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertNotIn("handoff", t)
+        self.assertNotIn("parked", t)
+        self.assertEqual(t["status"], "need")
+        self.assertIn("three review rounds", t["needs"])
+        self.assertTrue(rounds.status.asks_user("T01", t))
+        self.assertNotIn("T01", rounds.box()["seen"])
+        self.assertIsNone(rounds.run_round(force=True))
+
+    def test_persisted_retry_survives_reload_and_new_handoff_resets_it(self):
+        t = self.thread("T01", handoff={"item": "deploy", "at": "first"})
+        rounds.run_round(force=True)
+        rounds.run_round(force=True)
+        saved = json.loads(json.dumps(store.state))
+        store.state.clear()
+        store.state.update(saved)
+        t = store.state["threads"]["T01"]
+        t["handoff"] = {"item": "different deployment", "at": "second"}
+        self.assertIn("different deployment", rounds.run_round(force=True))
+        self.assertEqual(rounds.box()["seen"]["T01"]["misses"], 0)
+        rounds.run_round(force=True)
+        saved = json.loads(json.dumps(store.state))
+        store.state.clear()
+        store.state.update(saved)
+        rounds.run_round(force=True)
+        self.assertIn("handoff", store.state["threads"]["T01"])
+        rounds.run_round(force=True)
+        self.assertNotIn("handoff", store.state["threads"]["T01"])
+
+    def test_legacy_and_deleted_round_references_resurface(self):
+        self.thread("T01", status="working", handoff={"item": "deploy"})
+        rounds.box()["seen"]["T01"] = "legacy signature"
+        self.assertIn("still unresolved", rounds.run_round(force=True))
+        store.state["messages"][-1]["state"] = "deleted"
+        self.assertIn("still unresolved", rounds.run_round(force=True))
+        self.assertEqual(rounds.box()["seen"]["T01"]["misses"], 0)
+
+    def test_failed_orch_rounds_also_have_a_bound(self):
+        self.orch_reply = {"state": "failed", "answer": ""}
+        t = self.thread("T01", handoff={"item": "deploy"})
+        rounds.run_round(force=True)
+        rounds.run_round(force=True)
+        rounds.run_round(force=True)
+        self.assertTrue(t["handoff"])
+        rounds.run_round(force=True)
+        self.assertNotIn("handoff", t)
+        self.assertIn("three review rounds", t["needs"])
+
+    def test_missing_round_message_does_not_suppress_handoff(self):
+        t = self.thread("T01", handoff={"item": "deploy"})
+        rounds.run_round(force=True)
+        store.state["messages"].clear()
+        self.assertIn("T01", rounds.run_round(force=True))
+        self.assertTrue(t["handoff"])
+        self.assertEqual(rounds.box()["seen"]["T01"]["misses"], 0)
+
+    def test_run_wait_close_and_hold_do_not_escalate(self):
+        for change in ({"run": "running"}, {"waitFor": {"text": "CI"}}, {"status": "done"},
+                       {"hold": {"by": "user"}}, {"startWhen": {"text": "CI"}}):
+            with self.subTest(change=change):
+                t = self.thread("T01", handoff={"item": "deploy"})
+                rounds.run_round(force=True)
+                t.update(change)
+                rounds.run_round(force=True)
+                self.assertTrue(t["handoff"])
+                self.assertNotIn("T01", rounds.box()["seen"])
+
+    def test_queued_orch_round_waits_without_counting_a_miss(self):
+        self.orch_reply = {"state": "queued", "answer": ""}
+        t = self.thread("T01", handoff={"item": "deploy"})
+        rounds.run_round(force=True)
+        self.assertIsNone(rounds.run_round(force=True))
+        self.assertTrue(t["handoff"])
+        self.assertEqual(rounds.box()["seen"]["T01"]["misses"], 0)
+
+
+class TabClassification(Base):
+    def test_api_and_live_browser_classify_the_same_observable_states(self):
+        cases = [
+            ({"status": "working"}, [], [], "need"),
+            ({"run": "running"}, [], [], "working"),
+            ({"deciding": True}, [], [], "working"),
+            ({}, [{"state": "queued"}], [], "working"),
+            ({"startWhen": {"text": "CI"}}, [{"state": "pending"}], [], "waiting"),
+            ({"startWhen": {"text": "CI", "blocked": "closed"}}, [], [], "need"),
+            ({"waitFor": {"text": "CI"}}, [], [], "waiting"),
+            ({"handoff": {"item": "deploy"}}, [], [], "waiting"),
+            ({"parked": {"note": "vendor"}}, [], [], "waiting"),
+            ({"held": True}, [{"state": "held"}], [], "waiting"),
+            ({"hold": {"by": "orch"}}, [{"state": "queued"}], [], "waiting"),
+            ({"hold": {"by": "user"}}, [{"state": "queued"}], [], "waiting"),
+            ({"snoozeUntil": "2099-01-01T00:00:00Z"}, [], [], "waiting"),
+            ({"snoozeUntil": "2000-01-01T00:00:00Z"}, [], [], "need"),
+            ({"run": "running"}, [], [{"state": "waiting"}], "need"),
+            ({"hold": {"by": "user"}}, [], [{"state": "waiting"}], "waiting"),
+            ({"run": "running", "snoozeUntil": "2099-01-01T00:00:00Z"}, [], [{"state": "waiting"}], "waiting"),
+            ({"status": "done", "handoff": {"item": "old"}}, [], [], "done"),
+            ({"status": "done"}, [{"state": "answered", "answer": "closed just now", "answeredAt": stamp()}], [], "done"),
+            ({}, [{"state": "answered", "answer": "ok", "answeredAt": stamp()}], [], "working"),
+            ({}, [{"state": "answered", "answer": "ok", "answeredAt": stamp(600)}], [], "need"),
+        ]
+        for fields, messages, permissions, expected in cases:
+            with self.subTest(fields=fields, messages=messages, permissions=permissions):
+                t = {"id": "T01", "status": "need", **fields}
+                ms = [{"thread": "T01", "id": "m1", **m} for m in messages]
+                ps = [{"thread": "T01", "id": "p1", **p} for p in permissions]
+                page = payload.page_state({"threads": {"T01": t}, "messages": ms, "permissions": ps})
+                self.assertEqual(page["threads"]["T01"]["tab"], expected)
+                visible_messages, visible_permissions = page["messages"], page["permissions"]
+                script = (f"S.messages={json.dumps(visible_messages)}; S.permissions={json.dumps(visible_permissions)};"
+                          f"console.log(JSON.stringify(tabOf({json.dumps(t)})));")
+                self.assertEqual(ui.run(script), expected)
+
+
 class ListContents(Base):
     def test_every_kind_is_listed_with_its_closing_lines(self):
         self.thread("T01", needs="pick the product name")

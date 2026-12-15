@@ -648,12 +648,11 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
     return "card", {}
 
 
-NO_ALWAYS = ("change-credentials",)     # reading out or changing keys and sign-ins is never allowed for good
+NO_ALWAYS = grants.PER_STEP     # these kinds always require a fresh yes for the next step
 
 
 def always_kinds(req: dict[str, Any]) -> list[str]:
-    """The kinds of step "always" on this card allows for good: the card's classes, without reading out or changing
-    keys (asked again in every run, whether the card came from the file check or from the command's kind). Empty
+    """The kinds of step "always" on this card allows for good: its classes except the per-step boundaries. Empty
     for a card without classes: there "always" allows the tool."""
     pol = req.get("policy") or {}
     if pol.get("why") == KEYS_FILE:
@@ -675,6 +674,7 @@ def card_answered(req: dict[str, Any], allow: bool, always: bool = False, every_
     run = str(req.get("run") or "")
     classes = list((req.get("policy") or {}).get("classes") or [])
     if allow and always and always_kinds(req):
+        grants.card_allowed(t, classes, run)     # mixed cards still grant the per-step kinds for this step
         grants.card_always(t, always_kinds(req), run, every_thread)
     elif allow and always and not classes:
         t.setdefault("allowed", [])

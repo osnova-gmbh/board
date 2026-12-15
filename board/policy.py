@@ -3787,29 +3787,42 @@ def unbounded_watch(command: str) -> str:
     return ""
 
 
+def _has_trunk_merge_line(body: str) -> bool:
+    for line in body.splitlines():
+        tokens = line.lower().split()
+        if len(tokens) >= 2 and tokens[0] == "/trunk" and tokens[1] == "merge":
+            return True
+    return False
+
+
 def _trunk_refusal(command: str, cwd: str) -> str:
     """Check literal Trunk requests without granting permission for any other part of the command."""
-    if "/trunk" not in command:
+    if "/trunk" not in command.lower():
         return ""
     for _plain, part, _whole in _parts(command):
         words = _words(_bare(part))
-        if words[:3] != ["gh", "pr", "comment"] or "/trunk merge" not in part:
+        if words[:3] != ["gh", "pr", "comment"] or "/trunk" not in part.lower():
             continue
         unknown = "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
         repo = ""
         selector = ""
+        saw_trunk_merge = False
         args = iter(words[3:])
         for arg in args:
             if arg in ("-R", "--repo"):
                 repo = next(args, "")
             elif arg in ("--body", "-b"):
-                if next(args, "").strip() != "/trunk merge":
-                    break
+                if _has_trunk_merge_line(next(args, "")):
+                    saw_trunk_merge = True
             elif arg.isdecimal() and not selector:
                 selector = arg
             else:
-                return unknown
+                if re.search(r"(?i)/trunk\s+merge\b", part):
+                    return unknown
+                break
         else:
+            if not saw_trunk_merge:
+                continue
             if not selector or os.getenv("GH_REPO") or os.getenv("GH_HOST"):
                 return unknown
             if not repo and gh_target_is_identity(cwd):

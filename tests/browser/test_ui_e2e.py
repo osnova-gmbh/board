@@ -86,8 +86,60 @@ def check_payload(page):
 
 
 def capture(page, screenshots, filename, view):
+    if view == "main":
+        page.locator(".toolbar").evaluate("el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
     page.screenshot(path=OUT / filename, animations="disabled")
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
+
+
+def check_waiting_tabs(page, screenshots):
+    # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
+    state = page.request.get("/api/state").json()
+    expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
+                for key in ("need", "working", "waiting", "done")}
+    assert "T512" in expected["waiting"]
+    resume = page.get_by_role("button", name="resume held", exact=True)
+    expect(resume).to_be_hidden()
+    expect(page.locator(".toolbar #resume-held")).to_have_count(0)
+    assert expected["waiting"]
+    assert page.locator(".tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
+    for key, tids in expected.items():
+        page.locator(f'[data-f="{key}"]').click()
+        rows = page.locator("#rows tr[data-t]")
+        assert rows.first.get_attribute("data-t") == "ORCH"
+        assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
+        expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
+        if key == "waiting":
+            expect(resume).to_be_visible()
+            capture(page, screenshots, "09_desktop_1440_waiting.png", "waiting")
+        else:
+            expect(resume).to_be_hidden()
+    total = sum(len(tids) for tids in expected.values())
+    expect(page.locator("#n-all")).to_have_text(str(total))
+    page.locator('[data-f="all"]').click()
+    expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
+    page.locator('[data-f="waiting"]').click()
+    sent = []
+
+    def resume_boundary(route):
+        # Observe the real UI command; release through HTTP while replacing only agent launch.
+        body = route.request.post_data_json
+        sent.append(body)
+        response = page.request.post("/api/threads/release", headers={"Origin": route.request.headers["origin"]},
+                                     data={"thread": body["thread"]})
+        assert response.ok
+        route.fulfill(json={"ok": True})
+
+    page.route("**/api/send", resume_boundary)
+    try:
+        resume.click()
+        expect(resume).to_be_hidden()
+        assert sent == [{"thread": "T512", "text": "The hold is lifted: continue where you stopped."}]
+        state = page.request.get("/api/state").json()
+        assert "hold" not in state["threads"]["T512"]
+    finally:
+        page.unroute("**/api/send", resume_boundary)
+    page.locator('[data-f="need"]').click()
 
 
 def check_grouping(page, screenshots):
@@ -170,6 +222,7 @@ def check_controls(page, screenshots):
     page.locator("#dash-open").click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
+    expect(page.locator("#group-batches")).to_be_hidden()
     expect(page.locator("#accept-done")).to_be_hidden()
     for label in ("turns per thread", "tokens per thread"):
         trend = grid.locator(".st-card").filter(has_text=label).locator(".st-trend.bad:not(.good)")
@@ -184,6 +237,40 @@ def check_controls(page, screenshots):
     capture(page, screenshots, "05_desktop_1440_new_thread.png", "new thread")
     page.keyboard.press("Escape")
     expect(page.locator("#nt-runs")).to_be_hidden()
+
+
+def check_accept(page, screenshots):
+    row = page.locator('#rows [data-t="T505"]')
+    row.locator('.row-name').click()
+    accept = row.locator('.accept-button')
+    expect(accept).to_have_text("accept")
+    expect(accept).to_have_css("background-color", "rgb(173, 92, 58)")
+    with page.expect_response("**/api/status") as response:
+        accept.click()
+    assert response.value.status == 200
+    expect(row).to_have_count(0)
+    batch = page.locator("#accept-done")
+    expect(batch).to_have_text("accept (7)")
+    with page.expect_response("**/api/accept-done") as response:
+        batch.click()
+    assert response.value.status == 200
+    expect(batch).to_have_text("accept")
+    expect(batch).to_be_disabled()
+    expect(page.locator("#n-done")).to_have_text("509")
+    capture(page, screenshots, "10_accept_disabled.png", "accepted")
+
+
+def check_accept_layout(page):
+    button = page.locator("#accept-done")
+    button.scroll_into_view_if_needed()
+    expect(button).to_have_text("accept (8)")
+    expect(button).to_have_css("background-color", "rgb(173, 92, 58)")
+    bounds = button.bounding_box()
+    menu = page.locator(".board-menu").bounding_box()
+    assert bounds["height"] >= 48
+    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
+    assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 def check_push(page, url):
@@ -210,6 +297,7 @@ def test_board(tmp_path):
     state = json.loads(path.read_text(encoding="utf-8"))
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
     threads = state["threads"]
+    threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
     for tid in ("T509", "T507"):
         threads[tid]["batch"] = "b1"
     threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
@@ -256,16 +344,24 @@ def test_board(tmp_path):
                     median = statistics.median(timings)
                     print(f"cold median {median:.1f} ms")
                     state_size, warm = check_payload(page)
+                    check_accept_layout(page)
                     capture(page, screenshots, "01_desktop_1440_main.png", "main")
+                    page.set_viewport_size({"width": 1280, "height": 900})
+                    check_accept_layout(page)
+                    capture(page, screenshots, "09_desktop_1280_main.png", "main")
                     page.set_viewport_size({"width": 970, "height": 800})
+                    check_accept_layout(page)
                     capture(page, screenshots, "06_narrow_970_main.png", "main")
                     page.set_viewport_size({"width": 390, "height": 844})
+                    check_accept_layout(page)
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
+                    check_waiting_tabs(page, screenshots)
                     check_grouping(page, screenshots)
                     check_threads(page, zombie, screenshots)
                     check_controls(page, screenshots)
                     check_push(page, url)
+                    check_accept(page, screenshots)
                 assert not errors
                 check_log(log)
             except Exception:
@@ -398,3 +494,62 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
 
     manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_stop_projection_http_and_restart(tmp_path, viewport_width):
+    """The real state endpoint adds observations without persisting or releasing legacy stops."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    future = "2099-01-01T00:00:00Z"
+    patches = {
+        "T1": {"hold": {"by": "user", "why": "keep stopped", "at": stamp}},
+        "T2": {"hold": {"by": "orchestrator", "why": "judge", "at": stamp}},
+        "T3": {"handoff": {"item": "route work", "why": "external access", "at": stamp}},
+        "T4": {"waitFor": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+        "T5": {"startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+        "T6": {"snoozeUntil": future},
+        "T7": {"held": True},
+        "T8": {"parked": {"on": "outside", "note": "external report", "at": stamp}},
+        "T9": {"hold": {"by": "user", "why": "chain", "at": stamp},
+               "startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp},
+               "waitFor": {"text": "external report", "conds": [{"at": future}], "set": stamp},
+               "parked": {"on": "outside", "note": "report", "at": stamp}},
+    }
+    expected = {"T1": ("hold", "user"), "T2": ("hold", "orchestrator"), "T3": ("needs", "orchestrator"),
+                "T4": ("wait", "board"), "T5": ("wait", "board"), "T6": ("hold", "user"),
+                "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
+    threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
+                     "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"threads": threads, "messages": [], "permissions": []}), encoding="utf-8")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        for restart in range(2):
+            with server(tmp_path, reset=restart == 0) as (url, _):
+                OUT.mkdir(parents=True, exist_ok=True)
+                baseline = json.loads(path.read_text(encoding="utf-8"))
+                ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
+                                          record_video_dir=OUT / "projection-videos")
+                page = ctx.new_page()
+                page.goto("/")
+                response = page.request.get("/api/state")
+                assert response.status == 200
+                state = response.json()
+                for tid, (blocker, owner) in expected.items():
+                    effective = state["threads"][tid]["effective"]
+                    assert (effective["blocker"], effective["owner"]) == (blocker, owner)
+                    assert state["threads"][tid]["tab"] == "waiting"
+                    for key in patches[tid]:
+                        assert state["threads"][tid][key] == baseline["threads"][tid][key]
+                disk = json.loads(path.read_text(encoding="utf-8"))
+                assert all("effective" not in t for t in disk["threads"].values())
+                for tid, patch in patches.items():
+                    assert all(disk["threads"][tid][key] == baseline["threads"][tid][key] for key in patch)
+                # Current main's tab behavior remains authoritative despite projected ownership.
+                page.locator('[data-f="waiting"]').click()
+                expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
+                expect(page.locator('#rows [data-t="T1"]')).to_have_count(1)
+                page.screenshot(path=OUT / f"projection-{viewport_width}-restart-{restart}.png")
+                assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
+                ctx.close()
+        browser.close()

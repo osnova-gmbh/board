@@ -103,7 +103,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if pr_info is not None:
         pr_info.update(info)
         # An active queue check can itself be pending. Only acknowledge it, never issue a new command.
-        if state == "pending" and mode == "trunk" and mergequeue.trunk_running(info, sha):
+        if state == "pending" and mergequeue.is_trunk_mode(mode) and mergequeue.trunk_running(info, sha):
             return "", mode
     if state in policy.MERGE_REFUSED:
         return policy.MERGE_REFUSED[state].format(base=base or "main").replace("The board refuses this merge: ", ""), ""
@@ -148,7 +148,7 @@ def watch_text(repo: str, commit: str) -> str:
 def reply_text(repo: str, pr: int, sha: str, res: dict[str, Any]) -> str:
     if res["ok"]:
         if res.get("queued"):
-            queue = "Trunk" if res["queue"] == "trunk" else "GitHub"
+            queue = "Trunk" if mergequeue.is_trunk_mode(res["queue"]) else "GitHub"
             verb = "is already" if res.get("already") else "was"
             return (f"Pull request #{pr} of {repo} (head {sha[:10]}) {verb} enqueued in the {queue} Merge Queue. "
                     "Watch for the PR to merge, then verify that main's run stays green.")

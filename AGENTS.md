@@ -4,6 +4,7 @@ Claude, Codex, Antigravity and Pi should follow these rules.
 
 - Start at `server.py`. Keep new application modules flat in `board/`. Only introduce subpackages when explicitly specified. Browser assets live in `static/`, agent instructions in `prompts/`.
 - Keep the UI minimal. Never add unrequested chrome, buttons or banners. Exercise real interactions with Playwright in `tests/browser/`. Performance and scale assertions belong in `tests/browser/test_ui_e2e.py`.
+- Any PR adding a new tab or major view MUST add a `capture(...)` call in `tests/browser/test_ui_e2e.py`.
 - Test observable behavior through HTTP, disk, browser or real function calls. Isolate test state with a temporary `BOARD_DATA`. Avoid source greps and mocking the entire flow. Never silently skip a failure.
 - Release `store.lock` before subprocess or network I/O. Use `["git", *config.GIT_SAFE, ...]` for Git commands. Keep review engines read-only. Sanitize untrusted external text with `board/fence.py` before it enters prompts.
 - See [merge queue setup and red-main recovery](docs/merge-queue.md) before changing how PRs land.
@@ -19,25 +20,27 @@ pytest tests --ignore=tests/browser -q -p no:cacheprovider
 pytest tests/browser/ -vs
 ```
 
-## Project-Local Skills
+## Board Skills Marketplace
 
-Agents MUST load these skills automatically when their triggers apply; do not wait
-for the user to name them. Read the linked SKILL.md before starting that work.
+Install from [board-skills](board-skills/README.md) via Claude/Codex/Cursor
+plugin marketplace or `npx skills add ./board-skills/plugins/board/skills -s '*'`.
+Never add skills under repo-root `.agents/skills/`.
 
-- [design-board](.agents/skills/design-board/SKILL.md): any design or significant
-  change to a UI view, modal, tab, navigation or interaction. Complete three SVG
-  and interactive HTML options and wait for owner selection before production UI edits.
-- [recover-board](.agents/skills/recover-board/SKILL.md): emergency recovery or
-  periodic full-stack health sweeps; routes the four phases end to end.
-- [audit-board](.agents/skills/audit-board/SKILL.md): standalone evidence-based
-  settings, backend/runners, test-authenticity or live UI audit.
-- [plan-board-recovery](.agents/skills/plan-board-recovery/SKILL.md): rollback
-  anchors, severity triage and conflict-free cloud recovery wave planning.
-- [execute-board-recovery](.agents/skills/execute-board-recovery/SKILL.md):
-  cloud recovery dispatch, supervision, behavioral testing and PR landing.
-- [verify-board-live](.agents/skills/verify-board-live/SKILL.md): real-instance
-  end-to-end UAT, desktop/mobile captures and video, visual critique and API,
-  restart and queue verification.
+Load automatically when triggers apply; read the linked `SKILL.md` first:
 
-Children run independently when only their phase is requested. Recovery UI work
-also loads design-board and respects its owner-selection gate.
+- [design-board](board-skills/plugins/board/skills/design-board/SKILL.md): UI
+  changes; three SVG/HTML options and owner selection before production edits.
+- [recover-board](board-skills/plugins/board/skills/recover-board/SKILL.md):
+  end-to-end emergency recovery or full-stack health sweeps.
+- [audit-board](board-skills/plugins/board/skills/audit-board/SKILL.md):
+  evidence-based settings, backend, test-authenticity or live UI audit.
+- [plan-board-recovery](board-skills/plugins/board/skills/plan-board-recovery/SKILL.md):
+  rollback anchors, severity triage and conflict-free cloud waves.
+- [execute-board-recovery](board-skills/plugins/board/skills/execute-board-recovery/SKILL.md):
+  cloud-only recovery execution, behavioral tests and PR landing.
+- [verify-board-live](board-skills/plugins/board/skills/verify-board-live/SKILL.md):
+  live Playwright UAT, video, vision critique and API/restart/queue checks.
+- [dispatch-from-board](board-skills/plugins/board/skills/dispatch-from-board/SKILL.md):
+  discover remote/local Board and dispatch or follow up on cloud threads.
+
+Children run independently; recovery UI work still follows `design-board`.
