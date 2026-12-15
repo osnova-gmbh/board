@@ -18,3 +18,26 @@ BOARD_POLICY=strict python -I tests/test_signals_telemetry_review_wave5b.py
 pytest tests --ignore=tests/browser -q -p no:cacheprovider
 pytest tests/browser/ -vs
 ```
+
+## Project-Local Skills
+
+Agents MUST load these skills automatically when their triggers apply; do not wait
+for the user to name them. Read the linked SKILL.md before starting that work.
+
+- [design-board](.agents/skills/design-board/SKILL.md): any design or significant
+  change to a UI view, modal, tab, navigation or interaction. Complete three SVG
+  and interactive HTML options and wait for owner selection before production UI edits.
+- [recover-board](.agents/skills/recover-board/SKILL.md): emergency recovery or
+  periodic full-stack health sweeps; routes the four phases end to end.
+- [audit-board](.agents/skills/audit-board/SKILL.md): standalone evidence-based
+  settings, backend/runners, test-authenticity or live UI audit.
+- [plan-board-recovery](.agents/skills/plan-board-recovery/SKILL.md): rollback
+  anchors, severity triage and conflict-free cloud recovery wave planning.
+- [execute-board-recovery](.agents/skills/execute-board-recovery/SKILL.md):
+  cloud recovery dispatch, supervision, behavioral testing and PR landing.
+- [verify-board-live](.agents/skills/verify-board-live/SKILL.md): real-instance
+  end-to-end UAT, desktop/mobile captures and video, visual critique and API,
+  restart and queue verification.
+
+Children run independently when only their phase is requested. Recovery UI work
+also loads design-board and respects its owner-selection gate.
