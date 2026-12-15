@@ -4,6 +4,7 @@ board's runner stops a run in which the check does not run. No model is called.
 Run:  python -I tests\\test_codex_gate.py
 """
 import json
+import importlib.util
 import os
 import pathlib
 import subprocess
@@ -12,11 +13,13 @@ import tempfile
 import time
 import tomllib
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-codex-gate-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
+TEST_SHELL = str(TMP / "trusted" / "Microsoft" / "WindowsApps" / "pwsh.exe")
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
@@ -292,6 +295,8 @@ for line in sys.stdin:
     meth, rid = m.get("method"), m.get("id")
     if meth == "initialize":
         send({"id": rid, "result": {}})
+    elif meth == "hooks/list":
+        send({"id": rid, "result": {"data": []}})
     elif meth == "thread/start":
         (folder / "thread-start.json").write_text(json.dumps(m["params"]), encoding="utf-8")
         send({"id": rid, "result": {"thread": {"id": "t1"}}})
@@ -299,7 +304,8 @@ for line in sys.stdin:
         send({"id": rid, "result": {"turn": {"id": "u1"}}})
         send({"method": "turn/started", "params": {"turn": {"id": "u1"}}})
         for n, command in enumerate(json.loads(os.environ["FAKE_COMMANDS"])):
-            send({"id": 900 + n, "method": "item/commandExecution/requestApproval", "params": {"command": command, "cwd": "x"}})
+            params = command if isinstance(command, dict) else {"command": command, "cwd": "x"}
+            send({"id": 900 + n, "method": "item/commandExecution/requestApproval", "params": params})
         send({"id": 950, "method": "item/fileChange/requestApproval", "params": {}})
     elif "result" in m or "error" in m:
         (folder / f"answer-{rid}.json").write_text(json.dumps(m), encoding="utf-8")
@@ -320,12 +326,13 @@ class TheBoardAnswersTheSandbox(unittest.TestCase):
         alive.write_text("1")
         if approved:
             (folder / "codex-gate-approved.jsonl").write_text(
-                "\n".join(json.dumps({"at": time.time() - age, "command": c}) for c, age in approved) + "\n", encoding="utf-8")
+                "\n".join(json.dumps({"at": time.time() - entry[1], "command": entry[0],
+                                      **({"cwd": entry[2] if len(entry) > 2 else "x"} if len(entry) < 3 or entry[2] is not None else {})}) for entry in approved) + "\n", encoding="utf-8")
         cfg = {"codex": sys.executable, "cwd": str(folder), "sid": "", "model": "", "effort": "high", "tier": "ultrafast",
                "dirs": [], "text": "go", "steer_dir": str(folder / "steer"), "stop_file": str(folder / "stop"),
                "gate": ["-c", "features.hooks=true"], "alive": str(alive), "alive_wait": 2}
         (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        env = dict(os.environ, FAKE_FOLDER=str(folder), FAKE_COMMANDS=json.dumps(list(commands)))
+        env = dict(os.environ, FAKE_FOLDER=str(folder), FAKE_COMMANDS=json.dumps(list(commands)), LOCALAPPDATA=str(TMP / "trusted"))
         done = subprocess.run([sys.executable, "-I", str(HERE / "codex_runner.py"), str(folder / "run.json")], env=env,
                               capture_output=True, text=True, timeout=60, cwd=str(folder))
         answers = {n: json.loads((folder / f"answer-{900 + n}.json").read_text(encoding="utf-8"))["result"]["decision"]
@@ -348,13 +355,46 @@ class TheBoardAnswersTheSandbox(unittest.TestCase):
         self.assertIn("had not approved the command", done.stdout)
 
     def test_the_command_may_come_wrapped_in_a_shell(self):
-        wrapped = 'powershell.exe -Command "git push origin main"'
+        wrapped = f'"{TEST_SHELL}" -Command "git push origin main"'
         answers, _, _ = self.run_runner([wrapped], approved=[("git push origin main", 5)])
         self.assertEqual(answers, {0: "accept"})
 
     def test_an_old_approval_does_not_stand_for_a_later_request(self):
         answers, _, _ = self.run_runner(["git push origin main"], approved=[("git push origin main", 3600)])
         self.assertEqual(answers, {0: "decline"})
+
+    def test_nested_quotes_in_the_app_servers_display_match_the_complete_script(self):
+        # T413: the gate approved these script forms, but the client compared raw display text and declined.
+        scripts = ['gh run list --jq \'.[] | select(.conclusion=="failure")\'',
+                   'docker exec fixture psql -Atc "SELECT id FROM items WHERE state <> \'held\'"']
+        def display(script):
+            return '"' + TEST_SHELL.replace('\\', '\\\\') + '" -Command "' + script.replace('\\', '\\\\').replace('"', '\\"') + '"'
+        answers, _, _ = self.run_runner([display(c) for c in scripts], approved=[(c, 5) for c in scripts])
+        self.assertEqual(answers, {0: "accept", 1: "accept"})
+
+    def test_a_script_substring_or_an_added_operation_is_never_an_approval(self):
+        commands = ['echo "git status"', 'git status; git push', 'pwsh.exe -Command "git status; git push"',
+                    'pwsh.exe -Command "git status" extra', 'python -c "git status"', 'git sta']
+        answers, _, _ = self.run_runner(commands, approved=[("git status", 5)])
+        self.assertEqual(set(answers.values()), {"decline"})
+        answers, _, _ = self.run_runner(["git status"], approved=[("git status; git push", 5)])
+        self.assertEqual(answers, {0: "decline"})
+
+    def test_a_new_approval_is_bound_to_its_execution_directory(self):
+        commands = [{"command": "git status", "cwd": "other-worktree"}, {"command": "git status", "cwd": "own-worktree"}]
+        answers, _, _ = self.run_runner(commands, approved=[("git status", 5, "own-worktree")])
+        self.assertEqual(answers, {0: "decline", 1: "accept"})
+
+    def test_missing_cwd_or_a_lookalike_shell_is_not_an_approval(self):
+        answers, _, _ = self.run_runner(["git status"], approved=[("git status", 5, None)])
+        self.assertEqual(answers, {0: "decline"})
+        answers, _, _ = self.run_runner(['"C:/untrusted/pwsh.exe" -Command "git status"'], approved=[("git status", 5)])
+        self.assertEqual(answers, {0: "decline"})
+
+    def test_invalid_execution_folder_never_consumes_an_approval(self):
+        for cwd in ["//host/share", "bad\x00folder"]:
+            answers, _, _ = self.run_runner([{"command": "git status", "cwd": cwd}], approved=[("git status", 5, cwd)])
+            self.assertEqual(answers, {0: "decline"})
 
     def test_a_file_change_request_is_declined(self):
         _, folder, _ = self.run_runner(["x"])
@@ -380,12 +420,30 @@ class TheCheckRecordsWhatItLetsThrough(unittest.TestCase):
         out = start_hook(cmd, event("Bash", {"command": "git status"}), dict(os.environ, **self.gate["env"]))
         self.assertEqual(out.stdout.strip(), "", out.stderr[-300:])
         self.assertEqual([x["command"] for x in self.lines()], ["git status"])
+        self.assertEqual([x["cwd"] for x in self.lines()], [str(TMP)])
 
     def test_a_command_the_check_blocks_is_not(self):
         cmd, _ = hook_command(self.gate)
         out = start_hook(cmd, event("Bash", {"command": "git status"}), dict(os.environ, BOARD_PI_GATE="{not json"))
         self.assertIn("deny", out.stdout)
         self.assertEqual(self.lines(), [])
+
+    def test_actual_tool_workdir_reaches_the_permission_bridge(self):
+        spec = importlib.util.spec_from_file_location("pi_gate_context", HERE / "pi_gate.py")
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        questions = []
+        hook = SimpleNamespace(read_args=lambda args: None,
+                               decide=lambda *args: {"hookSpecificOutput": {"permissionDecision": "ask"}})
+        bridge = SimpleNamespace(ask=lambda question: questions.append(question) or {"behavior": "allow"})
+        cwd = str(TMP / "isolated-worktree")
+        call = gate.codex_call(event("exec_command", {"cmd": "git status", "workdir": cwd}, cwd=str(TMP)))
+        rules = {"home": str(HERE), "port": 1, "data": str(TMP), "thread": "T9", "run": "r9", "expect": "",
+                 "sha": {"policy_hook.py": "fixture", "perm_mcp.py": "fixture"}}
+        with mock.patch.object(gate, "load", side_effect=lambda name, sha: hook if name == "policy_hook.py" else bridge):
+            self.assertEqual(gate.gate(call, rules), {"block": False})
+        self.assertEqual(questions[0]["cwd"], cwd)
+        self.assertEqual(questions[0]["input"]["command"], "git status")
 
 
 if __name__ == "__main__":

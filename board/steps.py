@@ -8,7 +8,7 @@ answers it then), and a step the agent's own check stopped becomes the user's ca
 import re
 import threading
 from typing import Any
-from . import config, decider, grants, permissions, policy, status, store, textrules
+from . import brakes, config, decider, grants, permissions, policy, status, store, textrules
 
 STEPS_PER_RUN = 15          # on-the-spot decisions one run may ask for; after that the fallback applies
 # A second look (the rules keep the step for the user; the orchestrator checks whether they misread it) has a cap of its
@@ -35,6 +35,12 @@ def refusal_lines(t: dict[str, Any]) -> list[str]:
             *[f"- {grants.refusal_words(r)}" for r in noes],
             "A refused step is not allowed in any other form either: another command, another tool or a script that",
             "does the same thing gets deny, and SAY tells the agent to leave it out and finish the rest.", ""]
+
+
+def execution_cwd(req: dict[str, Any], t: dict[str, Any]) -> str:
+    """The command's directory is context, never a grant or a change to the thread's ownership."""
+    cwd = req.get("cwd")
+    return cwd if isinstance(cwd, str) and cwd.strip() and not config.is_unc(cwd) else str(t.get("cwd") or config.HERE)
 
 
 def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[str], msgs: list[dict[str, Any]]) -> str:
@@ -67,6 +73,7 @@ def step_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], classes: list[
         policy.engine_table(),
         "",
         f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Folder: {t.get('cwd', '')}",
+        f"Actual command working folder (context only, not permission): {execution_cwd(req, t)}",
         *([ORCH_OWN_WORK] if tid == "ORCH" else []),
         "ORIGINAL TASK (the thread's first message):\n" + textrules.short(status.first_task(tid) or "(none recorded)", 1500),
         "The user's own last messages to this thread (oldest first):\n" + (said or "none"),
@@ -139,6 +146,7 @@ def check_prompt(tid: str, t: dict[str, Any], req: dict[str, Any], about: list[s
         "",
         f"THREAD {tid}: {t.get('title', '')}", f"Goal: {t.get('goal', '')}", f"Folder: {t.get('cwd', '')}",
         "The user's own last messages to this thread (oldest first):\n" + (said or "none"),
+        f"Actual command working folder (context only, not permission): {execution_cwd(req, t)}",
         "The message this run is working on:\n" + textrules.short((running or {}).get("text") or "(unknown)", 1200),
         "",
         *refusal_lines(t),
@@ -178,6 +186,15 @@ def parse_step(text: str | None) -> dict[str, str]:
     if out["step"] and not out["reason"] and len(rest) > 8:
         out["reason"] = rest                         # "STEP: allow - the task asks for exactly this"
     return out
+
+
+def step_failure(text: str, info: dict[str, Any]) -> str:
+    """A service failure permits failover; an actual allow, deny or user decision does not."""
+    if info.get("usage_limit"):
+        return "usage limit"
+    if not (text or "").strip():
+        return info.get("error") or "empty reply"
+    return "" if parse_step(text)["step"] else "no valid STEP line"
 
 
 def decide(rid: str) -> None:
@@ -285,7 +302,7 @@ def _decide(rid: str) -> None:
         _count[key] = _count.get(key, 0) + 1
         over = _count[key] > (CHECKS_PER_RUN if (req.get("policy") or {}).get("check") else STEPS_PER_RUN) or t is None
         prompt = "" if over or t is None else step_prompt(tid, t, req, classes, list(store.state["messages"]))
-        cwd = str((t or {}).get("cwd") or config.HERE)
+        cwd = execution_cwd(req, t or {})
     text = ""
     info: dict[str, Any] = {}
     if not over:
@@ -293,6 +310,13 @@ def _decide(rid: str) -> None:
             text, info = decider.ENGINE(prompt, cwd)
         except Exception as e:
             text, info = "", {"error": f"{type(e).__name__}: {textrules.short(str(e), 120)}"}
+        info = info or {}
+        if info.get("usage_limit"):
+            inputs = {"run": run, "request": rid}
+            store.log_decision({"thread": tid, "decision": "engine-retry", "error": "usage limit",
+                                "usage_limit": info["usage_limit"], "engine_secs": info.get("secs"),
+                                **brakes.cost_fields(info), "inputs": inputs})
+            text, info = decider.fallback_after_limit(tid, prompt, cwd, info, inputs, step_failure)
     d = parse_step(text)
     reason = d["reason"] or ""
     with store.lock:
@@ -357,7 +381,8 @@ def _decide(rid: str) -> None:
             reason = reason or why
     store.log_decision({"thread": tid, "decision": "step", "check": check, "verdict": verdict, "classes": classes,
                         "reason": reason or "(the engine gave no reason)",
-                        "message": textrules.short(step_text(req, 400), 300), "source": "engine", "cost_usd": info.get("cost_usd"),
+                        "message": textrules.short(step_text(req, 400), 300), "source": "engine",
+                        **({"cost_in": "engine-retry"} if info.get("usage_limit") else brakes.cost_fields(info)),
                         "usage": info.get("usage"), "engine_secs": info.get("secs"), "inputs": {"run": run, "request": rid}})
     store.save_and_push()
 

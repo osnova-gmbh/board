@@ -612,6 +612,8 @@ def gate_file_of(tid, log_path) -> str:
     return "" if runner or not (folder / agents.CODEX_EXPECTED).is_file() else str(folder / agents.CODEX_ALIVE)
 
 
+GATE_RAN_NOT = "command check did not run"
+
 _title_lock = threading.Lock()
 
 
@@ -789,7 +791,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
                     o["state"] = "answered" if orders.quoted(final, o.get("ref")) else "queued"
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
-        eng = "cloud" if t.get("cloud") else str(t.get("engine") or "claude")
+        eng = "cloud" if t.get("cloud") else str(t.get("engine") or engines.CLAUDE)
         # only a run that ended in an error: Claude's is_error result, or the runners' own "the run ended with an
         # error: …" (Pi, Antigravity). An ordinary answer that mentions a login or a quota is an answer
         errored = errored or (final or "").startswith("the run ended with an error:")
@@ -823,7 +825,7 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             usage.seen(run_id, {"type": "board.engine", **usage.codex_reported(codex_sid)})
             # Both exec and the steerable runner have persisted the first turn by now. Reviews have independent sessions.
             title = str(t.get("title") or "").strip() or tid
-            if (current and (msg.get("review") or t.get("codex_sid") == codex_sid)
+            if (t.get("runId") == run_id and (msg.get("review") or t.get("codex_sid") == codex_sid)
                     and t.get("codexTitle") != [codex_sid, title]):
                 threading.Thread(target=_sync_title, args=(tid, codex_sid, title), daemon=True).start()
         if agy_sid:
@@ -1047,7 +1049,7 @@ def compact_message(tid, text="/compact", **extra):
 
 def compact_blocked(t) -> str:
     """Why this thread's conversation can't be compacted (empty when it can)."""
-    eng = t.get("engine") or "claude"
+    eng = t.get("engine") or engines.CLAUDE
     if eng not in COMPACT_ENGINES:
         return f"{eng} has no compaction: nothing was sent to the agent."
     if not t.get({"codex": "codex_sid", "pi": "pi_sid"}.get(eng, "ccid")):

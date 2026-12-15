@@ -57,6 +57,46 @@ class Newest(unittest.TestCase):
     def test_the_highest_version_wins(self):
         self.assertEqual(self.pick({"app": "0.177.0-alpha.2.1", "npm": "0.177.4", "path": "0.163.0"}), self.exes["npm"])
 
+    def test_windows_helpers_must_be_present_and_have_launchable_paths(self):
+        vendor = self.root / "npm"
+        while len(str(vendor / "codex-resources" / "codex-windows-sandbox-setup.exe")) < 260:
+            vendor /= "long-install"
+        native = vendor / "bin" / "codex.exe"
+        native.parent.mkdir(parents=True)
+        native.write_text("", encoding="utf-8")
+        self.exes["npm"] = str(native)
+        for exe in self.exes.values():
+            resources = pathlib.Path(exe).parent.parent / "codex-resources"
+            resources.mkdir(exist_ok=True)
+            for name in ("codex-windows-sandbox-setup.exe", "codex-command-runner.exe"):
+                (resources / name).write_text("", encoding="utf-8")
+        self.assertEqual(self.pick({"app": "0.169.1", "npm": "0.178.0", "path": "0.177.4"}), self.exes["path"])
+
+    def test_an_incomplete_windows_bundle_does_not_hide_a_complete_one(self):
+        resources = pathlib.Path(self.exes["path"]).parent / "codex-resources"
+        resources.mkdir()
+        for name in ("codex-windows-sandbox-setup.exe", "codex-command-runner.exe"):
+            (resources / name).write_text("", encoding="utf-8")
+        self.assertEqual(self.pick({"app": "0.169.1", "npm": "0.178.0", "path": "0.177.4"}), self.exes["path"])
+
+    def test_standalone_is_found_without_an_updated_path(self):
+        exe = self.root / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.root), "APPDATA": str(self.root / "missing")}), \
+                mock.patch.object(agents, "codex_app_exe", return_value=""), \
+                mock.patch.object(agents.shutil, "which", return_value=None):
+            self.assertEqual(agents.codex_candidates(), [str(exe.resolve())])
+
+    def test_a_bin_link_is_resolved_before_locating_helpers(self):
+        link = self.root / "linked-bin"
+        target = pathlib.Path(self.exes["path"]).parent
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError:
+            self.skipTest("directory symlinks are unavailable")
+        self.assertEqual(agents.codex_paths.resolve_executable(str(link / "codex.exe")), self.exes["path"])
+
     def test_a_pre_release_ranks_below_its_release(self):
         self.assertEqual(self.pick({"app": "0.177.4-alpha.1", "npm": "0.177.4", "path": "0.163.0"}), self.exes["npm"])
         agents._CODEX = None

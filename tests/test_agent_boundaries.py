@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from http.server import ThreadingHTTPServer
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-boundaries-test-"))
@@ -461,7 +462,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
 
     def test_claude_code_blocks_a_hook_that_gives_no_answer_at_all(self):
         # a hook that does not start, hangs past its timeout or is killed: Claude Code blocks the command, it does not
-        # let it through. The hook's own ask for a slow check (policy_hook.DEADLINE) comes before that timeout.
+        # let it through. The board approval lookup comes before that timeout.
         import policy_hook
         with mock.patch.object(engines.get("claude"), "hook_fails_closed", return_value=True):      # a Claude Code that knows the field
             hooks = json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
@@ -470,7 +471,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
             cmd = h["hooks"][0]
             self.assertEqual(cmd["onFailure"], "block")
             self.assertEqual(cmd["timeout"], agents.HOOK_TIMEOUT)
-        self.assertGreater(agents.HOOK_TIMEOUT, policy_hook.DEADLINE + policy_hook.PEEK_WAIT)
+        self.assertGreater(agents.HOOK_TIMEOUT, policy_hook.PEEK_WAIT)
 
     def test_a_hook_copy_changed_during_a_run_is_never_run(self):
         folder, _ = agents.runtime()

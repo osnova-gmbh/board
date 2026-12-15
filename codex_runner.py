@@ -22,6 +22,8 @@ import threading
 import time
 from typing import IO, Any
 import pathlib
+import shlex
+import shutil
 
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
 steer_dir = pathlib.Path(cfg["steer_dir"]); steer_dir.mkdir(parents=True, exist_ok=True)
@@ -159,12 +161,48 @@ APPROVAL_MAX_AGE = 600.0                        # seconds an approval of the che
 used: set[int] = set()                          # the lines of APPROVED that already answered a request
 
 
-def board_approved(command: str) -> bool:
+def shell_key(path: str) -> str:
+    """The executable's identity, preserving Windows semantics in cross-platform protocol tests."""
+    import ntpath
+    return ntpath.normcase(ntpath.normpath(path)) if ntpath.splitdrive(path)[0] else os.path.normcase(os.path.realpath(path))
+
+
+def known_shell(path: str) -> bool:
+    """Only launchers installed on this host may wrap an approved script; a lookalike basename is insufficient."""
+    names = ("powershell", "pwsh", "sh", "bash", "zsh", "dash")
+    allowed = [found for name in names if (found := shutil.which(name))]
+    if local := os.environ.get("LOCALAPPDATA"):
+        allowed.append(os.path.join(local, "Microsoft", "WindowsApps", "pwsh.exe"))
+    if windows := os.environ.get("SystemRoot"):
+        allowed.append(os.path.join(windows, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"))
+    return shell_key(path) in {shell_key(value) for value in allowed}
+
+
+def command_body(command: str) -> str:
+    """Decode only a complete known shell wrapper; never match a command inside another command.
+    App-server renders argv with shell quoting, including on Windows: its displayed -Command argument is escaped."""
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        return command.strip()
+    if len(argv) < 3 or not known_shell(argv[0]):
+        return command.strip()
+    shell = argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if shell in ("powershell", "powershell.exe", "pwsh", "pwsh.exe"):
+        flags = [arg.lower() for arg in argv[1:-1]]
+        if flags[-1:] == ["-command"] and all(flag in ("-nologo", "-noprofile", "-noninteractive") for flag in flags[:-1]):
+            return argv[-1].strip()
+    elif shell in ("sh", "bash", "zsh", "dash") and len(argv) == 3 and argv[1] in ("-c", "-lc"):
+        return argv[-1].strip()
+    return command.strip()
+
+
+def board_approved(command: str, cwd: str = "") -> bool:
     """Whether the board's command check approved this command (and the approval was not used yet). The sandbox asks
     Codex's client for more than it has (a write outside the folder, the network); the board is the one decider, so the
     answer is yes only for a command its own check just let through (pi_gate.py --codex records it), and no for
     anything else. The request carries the command as Codex runs it (a shell around it, maybe): the recorded text must
-    stand in it, or it in the recorded text."""
+    equal its complete script. New records also bind the approval to the actual execution directory."""
     folder = pathlib.Path(str(cfg.get("alive") or "")).parent
     try:
         lines = (folder / APPROVED).read_text(encoding="utf-8").splitlines()
@@ -178,7 +216,11 @@ def board_approved(command: str) -> bool:
         except ValueError:
             continue
         said = str(rec.get("command") or "").strip()
-        if said and (said in command or command.strip() in said) and time.time() - float(rec.get("at") or 0) <= APPROVAL_MAX_AGE:
+        where = rec.get("cwd")
+        if not isinstance(where, str) or not where or not cwd or any(ord(c) < 32 for c in where + cwd) \
+                or where.startswith(("\\\\", "//")) or cwd.startswith(("\\\\", "//")) or shell_key(where) != shell_key(cwd):
+            continue
+        if said and said in (command.strip(), command_body(command)) and 0 <= time.time() - float(rec.get("at") or 0) <= APPROVAL_MAX_AGE:
             used.add(n)
             return True
     return False
@@ -192,7 +234,7 @@ def on_request(msg):
     params = msg.get("params") or {}
     if m == "item/commandExecution/requestApproval":
         command = params.get("command")
-        ok = isinstance(command, str) and board_approved(command)
+        ok = isinstance(command, str) and board_approved(command, str(params.get("cwd") or ""))
         send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "accept" if ok else "decline"}})
         emit({"type": "board.note", "text": ("accepted" if ok else "declined") + f" an approval request ({m}): the board's check "
               + ("had approved the command" if ok else "had not approved the command")})

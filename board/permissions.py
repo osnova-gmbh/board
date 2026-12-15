@@ -797,7 +797,22 @@ def answer_file(req: dict[str, Any], allow: bool, message: str | None = None) ->
 # A run this board starts asks over HTTP (POST /api/perm/ask), where the board can check who asks; a file in
 # pending/ can be written by any program, so one is taken only for these runs (and only for the run it names).
 FILE_BRIDGE_RUNS: set[str] = set()
-REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256")
+REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256", "cwd")
+
+
+def request_fields(raw: dict[str, Any]) -> dict[str, Any]:
+    """Keep the bridge envelope; the execution folder is context, never a new file permission."""
+    req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+    cwd = req.get("cwd")
+    if not isinstance(cwd, str) or not cwd.strip() or config.is_unc(cwd) or any(ord(c) < 32 for c in cwd):
+        req.pop("cwd", None)
+    return req
+
+
+def same_question(old: dict[str, Any], raw: dict[str, Any]) -> bool:
+    """A retry may not reuse an old answer for a different command, tool or execution folder."""
+    req = request_fields(raw)
+    return all(old.get(k) == req.get(k) for k in ("thread", "run", "proof_sha256", "tool", "input", "cwd"))
 
 
 def file_request_ok(t: dict[str, Any] | None, req: dict[str, Any]) -> bool:
@@ -831,14 +846,14 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
     its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept."""
-    req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+    req = request_fields(raw)
     if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or not isinstance(req.get("input", {}), dict):
         return ""
     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
         return ""                                    # over HTTP only the bridge that keeps the secret can ask
     with store.lock:
-        if any(p["id"] == req["id"] for p in store.state["permissions"]):
-            return ""
+        if again := next((p for p in store.state["permissions"] if p["id"] == req["id"]), None):
+            return "again" if f is None and same_question(again, req) else ""
         t = store.state["threads"].get(str(req.get("thread") or ""))
         what, more = route(t, req)
         if more.get("policy"):

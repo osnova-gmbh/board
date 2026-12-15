@@ -5,6 +5,7 @@ still red; the thread and orchestrator prompts say to wait for main's run after 
 Run:  python -I tests\\test_ci_watch.py
 """
 import os
+import json
 import pathlib
 import subprocess
 import sys

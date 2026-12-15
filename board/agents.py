@@ -11,15 +11,16 @@ import sys
 import threading
 import time
 from typing import Any
-from .engines import gate as launcher
+from .engines import codex_paths, gate as launcher
 from . import config, engines, permissions, policy, prompts, status, store
 
+HOOK_TIMEOUT = 30
 CARD_LIMIT_MS = 7 * 24 * 3600 * 1000       # Claude Code's own limits for one question to the bridge: a week
 
 # The code an agent run starts by itself: the command hook (with the policy it loads) and the permission bridge. Runs
 # start them from a copy the board makes when it starts, never from the working folder: agents may edit the board's
 # code, and their change takes effect when the user restarts the board, like every other change to it.
-RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "pi_gate.py", "pi_gate.ts")
+RUNTIME_FILES = ("policy_hook.py", "perm_mcp.py", "board/policy.py", "board/ghcalls.py", "pi_gate.py", "pi_gate.ts")
 _runtime: dict[str, Any] = {}
 _runtime_lock = threading.Lock()
 
@@ -274,9 +275,8 @@ def _as_exe(path: str) -> str:
 
 
 def codex_candidates() -> list[str]:
-    """Every codex program this PC has that the board can start, in the old order of preference: the desktop app's, the
-    npm global install's, the one in %APPDATA%\\npm, the one on PATH."""
-    found: list[str] = [codex_app_exe()]
+    """Installed native Codex programs: desktop, standalone, npm, then PATH. Resolve junctions to their real bundles."""
+    found: list[str] = [codex_app_exe(), codex_paths.standalone_exe()]
     npm = shutil.which("npm")
     if npm:
         try:
@@ -291,7 +291,8 @@ def codex_candidates() -> list[str]:
     found.append(_as_exe(shutil.which(CODEX_PROGRAM) or ""))
     out_list: list[str] = []
     for f in found:
-        if f and f not in out_list and pathlib.Path(f).is_file():
+        f = codex_paths.resolve_executable(f)
+        if f and f not in out_list:
             out_list.append(f)
     return out_list
 
@@ -322,9 +323,10 @@ def codex_version(exe: str) -> tuple[int, int, int, int] | None:
 
 
 def newest_codex() -> str:
-    """The newest of this PC's codex programs (a pre-release ranks below its release); the old order breaks a tie and
-    decides alone when no version can be read ('' when there is none)."""
+    """The newest complete, launchable Codex bundle. Preserve discovery's fallback when no bundle can be validated."""
     cands = codex_candidates()
+    ready = [c for c in cands if codex_paths.helpers_launchable(c)]
+    cands = ready or cands
     best, best_v = "", None
     for c in cands:
         v = codex_version(c)

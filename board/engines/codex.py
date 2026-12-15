@@ -59,7 +59,7 @@ class Codex:
             text += config.skills.link_text(refs)
         gate = agents.codex_gate(tid, run_id)            # every run has the board's command check, read-only or not
         pathlib.Path(gate["alive"]).parent.mkdir(parents=True, exist_ok=True)
-        if t.get("steering") and not agents.codex_read_only(t):     # (the steerable runner's sandbox is workspace-write)
+        if t.get("steering") and not agents.read_only(t):     # (the steerable runner's sandbox is workspace-write)
             rdir = config.DATA / "runs" / f"{tid}-{run_id}"
             (rdir / "steer").mkdir(parents=True, exist_ok=True)
             cfg = self._config(t, text, rdir, skills=refs, gate=gate["args"], alive=gate["alive"])
@@ -183,7 +183,7 @@ class Codex:
         inside it: `codex exec` cannot ask anybody, and a thread that is steerable runs through codex_runner.py instead, which
         answers such a request through the board's check.
         gate: the board's command check for the run (codex_gate()["args"]); every run of a thread has it."""
-        ro = agents.codex_read_only(t)
+        ro = agents.read_only(t)
         args = [agents.find_codex(), "exec"] + (["resume", t["codex_sid"]] if t.get("codex_sid") else [])
         args += ["--json", *(["-m", model] if model else []),
                  "-c", f"model_reasoning_effort={agents.codex_effort(agents.thread_codex_effort(t, model))}", "-c", f"service_tier={agents.tier_of(t)}",

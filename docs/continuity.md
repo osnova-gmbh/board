@@ -278,6 +278,12 @@ removes its temp folder and every process started from it when it ends (`E2E_KEE
 
 ## Known limits
 
+Command approvals use the same configured read-only decision-engine fallback as course decisions. A confirmed,
+unexpired usage limit skips that primary account immediately; after the reset it is tried again. Each fallback
+parses the command's `STEP` reply, preserves actual denials and user-only permission cards, and fails closed if no
+configured engine can answer. `tests/test_step_failover.py` covers the running-command path, bounded fallback,
+permission guards, reset expiry, late answers and cost accounting. This behavior is code, not a prompt change.
+
 - **Fixture-only paths.** Antigravity's notices come from the agy CLI's wording in its engine's runner, and the
   cloud path from Claude's notice as the cloud runner writes it. Neither has a sample from an account that really
   ran out, because one only appears when that happens. The fixtures cover both. A real sample replaces a fixture
