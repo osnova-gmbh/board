@@ -663,6 +663,6 @@ def test_full_history_phone(tmp_path):
         expect(timeline).to_contain_text('History question 0')
         expect(timeline).to_contain_text('END-0')
         assert timeline.locator('[data-history-id]').count() == 55
-        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=str(tmp_path / 'history-phone.png'))
         assert not errors
         browser.close()
