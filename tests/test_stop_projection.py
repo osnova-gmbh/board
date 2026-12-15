@@ -6,6 +6,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 from dataclasses import FrozenInstanceError, asdict
 
 import pytest
@@ -37,13 +38,13 @@ def test_all_legacy_flag_combinations_are_read_only():
         t = {"status": "need", **{k: copy.deepcopy(v) for (k, v), on in zip(FLAGS.items(), bits, strict=True) if on}}
         before = copy.deepcopy(t)
         # Independent precedence matrix, including the historic four-stop chain.
-        expected = next((block for key, block in (("handoff", "needs"), ("hold", "hold"),
-                         ("startWhen", "wait"), ("waitFor", "wait"), ("held", "needs"),
-                         ("snoozeUntil", "hold"), ("parked", "wait")) if t.get(key)), "needs")
         for now in (NOW, NOW + 86400, NOW + 3 * 86400):
+            expected = next((block for key, block in (("handoff", "needs"), ("hold", "hold"),
+                             ("startWhen", "wait"), ("waitFor", "wait"), ("held", "needs"),
+                             ("snoozeUntil", "hold"), ("parked", "wait"))
+                             if t.get(key) and (key != "snoozeUntil" or now < NOW + 86400)), "needs")
             value = stops.effective_state(t, now)
-            if now == NOW:
-                assert value.blocker == expected
+            assert value.blocker == expected
             assert value == stops.effective_state(t, now)
             assert t == before
             assert set(asdict(value)) == {"state", "blocker", "kind", "owner", "until", "since", "why"}
@@ -95,6 +96,8 @@ def legacy_read(t, now):
 def test_replay_preserves_consumers_and_disk(monkeypatch):
     # Golden results were recorded from origin/main aa80bb7, without the projection.
     fixtures = json.loads((pathlib.Path(__file__).parent / "fixtures" / "stop_replay.json").read_text())
+    # Golden wording uses UTC; keep replay independent of the host timezone.
+    monkeypatch.setattr(orch.time, "localtime", time.gmtime)
     for case in fixtures:
         t = copy.deepcopy(case["thread"])
         store.state = {"threads": {"T2": t}, "messages": [], "permissions": []}
