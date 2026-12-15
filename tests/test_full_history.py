@@ -1,9 +1,18 @@
 import json
+import os
+import tempfile
 import sys
 from pathlib import Path
 
+TEST_DATA = Path(tempfile.mkdtemp(prefix="board-full-history-"))
+os.environ["BOARD_DATA"] = str(TEST_DATA)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+for name in list(sys.modules):
+    if name == "board" or name.startswith("board."):
+        del sys.modules[name]
 from board import config, store, threads
+
+assert config.DATA == TEST_DATA
 
 
 def test_complete_history(tmp_path, monkeypatch):

@@ -447,7 +447,7 @@
     let ok=false; try{ ok=document.execCommand("copy"); }catch(_){} ta.remove(); return ok; } }
 
   const openFull=new Set();
-  // a thread's earlier messages, fetched when you ask for them (GET /api/messages): {messages, permissions}. the live
+  // a thread's earlier messages, fetched when you ask for them (GET /api/history): {messages, permissions, next}. the live
   // updates carry only the latest of each thread's messages (board/payload.py); what was fetched stays while the
   // thread is open and is never wiped by an update
   const fetched={}, loadingOlder=new Map(), olderAutoTried=new Set();
@@ -1530,11 +1530,11 @@
   // one still runs, so the earlier one (listed first) is answered last, and its answer is the newest (13 Dec: the card kept
   // the later-listed, older answer under the thread's newer subtitle and buttons)
   const scrLast=tid=>{
-    const t=S.threads[tid], lazy=true;
+    const t=S.threads[tid];
     if(t&&view==="screens"&&(scrPin===tid||sel===tid)&&!fetched[tid]&&!olderAutoTried.has(tid)){
       olderAutoTried.add(tid); loadOlder(tid);
     }
-    let best=null; for(const m of lazy?threadMsgs(tid):S.messages){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
+    let best=null; for(const m of threadMsgs(tid)){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
     if(!best||String(m.answeredAt||m.at||"")>=String(best.answeredAt||best.at||"")) best=m; } return best; };
   // the summary's body as the card's lines: at most three, each cut at about n characters
   const scrBody=(s,n=240)=>String(s||"").split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3)
@@ -1652,7 +1652,6 @@
       +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
-
       +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
       +`<div class="scr-history" data-history="${esc(s.tid)}">${threadMsgs(s.tid).slice().reverse().map(m=>`<div class="message" data-history-id="${esc(m.id)}">${m.text?`<div class="user"><span class="who">you · ${esc(hm(m.at))}</span>${md(m.text)}</div>`:""}${m.answer&&m.id!==s.fullId?`<span class="who">agent</span>${md(m.answer)}`:""}${m.reply?md(m.reply):""}</div>`).join("")}</div>`
       +`</div>`
