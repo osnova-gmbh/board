@@ -173,6 +173,7 @@ def spawn_review(tid, msg, kind):
     level = msg.get("reviewLevel") or ""
     engine = reviewer_engine(t, visual=kind == "quality" and bool(seen.get("uiFiles")))
     pick = reviewgate.tier(engine, "deep", t)
+    remote, local_reason = cloud.place(None, t["cwd"], engine)
     wait = [{"pr": pr, "is": "green"} for pr in seen.get("waitForGreen", [])] if kind == "security" else []
 
     def attach(child):
@@ -225,6 +226,12 @@ def spawn_review(tid, msg, kind):
         _created.notify_all()
         return f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})"
 
+    def configure(rtid):
+        error = cloud.set_cloud(rtid, remote, source="rule")
+        if error:
+            raise RuntimeError(error)
+        store.state["threads"][rtid]["localReason"] = local_reason
+
     try:
         rtid = threads.new_thread(
             f"{kind} review of {tid} — {t.get('title') or tid} ({repo})",
@@ -232,7 +239,7 @@ def spawn_review(tid, msg, kind):
             f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
             msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
             kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen,
-            reviewClaim=key, start_when=wait,
+            reviewClaim=key, start_when=wait, on_created=configure,
             **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
             model=pick["model"], effort=pick["effort"] if level else (t.get("effort") or pick["effort"]),
             tier=agents.tier_of(t), steering=False, engine=engine, mode="plan")

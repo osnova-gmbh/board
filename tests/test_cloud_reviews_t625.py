@@ -99,3 +99,13 @@ def test_failover_clears_cloud_session():
         assert reviews.engine_fallback('R', rt, {'state': 'error'}, None, 'codex')
     assert rt['engine'] == 'antigravity'
     assert not any(key in rt for key in ['cloud', 'cloudProvider', 'cloudSid', 'cloudPick'])
+
+
+def test_claude_cloud_review_has_no_push_instruction():
+    from board import cloud
+    rt = dict(engine='claude', kind='review', mode='plan', cwd='/tmp', title='review')
+    with patch.object(cloud, 'repos', return_value=['https://github.com/example/repo']):
+        payload = cloud.run_config('R', rt, 'Inspect changes')
+    assert 'read-only' in payload['text']
+    assert cloud.PUSH_RULE not in payload['text']
+    assert cloud.MERGE_RULE not in payload['text']
