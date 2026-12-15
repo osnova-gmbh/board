@@ -212,6 +212,7 @@ def check_accept(page, screenshots):
 def check_accept_layout(page):
     button = page.locator("#accept-done")
     button.scroll_into_view_if_needed()
+    expect(button).to_have_text("accept (8)")
     expect(button).to_have_css("background-color", "rgb(173, 92, 58)")
     bounds = button.bounding_box()
     menu = page.locator(".board-menu").bounding_box()
