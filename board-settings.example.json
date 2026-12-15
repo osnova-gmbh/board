@@ -79,5 +79,8 @@
  "github_owner": "",
  "_github_owner": "Optional: the GitHub owner (organisation) new repos, forks and packages go under. Empty: agents ask.",
  "protected_setup": "",
- "_protected_setup": "Optional: machine setup agents must never change, in plain words (e.g. \"the Ubuntu setup\")."
+ "_protected_setup": "Optional: machine setup agents must never change, in plain words (e.g. \"the Ubuntu setup\").",
+ "trunk_reconcile_minutes": 15,
+ "_trunk_reconcile_minutes": "How often (minutes) the offline safety-net reconciler queries GitHub for tracked open Trunk-queued PRs (0 disables periodic reconciliation). Also configurable via BOARD_TRUNK_RECONCILE_MINUTES.",
+ "_trunk_webhook_secret": "Optional Svix signing secret (whsec_...) for POST /webhooks/trunk. Prefer env BOARD_TRUNK_WEBHOOK_SECRET; fails closed with 401 when unset."
 }

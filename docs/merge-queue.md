@@ -72,3 +72,16 @@ queue route and failures never fall back to a direct merge.
 Operational completion also requires behavioral verification. Reports admitting
 skipped live/queue/integration/runtime trials or mock-only testing are continued
 for real verification, including when a late summary reveals the missing trial.
+
+## Trunk webhooks and offline reconciliation
+
+Board supports a hybrid event-driven + reconciler loop (`board/trunk_webhooks.py`) for both local and cloud threads:
+
+- **Webhook fast path (`POST /webhooks/trunk`)**: Verifies Svix HMAC-SHA256 signatures (`svix-id`, `svix-timestamp`, `svix-signature`, 300 s replay tolerance, constant-time compare) using `BOARD_TRUNK_WEBHOOK_SECRET` (or `trunk_webhook_secret` in `board-settings.json`). Fails closed with `401` when the secret is missing or the signature is invalid/stale.
+- **Idempotent deduplication**: Tracks `svix-id` deliveries and per-PR/head/action keys in `state.json` (`trunkWebhooks`) so duplicate or out-of-order deliveries never double-wake a thread or regress a merged PR.
+- **Event actions**:
+  - `pull_request.queued`: Records queued status on the owning thread so it sits cleanly in `waiting` (not `needs you`).
+  - `pull_request.removed` / `pull_request.failed`: Extracts failure details and any temporary testing PR link/number, fences untrusted text with `board/fence.py`, and wakes the owning thread automatically (or escalates to `ORCH` if the thread is already done or over `trunk_max_thread_turns`).
+  - `pull_request.merged`: Marks the PR merged on the owning thread and immediately triggers `startwhen` / `waits` checks so dependent deferred threads unlock without waiting for a poll cycle.
+- **Offline safety net**: On Board startup and every `trunk_reconcile_minutes` (default `15`, configurable via `board-settings.json` or `BOARD_TRUNK_RECONCILE_MINUTES`, `0` to disable), Board queries canonical PR/check/comment status via `gh pr view` ONLY when tracked open queued PRs exist, self-healing any webhooks missed while offline.
+
