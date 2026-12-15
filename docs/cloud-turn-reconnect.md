@@ -7,10 +7,20 @@ No live tasks, data, credentials, settings or running Board instances were chang
 ## Verified protocol boundary
 
 The cloud workspace has `codex-cli 0.172.0-alpha.2`. Its `codex exec --help` has `--json` and `resume`,
-but no `--cloud`, read-only cloud status, or attach-only command. No `.cloud-clients/codex-exec` is installed
+but no `--cloud`, read-only native-thread status, or attach-only command. No `.cloud-clients/codex-exec` is installed
 in this checkout. Consequently this workspace cannot obtain supported read-only status for T544 or T608's
 saved thread `6b215f18-cfd8-83eb-8f22-c95b23159041`, message `01a27ac7-180b-7c91-a415-12628287c42f`.
 Their current remote state is unknown. Neither task was submitted, resumed, cancelled or changed for diagnosis.
+
+There is a separate legacy `codex cloud status <TASK_ID>` command, whose help says **"Show the status of a
+Codex Cloud task"**. The matching installed-version source
+[`rust-v0.172.0-alpha.2/cloud-tasks/src/lib.rs::run_status_command`](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-rs/cloud-tasks/src/lib.rs)
+uses `CloudBackend::get_task_summary`; its
+[`backend-client/src/client.rs::get_task_details_with_body`](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-rs/backend-client/src/client.rs)
+performs `GET` on `/wham/tasks/{task_id}` (or `/api/codex/tasks/{task_id}`). That legacy task interface does not
+provide a documented mapping from the native thread UUID and client user-message id saved by exec. Board has
+neither a legacy task id nor such a mapping for T544/T608. No UUID was guessed to be a legacy task id, and no
+legacy task submission, apply or private HTTP request was attempted.
 
 Board's separate compatibility client is pinned to OpenAI source
 [`50c90d2e9294930c2a5ee77eb106498f1e2a096e`](https://github.com/openai/codex/tree/50c90d2e9294930c2a5ee77eb106498f1e2a096e).
