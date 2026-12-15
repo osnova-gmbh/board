@@ -592,7 +592,11 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
     if no:
         return said_no(no)
     if tool in policy.FILE_TOOLS:
-        v = policy.file_verdict(tool, inp, str(t.get("cwd") or ""))
+        key = policy.FILE_TOOLS[tool]
+        path = inp.get(key)
+        folder = str(t.get("cwd") or "")
+        file_input = {key: os.path.join(str(req.get("cwd") or folder), path)} if isinstance(path, str) else inp
+        v = policy.file_verdict(tool, file_input, folder)
         if v.action == "refuse":
             return "deny", {"message": v.why, "by": "file policy", "classes": v.classes}
         if v.action == "allow":
@@ -956,7 +960,8 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
     on: it is booked as an allowed step, and the hook tells Claude Code "allow", so the auto-mode classifier does not
     second-guess what the board approved. Anything else (a no, a card, the orchestrator's look) is left to the normal
     path: nothing is booked, no card shown, and the hook goes on as before. Returns {"allow": bool, "why": str}."""
-    req = {k: raw[k] for k in REQUEST_KEYS if k in raw and k != "proof_sha256"}
+    req = request_fields(raw)
+    req.pop("proof_sha256", None)
     if req.get("tool") not in ("Bash", "PowerShell", *policy.FILE_TOOLS) or not isinstance(req.get("input", {}), dict):
         return {"allow": False}
     if req["tool"] in policy.FILE_TOOLS:

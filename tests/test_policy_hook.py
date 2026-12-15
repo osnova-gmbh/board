@@ -582,6 +582,7 @@ class FileAndCliTools(HookCase):
             event = self.event("Edit", "../outside.txt")
             self.assertEqual(self.answer(event, env=env)["permissionDecision"], "allow")
             self.assertEqual(received[0]["input"], {"file_path": "../outside.txt"})
+            self.assertEqual(received[0]["cwd"], event["cwd"])
             policy = self.policy_file({"preset": "hands-off", "never_touch": ["**/keep/**"]})
             self.assertEqual(self.answer(self.event("Write", "keep/file.txt"), policy, env=env)["permissionDecision"], "ask")
             self.assertEqual(len(received), 1)
