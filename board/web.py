@@ -528,7 +528,7 @@ class H(BaseHTTPRequestHandler):
             if not t:
                 return self._json(404, {"error": "no such thread"})
             try:
-                self._json(200, threads.history_page(t, (query.get("before") or [""])[0],
+                self._json(200, threads.history_page({**t, "id": tid}, (query.get("before") or [""])[0],
                                                      int((query.get("limit") or ["40"])[0])))
             except ValueError as ex:
                 self._json(400, {"error": str(ex)})
