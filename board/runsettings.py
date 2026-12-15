@@ -12,9 +12,9 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, rounds, runs, store
+from . import agents, config, engines, rounds, runs, store
 
-ENGINES = ["codex", "claude", "antigravity", "pi"]
+ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
 
 
@@ -24,10 +24,10 @@ def _s(key: str, group: str, title: str, kind: str, default: Any, **extra: Any) 
 
 def catalog() -> list[dict[str, Any]]:
     out = [
-        _s("agents", "Runs", "Primary engine", "choice", "claude", options=ENGINES),
+        _s("agents", "Runs", "Primary engine", "choice", engines.CLAUDE, options=ENGINES),
         _s("default_where", "Runs", "Default run location", "choice", "cloud", options=["cloud", "local"]),
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
-        _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", "board"),
+        _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("self_update.mode", "Runs", "Board self-update", "choice", "manual", options=["off", "manual", "auto"]),
         _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
         _s("merge_queue.repos", "Runs", "Per-repository merge queue overrides", "mapping", {}),
@@ -46,8 +46,8 @@ def catalog() -> list[dict[str, Any]]:
         out.append(_s(key, "Runs", title, "model", default))
     out += [
         _s("review_routing.mode", "Reviews", "Reviewer routing", "choice", "auto", options=["auto", "matrix"]),
-        _s("review_routing.matrix", "Reviews", "From → to", "routes", {"codex": "claude", "claude": "antigravity", "antigravity": "codex", "pi": "codex"}),
-        _s("vision_order", "Reviews", "Vision critic priority", "order", ["antigravity", "claude", "codex"], options=ENGINES[:-1]),
+        _s("review_routing.matrix", "Reviews", "From → to", "routes", {engines.CODEX: engines.CLAUDE, engines.CLAUDE: engines.ANTIGRAVITY, engines.ANTIGRAVITY: engines.CODEX, engines.PI: engines.CODEX}),
+        _s("vision_order", "Reviews", "Vision critic priority", "order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX], options=ENGINES[:-1]),
         _s("continuity.cost_caps_usd.pi.per_thread", "Limits & Safety", "Pi per-thread cap (USD)", "number", 5, min=0),
         _s("continuity.cost_caps_usd.pi.per_day", "Limits & Safety", "Pi per-day cap (USD)", "number", 20, min=0),
     ]

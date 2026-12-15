@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import config, generations, store
+from . import config, engines, generations, store
 from .engines import events
 
 LEDGER = config.DATA / "usage.jsonl"
@@ -144,7 +144,7 @@ def engine_of(t: dict[str, Any]) -> str:
     if t.get("cloud"):
         from . import cloud
         return cloud.provider(t)
-    return str(t.get("engine") or "claude")
+    return str(t.get("engine") or engines.CLAUDE)
 
 
 def model_of(t: dict[str, Any]) -> str:
@@ -153,11 +153,11 @@ def model_of(t: dict[str, Any]) -> str:
     if t.get("cloud"):
         from . import cloud
         return cloud.model(t)
-    if e == "codex":
+    if e == engines.CODEX:
         return config.codex_model(t) or "codex (default)"
-    if e == "pi":
+    if e == engines.PI:
         return config.pi_model(t)
-    if e == "antigravity":
+    if e == engines.ANTIGRAVITY:
         return config.agy_model(t) or "antigravity (default)"
     from . import agents
     return agents.claude_model(str(t.get("id") or ""), t)     # local Claude: its --model (agents.claude_args)
@@ -168,7 +168,7 @@ def effort_of(t: dict[str, Any]) -> str:
     session runs on its own setting: the board can't set one there, nor read it (CLOUD_EFFORT)."""
     if t.get("cloud"):
         return CLOUD_EFFORT
-    if engine_of(t) == "claude":
+    if engine_of(t) == engines.CLAUDE:
         from . import agents
         return agents.claude_effort(t.get("effort"))
     return str(t.get("effort") or "high")
@@ -194,23 +194,23 @@ def facts_of(argv: list[Any], cfg: dict[str, Any] | None = None) -> dict[str, st
                 return str(a[a.index(n) + 1])
         return ""
     cfg = cfg or {}
-    engine = str(cfg.get("engine") or ("codex" if cfg.get("codex") else ""))
-    if engine == "codex":                            # codex_runner.py: turn/start takes its model and effort
-        return {"engine": "codex", "model": str(cfg.get("model") or ""), "effort": str(cfg.get("effort") or "")}
+    engine = str(cfg.get("engine") or (engines.CODEX if cfg.get(engines.CODEX) else ""))
+    if engine == engines.CODEX:                            # codex_runner.py: turn/start takes its model and effort
+        return {"engine": engines.CODEX, "model": str(cfg.get("model") or ""), "effort": str(cfg.get("effort") or "")}
     a = [str(x) for x in (cfg.get("argv") or argv or [])]
     exe = pathlib.PurePath(a[0]).name.lower() if a else ""
-    if engine == "pi" or (not engine and "--thinking" in a):
-        return {"engine": "pi", "model": flag(a, "--model"), "effort": flag(a, "--thinking")}
-    if engine == "antigravity" or (not engine and exe.startswith("agy")):
+    if engine == engines.PI or (not engine and "--thinking" in a):
+        return {"engine": engines.PI, "model": flag(a, "--model"), "effort": flag(a, "--thinking")}
+    if engine == engines.ANTIGRAVITY or (not engine and exe.startswith("agy")):
         from .engines import antigravity
         model = flag(a, "--model")
         suffix = antigravity.MODEL_EFFORT.search(model)   # a slug that ends in its effort ("...-low") takes no --effort
-        return {"engine": "antigravity", "model": model, "effort": flag(a, "--effort") or (suffix.group(0)[1:] if suffix else "")}
-    if engine == "claude" or exe.startswith("claude") or (a and a[0] == config.CLAUDE):
-        return {"engine": "claude", "model": flag(a, "--model"), "effort": flag(a, "--effort")}
-    if exe.startswith("codex") or a[1:2] == ["exec"]:
+        return {"engine": engines.ANTIGRAVITY, "model": model, "effort": flag(a, "--effort") or (suffix.group(0)[1:] if suffix else "")}
+    if engine == engines.CLAUDE or exe.startswith(engines.CLAUDE) or (a and a[0] == config.CLAUDE):
+        return {"engine": engines.CLAUDE, "model": flag(a, "--model"), "effort": flag(a, "--effort")}
+    if exe.startswith(engines.CODEX) or a[1:2] == ["exec"]:
         effort = next((x.split("=", 1)[1] for x in a if x.startswith("model_reasoning_effort=")), "")
-        return {"engine": "codex", "model": flag(a, "-m", "--model"), "effort": effort}
+        return {"engine": engines.CODEX, "model": flag(a, "-m", "--model"), "effort": effort}
     return {"engine": "", "model": "", "effort": ""}            # no agent the board knows: nothing to record
 
 
@@ -638,25 +638,25 @@ def backfill(state: dict[str, Any] | None = None, logs: pathlib.Path | None = No
                                "backfilled": True}
         cloud = bool(facts.get("cloud"))
         row["where"] = "cloud" if cloud else "local"
-        eng = "claude" if cloud else facts.get("engine")
+        eng = engines.CLAUDE if cloud else facts.get("engine")
         if not eng:
-            eng = engine_of(t) if t else "claude"
+            eng = engine_of(t) if t else engines.CLAUDE
             guessed.append("engine")
         row["engine"] = eng
         if facts.get("model"):
             row["model"] = str(facts["model"])
         elif t and (eng == engine_of(t)):
             # an old local Claude run's log that names no model: today's choice for its thread says nothing about it
-            row["model"] = "" if eng == "claude" and not cloud else model_of(dict(t, cloud=cloud)) or ""
+            row["model"] = "" if eng == engines.CLAUDE and not cloud else model_of(dict(t, cloud=cloud)) or ""
             guessed.append("model")
         else:
             row["model"] = ""
-        if t and eng == engine_of(t) and eng in ("codex", "pi", "antigravity"):
+        if t and eng == engine_of(t) and eng in (engines.CODEX, engines.PI, engines.ANTIGRAVITY):
             row["effort"] = str(t.get("effort") or "high")
             guessed.append("effort")
         else:
-            row["effort"] = "default" if eng == "claude" else "high"
-            if eng != "claude":
+            row["effort"] = "default" if eng == engines.CLAUDE else "high"
+            if eng != engines.CLAUDE:
                 guessed.append("effort")
         cwd = str(facts.get("cwd") or "")
         if not cwd:
@@ -728,7 +728,7 @@ def _fill_spend(runs: dict[str, dict[str, Any]]) -> None:
         return _mark_spend()
     rows = []
     for rid, r in runs.items():
-        if "spend" not in r and r.get("engine") in (None, "", "claude"):
+        if "spend" not in r and r.get("engine") in (None, "", engines.CLAUDE):
             got = log_tokens(config.LOGS / f"{r.get('thread')}-{rid}.jsonl")
             keep: dict[str, Any] = {k: got[k] for k in ("spend", "spendBy", "agentTurns") if k in got}
             if keep:
@@ -836,12 +836,12 @@ def summary() -> dict[str, Any]:
     from . import stats
     measured = stats.gather(state={}, runs=ledger, decisions=[])["runs"]
     rows = []
-    for engine in ("codex", "claude", "antigravity", "pi"):
-        mine = [r for r in measured if r.get("engine", "claude") == engine]
+    for engine in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI):
+        mine = [r for r in measured if r.get("engine", engines.CLAUDE) == engine]
         rows.append({"engine": engine, "runs": len(mine),
                      "tokens": sum(r.get("own", 0) or 0 for r in mine),
                      "measured_runs": sum(isinstance(r.get("tokens"), (int, float)) for r in mine),
-                     "estimated_spend": round(sum(r.get("spend", r.get("cost", 0) if engine == "pi" else 0) or 0 for r in mine), 6),
-                     "spend_runs": sum(isinstance(r.get("spend", r.get("cost") if engine == "pi" else None), (int, float)) for r in mine),
-                     "tracking": "enforced paid usage" if engine == "pi" else "subscription · no enforced USD tracking"})
+                     "estimated_spend": round(sum(r.get("spend", r.get("cost", 0) if engine == engines.PI else 0) or 0 for r in mine), 6),
+                     "spend_runs": sum(isinstance(r.get("spend", r.get("cost") if engine == engines.PI else None), (int, float)) for r in mine),
+                     "tracking": "enforced paid usage" if engine == engines.PI else "subscription · no enforced USD tracking"})
     return {"engines": rows, "note": "API list-price estimates; missing measurements are unknown, not zero spend. Subscription fees are separate."}

@@ -75,15 +75,15 @@ def review_ready(e):
 
 def review_candidates(reviewed="", skip=(), vision=False):
     """Available subscriptions first, including the author before paid Pi as a last resort."""
-    preferred = config.setting("vision_order", ["antigravity", "claude", "codex"]) if vision else continuity.order("review")
+    preferred = config.setting("vision_order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX]) if vision else continuity.order("review")
     if not isinstance(preferred, list):
         preferred = []
     order = []
-    for e in [*preferred, "claude", "codex", "antigravity", "pi"]:
-        if e not in order and e not in skip and review_ready(e) and (not vision or e != "pi"):
+    for e in [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI]:
+        if e not in order and e not in skip and review_ready(e) and (not vision or e != engines.PI):
             order.append(e)
     own = continuity.account(reviewed) if reviewed else ""
-    return [e for e in order if e != own and e != "pi"] + [e for e in order if e == own and e != "pi"] + [e for e in order if e == "pi"]
+    return [e for e in order if e != own and e != engines.PI] + [e for e in order if e == own and e != engines.PI] + [e for e in order if e == engines.PI]
 
 
 def work_engine(t):
@@ -94,16 +94,18 @@ def reviewer_engine(t=None, vision=False):
     """Auto distributes independent subscription reviews; the editable matrix can prefer a route."""
     own = work_engine(t) if t is not None else ""
     ready = review_candidates(own, vision=vision)
-    independent = [e for e in ready if e != own and e != "pi"]
-    routing = config.setting("review_routing", {})
+    independent = [e for e in ready if e != own and e != engines.PI]
+    routing = config.setting("review_routing", None)
     if isinstance(routing, dict) and routing.get("mode", "auto") == "matrix":
-        matrix = routing.get("matrix", {})
+        matrix = routing.get("matrix", {engines.CODEX: engines.CLAUDE, engines.CLAUDE: engines.ANTIGRAVITY, engines.ANTIGRAVITY: engines.CODEX, engines.PI: engines.CODEX})
         want = matrix.get(own) if isinstance(matrix, dict) else None
         if want in independent:
             return want
-    elif "review_routing" not in config.settings():
+    elif routing is None:
         # Preserve a previously explicit preference until the user chooses the new routing controls.
         want = config.setting("review_engine", "")
+        if want not in REVIEW_ENGINES:
+            want = agents.agents_engine()
         if want in independent:
             return want
     if independent:
@@ -582,7 +584,7 @@ def start_review(tid, msg, kind):
     t = store.state["threads"][rt.get("reviewOf") or tid]
     prompt = review_prompt(tid, msg, kind)
     model, effort = str(rt.get("model") or ""), str(rt.get("effort") or "high")
-    if rt.get("engine") == "claude":
+    if rt.get("engine") == engines.CLAUDE:
         # always a Claude model: the review model when the thread names none (or another engine's), so a review the
         # user or the orchestrator started never runs on the CLI's default
         if not CLAUDE_MODEL.match(model):
