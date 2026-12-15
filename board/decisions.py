@@ -1550,7 +1550,8 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
         if not last or last.get("state") != "answered" or not last.get("answer"):
             continue
         if review_msg_id is not None:
-            if not last.get("review") or last.get("id") != review_msg_id:
+            if (not last.get("review") or last.get("id") != review_msg_id
+                    or last.get("reviewRevision", 0) != t.get("decisionRevision", 0)):
                 continue
         elif last.get("review"):
             continue
@@ -1582,7 +1583,11 @@ def redecide_waiting(why: str, only: list[str] | None = None, review_msg_id: str
                         store.state["threads"][tid]["deciding"] = True
                 if still:
                     store.save_and_push()
-                    decide_next(tid, last, textrules.parse_summary(last.get("answer") or ""))
+                    summary = textrules.parse_summary(last.get("answer") or "")
+                    if review_msg_id:
+                        decide_next(tid, last, summary, expected_revision=last.get("reviewRevision", 0))
+                    else:
+                        decide_next(tid, last, summary)
             except Exception:
                 pass                                 # decide_next logs its own failures
             finally:

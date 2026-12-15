@@ -154,8 +154,8 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
                     current.pop("waitFor", None)
                 store.state["messages"].append(msg)
     if need:
-        if not eligible:
-            hold_for_user(tid, text, flags.get("orch_kind", ""))
+        if not eligible or flags.get("orch_kind") == "review-fix":
+            hold_for_user(tid, text, flags.get("orch_kind", ""), eligible)
         return None
     if held is not None:
         # one decider at a time (board/orders.py): a repeat of the sender's own open message is merged into it, the
@@ -173,15 +173,15 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
     return msg
 
 
-def hold_for_user(tid: str, text: str, kind: str) -> None:
+def hold_for_user(tid: str, text: str, kind: str, eligible: Callable[[], bool] | None = None) -> None:
     """A board-made message that affirms a user-only action: logged, not sent; the thread waits for the user."""
     reason = f"the board kept this for you: a {kind or 'board'} message touches something only you may approve"
-    store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "ask_user": textrules.short(text, 300),
-                  "source": "guard", "held": kind, "importance": events.event_level("ask-user", "")})
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t:
+        if not t or (eligible and not eligible()):
             return
+        store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "ask_user": textrules.short(text, 300),
+                            "source": "guard", "held": kind, "importance": events.event_level("ask-user", "")})
         if tid not in store.procs:
             t["status"] = "need"
         t["needs"] = f"{reason}: {textrules.short(text, 160)}"
