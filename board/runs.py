@@ -299,14 +299,6 @@ def start_run(tid, msg):
     the orchestrator three times within one second, each resuming the same conversation (and a work thread three times). A
     start while another start or run of the thread is going is skipped: the message stays queued, and the going
     run's end (or the queue sweep) starts it. A review is the exception: it runs in a thread of its own."""
-    t = store.state["threads"].get(tid) or {}
-    why = continuity.over_cap(str(t.get("engine") or ""), str(t.get("reviewOf") or tid))
-    if why:
-        with store.lock:
-            msg.update(state="failed", answer=why, answeredAt=store.now())
-            t.update(run="idle", status="need", needs=why, updated=store.now())
-        store.save_and_push()
-        return
     me = threading.get_ident()
     side = bool(msg.get("review")) and (store.state["threads"].get(tid) or {}).get("kind") != "review"
     with store.lock:
@@ -360,7 +352,14 @@ def _start_run(tid, msg):
         if nxt and not busy:
             start_run(tid, nxt)
         return
-    t = store.state["threads"][tid]
+    t = store.state["threads"].get(tid) or {}
+    why = continuity.over_cap(str(t.get("engine") or ""), str(t.get("reviewOf") or tid))
+    if why:
+        with store.lock:
+            msg.update(state="failed", answer=why, answeredAt=store.now())
+            t.update(run="idle", status="need", needs=why, updated=store.now())
+        store.save_and_push()
+        return
     if tid == "ORCH":
         with store.lock:                 # what else waits for the orchestrator goes into this run, as one request
             intake.merge_queued(msg)
