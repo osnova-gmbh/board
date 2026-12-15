@@ -72,5 +72,13 @@
     "windows_ci_log": "logs/t620-final-windows-ci.log",
     "existing_windows_result": "3333 passed, 5 skipped, 6 xfailed; 4644 subtests passed; 356.06s",
     "missing_t620_coverage": false
+  },
+  "t704": {
+    "source_head": "ca8c4f040e5c49740f82b9c8643f0d9e040c3b89",
+    "result": "27 passed; 524 subtests passed; zero skips; 133 deselected; 40.48s",
+    "ssh_key_matrix": "72 real python -I hook subprocess cases passed",
+    "analysis": "t704-audit.md",
+    "source_changed": false,
+    "remaining_in_scope": []
   }
 }

@@ -1,0 +1,57 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python
+rootdir: /workspace/osnova-gmbh/board
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 160 items / 133 deselected / 27 selected
+
+tests/test_policy_hook.py::FileAndCliTools::test_additional_safe_reads_stay_fast_and_writes_still_ask 
+tests/test_policy_hook.py::FileAndCliTools::test_additional_safe_reads_stay_fast_and_writes_still_ask PASSED [  3%]
+tests/test_policy_hook.py::FileAndCliTools::test_all_file_tools_allow_local_work_and_ask_for_protected_or_outside 
+tests/test_policy_hook.py::FileAndCliTools::test_all_file_tools_allow_local_work_and_ask_for_protected_or_outside PASSED [  7%]
+tests/test_policy_hook.py::FileAndCliTools::test_board_approval_receives_only_file_path_metadata PASSED [ 11%]
+tests/test_policy_hook.py::FileAndCliTools::test_board_rights_and_live_data_are_protected PASSED [ 14%]
+tests/test_policy_hook.py::FileAndCliTools::test_cli_program_spellings_and_wrappers_are_checked 
+tests/test_policy_hook.py::FileAndCliTools::test_cli_program_spellings_and_wrappers_are_checked PASSED [ 18%]
+tests/test_policy_hook.py::FileAndCliTools::test_direct_policy_calls_match_subprocess_file_decisions PASSED [ 22%]
+tests/test_policy_hook.py::FileAndCliTools::test_fallback_covers_none_and_pass_verdicts PASSED [ 25%]
+tests/test_policy_hook.py::FileAndCliTools::test_id_prefixed_source_files_are_not_private_key_files 
+tests/test_policy_hook.py::FileAndCliTools::test_id_prefixed_source_files_are_not_private_key_files PASSED [ 29%]
+tests/test_policy_hook.py::FileAndCliTools::test_listed_clis_behind_additional_wrappers_ask 
+tests/test_policy_hook.py::FileAndCliTools::test_listed_clis_behind_additional_wrappers_ask PASSED [ 33%]
+tests/test_policy_hook.py::FileAndCliTools::test_nested_shell_discovery_finds_every_listed_cli 
+tests/test_policy_hook.py::FileAndCliTools::test_nested_shell_discovery_finds_every_listed_cli PASSED [ 37%]
+tests/test_policy_hook.py::FileAndCliTools::test_never_touch_applies_to_every_file_tool_and_read_only_rule PASSED [ 40%]
+tests/test_policy_hook.py::FileAndCliTools::test_parent_folder_names_do_not_protect_ordinary_project_files 
+tests/test_policy_hook.py::FileAndCliTools::test_parent_folder_names_do_not_protect_ordinary_project_files PASSED [ 44%]
+tests/test_policy_hook.py::FileAndCliTools::test_safe_file_under_an_aliased_working_folder_is_allowed PASSED [ 48%]
+tests/test_policy_hook.py::FileAndCliTools::test_safe_reads_keep_fast_passthrough 
+tests/test_policy_hook.py::FileAndCliTools::test_safe_reads_keep_fast_passthrough PASSED [ 51%]
+tests/test_policy_hook.py::FileAndCliTools::test_shell_payloads_and_command_launchers_are_read_recursively 
+tests/test_policy_hook.py::FileAndCliTools::test_shell_payloads_and_command_launchers_are_read_recursively PASSED [ 55%]
+tests/test_policy_hook.py::FileAndCliTools::test_symlink_cannot_escape_folder_or_hide_never_touch PASSED [ 59%]
+tests/test_policy_hook.py::FileAndCliTools::test_unknown_cli_and_broken_shell_syntax_ask_in_both_shells 
+tests/test_policy_hook.py::FileAndCliTools::test_unknown_cli_and_broken_shell_syntax_ask_in_both_shells PASSED [ 62%]
+tests/test_policy_hook.py::FileAndCliTools::test_unknown_launchers_with_cli_arguments_fail_closed 
+tests/test_policy_hook.py::FileAndCliTools::test_unknown_launchers_with_cli_arguments_fail_closed PASSED [ 66%]
+tests/test_policy_hook.py::FileAndCliTools::test_wrapper_nesting_limit_fails_closed 
+tests/test_policy_hook.py::FileAndCliTools::test_wrapper_nesting_limit_fails_closed PASSED [ 70%]
+tests/test_agent_boundaries.py::FileHookApprovals::test_real_card_endpoint_records_file_metadata_without_contents PASSED [ 74%]
+tests/test_agent_boundaries.py::FileHookApprovals::test_real_peek_approves_each_file_tool_and_records_only_path PASSED [ 77%]
+tests/test_agent_boundaries.py::FileHookApprovals::test_real_peek_cannot_bypass_never_touch_even_with_a_standing_permission PASSED [ 81%]
+tests/test_agent_boundaries.py::FileHookApprovals::test_real_peek_needs_approval_and_rejects_stale_runs PASSED [ 85%]
+tests/test_agent_boundaries.py::FileHookApprovals::test_real_peek_protects_configured_live_data_even_if_environment_changes PASSED [ 88%]
+tests/test_agent_boundaries.py::FileHookApprovals::test_real_peek_resolves_paths_from_execution_cwd_without_expanding_the_thread_folder PASSED [ 92%]
+tests/test_agent_boundaries.py::FileHookApprovals::test_real_peek_sanitizes_input_even_when_called_without_the_hook PASSED [ 96%]
+tests/test_policy_flow.py::Rules::test_every_run_gets_the_command_hook PASSED [100%]
+
+=============================== warnings summary ===============================
+../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+  /opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+===== 27 passed, 133 deselected, 1 warning, 524 subtests passed in 40.48s ======

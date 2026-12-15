@@ -76,3 +76,7 @@ CHECKPOINT: Source ca8c4f040e5c49740f82b9c8643f0d9e040c3b89; evidence retained o
 ## Skipped-test follow-up
 
 See [skip-audit.md](skip-audit.md) for both named Windows-only VM skips, exact reasons, the 4-pass/2-skip targeted replay and the complete final-head Windows CI log confirming existing applicable coverage. No T620 coverage is missing.
+
+## T704 follow-up
+
+See [t704-audit.md](t704-audit.md): actual remote head fetched; both none/pass fallback paths, matcher and file-verdict regressions passed (27 tests / 524 subtests), plus 72 real SSH-key hook cases. No source defect or missing T620 work was found.
