@@ -249,3 +249,5 @@ This addition replaces the "user-only list" of the hard rules and the "always pa
 - The brakes and the user-only list are covered by tests that pass.
 - The row shows the latest decision, and every waiting thread has action buttons.
 - Report: what changed (files, functions), test output, and one real example decision from the log.
+
+Operational code/config changes require live behavioral verification. Reject GOAL REACHED when live, queue, integration or runtime trials were skipped, deferred or called outside scope. Return continue with an instruction to run the trial. Pure mocks, FakeRequest, stubbed handlers and source-text assertions alone are insufficient when a real local server, git repository or SQLite database can exercise the behavior.
