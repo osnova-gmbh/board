@@ -459,7 +459,7 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
                 live.append(e.text)
             with store.lock:
                 lead["live"] = "\n".join(live)[-4000:]
-            store.save_and_push()
+            store.save_soon()
         else:
             for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
                 if e.kind == "turn_end":

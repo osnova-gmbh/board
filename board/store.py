@@ -2,6 +2,7 @@
 and pushing it to the page (server-sent events), and the decisions log. Every module changes store.state in place."""
 import calendar
 import collections
+from contextvars import ContextVar
 import json
 import os
 import pathlib
@@ -198,9 +199,14 @@ def drop_old_live() -> None:
             m.pop("live", None)
 
 
+_save_generation = 0
+_live_only = ContextVar("live_only", default=False)
+
+
 def save_and_push():
+    global _save_generation
     with lock:
-        clear_expired_snoozes()
+        expired = clear_expired_snoozes()
         keep_orch_buttons()
         drop_old_live()
         # Retire unsafe global grants inherited from an older board on the next save.
@@ -213,10 +219,15 @@ def save_and_push():
         # (once indented) under this lock on every change, and at 9.7 MB every click on the page waited for it (11 Dec)
         payload = json.dumps(state)
         tmp = config.STATE_FILE.with_suffix(".tmp")
-        tmp.write_text(payload, encoding="utf-8")
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
         placed = _place(tmp)
-        page_payload.feed.publish(state)       # to the open pages: only what changed of what they show (board/payload.py)
-    _after_place(placed)
+        _save_generation += 1
+        generation = _save_generation
+        page_payload.feed.publish(state, live_only=_live_only.get() and not expired)       # to the open pages: only what changed of what they show (board/payload.py)
+    _after_place(placed, generation)
 
 
 # Windows: replacing state.json fails while another program has it open without sharing delete (a virus scanner or
@@ -283,7 +294,8 @@ def holders(path: pathlib.Path) -> str:
 
 def save_problem() -> str:
     """The line the page's header and the orchestrator's notes show while saves fail, or ''."""
-    tr = save_trouble
+    with lock:
+        tr = save_trouble.copy()
     if not tr or not tr.get("told"):
         return ""
     held = f" {tr['holder']} holds it open." if tr.get("holder") else " Another program holds it open."
@@ -291,39 +303,44 @@ def save_problem() -> str:
             f"{pending_file().name}, and keeps trying; stop that program to end it.")
 
 
-def _after_place(placed: bool) -> None:
-    """Outside the lock: what a save that could, or could not, replace state.json leads to."""
-    if placed:
-        if save_trouble:
-            was = dict(save_trouble)
-            save_trouble.clear()
-            pending_file().unlink(missing_ok=True)
-            print(f"state.json saved again (not since {was['since']}, {was['fails']} saves)", flush=True)
-            log_decision({"thread": "ORCH", "decision": "state-saved-again", "source": "rule",
-                          "reason": f"state.json could be replaced again after {was['fails']} failed saves since {was['since']}"})
-        return
-    first = not save_trouble
-    if first:
-        save_trouble.update(since=now(), since_s=time.time(), fails=0, holder="", told=False)
-    save_trouble["fails"] += 1
-    if first:
-        print("state.json is held by another program: this save went to state.pending.json; trying again", flush=True)
-    if not save_trouble["told"] and time.time() - save_trouble["since_s"] >= SAVE_WARN_S:
-        save_trouble["holder"] = holders(config.STATE_FILE)
-        save_trouble["told"] = True
-        print(save_problem(), flush=True)
-        log_decision({"thread": "ORCH", "decision": "state-not-saved", "source": "rule", "holder": save_trouble["holder"],
-                      "reason": save_problem()})
-    if _retry[0] is None:                    # keep trying even when nothing else changes
-        timer = threading.Timer(SAVE_RETRY_S, _retry_save)
-        timer.daemon = True
-        _retry[0] = timer
-        timer.start()
+def _after_place(placed: bool, generation: int) -> None:
+    with lock:
+        # A newer placement owns both the recovery file and the retry state.
+        if generation != _save_generation:
+            return
+        if placed:
+            if save_trouble:
+                was = dict(save_trouble)
+                save_trouble.clear()
+                pending_file().unlink(missing_ok=True)
+                print(f"state.json saved again (not since {was['since']}, {was['fails']} saves)", flush=True)
+                log_decision({"thread": "ORCH", "decision": "state-saved-again", "source": "rule",
+                              "reason": f"state.json could be replaced again after {was['fails']} failed saves since {was['since']}"})
+            return
+        first = not save_trouble
+        if first:
+            save_trouble.update(since=now(), since_s=time.time(), fails=0, holder="", told=False)
+        save_trouble["fails"] += 1
+        if first:
+            print("state.json is held by another program: this save went to state.pending.json; trying again", flush=True)
+        if not save_trouble["told"] and time.time() - save_trouble["since_s"] >= SAVE_WARN_S:
+            save_trouble["holder"] = holders(config.STATE_FILE)
+            save_trouble["told"] = True
+            print(save_problem(), flush=True)
+            log_decision({"thread": "ORCH", "decision": "state-not-saved", "source": "rule", "holder": save_trouble["holder"],
+                          "reason": save_problem()})
+        if _retry[0] is None:                    # keep trying even when nothing else changes
+            timer = threading.Timer(SAVE_RETRY_S, _retry_save)
+            timer.daemon = True
+            _retry[0] = timer
+            timer.start()
 
 
 def _retry_save() -> None:
-    _retry[0] = None
-    if save_trouble:
+    with lock:
+        _retry[0] = None
+        retry = bool(save_trouble)
+    if retry:
         save_and_push()
 
 
@@ -339,7 +356,12 @@ _soon: list[threading.Timer | None] = [None]
 def _save_soon_now() -> None:
     with _soon_lock:
         _soon[0] = None
-    save_and_push()
+    # The timer coalesces display-only changes. Concurrent ordinary saves still invalidate stats.
+    token = _live_only.set(True)
+    try:
+        save_and_push()
+    finally:
+        _live_only.reset(token)
 
 
 def save_soon() -> None:

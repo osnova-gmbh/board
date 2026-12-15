@@ -28,7 +28,7 @@ ACTIVE = ("queued", "running", "steering", "pending", "held")
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # the parts of the state the page reads
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
-BACKLOG = 200            # a page this many updates behind gets the whole page state again instead
+BACKLOG = 200            # a stalled page reconnects for a fresh snapshot after this many updates
 
 
 def needs_live(m: dict[str, Any]) -> bool:
@@ -56,7 +56,7 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
     the same rule (optSent in static/board.js). A button an answer offers again after that is a new request (11 Dec:
     "start t4 when bootstrap passes" stayed grey in the orchestrator's chat for good because it was sent once before,
     and its row button was refused with only a small line)."""
-    ms = [m for m in messages if m.get("thread") == tid and m.get("state") != "deleted"]
+    ms = [m for m in messages if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"]
     last = max((i for i, m in enumerate(ms) if m.get("answer")), default=-1)
     return any(str(m.get("text") or "").strip() == text.strip() and (i > last or m.get("state") in ACTIVE)
                for i, m in enumerate(ms))
@@ -64,9 +64,12 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
 
 def page_state(state: dict[str, Any]) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
-    raw_threads = state.get("threads") or {}
+    raw = state.get("threads")
+    raw_threads = {k: t for k, t in raw.items() if isinstance(t, dict)} if isinstance(raw, dict) else {}
+    messages = state.get("messages")
+    messages = messages if isinstance(messages, list) else []
     by: dict[str, list[dict[str, Any]]] = {}
-    for m in state.get("messages") or []:
+    for m in messages:
         if isinstance(m, dict) and m.get("state") != "deleted":
             by.setdefault(str(m.get("thread")), []).append(m)
     sent: set[int] = set()
@@ -88,7 +91,8 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             first[tid] = str(m0.get("startedAt") or m0.get("at") or "")
     auto: dict[str, int] = {}
     perms = []
-    for p in state.get("permissions") or []:
+    permissions = state.get("permissions")
+    for p in permissions if isinstance(permissions, list) else []:
         if not isinstance(p, dict):
             continue
         tid = str(p.get("thread"))
@@ -110,9 +114,9 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
         threads["ORCH"]["rounds"] = {"on": r.get("on") is not False, "every_min": r.get("every_min") or 15,
                                      "last": r.get("last") if isinstance(r.get("last"), dict) else None}
     return {"threads": threads,
-            "messages": [_msg(m) for m in state.get("messages") or [] if isinstance(m, dict) and id(m) in sent],
+            "messages": [_msg(m) for m in messages if isinstance(m, dict) and id(m) in sent],
             "permissions": perms,
-            "batches": state.get("batches") or {},
+            "batches": state.get("batches") if isinstance(state.get("batches"), dict) else {},
             "alwaysAllowed": state.get("alwaysAllowed") or {}}
 
 
@@ -139,6 +143,7 @@ class Feed:
         self.porder: list[str] = []
         self.allowed = "{}"
         self.batches = "{}"
+        self.stats_version = 0
         self.seq = 0
         self.ready = False
         self.listeners: list[queue.Queue[str]] = []
@@ -203,29 +208,33 @@ class Feed:
                 + '],"permissions":[' + ",".join(self.perms[i] for i in self.porder)
                 + f'],"batches":{self.batches},"alwaysAllowed":{self.allowed}}}')
 
-    def publish(self, state: dict[str, Any]) -> None:
+    def publish(self, state: dict[str, Any], *, live_only: bool = False) -> None:
         """After a change (store.save_and_push, under store.lock): what changed goes to every open page."""
+        if not live_only:
+            self.stats_version += 1
         if not self.listeners and not self.ready:
             return
         if not self.listeners:                   # nobody listens: the mirror waits for the next page to connect
             self.ready = False
             return
-        upd = self.update(state)
+        self._broadcast(self.update(state))
+
+    def _broadcast(self, upd: str) -> None:
         if upd:
             for q in list(self.listeners):
-                q.put(upd)
+                try:
+                    if isinstance(q, queue.Queue):
+                        q.put_nowait(upd)
+                    else:  # Older listeners registered directly through store.listeners
+                        q.put(upd, block=False)
+                except queue.Full:
+                    self.unsubscribe(q)  # EventSource reconnects with a fresh snapshot
 
     def subscribe(self, state: dict[str, Any]) -> queue.Queue[str]:
-        """A page connects (under store.lock): its queue starts with the whole page state, then each update."""
-        if not self.ready or not self.listeners:
-            self.update(state)
-        else:
-            upd = self.update(state)             # what changed since the last update goes to the others first
-            if upd:
-                for other in list(self.listeners):
-                    other.put(upd)
-        q: queue.Queue[str] = queue.Queue()
-        q.put(self.full())
+        """A page connects under store.lock. Bring existing subscribers up to date first."""
+        self._broadcast(self.update(state))
+        q: queue.Queue[str] = queue.Queue(maxsize=BACKLOG)
+        q.put_nowait(self.full())
         self.listeners.append(q)
         return q
 
