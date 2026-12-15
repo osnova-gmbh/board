@@ -375,12 +375,12 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
     manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
-    manifest["videos"] = sorted(set([*manifest.get("videos", []), Path(video).relative_to(OUT).as_posix()]))
+    manifest["videos"] = sorted(set([*manifest.get("videos", []), Path(video).relative_to(OUT.resolve()).as_posix()]))
     from board import config
     revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     manifest.setdefault("settings_verification", {})[str(viewport_width)] = {"revision": revision, "url": url,
         "settings_file": str(tmp_path / "settings.json"), "policy_file": str(tmp_path / "policy.json"),
-        "browser_errors": errors, "video": Path(video).relative_to(OUT).as_posix()}
+        "browser_errors": errors, "video": Path(video).relative_to(OUT.resolve()).as_posix()}
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
     # A fresh Board process must read the same settings and policy from disk.
@@ -395,3 +395,6 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.locator(".who-name")).to_contain_text("t669-production")
         browser.close()
+
+    manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
