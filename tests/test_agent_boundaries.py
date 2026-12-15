@@ -483,7 +483,7 @@ class RunsUseTheStartCopy(unittest.TestCase):
         import policy_hook
         with mock.patch.object(engines.get("claude"), "hook_fails_closed", return_value=True):      # a Claude Code that knows the field
             hooks = json.loads(agents.claude_settings())["hooks"]["PreToolUse"]
-        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell"})
+        self.assertEqual({h["matcher"] for h in hooks}, {"Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit"})
         for h in hooks:
             cmd = h["hooks"][0]
             self.assertEqual(cmd["onFailure"], "block")
