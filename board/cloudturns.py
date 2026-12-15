@@ -112,7 +112,7 @@ def abandon(tid: str, expected_run: str, why: str) -> str:
     mids = {str(m["id"]) for m in messages if m.get("id")}
     if record.get("message"):
         mids.add(str(record["message"]))
-    record.update(status="abandoned", remote_status="unknown", by="user", at=store.now(), reason=why,
+    record.update(status="abandoned", remote_status="unknown", by="user", at=store.now(), reason=why, previous_hold=t.get("hold"),
                   blocked_messages=sorted(mids))
     if not path.exists():
         path.mkdir(parents=True)
@@ -126,7 +126,7 @@ def abandon(tid: str, expected_run: str, why: str) -> str:
             _write_json(destination, record)
     store.log_decision({"thread": tid, "decision": "cloud-request-abandoned", "source": "user",
                         "run": expected_run, "session": record.get("session"), "remote_status": "unknown", "reason": why})
-    if not t.get("hold"):
+    if not t.get("hold") or t["hold"].get("by") != "user":
         holds.put(tid, t, "native cloud request abandoned locally; remote status unknown", "user", stop=True)
     else:
         t["hold"] = dict(t["hold"], stop=True)
@@ -165,7 +165,6 @@ def _write_json(path: pathlib.Path, record: dict[str, Any]) -> None:
         out.flush()
         os.fsync(out.fileno())
     temporary.replace(path)
-
 
 
 def claim(cfg: dict[str, Any]) -> pathlib.Path | None:

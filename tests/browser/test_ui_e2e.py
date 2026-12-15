@@ -906,3 +906,57 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def test_user_can_abandon_local_cloud_request_without_remote_submission(tmp_path):
+    import hashlib
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    thread = state["threads"]["T509"]
+    thread.update(cloud=True, cloudProvider="codex", cloudSid="remote", cloudPick="saved-model",
+                  cloudModel="saved-model", cloudEnv="saved-env", cloudSessionEnv="saved-env",
+                  run="idle", runId="r1", status="need", cwd=str(tmp_path))
+    state["messages"].append({"id": "native-request", "thread": "T509", "state": "failed", "text": "work",
+                              "answer": "native stream disconnected", "at": thread["updated"]})
+    path.write_text(json.dumps(state), encoding="utf-8")
+    cfg = {"thread": "T509", "message": "native-request", "run": "r1", "session": "remote",
+           "model": "saved-model", "environment": "saved-env",
+           "request_guard": str(tmp_path / "cloud-requests" / hashlib.sha256(b"T509").hexdigest())}
+    child = subprocess.run([sys.executable, "-c", "import json,sys; from board import cloudturns; cloudturns.claim(json.loads(sys.argv[1]))",
+                            json.dumps(cfg)], cwd=ROOT, env={**os.environ, "BOARD_DATA": str(tmp_path)},
+                           capture_output=True, text=True, timeout=15)
+    assert child.returncode == 0, child.stderr
+    guard = Path(cfg["request_guard"])
+    with server(tmp_path) as (url, _log), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context()
+        page = context.new_page()
+        page.goto(url)
+        body = {"thread": "T509", "run": "r1", "reason": "abandon local collection; remote state is unknown",
+                "acknowledge_remote_unknown": True}
+        anonymous = pw.request.new_context()
+        denied = anonymous.post(url + "/api/threads/cloud-request/abandon", data={**body, "source": "user"},
+                                headers={"Origin": url})
+        assert denied.status == 403
+        anonymous.dispose()
+        stale = context.request.post(url + "/api/threads/cloud-request/abandon", data={**body, "run": "stale"},
+                                     headers={"Origin": url})
+        assert stale.status == 409 and guard.exists()
+        outcome = page.evaluate("""async body => {
+            const response = await fetch('/api/threads/cloud-request/abandon', {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+            return {status: response.status, body: await response.json()};
+        }""", body)
+        assert outcome["status"] == 200 and outcome["body"]["submitted"] is False
+        assert outcome["body"]["remote_status"] == "unknown" and outcome["body"]["held"] is True
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["threads"]["T509"]["hold"]["stop"] is True
+        assert saved["threads"]["T509"]["cloudSid"] == "remote"
+        assert not guard.exists()
+        archive = guard.parent / "abandoned" / (guard.name + "-" + hashlib.sha256(b"r1").hexdigest())
+        assert json.loads((archive / "request.json").read_text())["remote_status"] == "unknown"
+        assert (archive / "guard" / "request.json").is_file()
+        assert not (tmp_path / "logs" / "T509-r1.jsonl").exists()
+        context.close()
+        browser.close()

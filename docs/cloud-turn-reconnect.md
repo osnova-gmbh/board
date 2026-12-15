@@ -84,12 +84,13 @@ The authenticated Board page may POST `/api/threads/cloud-request/abandon` with
 This is an explicit user decision to abandon local result collection, not a provider terminal-status receipt.
 Agents, the orchestrator and a forged `source: "user"` cannot authorize it. The expected run must match the
 native receipt; the local watcher must be verifiably gone. Unreadable receipts, unknown watcher identity,
-running/closed/held work and stale requests remain blocked. No actual request was abandoned during development.
+running/closed/proposed work and stale requests remain blocked. No actual request was abandoned during development.
 
 Abandonment records a `cloud-request-abandoned` user decision and archives the receipt/guard under
 `BOARD_DATA/cloud-requests/abandoned/`. It retains permanent message tombstones under `collected/`, stops queued
 messages, and persists a user stop hold before releasing the guard. If saving fails, the guard stays blocked.
-Existing holds and provider/model/environment/session settings are preserved. No remote request is submitted,
+Existing user holds and provider/model/environment/session settings are preserved; an orchestrator hold is
+superseded by the user stop hold, with the previous hold retained in the audit. No remote request is submitted,
 resumed or cancelled, no session is replaced, and remote status remains **unknown**. Old message IDs cannot run
 again. The user must separately release the hold and give fresh instructions before new work can start; this
 may still encounter the provider's active-turn rejection. Retained audit receipts are deliberate records, not

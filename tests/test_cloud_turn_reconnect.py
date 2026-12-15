@@ -62,7 +62,7 @@ class Reconnect(unittest.TestCase):
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def abandon_request(self, *, cookie=True, agent="", **body):
+    def abandon_request(self, *, cookie=True, agent="", save_failure=False, **body):
         class Request(web.H):
             def _agent(self):
                 return agent
@@ -81,7 +81,8 @@ class Reconnect(unittest.TestCase):
                            "Origin": f"http://127.0.0.1:{config.PORT}"}
         if cookie:
             request.headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        with mock.patch.object(store, "save_and_push"), mock.patch.object(runs, "spawn", side_effect=AssertionError("must not submit")):
+        with mock.patch.object(store, "save_and_push", side_effect=OSError("save failed") if save_failure else None), \
+                mock.patch.object(runs, "spawn", side_effect=AssertionError("must not submit")):
             request.do_POST()
         return request.out
 
@@ -114,6 +115,28 @@ class Reconnect(unittest.TestCase):
                 self.assertTrue(cloudturns.guard(self.tid).exists())
         cloudturns.receipt(cloudturns.guard(self.tid), watcher_pid=os.getpid())
         self.assertEqual(self.abandon_request()[0], 409)
+
+    def test_failed_save_keeps_guard_and_explicit_retry_can_finish(self):
+        self.dead_claim()
+        with self.assertRaises(OSError):
+            self.abandon_request(save_failure=True)
+        self.assertTrue(cloudturns.guard(self.tid).exists())
+        self.assertTrue(self.thread["hold"]["stop"])
+        self.assertEqual(self.abandon_request()[0], 200)
+        self.assertFalse(cloudturns.guard(self.tid).exists())
+
+    def test_abandonment_preserves_user_hold_and_refuses_closed_or_proposed_work(self):
+        self.dead_claim()
+        for change in ({"status": "done"}, {"held": True}):
+            self.thread.update(change)
+            before = dict(self.thread)
+            self.assertEqual(self.abandon_request()[0], 409)
+            self.assertEqual(self.thread, before)
+            for key in change:
+                self.thread.pop(key)
+        self.thread["hold"] = {"by": "user", "why": "wait for my decision", "at": "original", "stop": False}
+        self.assertEqual(self.abandon_request()[0], 200)
+        self.assertEqual(self.thread["hold"], {"by": "user", "why": "wait for my decision", "at": "original", "stop": True})
 
     def test_explicit_abandonment_archives_unknown_request_and_never_replays_it(self):
         self.dead_claim()
