@@ -86,6 +86,8 @@ def check_payload(page):
 
 
 def capture(page, screenshots, filename, view):
+    if view == "main":
+        page.locator(".toolbar").evaluate("el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
     page.screenshot(path=OUT / filename, animations="disabled")
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 

@@ -840,7 +840,7 @@
       const result=await post("/api/accept-done",{threads:Object.fromEntries(ready.map(t=>[t.id,t.updated]))},SLOW_WAIT);
       status(result.closed.length ? "Accepted "+result.closed.join(", ") : "No completed threads to accept.");
     }catch(err){ status(err.message,true); }
-    finally{ button.disabled=false; }
+    finally{ renderTable(); }
   });
 
   // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
