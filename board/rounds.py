@@ -349,7 +349,7 @@ def relist(entry: Any, sig: str) -> bool:
 
 
 def reconcile_handoffs(now_s: float) -> None:
-    """Retire completed round references. Two ignored rounds return a handoff to the user.
+    """Retire completed round references. Three ignored rounds return a handoff to the user.
 
     Queued/running rounds never count. Failed/timed-out rounds count once too, so
     repeated ORCH failures cannot hide an unresolved handoff forever. Under lock.
@@ -378,12 +378,12 @@ def reconcile_handoffs(now_s: float) -> None:
         misses = int(entry.get("misses", 0)) if isinstance(entry, dict) else 0
         if m and m.get("state") != "deleted":
             misses += 1
-        if misses >= 2:
+        if misses >= 3:
             item = textrules.short(t["handoff"].get("item"), 200)
             t.pop("handoff", None)
             t.pop("parked", None)
             t["status"], t["complete"] = "need", False
-            t["needs"] = ("The orchestrator left this handoff unresolved after two review rounds: " + item
+            t["needs"] = ("The orchestrator left this handoff unresolved after three review rounds: " + item
                           + ". Please decide how to continue; no run or explicit wait was started.")
             t["updated"] = store.now()
             t["lastDecision"] = {"kind": "ask-user", "source": "rule", "at": store.now(),

@@ -246,6 +246,26 @@ class Api(Base):
         self.assertEqual(self.stopped, [])
         self.assertEqual(store.state["messages"][0]["state"], "queued")    # the last "commit and push" still runs
 
+    def test_waiting_resume_action_lifts_user_hold_and_starts_once(self):
+        t = store.state["threads"]["T114"]
+        holds.put("T114", t, "stop all agents", "user", stop=True)
+        code, out = call("/api/send", {"thread": "T114", "text": holds.RELEASE_TEXT})
+        self.assertEqual(code, 200, out)
+        self.assertNotIn("hold", t)
+        self.assertEqual(len(self.started), 1)
+        self.assertEqual(self.started[0]["text"], holds.RELEASE_TEXT)
+
+    def test_waiting_resume_action_preserves_scheduled_start(self):
+        t = store.state["threads"]["T114"]
+        t["startWhen"] = {"text": "CI finishes", "conditions": []}
+        holds.put("T114", t, "stop all agents", "user", stop=True)
+        code, out = call("/api/send", {"thread": "T114", "text": holds.RELEASE_TEXT})
+        self.assertEqual(code, 200, out)
+        self.assertTrue(out["released"])
+        self.assertNotIn("hold", t)
+        self.assertEqual(t["startWhen"]["text"], "CI finishes")
+        self.assertEqual(self.started, [])
+
     def test_release(self):
         call("/api/threads/hold", {"thread": "T114", "why": "moved to the cloud"}, cookie=False, agent="ORCH")
         self.assertEqual(call("/api/threads/release", {"thread": "T114"}, cookie=False, agent="ORCH"),

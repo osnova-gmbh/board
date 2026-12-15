@@ -40,11 +40,11 @@
   let snoozeOpen=null;
   const snoozed=t=>!!(t&&t.snoozeUntil&&Date.parse(t.snoozeUntil)>Date.now());
   // a thread on hold (moved to the cloud, or stopped on an order): nothing starts it until you write to it. it stays
-  // waiting unless the user set the hold; user holds belong to needs you. It sinks to the bottom, dimmed.
+  // waiting, including user holds. It sinks to the bottom, dimmed.
   const onHold=t=>!!(t&&t.hold&&t.status!=="done");
   // who holds it: you (the page, your stop) or the orchestrator (relaying an order, or parking a thread until
   // something else happens, such as an experiment's judge). a hold the orchestrator set is not yours: its row sits
-  // under "waiting" and says so; a hold you set stays under "needs you". neither is a card in the deck: a hold waits
+  // under "waiting" and says so; a hold you set waits there too. neither is a card in the deck: a hold waits
   // for what its reason says, and you lift it whenever you write to the thread (12 Dec: 13 parked experiment threads
   // filled the deck as "kept for you")
   const heldByYou=t=>onHold(t)&&t.hold.by==="user";
@@ -263,6 +263,8 @@
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,waiting:0,done:0};
+    $("waiting-actions").hidden=filter!=="waiting"||!resumableHeld().length;
+    $("resume-held").disabled=resumingHeld;
     threads.filter(t=>!isOrch(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
     $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-waiting").textContent=c.waiting||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
     const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`Accept done (${readyN})`:"Accept done"; accBtn.disabled=!readyN; }
@@ -402,7 +404,20 @@
   // A thread waiting to start belongs to waiting while its condition can still happen.
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"waiting":"need"):busy(t)?"working":t.status==="done"?"done":snoozed(t)?"waiting":heldByYou(t)||waitStart(t)&&t.startWhen.blocked?"need":(onHold(t)||t.held||t.startWhen||t.waitFor||t.handoff||t.parked||t.limit||t.waitingReview||t.waitingProbe)?"waiting":"need";
+  const tabOf=t=>waitingPerms(t.id).length?(onHold(t)||snoozed(t)?"waiting":"need"):busy(t)?"working":t.status==="done"?"done":snoozed(t)?"waiting":!onHold(t)&&waitStart(t)&&t.startWhen.blocked?"need":(onHold(t)||t.held||t.startWhen||t.waitFor||t.handoff||t.parked||t.limit||t.waitingReview||t.waitingProbe)?"waiting":"need";
+  // Reuse the same user actions as each held row, including scheduled starts and legacy proposals.
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held));
+  let resumingHeld=false;
+  $("resume-held").onclick=async()=>{
+    if(resumingHeld) return;
+    resumingHeld=true; renderTable();
+    const failures=[];
+    try{ for(const t of resumableHeld()){
+      try{ await post("/api/send",{thread:t.id,text:t.held?"Board: start this thread.":"The hold is lifted: continue where you stopped."},SLOW_WAIT); }
+      catch(err){ failures.push(t.id+": "+err.message); }
+    } } finally { resumingHeld=false; renderTable(); }
+    if(failures.length) status(failures.join("; "),true);
+  };
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
