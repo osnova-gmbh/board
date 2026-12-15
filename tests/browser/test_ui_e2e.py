@@ -584,3 +584,39 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
                 ctx.close()
         browser.close()
+
+
+@pytest.mark.parametrize("cap_kind", ["per_thread", "per_day"])
+def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
+    """The real send-now dispatcher refuses paid work before touching a CLI, even with continuity disabled."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    tid = "Tcap"
+    thread = {"id": tid, "title": "isolated paid admission", "goal": "verify cap", "engine": "pi", "cwd": str(tmp_path),
+              "status": "working", "run": "idle", "hold": {"by": "user", "why": "wait for test", "at": stamp}}
+    message = {"id": "cap-message", "thread": tid, "text": "do not launch a paid model", "state": "queued", "at": stamp}
+    (tmp_path / "state.json").write_text(json.dumps({"threads": {tid: thread}, "messages": [message], "permissions": [], "alwaysAllowed": {}}))
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False,
+        "cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
+    (tmp_path / "usage.jsonl").write_text(json.dumps({"ev": "start", "run": "past-paid-run", "thread": tid if cap_kind == "per_thread" else "Tother",
+        "engine": "pi", "cost": 5 if cap_kind == "per_thread" else 20, "at": time.time()}) + "\n")
+    with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page()
+        page.goto(url)
+        response = page.request.post(url + "/api/send-now", data={"id": "cap-message"}, headers={"Origin": url})
+        assert response.status == 200, response.text()
+        disk = json.loads((tmp_path / "state.json").read_text())
+        saved = next(m for m in disk["messages"] if m["id"] == "cap-message")
+        assert saved["state"] == "failed" and cap_kind.replace("_", " ") in saved["answer"]
+        assert disk["threads"][tid]["run"] == "idle"
+        assert not disk["threads"][tid].get("pid")
+        assert not (tmp_path / "runs").exists()
+        observed = page.request.get(url + "/api/state").json()["threads"][tid]
+        assert "cost cap" in observed["needs"]
+        browser.close()
+    with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page()
+        page.goto(url)
+        assert "cost cap" in page.request.get(url + "/api/state").json()["threads"][tid]["needs"]
+        browser.close()
