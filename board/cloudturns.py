@@ -123,7 +123,8 @@ def abandon(tid: str, expected_run: str, why: str) -> str:
     for mid in mids:
         destination = collected(path, mid)
         if not destination.exists():
-            _write_json(destination, record)
+            _write_json(destination, {"thread": tid, "message": mid, "run": expected_run,
+                                      "provider": "codex", "status": "abandoned", "at": record["at"]})
     store.log_decision({"thread": tid, "decision": "cloud-request-abandoned", "source": "user",
                         "run": expected_run, "session": record.get("session"), "remote_status": "unknown", "reason": why})
     if not t.get("hold") or t["hold"].get("by") != "user":
@@ -148,7 +149,8 @@ def finish_abandon(tid: str, expected_run: str) -> str:
     try:
         record = json.loads((path / "request.json").read_text(encoding="utf-8"))
         audit = json.loads((archive / "request.json").read_text(encoding="utf-8"))
-        if record.get("run") != expected_run or audit.get("run") != expected_run or audit.get("by") != "user":
+        if (not isinstance(record, dict) or not isinstance(audit, dict) or record.get("run") != expected_run
+                or audit.get("run") != expected_run or audit.get("by") != "user"):
             return "the request changed while abandonment was saved; admission remains blocked"
         _write_json(archive / "released.json", {"run": expected_run, "at": store.now()})
         path.rename(archive / "guard")

@@ -917,6 +917,9 @@ def test_user_can_abandon_local_cloud_request_without_remote_submission(tmp_path
     thread.update(cloud=True, cloudProvider="codex", cloudSid="remote", cloudPick="saved-model",
                   cloudModel="saved-model", cloudEnv="saved-env", cloudSessionEnv="saved-env",
                   run="idle", runId="r1", status="need", cwd=str(tmp_path))
+    thread["hold"] = {"by": "user", "why": "wait for my decision", "at": thread["updated"], "stop": True}
+    state["messages"].append({"id": "queued-native-work", "thread": "T509", "state": "queued", "text": "work",
+                              "at": thread["updated"]})
     state["messages"].append({"id": "native-request", "thread": "T509", "state": "failed", "text": "work",
                               "answer": "native stream disconnected", "at": thread["updated"]})
     path.write_text(json.dumps(state), encoding="utf-8")
@@ -952,6 +955,8 @@ def test_user_can_abandon_local_cloud_request_without_remote_submission(tmp_path
         assert outcome["body"]["remote_status"] == "unknown" and outcome["body"]["held"] is True
         saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved["threads"]["T509"]["hold"]["stop"] is True
+        assert saved["threads"]["T509"]["hold"]["why"] == "wait for my decision"
+        assert next(m for m in saved["messages"] if m["id"] == "queued-native-work")["state"] == "stopped"
         assert saved["threads"]["T509"]["cloudSid"] == "remote"
         assert not guard.exists()
         archive = guard.parent / "abandoned" / (guard.name + "-" + hashlib.sha256(b"r1").hexdigest())
