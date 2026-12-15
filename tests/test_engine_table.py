@@ -37,7 +37,7 @@ class Table(unittest.TestCase):
         self.assertEqual(agents.WORK_ONLY, ("pi", "antigravity"))
         self.assertEqual(continuity.PAID, ("pi", "antigravity"))
         self.assertEqual(continuity.READ_ONLY_ENGINES, ("claude", "codex", "pi", "antigravity"))
-        self.assertEqual(reviews.REVIEW_ENGINES, ("claude", "codex", "pi"))
+        self.assertEqual(reviews.REVIEW_ENGINES, ("claude", "codex", "pi", "antigravity"))
         self.assertEqual(runs.COMPACT_ENGINES, ("claude", "codex", "pi"))
         self.assertEqual(threads.ENGINE_SID, {"claude": "ccid", "codex": "codex_sid", "pi": "pi_sid", "antigravity": "agy_sid"})
         self.assertEqual(continuity.SIDS, threads.ENGINE_SID)
