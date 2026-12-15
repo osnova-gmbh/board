@@ -86,7 +86,10 @@ def capture(page, screenshots, filename, view):
 
 
 def check_grouping(page, screenshots):
-    toggle = page.locator("#group-batches")
+    toggle = page.locator("thead tr:first-child #group-batches")
+    expect(toggle).to_have_count(1)
+    expect(toggle).to_have_attribute("aria-label", "Group multi-thread batches")
+    expect(page.locator(".toolbar #group-batches")).to_have_count(0)
     headers = page.locator("tr.batch-head")
     members = page.locator("tr.in-batch")
     rows = page.locator("#rows tr[data-t]")

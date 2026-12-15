@@ -39,7 +39,6 @@
         <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
         <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
         <button class="view-switch dash-open" id="dash-open" aria-pressed="false" title="stats: threads per day, their size, and the decisions that reached you">stats</button>
-        <button id="group-batches" class="btn new-thread" type="button" aria-pressed="false" title="Group multi-thread batches under collapsible headers">group</button>
         <button class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
         <button class="new-thread" id="accept-done" title="Close threads marked complete">Accept done</button>
       </div>
@@ -62,7 +61,7 @@
     <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
     <div class="table-container">
       <table>
-        <thead><tr><th>thread</th><th>goal · where it stands</th><th>next</th><th>action</th><th>updated</th></tr></thead>
+        <thead><tr><th>thread</th><th><span class="goal-heading">goal · where it stands<button id="group-batches" type="button" aria-pressed="false" aria-label="Group multi-thread batches" title="Group multi-thread batches"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h8"/></svg></button></span></th><th>next</th><th>action</th><th>updated</th></tr></thead>
         <tbody id="rows"><tr><td colspan="5"><div class="empty"><strong>loading the threads</strong><p>the orchestrator keeps this list current. it appears here as soon as the store answers.</p></div></td></tr></tbody>
       </table>
       <div id="thread-gap" aria-hidden="true" style="height:0;pointer-events:none"></div>
