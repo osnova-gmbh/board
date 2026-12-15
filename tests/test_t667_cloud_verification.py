@@ -79,3 +79,100 @@ def test_goal_reached_cannot_hide_missing_verification(board, admission):
 def test_live_success_not_reopened(board):
     _, _, rules, _ = board
     assert not rules.verification_gap("Live queue trial passed. Real SQLite tests passed; all checks executed.")
+
+
+def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
+    """Use a real git checkout and HTTP transport, retaining ownership/CI/queue logic."""
+    import http.server
+    import subprocess
+    import threading
+    import urllib.request
+    from board import cloudmerge
+
+    own, store, _, data = board
+    policy = cloudmerge.policy
+    repo = data / "repo"
+    repo.mkdir()
+    subprocess.run(["git", *own.config.GIT_SAFE, "init", str(repo)], check=True, capture_output=True)
+    subprocess.run(["git", *own.config.GIT_SAFE, "-C", str(repo), "remote", "add", "origin", "https://github.com/org/repo.git"],
+                   check=True, capture_output=True)
+    policy_file = data / "policy.json"
+    policy_file.write_text(json.dumps({"repo_rules": [{"repo": "org/repo", "allow": ["admin-merge"]}]}))
+    monkeypatch.setattr(policy, "POLICY_FILE", policy_file)
+    monkeypatch.setattr(policy, "FORCED", None)
+    monkeypatch.setattr(policy, "_cache", {})
+    monkeypatch.delenv("BOARD_POLICY", raising=False)
+    monkeypatch.setenv("BOARD_MERGE_QUEUE", "trunk")
+    monkeypatch.setattr(policy, "PR_STATE", None)
+    monkeypatch.setattr(policy, "PR_GREEN", None)
+    info = {**facts(), "state": "OPEN", "baseRefName": "develop", "comments": [],
+            "statusCheckRollup": [{"name": "tests", "conclusion": "SUCCESS"}]}
+    received = []
+
+    class GitHub(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            received.append(args)
+            if args[:2] == ["pr", "comment"]:
+                info["comments"].append({"body": args[-1], "createdAt": "2026-02-03T00:00:00Z"})
+                result = {}
+            elif args[0] == "pr":
+                result = info
+            elif args[1] == "user":
+                result = {"login": "owner"}
+            elif "/compare/" in args[1]:
+                result = {"behind_by": 0}
+            else:
+                result = {"default_branch": "develop"}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
+    worker = threading.Thread(target=server.serve_forever)
+    worker.start()
+
+    def transport(args, cwd):
+        request = urllib.request.Request(f"http://127.0.0.1:{server.server_port}", data=json.dumps(args).encode(), method="POST")
+        with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310 -- fixed loopback HTTP test server
+            return json.load(response)
+
+    monkeypatch.setattr(cloudmerge, "VIEW", transport)
+    monkeypatch.setattr(policy, "_gh_json", transport)
+    monkeypatch.setattr(cloudmerge, "RUN", lambda args, cwd: (0, json.dumps(transport(args, cwd))))
+    thread = {"cloud": True, "engine": "codex", "created": "2026-02-01T00:00:00Z", "cwd": str(repo)}
+    monkeypatch.setitem(store.state["threads"], "T667", thread)
+    try:
+        result = cloudmerge.request("T667", "org/repo", 12, "a" * 40)
+        assert result["ok"] and result["queued"]
+        assert info["comments"][0]["body"] == "/trunk merge"
+        assert "Trunk Merge Queue" in cloudmerge.reply_text("org/repo", 12, "a" * 40, result)
+        assert cloudmerge.request("T667", "org/repo", 12, "a" * 40)["already"]
+        assert len([a for a in received if a[:2] == ["pr", "comment"]]) == 1
+        (data / "own-branches/T667.json").unlink()
+        cloudmerge._attribute_references("T667", [("org/repo", 12)])
+        assert own.of("T667") == {"fix/t667-cloud"}
+        assert len([a for a in received if a[:2] == ["pr", "comment"]]) == 1
+        for unsafe in ("main", "master", "staging", "production", "prod", "release2026"):
+            info["headRefName"] = unsafe
+            assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        info["headRefName"] = "fix/t667-cloud"
+        (data / "own-branches/T667.json").unlink()
+        info["createdAt"] = "2026-01-01T00:00:00Z"
+        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        info["createdAt"] = facts()["createdAt"]
+        (data / "own-branches/T9.json").write_text(json.dumps(["fix/t667-cloud"]))
+        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        (data / "own-branches/T9.json").unlink()
+        info["baseRefName"] = "staging"
+        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        info["baseRefName"] = "develop"
+        info["isCrossRepository"] = True
+        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
