@@ -154,12 +154,14 @@ def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: 
         except (OSError, ValueError):
             old = {}
         evidence = old.get("attributions", []) if isinstance(old, dict) else []
-        if basis not in evidence:
+        new_evidence = basis not in evidence
+        if new_evidence:
             evidence.append(basis)
         tmp = f.with_suffix(".tmp")
         tmp.write_text(json.dumps({"branches": names[-MAX:], "attributions": evidence[-MAX:]}, indent=2), encoding="utf-8")
         tmp.replace(f)
-    store.log_decision({"thread": tid, "decision": "cloud-branch-attributed", "source": "rule", **basis})
+    if new_evidence:
+        store.log_decision({"thread": tid, "decision": "cloud-branch-attributed", "source": "rule", **basis})
     return True
 
 

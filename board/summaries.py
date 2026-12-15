@@ -180,6 +180,8 @@ def uncomplete_if_open(msg, at_start=False):
             return
         gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
         if gap:
+            t["lastDecision"] = {"kind": "continue", "words": "continue", "short": "Live verification required",
+                                 "reason": gap, "at": store.now(), "source": "summary", "run": msg.get("id")}
             entry = {"thread": tid, "decision": "continue", "source": "summary", "reason": gap}
         else:
             entry = settle_unfinished(tid, t, msg, found, ask, "complete withdrawn")

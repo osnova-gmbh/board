@@ -66,7 +66,7 @@ def test_other_thread_claim_and_authenticated_author(board):
 
 @pytest.mark.parametrize("admission", [
     "Neither merging nor a live queue trial was required, so the ownership refusal requires no further work here",
-    "Live verification was skipped.", "The end-to-end trial is outside scope.",
+    "Live verification was skipped.", "The end-to-end trial is outside scope.", "Live tests were deferred.",
     "The real runtime check was deferred.", "Tests only use FakeRequest and stubbed handlers.",
 ])
 def test_goal_reached_cannot_hide_missing_verification(board, admission):
@@ -151,6 +151,9 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
         assert info["comments"][0]["body"] == "/trunk merge"
         assert "Trunk Merge Queue" in cloudmerge.reply_text("org/repo", 12, "a" * 40, result)
         assert cloudmerge.request("T667", "org/repo", 12, "a" * 40)["already"]
+        info["createdAt"] = "2026-01-01T00:00:00Z"
+        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        info["createdAt"] = facts()["createdAt"]
         assert len([a for a in received if a[:2] == ["pr", "comment"]]) == 1
         (data / "own-branches/T667.json").unlink()
         cloudmerge._attribute_references("T667", [("org/repo", 12)])

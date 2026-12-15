@@ -824,7 +824,7 @@ def usage_limit_at(text: str) -> str:
     return m[-1] if m else ""
 
 
-LIVE_VERIFY = re.compile(r"(?i)\b(?:live|end-to-end|e2e|runtime|queue|integration|real)\b[^.!?\n]{0,65}\b(?:test|trial|verification|check|run|verifying|merging)\b|\blive queue trial\b")
+LIVE_VERIFY = re.compile(r"(?i)\b(?:live|end-to-end|e2e|runtime|queue|integration|real)\b[^.!?\n]{0,65}\b(?:tests?|trials?|verification|checks?|runs?|verifying|merging)\b|\blive queue trial\b")
 VERIFY_SKIPPED = re.compile(r"(?i)\b(?:skip(?:ped)?|defer(?:red)?|outside scope|out of scope|not required|not needed|neither|did not|not run|not performed|not executed)\b")
 MOCK_ONLY = re.compile(r"(?i)\b(?:only|solely|pure)\b[^.!?\n]{0,65}\b(?:mocks?|mocked|FakeRequest|stubbed handlers|source-text|regex assertions)\b|\b(?:tests?|coverage) (?:are|is|was|were) mock-only\b")
 

@@ -88,8 +88,10 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return (f"the head of pull request #{pr} is {str(info.get('headRefOid'))[:10]}, not {sha[:10]}: it moved; "
                 "wait for green on the new head and ask again with its sha"), ""
     branch = str(info.get("headRefName") or "")
+    from . import cloud
+    native = cloud.provider(t) in ("codex", "antigravity")
     owned = branch in ownbranches.of(tid)
-    if not owned and not info.get("isCrossRepository") and not PROTECTED.match(branch):
+    if (native or not owned) and not info.get("isCrossRepository") and not PROTECTED.match(branch):
         user = VIEW(["api", "user"], cwd)
         login = str(user.get("login") or "") if isinstance(user, dict) else ""
         owned = ownbranches.verify_cloud(tid, t, repo, pr, info, login)
