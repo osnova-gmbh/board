@@ -223,7 +223,12 @@ class SqliteBoardStore:
             row = con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()
             if (row[0] if row else 0) != expected_rev:
                 raise RevisionConflict(thread_id)
-            self._put_thread(con, thread_id, encoded)
+            if row:
+                con.execute("UPDATE threads SET rev=rev+1, status=?, updated_at=?, body_json=? WHERE id=? AND rev=?",
+                            (body.get("status"), utc_stamp(body.get("updatedAt") or body.get("updated")),
+                             encoded, thread_id, expected_rev))
+            else:
+                self._put_thread(con, thread_id, encoded)
             return con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()[0]
 
     def accept(self, scope: str, principal_id: str, op: str, key: str,

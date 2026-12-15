@@ -84,6 +84,15 @@ def test_cas_across_independent_connections(tmp_path):
     assert store.get_thread("T")[1] == 2
 
 
+def test_cas_same_value_still_advances_revision(tmp_path):
+    store = SqliteBoardStore(tmp_path / "board.db")
+    body = {"title": "same"}
+    assert store.put_thread("T", body, 0) == 1
+    assert store.put_thread("T", body, 1) == 2
+    with pytest.raises(RevisionConflict):
+        store.put_thread("T", body, 1)
+
+
 def test_idempotent_receipt_survives_restart(tmp_path):
     path = tmp_path / "board.db"
     first = SqliteBoardStore(path).accept("target", "issuer:subject", "send", "key", {"b": 2, "a": 1}, {"ok": True})
