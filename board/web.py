@@ -415,6 +415,11 @@ class H(BaseHTTPRequestHandler):
             return False
         try:
             size = mobile_auth.body_size(self.headers, method)
+        except ValueError:
+            # Keep the existing bounded drain for Windows clients with unread refused bodies.
+            self._refuse(401, "invalid mobile authentication")
+            return False
+        try:
             self.connection.settimeout(5)
             raw = self.rfile.read(size) if size else b""
             if len(raw) != size:
