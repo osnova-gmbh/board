@@ -6,14 +6,18 @@ No live tasks, data, credentials, settings or running Board instances were chang
 
 ## Verified protocol boundary
 
-The cloud workspace has `codex-cli 0.172.0-alpha.2`. Its `codex exec --help` has `--json` and `resume`,
-but no `--cloud`, read-only native-thread status, or attach-only command. No `.cloud-clients/codex-exec` is installed
-in this checkout. Consequently this workspace cannot obtain supported read-only status for T544 or T608's
-saved thread `6b215f18-cfd8-83eb-8f22-c95b23159041`, message `01a27ac7-180b-7c91-a415-12628287c42f`.
+Board's native subscription client (`codex-exec 0.177.4`, built from the pinned compatibility source below)
+supports `--cloud` and `--json`; the equivalent full-CLI invocation is `codex exec --cloud --json`.
+The limitation is the absence of a read-only native-thread status or attach-only command in that exec interface,
+not an absence of cloud execution support. The cloud workspace's separate `codex-cli 0.172.0-alpha.2`
+was inspected during investigation; its version/help do not describe the live Board's cloud-only client.
+
+No supported read-only operation was established for T544 or T608's saved native thread
+`6b215f18-cfd8-83eb-8f22-c95b23159041`, message `01a27ac7-180b-7c91-a415-12628287c42f`.
 Their current remote state is unknown. Neither task was submitted, resumed, cancelled or changed for diagnosis.
 
 There is a separate legacy `codex cloud status <TASK_ID>` command, whose help says **"Show the status of a
-Codex Cloud task"**. The matching installed-version source
+Codex Cloud task"**. The matching cloud-workspace CLI source
 [`rust-v0.172.0-alpha.2/cloud-tasks/src/lib.rs::run_status_command`](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-rs/cloud-tasks/src/lib.rs)
 uses `CloudBackend::get_task_summary`; its
 [`backend-client/src/client.rs::get_task_details_with_body`](https://github.com/openai/codex/blob/rust-v0.172.0-alpha.2/codex-rs/backend-client/src/client.rs)
@@ -50,7 +54,8 @@ Before launching native exec, the relay atomically claims a per-Board-thread dir
 `BOARD_DATA/cloud-requests/`. Its fsynced receipt binds Board thread/message/run, saved native session,
 provider, model and environment. Thread-start events and uncertain-submit diagnostics update the receipt;
 empty, torn or abandoned guards still block. Competing relays cannot both claim admission. Changing model or
-environment cannot evade the unresolved guard and create a replacement session.
+environment cannot evade the unresolved guard and create a replacement session. Provider selection uses
+`cloud.provider(thread)`, including the saved-engine fallback for an empty or null `cloudProvider`.
 
 Collected request receipts remain on disk by Board message id, so replaying a completed message cannot submit it twice.
 Only matching stream completion followed by a successful child exit and no reported error releases admission.

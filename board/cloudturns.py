@@ -27,7 +27,8 @@ def collected(path: pathlib.Path, message: str) -> pathlib.Path:
 
 def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
     """Under store.lock in Board; no subprocess or network I/O. Include pre-upgrade failures."""
-    if not thread.get("cloud") or thread.get("cloudProvider", thread.get("engine")) != "codex":
+    from . import cloud
+    if not thread.get("cloud") or cloud.provider(thread) != "codex":
         return ""
     if guard(tid).exists():
         return WAIT

@@ -45,6 +45,35 @@ class Reconnect(unittest.TestCase):
             code = relay.run(self.cfg)
         return code, events
 
+    def test_empty_provider_falls_back_to_codex_and_blocks_run_admission(self):
+        cloudturns.claim(self.cfg)
+        for provider in ("", None):
+            with self.subTest(provider=provider):
+                self.thread["cloudProvider"] = provider
+                self.assertIn("unresolved", cloudturns.reason(self.tid, self.thread))
+                with mock.patch.object(codex_cloud, "missing", side_effect=AssertionError("must block before probing")):
+                    with self.assertRaisesRegex(RuntimeError, "unresolved"):
+                        codex_cloud.plan_run(RunContext(self.tid, self.thread, self.msg, "r2", "new text"))
+                with mock.patch.object(runs, "spawn", side_effect=AssertionError("must not submit")), \
+                        mock.patch.object(store, "save_and_push"):
+                    runs.start_run(self.tid, self.msg)
+                self.assertEqual(self.msg["state"], "queued")
+                self.assertFalse(limits.retry_run(self.tid, self.thread, self.msg, "retry"))
+                self.assertNotIn("limit", self.thread)
+
+    def test_empty_provider_keeps_legacy_uncertain_submission_blocked(self):
+        self.msg.update(state="failed", answer="Check Cloud thread remote-1 (message message-1) before retrying submission")
+        for provider in ("", None):
+            with self.subTest(provider=provider):
+                self.thread["cloudProvider"] = provider
+                self.assertIn("unresolved", cloudturns.reason(self.tid, self.thread))
+                self.assertFalse(limits.retry_run(self.tid, self.thread, self.msg, "retry"))
+
+    def test_explicit_other_provider_still_overrides_the_local_engine(self):
+        cloudturns.claim(self.cfg)
+        self.thread["cloudProvider"] = "claude"
+        self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
+
     def test_existing_active_turn_retains_guard_and_never_resubmits(self):
         code, _ = self.child("print('Error: remote thread already has an active turn', file=sys.stderr)\nraise SystemExit(1)\n")
         self.assertEqual(code, 1)
