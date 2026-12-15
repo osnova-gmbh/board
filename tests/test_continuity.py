@@ -437,7 +437,7 @@ class Visibility(unittest.TestCase):
     def test_the_page_shows_the_move_on_the_row(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
         self.assertIn("moved from ${esc(m.from)} to ${esc(m.to)}: ${esc(m.why||\"\")}", js)
-        self.assertIn("moved to another engine because an account ran out", js)    # the stats page's note (svHtml)
+        self.assertIn("account limit switches", js)    # the stats page's note (svHtml)
 
 
 class CodexDefaults(unittest.TestCase):

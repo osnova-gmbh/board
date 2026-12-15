@@ -1649,7 +1649,7 @@ class Recipient(unittest.TestCase):
 @unittest.skipUnless(NODE, "node is not installed")
 class StatsPage(unittest.TestCase):
     """The stats page (board/statsview.py through GET /api/stats/overview): four lead metrics, each a dated chart with
-    numbers on the bars, a unit, a "how this is counted" line and a tooltip per column; filters, a baseline and the
+    numbers on the bars, a unit, a short definition and a tooltip per column; filters, a baseline and the
     methodology."""
     SV = "\n".join([const("SV_DIMS"), const("SV_PERIODS"), const("SV_WHY"), const("SV_KINDS"), const("SV_REVIEW"), const("SV_LABELS"),
                     func("svNum"), func("svUsd"), func("svUsdShort"), func("svPct"), func("svFmt"), const("svDay"), const("svDays"), const("svSpan"),
@@ -1690,7 +1690,7 @@ class StatsPage(unittest.TestCase):
         for title in ("threads finished per day", "your decisions per thread", "cost per finished thread", "review value"):
             self.assertIn(f"<h3>{title}</h3>", h)
         self.assertEqual(h.count('<svg class="sv-svg"'), 4)
-        self.assertEqual(h.count("how this is counted"), 4)
+        self.assertEqual(h.count('<p class="sv-how">'), 4)
         for unit in ("threads finished per day", "decisions that reached you per day", "US dollars per day", "answered reviews per day"):
             self.assertIn(f">{unit}</text>", h)
 
@@ -1720,12 +1720,12 @@ class StatsPage(unittest.TestCase):
     def test_headline_numbers_and_the_change_since_the_period_before(self) -> None:
         h = self.html()
         self.assertIn('<span class="sv-val-big">3.5</span>', h)
-        self.assertIn("▼ -50% worse than the equally long period before 7", h)             # finished per day fell from 7 to 3.5
+        self.assertIn("▼ -50% worse than the previous period 7", h)             # finished per day fell from 7 to 3.5
         self.assertIn('<span class="sv-val-big">$21.43</span>', h)
         self.assertIn("work cost <b>$150.00</b> ÷ 7 finished", h)
         self.assertIn('<span class="sv-val-big">$1.60</span>', h)
         self.assertIn("<b>2</b> of 6 reviews caught a defect (33%)", h)
-        self.assertIn("1 older reviews are estimates", h)
+        self.assertIn("Estimated outcomes · 1", h)
 
     def test_a_baseline_is_named_and_its_numbers_set_beside_the_periods(self):
         base = {"id": "b1", "name": "before <sonnet>", "from": "2026-12-12T18:00Z", "to": "2026-12-13T05:30Z", "days": 0.48, "byHand": True,
@@ -1738,7 +1738,7 @@ class StatsPage(unittest.TestCase):
         self.assertIn("baseline $1.0k", h)                                     # the cost chart's reference line
         self.assertIn("baseline “before &lt;sonnet&gt;”: $1,031 per day", h)
         self.assertNotIn("<sonnet>", h)
-        self.assertIn("1 of the numbers shown", h)
+        self.assertIn("· metrics 1", h)
 
     def test_filters_for_every_dimension_and_a_chosen_one_stays(self) -> None:
         q = {"period": "7d", "from": "", "to": "", "by": "model", "f": {"engine": ["<codex>"], "repo": ["gone/repo"]}, "baseline": "b1"}
@@ -1767,7 +1767,7 @@ class StatsPage(unittest.TestCase):
 
     def test_the_methodology_is_on_the_page(self) -> None:
         h = self.html()
-        for text in ("how the numbers are counted", "sum of its per-result deltas", "model_usage_since_last_result",
+        for text in ('<details class="sv-sec sv-method"><summary>how the numbers are counted</summary>', "sum of its per-result deltas", "model_usage_since_last_result",
                      "Running totals are never added together", 'class="uc">API</span> list prices', "Baseline."):
             self.assertIn(text, h)
 

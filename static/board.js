@@ -1742,12 +1742,12 @@
     const txt=same||ch===0?"= same as":`${up?"▲":"▼"} ${ch==null?"":(ch>0?"+":"")+ch+"% "}${better?"better":"worse"} than`;
     return `<span class="st-trend${cls}">${pre}${txt} ${esc(o.label)} ${esc(svFmt(ref,o.unit))}</span>`; }
   function svCard(o){ return `<section class="sv-card"><div class="sv-h"><h3>${esc(o.title)}</h3></div><div class="sv-big"><span class="sv-val-big">${o.big}</span><span class="sv-unit-big">${esc(o.bigUnit||"")}</span></div>
-<div class="sv-deltas">${o.deltas.join("")}</div><div class="sv-sub">${o.sub}</div>${o.chart}<p class="sv-how"><b>how this is counted</b> ${o.how}</p></section>`; }
+<div class="sv-deltas">${o.deltas.join("")}</div><div class="sv-sub">${o.sub}</div>${o.chart}<p class="sv-how">${o.how}</p></section>`; }
   function svOverview(d,q){ const t=d.totals, p=d.previous, b=d.baseline, bv=b?(b.values||{}):{}, qy=d.query, ser=d.series, daily=qy.bucket==="day";
     const buckets=ser.map(s=>({label:s.label,tip:s.tip})), per=qy.bucket==="hour"?"hour":qy.bucket==="week"?"week":"day";
-    const prevName=qy.period==="today"?"yesterday up to this time":"the equally long period before";
+    const prevName=qy.period==="today"?"yesterday up to this time":"the previous period";
     const prevD=(k,good,unit)=>p?svDelta(t[k],p[k],{good,unit,label:prevName,none:"nothing in the previous period"}):svDelta(t[k],null,{none:"no earlier period to compare with"});
-    const bd=(k,good,unit)=>!b?"":svDelta(t[k],bv[k],{good,unit,label:`baseline “${b.name}”`,none:""})+(b.filtered&&bv[k]!=null?` <span class="st-trend">(the baseline is for all threads, not filtered)</span>`:"");
+    const bd=(k,good,unit)=>!b?"":svDelta(t[k],bv[k],{good,unit,label:`baseline “${b.name}”`,none:""})+(b.filtered&&bv[k]!=null?` <span class="st-trend">(unfiltered baseline)</span>`:"");
     const tipHead=b=>`<b>${esc(b.tip)}</b>`;
     // 1. finished threads
     const fin={id:"fin",title:"threads finished",unit:"threads finished per "+per,aria:`threads finished per ${per}`,fmt:v=>svNum(v,0),buckets,series:[{key:"finished",label:"threads finished",color:"#3b5948",vals:ser.map(s=>s.finished)}],
@@ -1770,29 +1770,29 @@
     const rc=t.reviewClasses||{}, caught=rc.caught||0;
     const cards=[
       svCard({title:"threads finished per day",big:svNum(t.finishedPerDay),bigUnit:"per day",deltas:[prevD("finishedPerDay",1,""),bd("finishedPerDay",1,"")],
-        sub:`<b>${svNum(t.finished,0)}</b> finished ${qy.period==="today"?"today so far":"in "+svSpan(qy)} · ${svNum(t.threads,0)} work threads worked on`,chart:svBars(fin),
-        how:`a thread is finished when the decision engine judged its goal reached; counted once, on the day of its first such verdict in the period. Hover a bar for the work threads that ran that day.`}),
+        sub:`<b>${svNum(t.finished,0)}</b> finished ${qy.period==="today"?"today so far":"in "+svSpan(qy)} · ${svNum(t.threads,0)} active work threads`,chart:svBars(fin),
+        how:`First completion per thread in this period.`}),
       svCard({title:"your decisions per thread",big:svNum(t.decisionsPerThread,2),bigUnit:"per thread",deltas:[prevD("decisionsPerThread",-1,""),bd("decisionsPerThread",-1,"")],
-        sub:`<b>${svNum(t.decisions,0)}</b> decisions reached you on ${svNum(t.threads,0)} work threads · ${svNum(t.runsPerThread)} runs per thread`,chart:svBars(dec),
-        how:`decisions that reached you (the engine asked or paused, the orchestrator asked, a permission card you answered, a failed run, accept as done) on the work threads that ran in the period, divided by those threads. Less is better.`}),
+        sub:`<b>${svNum(t.decisions,0)}</b> decisions across ${svNum(t.threads,0)} work threads · ${svNum(t.runsPerThread)} runs per thread`,chart:svBars(dec),
+        how:`Includes prompts, permissions, failed runs and manual acceptance.`}),
       svCard({title:"cost per finished thread",big:svUsd(t.spendPerFinished),bigUnit:"per finished thread",deltas:[prevD("spendPerFinished",-1,"$"),bd("spendPerFinished",-1,"$")],
-        sub:`work cost <b>${svUsd(t.workSpend)}</b> ÷ ${svNum(t.finished,0)} finished · all runs together <b>${svUsd(t.spend)}</b> (${svUsd(t.spendPerDay)} per day)`,chart:svBars(cost),
-        how:`<span class="uc">US</span> dollars at <span class="uc">API</span> list prices, summed from each run's per-result costs (never running totals), on the day the run started. The big number is the work runs and the decision engine's calls on work threads ÷ threads finished; the board's own probe runs are in the bars and the total but not in it. ${t.noCost?`${svNum(t.noCost,0)} runs logged no cost (<span class="uc">Codex</span>, <span class="uc">Pi</span>, or ended early) and count as $0.`:""}`}),
+        sub:`work cost <b>${svUsd(t.workSpend)}</b> ÷ ${svNum(t.finished,0)} finished · all runs <b>${svUsd(t.spend)}</b> (${svUsd(t.spendPerDay)} per day)`,chart:svBars(cost),
+        how:`Work includes decision calls. Bars show all runs.${t.noCost?` ${svNum(t.noCost,0)} without cost counted as $0.`:""}`}),
       svCard({title:"review value",big:caught?svUsd(t.reviewCostPerCatch):"–",bigUnit:caught?"per defect caught":"no defect caught",deltas:[prevD("reviewCostPerCatch",-1,"$"),
         b?svDelta(t.reviewsNothingShare,bv.reviewsNothingShare,{good:-1,unit:"%",prefix:`found nothing ${svPct(t.reviewsNothingShare)}:`,label:`baseline “${b.name}”`,none:""}):""],
         sub:`<b>${caught}</b> of ${svNum(t.reviews,0)} reviews caught a defect (${svPct(t.reviewsSignificantShare)}) · ${svNum(rc.nothing||0,0)} found nothing (${svPct(t.reviewsNothingShare)}) · reviews cost ${svUsd(t.reviewCost)}`,chart:svBars(rev),
-        how:`a review caught a defect when it listed must-fix items and a fix run on that thread followed. Cost per defect is what those reviews' runs cost ÷ defects caught.${t.reviewsEstimated?` ${t.reviewsEstimated} older reviews are estimates: the board did not yet record whether a fix followed.`:""}`})];
+        how:`A catch requires a must-fix finding followed by a fix run.${t.reviewsEstimated?` Estimated outcomes · ${svNum(t.reviewsEstimated,0)}`:""}`})];
     return `<div class="sv-grid2">${cards.join("")}</div>`; }
   function svBaseline(d){ const b=d.baseline; if(!b) return d.baselineMissing?`<p class="dash-note">the baseline “${esc(d.baselineMissing)}” is not recorded here.</p>`:"";
     const rows=(b.rows||[]).map(r=>{ const def=SV_LABELS[r.metric]||[r.metric,""], ch=r.change==null?"–":(r.change>0?"+":"")+Math.round(100*r.change)+"%";
       return `<tr><td>${esc(def[0])}</td><td>${svFmt(r.now,def[1])}</td><td>${svFmt(r.baseline,def[1])}</td><td class="${r.verdict==="better"?"good":r.verdict==="worse"?"bad":""}">${ch}${r.verdict?" "+r.verdict:""}</td></tr>`; }).join("");
     const win=b.from?`${esc(b.from.replace("T"," ").replace(/Z$/,""))} to ${esc(String(b.to||"").replace("T"," ").replace(/Z$/,""))} UTC`:"";
-    return `<section class="sv-sec"><h3>against the baseline “${esc(b.name)}”</h3><p class="dash-note">baseline window: ${win||"not recorded"}${b.days?`, ${svNum(b.days,2)}${b.days===1?" day":" days"}`:""}${b.byHand?` · ${esc(b.note||"written by hand")}`:""}${b.filtered?" · the baseline covers all threads: it is not filtered like the period":""}. The period's numbers are rates per day or per thread, so periods of different length compare. “better” and “worse” show only for changes of 5% or more.</p>
+    return `<section class="sv-sec"><h3>against the baseline “${esc(b.name)}”</h3><p class="dash-note">baseline window: ${win||"not recorded"}${b.days?`, ${svNum(b.days,2)}${b.days===1?" day":" days"}`:""}${b.byHand?` · ${esc(b.note||"written by hand")}`:""}${b.filtered?" · unfiltered baseline":""} · changes flagged at 5%</p>
 ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metric</th><th>this period</th><th>baseline</th><th>change</th></tr></thead><tbody>${rows}</tbody></table></div>`:`<p class="dash-note">the baseline has none of the numbers the stats compare.</p>`}</section>`; }
   function svBreakdown(d){ const rows=d.breakdown||[], by=d.query.by, lab=(SV_DIMS.find(x=>x[0]===by)||[by,by])[1], mx=Math.max(1e-9,...rows.map(r=>r.spend||0));
     const sel=`<label class="dash-by">by <select data-sv-by>${SV_DIMS.map(([k,l])=>`<option value="${k}"${k===by?" selected":""}>${l}</option>`).join("")}</select></label>`;
     const body=rows.length?`<div class="sv-scroll"><table class="dash-tab sv-tab"><thead><tr><th>${esc(lab)}</th><th>cost</th><th>runs</th><th>work threads</th><th>cost per work thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-sv-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*(r.spend||0)/mx).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${svUsd(r.spend)}</td><td>${svNum(r.runs,0)}</td><td>${svNum(r.workThreads,0)}</td><td>${svUsd(r.spendPerThread)}</td></tr>`).join("")}</tbody></table></div>`:"";
-    return `<section class="sv-sec"><div class="dash-head"><h3>where the money and runs went</h3>${sel}</div>${body}<p class="dash-note">cost is what the runs cost at API list prices; click a row to filter to it. A run counts under the ${esc(lab)} it was started with.</p></section>`; }
+    return `<section class="sv-sec"><div class="dash-head"><h3>spend and runs</h3>${sel}</div>${body}<p class="dash-note">Grouped by ${esc(lab)} at launch. Select a row to filter.</p></section>`; }
   // tokens and spend per engine and model, last 24 hours and 7 days (GET /api/stats/tokens, board/tokenstats.py)
   function svTok(n){ if(n==null) return "–"; n=+n; if(n>=1e9) return (n/1e9).toFixed(2)+"B"; if(n>=1e6) return (n/1e6).toFixed(n>=1e8?0:1)+"M"; if(n>=1e4) return Math.round(n/1e3)+"k"; return svNum(n,0); }
   function svTokRow(r,first){ return `<tr><td>${first}</td><td>${esc(r.model||"")}</td><td title="${svNum(r.new,0)}">${svTok(r.new)}</td><td title="${svNum(r.cacheWrite,0)}">${svTok(r.cacheWrite)}</td><td title="${svNum(r.output,0)}">${svTok(r.output)}</td><td title="${svNum(r.cacheRead,0)}">${svTok(r.cacheRead)}</td><td>${r.spend==null?"–":svUsd(r.spend)}${r.unpriced&&r.spend!=null?"+":""}</td><td>${svNum(r.runs,0)}</td></tr>`; }
@@ -1800,15 +1800,15 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
     const parts=(d.windows||[]).map(w=>{ const t=w.totals||{}, rows=(w.rows||[]).map(r=>svTokRow(r,esc(r.engine))).join(""), hl=(w.helpers||[]);
       const hrows=hl.map(r=>svTokRow(r,esc(r.kind)+` <span class="dash-note">(${esc(r.engine)})</span>`)).join("");
       const tot=`<tr class="sv-total"><td><b>all</b></td><td></td><td>${svTok(t.new)}</td><td>${svTok(t.cacheWrite)}</td><td>${svTok(t.output)}</td><td>${svTok(t.cacheRead)}</td><td>${t.spend==null?"–":svUsd(t.spend)}${t.unpriced?"+":""}</td><td>${svNum(t.runs,0)}</td></tr>`;
-      const notes=[]; if(w.runsWithoutFigures) notes.push(`${svNum(w.runsWithoutFigures,0)} run${w.runsWithoutFigures===1?"":"s"} ended with no token figures in the log (counted in “runs”, not in the tokens)`);
+      const notes=[]; if(w.runsWithoutFigures) notes.push(`${svNum(w.runsWithoutFigures,0)} run${w.runsWithoutFigures===1?"":"s"} without token data`);
       if(w.helperCalls>w.helperCallsWithFigures) notes.push(`${svNum(w.helperCalls-w.helperCallsWithFigures,0)} of ${svNum(w.helperCalls,0)} helper calls report no tokens`);
-      if(t.unpriced) notes.push(`a + after a spend means some of those tokens have no price (Codex reports tokens, not dollars), so the spend is more than shown`);
+      if(t.unpriced) notes.push(`+ excludes unpriced tokens`);
       return `<div class="sv-scroll"><h4>${esc(w.label)}</h4>${rows||hrows?`<table class="dash-tab sv-tab">${head}<tbody>${rows}${tot}</tbody></table>`:`<p class="dash-note">no run ended in this period.</p>`}${hl.length?`<table class="dash-tab sv-tab"><thead><tr><th>helper call</th><th>model</th><th>new input</th><th>cache writes</th><th>output</th><th>cache reads</th><th>spend</th><th>calls</th></tr></thead><tbody>${hrows}</tbody></table>`:""}${notes.length?`<p class="dash-note">${notes.join(". ")}.</p>`:""}</div>`; }).join("");
-    return `<div class="dash-head"><h3>tokens and spend</h3></div>${parts}<p class="dash-note">Each figure is the runs' own share, never a running total. Spend is at API list prices (Pi: the provider's own cost). Not filtered by the choices above.</p>`; }
+    return `<div class="dash-head"><h3>tokens and spend</h3></div>${parts}<p class="dash-note">All runs · filters do not apply · API list prices or Pi provider cost.</p>`; }
   async function svTokensLoad(){ const box=document.getElementById("sv-tokens"); if(!box) return;
     try{ const r=await fetch("/api/stats/tokens",{cache:"no-store"}); const j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"no answer"); if(document.getElementById("sv-tokens")===box) box.innerHTML=svTokens(j); }
     catch(e){ box.innerHTML=`<p class="dash-note">couldn't load the token figures: ${esc(e.message||String(e))}</p>`; } }
-  const SV_METHOD=`<section class="sv-sec sv-method"><h3>how the numbers are counted</h3><ul>
+  const SV_METHOD=`<details class="sv-sec sv-method"><summary>how the numbers are counted</summary><ul>
 <li><b>Source.</b> One line per agent run in the board's run ledger, written when the run starts and ends, plus the decision engine's log and the threads' messages. Nothing is re-read per request: the board keeps these numbers ready and adds what is new.</li>
 <li><b>Dollars.</b> <span class="uc">API</span> list prices (<span class="uc">Opus</span> $4 in / $20 out per million tokens, <span class="uc">Sonnet</span> $2 / $10; cache reads a tenth of input, cache writes 1.25× or 2× input), taken from the run logs. A run's cost is the <em>sum of its per-result deltas</em> (<code>model_usage_since_last_result</code>); for an older log without it, the last running total of the log. Running totals are never added together: that counts every earlier result again. A run counts on the day it <em>started</em>; a run still going has no cost yet. Tokens and spend per engine and model (below the table) add each run's <em>own</em> share by model: new input, cache writes, output and cache reads apart. <span class="uc">Pi</span> reports its provider's cost; <span class="uc">Codex</span> reports tokens only, so its spend is left out of the dollars above (a “+” says so) and counts as $0 in the cost figures.</li>
 <li><b>Threads.</b> A work thread counts in a period when one of its work runs started in it. A total counts a thread once; a day's bar counts it on every day it worked, so bars can add up to more than the total.</li>
@@ -1817,7 +1817,7 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
 <li><b>Reviews.</b> Answered reviews, each once. “Caught a defect”: the review listed must-fix items and a fix run on that thread followed. “Must-fix, no fix”: items, but no fix followed. “Found nothing”: no must-fix and no should-fix notes. Review cost is what the review runs started in the period cost, each run once.</li>
 <li><b>Filters.</b> A filter keeps the runs that match, and the work, finished, decision and review numbers of the threads that have a matching run in the period (or, with none in it, whose latest run before it matches). A run is filtered by what it was <em>started</em> with: the engine, model and effort of its command line, local or cloud, the repository of its folder, and its kind (work, review, orchestrator, probe). A review is a thread of its own, so it follows its own runs (its reviewer's model and effort, kind “review”): “kind: work” leaves no reviews. Cloud runs show no effort: the board cannot set or read one there.</li>
 <li><b>Baseline.</b> A baseline is a recorded set of numbers (data/baselines). Its period's numbers are set against the shown period's rates; it is never filtered. One written by hand holds only the numbers its window had.</li>
-</ul></section>`;
+</ul></details>`;
   function svFilters(d,q){ const o=d.options||{}, f=q.f||{};
     const sels=SV_DIMS.map(([k,l])=>{ const cur=(f[k]||[])[0]||"", opts=(o[k]||[]).slice();
       if(cur&&!opts.some(x=>x.value===cur)) opts.push({value:cur,runs:0});
@@ -1831,13 +1831,13 @@ ${rows?`<div class="sv-scroll"><table class="cmp-tab sv-tab"><thead><tr><th>metr
     const asOf=d.asOf?new Date(d.asOf*1000).toLocaleTimeString("en-GB"):"";
     const filtered=Object.keys(qy.filters||{}).length;
     const head=`<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>${custom}<button class="dash-chip sv-save" data-sv-record title="save this period's numbers as a baseline to compare later periods against">save as baseline</button></div>`;
-    const range=`<p class="sv-range"><b>${esc(svDays(qy.from,qy.to))}</b> · ${svSpan(qy)}${qy.period==="7d"||qy.period==="30d"?" up to now":""}, one bar per ${qy.bucket} · ${svNum(t.runs,0)} runs${filtered?" matching the filters":""} · numbers as of ${esc(asOf)}${d.stale?" <span class=\"sv-fresh\">updating…</span>":""}</p>`;
+    const range=`<p class="sv-range"><b>${esc(svDays(qy.from,qy.to))}</b> · ${svSpan(qy)}${qy.period==="7d"||qy.period==="30d"?" up to now":""}, one bar per ${qy.bucket} · ${svNum(t.runs,0)} runs${filtered?" matching the filters":""} · as of ${esc(asOf)}${d.stale?" <span class=\"sv-fresh\">updating…</span>":""}</p>`;
     const empty=!t.runs?`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${filtered?" with these filters":""}.</p></div>`:"";
-    const bn=d.baseline?`<p class="sv-bnote">comparing with the baseline <b>“${esc(d.baseline.name)}”</b>${d.baseline.byHand?` (${esc(d.baseline.note)}: it has ${(d.baseline.rows||[]).length} of the numbers shown)`:""}. A card shows a baseline line where the baseline has that number; the table below the charts lists all it has.</p>`:"";
-    const fo=t.failovers?`<p class="sv-bnote">moved to another engine because an account ran out: <b>${Object.entries(t.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")}</b> in this period.</p>`:"";
+    const bn=d.baseline?`<p class="sv-bnote">baseline <b>“${esc(d.baseline.name)}”</b>${d.baseline.byHand?` (${esc(d.baseline.note)} · metrics ${(d.baseline.rows||[]).length})`:""}</p>`:"";
+    const fo=t.failovers?`<p class="sv-bnote">account limit switches <b>${Object.entries(t.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")}</b> in this period.</p>`:"";
     return head+svFilters(d,q)+bn+range+fo+(empty||svOverview(d,q)+svBaseline(d)+svBreakdown(d))+`<section class="sv-sec" id="sv-tokens"><p class="dash-note">loading the token figures…</p></section>`+SV_METHOD; }
   function svBuilding(p){ const step=p.step||1, steps=p.steps||4;
-    return `<div class="sv-build"><strong>preparing the numbers</strong><p>${p.phase?`reading ${esc(p.phase)}`:"starting"} · step ${step} of ${steps}</p><div class="sv-prog"><i style="width:${Math.round(100*(step-1)/steps)}%"></i></div><p class="dash-note">the board does this once when it starts; after that the stats open at once.</p></div>`; }
+    return `<div class="sv-build"><strong>preparing the numbers</strong><p>${p.phase?`reading ${esc(p.phase)}`:"starting"} · step ${step} of ${steps}</p><div class="sv-prog"><i style="width:${Math.round(100*(step-1)/steps)}%"></i></div><p class="dash-note">Building the stats cache…</p></div>`; }
   const svTip=()=>{ let e=document.getElementById("sv-tip"); if(!e){ e=document.createElement("div"); e.id="sv-tip"; e.hidden=true; document.body.appendChild(e); } return e; };
   function svHover(e){ const h=e.target.closest&&e.target.closest("[data-tip]"), tip=svTip(); if(!h){ tip.hidden=true; return; }
     const html=(svTips[h.dataset.chart]||[])[+h.dataset.tip]; if(!html){ tip.hidden=true; return; }

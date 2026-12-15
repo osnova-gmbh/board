@@ -174,6 +174,23 @@ class Ledger(unittest.TestCase):
         self.assertEqual(uses[0]["use"]["claude-haiku-5-5"]["out"], 20)
         self.assertEqual((uses[0]["kind"], uses[0]["thread"]), ("summary", "T9"))
 
+    def test_summary_usage_keeps_the_call_kind_and_thread_across_drivers(self):
+        from board import agents, engines
+        replies = {
+            "claude": result(mu(7, 1, 3, 90, 0.01)),
+            "codex": {"type": "turn.completed", "usage": {"input_tokens": 97, "cached_input_tokens": 90, "output_tokens": 3}},
+            "pi": {"type": "message_end", "message": {"role": "assistant", "provider": "openrouter", "model": "d/x",
+                   "usage": {"input": 7, "output": 3, "cacheRead": 90, "cacheWrite": 1, "cost": {"total": 0.004}}}},
+        }
+        with mock.patch.object(config, "refused_exe", return_value=""), mock.patch.object(config, "pi_command", return_value=["pi"]), \
+                mock.patch.object(agents, "find_codex", return_value="codex"), mock.patch.object(subprocess, "run") as process:
+            for driver, reply in replies.items():
+                process.return_value = subprocess.CompletedProcess([], 0, json.dumps(reply), "")
+                engines.get(driver).ask("summarize", str(TMP), summary_thread="T9")
+        for rows in (usage.calls(), tokenstats._ledger()[2]):
+            self.assertEqual([(r["engine"], r["kind"], r["thread"]) for r in rows],
+                             [(driver, "summary", "T9") for driver in replies])
+
 
 def run(rid, end, engine="claude", where="local", model=OPUS, use=None):
     r = {"run": rid, "thread": "T1", "at": end - 60, "end": end, "engine": engine, "where": where, "model": model}
