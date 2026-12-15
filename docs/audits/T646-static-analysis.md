@@ -1,14 +1,17 @@
 # T646 static analysis audit
 
-The audit starts from origin/main and covers all 291 tracked Python files plus
-static/board.js. Tools: Ruff 0.17.7, mypy 2.4.1, Vulture 2.16, ESLint 10.17.0,
+The initial audit started from origin/main and scanned all 291 then-tracked
+Python files plus static/board.js. Its broad-scan snapshots are revision-qualified
+below. After synchronizing upstream main 41de9fe for the security follow-up, the
+repository has 303 tracked Python files; the recurring mypy gate checks 98 files. Tools: Ruff 0.17.7, mypy 2.4.1, Vulture 2.16, ESLint 10.17.0,
 Node 24.22.3. Ruff's S and B families provide the security and bugbear pass.
 
 ## Fixed and enforced
 
 - Added policy_hook.py, pi_gate.py, steer_runner.py and scripts/ to the normal
-  mypy gate: 97 production/helper files now pass check_untyped_defs. The initial
-  expanded pass found 55 errors in five files.
+  mypy gate: the initial expansion checked 97 production/helper files with
+  check_untyped_defs and found 55 errors in five files. After the later upstream
+  synchronization, all 98 files in the recurring gate pass.
 - Narrowed repeated dictionary/list lookups using a single checked value, declared
   the network-path sentinel in agy_paths as list[str] | None, and typed script
   accumulators and AST statement spans. AST end_lineno may be absent.
@@ -137,3 +140,23 @@ The PR records the final outcomes and counts.
   previous Windows CI job passed (run 49630748071). This Linux cloud cannot
   reproduce those local Windows failures; their cleanup flakiness is outside the
   audit/development-dependency fixes. No failures are hidden or newly skipped.
+
+## Upstream synchronization during security verification
+
+The PR could not start a new CI run because upstream main had advanced and the
+feature branch conflicted. Main 41de9fe was merged into the feature branch only;
+no PR merge or push to main was performed. Conflict resolution retains upstream
+UI-path filtering, settings/restart/ownership verification functionality, and this
+audit's Node/ESLint gate, exception diagnostics and explicit platform checks.
+Original broad mypy snapshots still refer to 3f52bc8, not the newer 303-file tree.
+Runs started before the tree update are superseded; the PR records verification
+rerun after conflict resolution. Windows-only local profile cleanup remains a
+reported outside-scope limitation; live PC state is not tested from this cloud.
+
+The upstream workflow-filter regression initially parsed shell by splitting at
+`- run:`, accidentally including the new Node setup action in the shell text.
+It now reads the actual `paths` step using the already-required PyYAML dependency
+and still executes that shell against real temporary Git repositories for all
+path cases. New upstream browser cases record video: this cloud uses its installed
+Chromium and system FFmpeg, and invokes pytest as `python -m pytest` like CI so
+the project imports resolve correctly. No video or test assertions are disabled.
