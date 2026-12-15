@@ -164,6 +164,9 @@ def unwrap_cli(policy: ModuleType, words: list[str]) -> list[str]:
 
 
 CLI_SHELLS = {"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd"}
+CLI_ARGUMENT_DATA_TOOLS = {"echo", "printf", "write-output", "write-host", "rg", "grep", "egrep", "fgrep", "cat", "type",
+                           "head", "tail", "wc", "less", "more", "select-string", "sls", "get-content", "gc", "ls", "dir",
+                           "get-childitem", "gci", "pwd", "which", "where", "stat", "test-path"}
 PARALLEL_VALUE_OPTIONS = {"-j", "--jobs", "-S", "--sshlogin", "--env", "-a", "--arg-file", "--joblog", "--colsep",
                           "--tagstring", "--results"}
 
@@ -209,7 +212,7 @@ def cli_programs(policy: ModuleType, command: str) -> set[str]:
         if payload is not None:
             read_text(payload, depth + 1)
             return
-        if program == "busybox" and len(words) > 1 and words[1] in CLI_SHELLS:
+        if program == "busybox" and len(words) > 1:
             read_words(words[1:], depth + 1)
             return
         if program == "find":
@@ -235,6 +238,13 @@ def cli_programs(policy: ModuleType, command: str) -> set[str]:
         bare = policy._bare(rendered, wide=True)
         if bare != rendered:
             read_text(bare, depth + 1)
+        if program not in CLI_PROGRAMS | CLI_ARGUMENT_DATA_TOOLS:
+            # An unknown launcher cannot establish that a literal CLI argument is harmless data.
+            # Known text/read tools retain their normal path; their nested commands are read separately.
+            for argument in words[1:]:
+                candidate = policy._prog(policy._words(argument.split("=", 1)[-1]))
+                if candidate in CLI_PROGRAMS:
+                    programs.add(candidate)
 
     def read_text(text: str, depth: int) -> None:
         budget(depth)

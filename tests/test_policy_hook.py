@@ -547,6 +547,11 @@ class FileAndCliTools(HookCase):
             self.assert_decisions("ask", commands, tool=tool)
         self.assert_decisions("", ["zsh -c 'echo gh'", "find . -name gh", "find . -exec echo gh ;", "parallel echo ::: gh"])
 
+    def test_unknown_launchers_with_cli_arguments_fail_closed(self):
+        self.assert_decisions("ask", ["taskset -c 0 gh frobnicate", "custom-launcher gh frobnicate",
+                                      "custom-launcher --command='gh frobnicate'", "env -i custom-launcher gh frobnicate"])
+        self.assert_decisions("", ["wc gh", "cat git", "echo gh", "busybox printf gh"])
+
     def test_nested_shell_discovery_finds_every_listed_cli(self):
         spec = importlib.util.spec_from_file_location("hook_cli_t652", HOOK)
         hook = importlib.util.module_from_spec(spec)
