@@ -553,3 +553,64 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
                 ctx.close()
         browser.close()
+
+
+def assert_accept_text_fits(button):
+    # Inspect rendered text, not just the border box: nowrap can spill while the box fits.
+    overflow = button.evaluate("""el => {
+        const box = el.getBoundingClientRect(), range = document.createRange();
+        range.selectNodeContents(el);
+        return [...range.getClientRects()].some(r =>
+            r.left < box.left - 1 || r.right > box.right + 1 ||
+            r.top < box.top - 1 || r.bottom > box.bottom + 1);
+    }""")
+    assert not overflow, f"accept text spills outside its button: {button.text_content()}"
+    assert button.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+
+
+@pytest.mark.parametrize("width", [390, 1440, 970])
+def test_accept_row_and_orchestrator_fit(tmp_path, width):
+    OUT.mkdir(parents=True, exist_ok=True)
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text())
+    state["threads"]["T505"]["title"] = "ReconcileInvoiceTotalsAfterRefunds"
+    latest = next(m for m in reversed(state["messages"]) if m["thread"] == "ORCH")
+    latest.update(answer="T505 is complete and ready to accept.", summary="T505 is ready.", title="Accept the finished work")
+    path.write_text(json.dumps(state), encoding="utf-8")
+    screenshots = []
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": width, "height": 900 if width > 390 else 844})
+        page.goto(url)
+        row = page.locator('#rows [data-t="T510"]')
+        button = row.locator(".accept-button")
+        button.scroll_into_view_if_needed()
+        capture(page, screenshots, f"accept-row-{width}.png", "row accept")
+        assert_accept_text_fits(button)
+        expect(button).to_have_text("accept")
+        with page.expect_response("**/api/status") as response:
+            button.click()
+        assert response.value.status == 200
+        expect(row).to_have_count(0)
+        page.locator('#rows [data-t="ORCH"] .row-name').click()
+        toggle = page.locator("#panel-view")
+        if toggle.get_attribute("data-view") == "screens":
+            toggle.click()
+        page.locator("#scr-feed").press("Home")
+        card = page.locator("#scr-feed .scr").first
+        button = card.locator(".accept-button")
+        expect(button).to_have_count(1)
+        expect(button).to_contain_text("ReconcileInvoiceTotalsAfterRefunds")
+        button.scroll_into_view_if_needed()
+        capture(page, screenshots, f"accept-orchestrator-{width}.png", "orchestrator accept")
+        assert_accept_text_fits(button)
+        with page.expect_response("**/api/status") as response:
+            button.click()
+        assert response.value.status == 200
+        assert page.request.get(url + "/api/state").json()["threads"]["T505"]["status"] == "done"
+        browser.close()
+    manifest_path = OUT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    manifest.setdefault("screenshots", []).extend(screenshots)
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
