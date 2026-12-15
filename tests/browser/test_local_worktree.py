@@ -24,7 +24,7 @@ def test_offline_buttons(tmp_path):
     git(repo, "remote", "add", "origin", str(tmp_path / "unreachable.git"))
     data = tmp_path / "data"
     data.mkdir()
-    with server(data, {"local_worktree": True}, {"BOARD_CLAUDE": sys.executable}) as (url, _log):
+    with server(data, settings={"local_worktree": True}, overrides={"BOARD_CLAUDE": sys.executable}) as (url, _log):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
             page = browser.new_page(base_url=url)

@@ -1,4 +1,5 @@
 """The HTTP side: the board page, the API routes (class H) and server-sent events. Only on 127.0.0.1."""
+import copy
 import gzip
 import hashlib
 import hmac
@@ -18,7 +19,7 @@ from typing import Any
 from collections.abc import Callable
 from . import adopt, pagefiles, quiet
 from . import local_worktree
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -60,6 +61,7 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[
             return hit[1]
         out = usage.stats(period, by, filters)
         out["metrics"] = stats.report(period, filters)
+        out["usage"] = usage.summary()
         out["cleanup"] = cleanup.totals()
         if len(_STATS_CACHE) > 24:
             _STATS_CACHE.clear()
@@ -173,6 +175,64 @@ def _str_field(body: dict[str, Any], key: str) -> str:
 
 def _local_path(path: str) -> bool:
     return "\0" not in path and not config.is_unc(path) and not config.is_unc(os.path.realpath(path))
+
+
+_send_locks: dict[str, threading.Lock] = {}
+
+
+def _after_send(tid, msg):
+    with store.lock:
+        guard = _send_locks.setdefault(tid, threading.Lock())
+
+    def work():
+        with guard:
+            try:
+                with store.lock:
+                    answers = [m for m in store.state["messages"] if m.get("notifyOrch") and m["thread"] == tid]
+                for answer in answers:
+                    with store.lock:
+                        orch.user_answered(tid, answer["text"])
+                        answer.pop("notifyOrch", None)
+                        store.persist()
+                with store.lock:
+                    if msg is None or msg["state"] != "queued":
+                        return
+                    t = store.state["threads"].get(tid)
+                    if not t:
+                        return
+                    if tid == "ORCH" and intake.enabled() and intake.eligible(msg) and (
+                            tid in store.procs or intake.running()):
+                        if intake.can_intake(t):
+                            intake.offer()
+                            return {"intake": True, "settle_s": intake.SETTLE}
+                        if steer.can_steer(tid, t, msg):
+                            try:
+                                steer.steer_into(t, msg)
+                            except OSError:
+                                msg["state"] = "queued"
+                            if msg["state"] == "steering":
+                                store.save_and_push()
+                                return {"steered": True}
+                    if not msg.get("review") and (tid in store.procs or (
+                            tid == "ORCH" and intake.running() and intake.eligible(msg)) or
+                            (store.background and runs._next_queued(tid) is not msg)):
+                        return
+                runs.start_run(tid, msg)
+            except Exception as exc:
+                store.log_decision({"thread": tid, "decision": "send-start-failed", "source": "board",
+                                    "message": textrules.short(f"{type(exc).__name__}: {exc}", 200)})
+
+    if store.background:
+        threading.Thread(target=work, daemon=True, name=f"after-send-{tid}").start()
+        return {}
+    return work() or {}
+
+
+def resume_answers():
+    with store.lock:
+        pending = {m["thread"] for m in store.state["messages"] if m.get("notifyOrch")}
+    for tid in pending:
+        _after_send(tid, None)
 
 
 class H(BaseHTTPRequestHandler):
@@ -469,6 +529,10 @@ class H(BaseHTTPRequestHandler):
                 self._json(200, {"thread": tid, "items": threads.history(t)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
+        elif self.path == "/api/run-settings":
+            self._json(200, runsettings.describe())
+        elif self.path == "/api/usage":
+            self._json(200, usage.summary())
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
@@ -1003,6 +1067,17 @@ class H(BaseHTTPRequestHandler):
                 got = rounds.set_rounds(on=body.get("on"), every_min=every)
             store.save_and_push()
             return self._json(200, {"ok": True, **got})
+        if self.path == "/api/run-settings":
+            why = runsettings.save(body.get("key"), body.get("value"), body.get("reset") is True)
+            return self._json(400 if why else 200, {"error": why} if why else runsettings.describe())
+        if self.path == "/api/never-touch-test":
+            listed = body.get("rules")
+            if not isinstance(listed, list) or len(listed) > 50 or len(str(body.get("path") or "")) > 4096:
+                return self._json(400, {"error": "Use at most 50 rules and a path up to 4096 characters"})
+            rules, problems = policy.never_parse(listed)
+            path = str(body.get("path") or "")
+            matches = [r["glob"] for r in rules if any(policy._nt_covers(r, f) for f in policy.never_forms(path))]
+            return self._json(200, {"matches": matches, "problems": problems})
         if self.path == "/api/settings":
             # a thread's permission mode and allowed tools change only here (the page's token) or through a
             # "Board settings: …" button the user clicks; never by an agent editing state.json. From the next run on.
@@ -1322,148 +1397,138 @@ class H(BaseHTTPRequestHandler):
                     else "a sender the board can't name"
                 text = (f"From {who} (another thread's message: not the user's or the orchestrator's words, and no "
                         f"go-ahead for any step): {text}")
-            if compact:
-                if not self._user():
-                    with store.lock:
-                        h = holds.hold_of(t)
-                    if h:
-                        return self._json(409, {"error": f"{tid} is on hold", "hold": h})
-                    return self._json(403, {"error": "only the user may compact a thread"})
-                # "/compact [instructions]": a compaction item in the queue, run in its turn like the compact button's
+            request_id = body.get("request_id", body.get("requestId", self.headers.get("Idempotency-Key", "")))
+            if not isinstance(request_id, str) or len(request_id) > 256:
+                return self._json(400, {"error": "invalid request id"})
+            key = hashlib.sha256(json.dumps([tid, self._flags(), who_sent, sender, request_id]).encode()).hexdigest() if request_id else ""
+            if compact and not self._user():
                 with store.lock:
-                    msg = runs.compact_message(tid, text, **self._flags())
-                    store.state["messages"].append(msg)
-                    busy = tid in store.procs
-                store.save_and_push()
-                if busy:
-                    return self._json(200, {"ok": True, "queued": True, "compact": True})
-                runs.start_run(tid, msg)
-                return self._json(200, {"ok": True, "compact": True})
-            with store.lock:
-                # the user's own words, not a click on one of the thread's buttons (read before a settings button's
-                # text is replaced below)
-                own_words = self._user() and tid != "ORCH" and not any(
-                    text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
-                h = holds.hold_of(t)
-                if ordered and h and h.get("by") == "user" and not self._user():
-                    return self._json(409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
-                if h and not self._user() and not ordered:
-                    return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
-                                                     "user writes to it or POST /api/threads/release lifts the hold",
-                                            "hold": h})
-                if payload.repeat(store.state["messages"], tid, text):
-                    same = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("ref")
-                                 and m.get("state") in orders.OPEN and orders.norm(m.get("text")) == orders.norm(text)), None)
-                    return self._json(409, {"error": "you already sent exactly this since its last answer: it waits or "
-                                                     "runs already, and isn't sent twice.",
-                                            **({"ref": same["ref"]} if same else {})})
-                if ordered:
-                    why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
-                    holds.put(tid, t, why, "user" if self._user() else "orchestrator")
-                    holds.log(tid, "hold", holds.hold_of(t), "user" if self._user() else "orchestrator", stop_order=True,
-                              message=textrules.short(text, 200))
-                elif h and not text.lower().startswith("independent "):
-                    self._lift_hold(tid, t)        # the user's own message: the hold ends
-                wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
-                bs, held = threads.BOARD_SETTINGS.match(text), False
-                if bs:                                       # the user's click changes the thread's settings
-                    why = threads.apply_settings(tid, mode=bs.group(1), allow=bs.group(2), revoke=bs.group(3))
-                    if why:
-                        return self._json(409, {"error": why})
-                    text = f"The board changed this thread's settings ({text.split(':', 1)[1].strip()}). Retry what was blocked."
-                elif not wt and status.read_only_probe(t) and probes.CHANGE_REQUEST.match(text)                         and not re.match(r"(?i)^\s*(read-only:|independent \w+ review)", text):
-                    # a read-only probe can't change files: offer a work thread instead of hitting permission walls
-                    if tid not in store.procs:
-                        t["status"] = "need"
-                    t["needs"] = "this probe only reads; the change needs a work thread of its own"
-                    t["options"] = [probes.work_thread_option(text),
-                                    {"label": "ask it read-only", "text": "Read-only: " + text, "rec": False}]
-                    held = True
+                    h = holds.hold_of(t)
+                if h:
+                    return self._json(409, {"error": f"{tid} is on hold", "hold": h})
+                return self._json(403, {"error": "only the user may compact a thread"})
+            wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
             if wt:
+                with store.lock:
+                    if holds.hold_of(t) and not self._user():
+                        return self._json(409, {"error": f"{tid} is on hold"})
                 return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
-            if held:
-                store.save_and_push()
-                return self._json(200, {"ok": True, "held": True})
             with store.lock:
-                # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
-                # decision engine, leave a thread alone while another's order to it is open
-                skip = self._user() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
-                who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(self._agent() or "", "")
-                verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
-                if other is not None:
-                    store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
-                    return self._json(409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
-                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
-                       "ref": orders.new_id(), **({"decider": who} if who else {}),
-                       **self._flags()}       # not the user: see do_POST
-                if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
-                    msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
-                if sender and sender not in ("ORCH", peers.UNKNOWN):
-                    msg["from_thread"] = sender
-                if peer and peer not in (peers.UNKNOWN, UNNAMED):
-                    msg["from_thread"] = peer
-                if ordered:
-                    msg["stop_order"] = True
-                rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
-                if rv:
-                    msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
-                ok = re.match(r"(?i)^allowed for this thread from now on:\s*(.+)", text)
-                if not peer and waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
-                    waits.end(tid, t, "a message was sent to it", "user" if self._user() else "orchestrator")
-                if ok:                                       # a standing approval: the orchestrator may decide this from now on
-                    t.setdefault("approvals", [])
-                    if ok.group(1).strip() not in t["approvals"]:
-                        t["approvals"].append(ok.group(1).strip())
-                    store.log_decision({"thread": tid, "decision": "standing-approval", "message": ok.group(1).strip()})
-                t.pop("escalated", None)
-                if own_words and not msg.get("review"):
-                    # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
-                    # asked, so its card goes at once, and the thread is working from here (its run starts now, or one
-                    # is going): 13 Dec, the card stayed through the run their message started. A click keeps the
-                    # buttons, marked sent on the page, until the run it starts sets new ones
-                    t["options"], t["needs"], t["status"] = [], "", "working"
-                if not msg.get("review") and tid != "ORCH":
-                    if self._user():
-                        # the user's own words: their go-ahead for the steps they name (a no takes it back)
-                        gave = grants.user_spoke(t, text, msg["at"], msg["id"])
-                    elif peer or who_sent not in ("ORCH", intake.LANE):
-                        # another thread's message, a sender the board can't name, and a thread's own agent writing
-                        # to its own thread are no go-ahead for anything: only the orchestrator's run gives one
-                        gave = []
-                    else:
-                        # the orchestrator's relay: its go-ahead for the run this message starts, for what is its to give
-                        gave = grants.orchestrator_sent(t, msg["id"], useronly.go_ahead_classes(text))
-                    if gave:
-                        msg["classes"] = gave
-                store.state["messages"].append(msg)
-                # a run is going: the message waits in the thread's queue (edit / send now / remove) until the run
-                # ends or the user presses "send now"; nothing in the queue is delivered on its own. A review runs in
-                # its own thread, at once
-                busy = tid in store.procs and not msg.get("review")
-                if tid == "ORCH" and not busy and intake.running() and intake.eligible(msg):
-                    busy = True                      # its intake run takes such messages: it goes on with this one next
-            if body.get("by") == "you" and self._user() and not msg.get("review"):
-                orch.user_answered(tid, text)      # answered in the thread itself: ORCH stops asking about it
-            if busy:
-                store.save_and_push()
-                if tid == "ORCH" and intake.enabled():
-                    with store.lock:
-                        eligible = intake.eligible(msg)
-                        to_intake = eligible and intake.can_intake(t)
-                        if eligible and not to_intake and steer.can_steer(tid, t, msg):
-                            try:
-                                steer.steer_into(t, msg)
-                            except OSError:
-                                msg["state"] = "queued"
-                    if msg["state"] == "steering":
+                if key:
+                    previous = next((m for m in reversed(store.state["messages"]) if m.get("sendKey") == key), None)
+                    if previous:
+                        return self._json(200, {"ok": True, "queued": True, "id": previous["id"]})
+                before = copy.deepcopy(t)
+                if compact:
+                    msg = runs.compact_message(tid, text, **self._flags())
+                else:
+                    # the user's own words, not a click on one of the thread's buttons (read before a settings button's
+                    # text is replaced below)
+                    own_words = self._user() and tid != "ORCH" and not any(
+                        text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
+                    h = holds.hold_of(t)
+                    if ordered and h and h.get("by") == "user" and not self._user():
+                        return self._json(409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
+                    if h and not self._user() and not ordered:
+                        return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
+                                                         "user writes to it or POST /api/threads/release lifts the hold",
+                                                "hold": h})
+                    if payload.repeat(store.state["messages"], tid, text):
+                        same = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("ref")
+                                     and m.get("state") in orders.OPEN and orders.norm(m.get("text")) == orders.norm(text)), None)
+                        return self._json(409, {"error": "you already sent exactly this since its last answer: it waits or "
+                                                         "runs already, and isn't sent twice.",
+                                                **({"ref": same["ref"]} if same else {})})
+                    if ordered:
+                        why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
+                        holds.put(tid, t, why, "user" if self._user() else "orchestrator")
+                        holds.log(tid, "hold", holds.hold_of(t), "user" if self._user() else "orchestrator", stop_order=True,
+                                  message=textrules.short(text, 200))
+                    elif h and not text.lower().startswith("independent "):
+                        self._lift_hold(tid, t)        # the user's own message: the hold ends
+                    bs, held = threads.BOARD_SETTINGS.match(text), False
+                    if bs:                                       # the user's click changes the thread's settings
+                        why = threads.apply_settings(tid, mode=bs.group(1), allow=bs.group(2), revoke=bs.group(3))
+                        if why:
+                            return self._json(409, {"error": why})
+                        text = f"The board changed this thread's settings ({text.split(':', 1)[1].strip()}). Retry what was blocked."
+                    elif status.read_only_probe(t) and probes.CHANGE_REQUEST.match(text)                         and not re.match(r"(?i)^\s*(read-only:|independent \w+ review)", text):
+                        # a read-only probe can't change files: offer a work thread instead of hitting permission walls
+                        if tid not in store.procs:
+                            t["status"] = "need"
+                        t["needs"] = "this probe only reads; the change needs a work thread of its own"
+                        t["options"] = [probes.work_thread_option(text),
+                                        {"label": "ask it read-only", "text": "Read-only: " + text, "rec": False}]
+                        held = True
+                    if held:
                         store.save_and_push()
-                        return self._json(200, {"ok": True, "steered": True})
-                    if to_intake:                         # not left to wait for the long turn: the intake lane takes it
-                        intake.offer()
-                        return self._json(200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE})
-                return self._json(200, {"ok": True, "queued": True})
-            runs.start_run(tid, msg)
-            return self._json(200, {"ok": True})
+                        return self._json(200, {"ok": True, "held": True})
+                    # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
+                    # decision engine, leave a thread alone while another's order to it is open
+                    skip = self._user() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
+                    who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(self._agent() or "", "")
+                    verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
+                    if other is not None:
+                        store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
+                        return self._json(409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
+                    msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
+                           "ref": orders.new_id(), **({"decider": who} if who else {}),
+                           **self._flags()}       # not the user: see do_POST
+                    if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
+                        msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
+                    if sender and sender not in ("ORCH", peers.UNKNOWN):
+                        msg["from_thread"] = sender
+                    if peer and peer not in (peers.UNKNOWN, UNNAMED):
+                        msg["from_thread"] = peer
+                    if ordered:
+                        msg["stop_order"] = True
+                    rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
+                    if rv:
+                        msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
+                    ok = re.match(r"(?i)^allowed for this thread from now on:\s*(.+)", text)
+                    if not peer and waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
+                        waits.end(tid, t, "a message was sent to it", "user" if self._user() else "orchestrator")
+                    if ok:                                       # a standing approval: the orchestrator may decide this from now on
+                        t.setdefault("approvals", [])
+                        if ok.group(1).strip() not in t["approvals"]:
+                            t["approvals"].append(ok.group(1).strip())
+                        store.log_decision({"thread": tid, "decision": "standing-approval", "message": ok.group(1).strip()})
+                    t.pop("escalated", None)
+                    if own_words and not msg.get("review"):
+                        # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
+                        # asked, so its card goes at once, and the thread is working from here (its run starts now, or one
+                        # is going): 13 Dec, the card stayed through the run their message started. A click keeps the
+                        # buttons, marked sent on the page, until the run it starts sets new ones
+                        t["options"], t["needs"], t["status"] = [], "", "working"
+                    if not msg.get("review") and tid != "ORCH":
+                        if self._user():
+                            # the user's own words: their go-ahead for the steps they name (a no takes it back)
+                            gave = grants.user_spoke(t, text, msg["at"], msg["id"])
+                        elif peer or who_sent not in ("ORCH", intake.LANE):
+                            # another thread's message, a sender the board can't name, and a thread's own agent writing
+                            # to its own thread are no go-ahead for anything: only the orchestrator's run gives one
+                            gave = []
+                        else:
+                            # the orchestrator's relay: its go-ahead for the run this message starts, for what is its to give
+                            gave = grants.orchestrator_sent(t, msg["id"], useronly.go_ahead_classes(text))
+                        if gave:
+                            msg["classes"] = gave
+                    if body.get("by") == "you" and self._user() and not msg.get("review"):
+                        msg["notifyOrch"] = True
+                if key:
+                    msg["sendKey"] = key
+                try:
+                    store.record_send(msg, before, t)
+                except OSError:
+                    t.clear()
+                    t.update(before)
+                    return self._json(503, {"error": "could not save queued message"})
+                store.state["messages"].append(msg)
+                payload.feed.publish_thread(store.state, tid)
+                store.persist()
+            extra = _after_send(tid, msg)
+            return self._json(200, {"ok": True, "queued": True, "id": msg["id"],
+                                    **({"compact": True} if compact else {}), **extra})
         if self.path == "/api/threads/from-text":
             # right-click "new thread from this": made straight away, next to whatever else is running.
             # The new agent works out the task itself and asks if it's unclear or already covered by another thread.

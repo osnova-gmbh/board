@@ -239,6 +239,9 @@ def main() -> None:
         payload.feed.update(store.state)
     threading.Thread(target=web.warm_stats, daemon=True, name="warm-stats").start()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)
+    if not store.CANARY:
+        store.start_writer()
+        web.resume_answers()
     quiet.STARTED.set()
     sign_in()
     srv.serve_forever()
