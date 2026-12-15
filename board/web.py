@@ -41,9 +41,9 @@ _STATS_LOCK = threading.Lock()
 _STATS_TTL = 60.0
 
 
-def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[str, Any]:
+def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=None) -> dict[str, Any]:
     with _STATS_LOCK:
-        if not store.CANARY:
+        if facts is None and not store.CANARY:
             usage.ensure_backfill()
         # Run and decision logs are appended independently of state saves.
         versions: list[tuple[int, int] | None] = []
@@ -54,14 +54,24 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[
             except OSError:
                 versions.append(None)
         cache_key = (period, by, tuple((d, tuple(filters[d])) for d in usage.DIMS),
-                     payload.feed.stats_version, *versions)
+                     payload.feed.stats_version, *versions, facts["version"] if facts else None)
         hit = _STATS_CACHE.get(cache_key)
         if hit and time.monotonic() - hit[0] < _STATS_TTL:
             return hit[1]
-        out = usage.stats(period, by, filters)
-        out["metrics"] = stats.report(period, filters)
-        out["usage"] = usage.summary()
-        out["cleanup"] = cleanup.totals()
+        if facts is None:
+            out = usage.stats(period, by, filters)
+            out.update(metrics=stats.report(period, filters), usage=usage.summary(), cleanup=cleanup.totals())
+        else:
+            data = facts["stats"]
+            if facts["inSig"][0] != payload.feed.stats_version:
+                # A permission can change between background builds. Refresh from memory only.
+                snap = stats.snapshot()
+                seen = {msg.get("id") for msg in snap["messages"]}
+                snap["messages"].extend(msg for msg in facts["archive"] if msg.get("id") not in seen)
+                data = stats.gather(snap, facts["runs"], facts["decisions"])
+            out = usage.stats(period, by, filters, facts["runs"], facts["at"])
+            out.update(metrics=stats.report(period, filters, data, facts["at"], facts["legacy"]),
+                       usage=facts["usage"], cleanup=facts["cleanup"])
         if len(_STATS_CACHE) > 24:
             _STATS_CACHE.clear()
         _STATS_CACHE[cache_key] = (time.monotonic(), out)
@@ -72,7 +82,7 @@ def warm_stats() -> None:
     """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
     try:
         statscache.start()
-        _stats_payload("week", "engine", {d: [] for d in usage.DIMS})
+        # The builder precomputes the default scorecards without a competing ledger scan.
     except Exception:
         pass
 
@@ -575,14 +585,10 @@ class H(BaseHTTPRequestHandler):
                 progress = statscache.progress()
                 if not facts:
                     return self._json(200, {"building": True, "progress": progress})
-                card = scorecard.report(facts, 1 if period=="day" else 7, filters, (pq.get("baseline") or [""])[0])
+                card = scorecard.report(facts, 1 if period == "day" else 7, filters, (pq.get("baseline") or [""])[0])
                 if url.path.endswith("/quality"):
                     return self._json(200, {**facts["legacy"], "scorecard": card})
-                if "scorecard" in pq:
-                    out = usage.stats(period, by, filters, facts["runs"], facts["at"])
-                    out.update(metrics=stats.report(period, filters, facts["stats"], facts["at"], facts["legacy"]), usage=facts["usage"])
-                else:
-                    out = _stats_payload(period, by, filters)
+                out = _stats_payload(period, by, filters, facts)
                 self._sample_stats = "warm" if warm else "building"
                 self._cache_age = time.time()-facts["at"]
                 out = dict(out, scorecard=card, progress=progress, stale=self._cache_age>65 or bool(progress.get("error")))

@@ -23,7 +23,7 @@ import threading
 import time
 from typing import Any
 
-from . import config, periods, stats, store, usage, measurements, generations, quality
+from . import cleanup, config, periods, stats, store, usage, measurements, generations, quality
 
 # the lines of the decision log the stats read: the metrics' (stats.py) and the period numbers' (periods.py)
 DECISION_MARKS = ('"ask-user"', '"pause"', '"park"', '"complete"', '"failover"', '"not-repeated"', '"review-',
@@ -243,6 +243,8 @@ def build(force: bool = False) -> dict[str, Any]:
                          for r in _inputs.observations(generations.LEDGER) if isinstance(r.get("gen"), str)}
         facts["legacy"] = quality.summary()
         facts["usage"] = usage.summary(runs)
+        facts["cleanup"] = cleanup.totals()
+        facts["archive"] = stats.archived_messages()
         scorecard.prepare(facts, snap["threads"], [r for r in _inputs.calls if r["ev"] == "call"],
                           [r for r in _inputs.calls if r["ev"] == "call-use"])
         facts["tookMs"] = int((time.time() - t0) * 1000)

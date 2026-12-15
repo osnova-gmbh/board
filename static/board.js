@@ -1959,8 +1959,12 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       if(a?.value==null||b?.value==null||a.status!=="measured"||b.status!=="measured") return a?.value==null?"Not measured":"No comparable observation";
       const v=a.value-b.value;
       return (v>0?"+":"")+(a.unit==="fraction"?num(v*100)+" pp":fmt(v,a.unit))+" vs "+(q.baseline?"baseline":"previous");};
+    const extras={p90:"p90",p95:"p95",pending:"pending",censored:"censored",closed:"closed",verifiedFixed:"verified fixes",knownUSD:"known USD",unassignedWeight:"unassigned weight"};
     const detail=m=>m?`<p>${esc(m.sourceVersion)} · ${esc(m.status)} · n = ${num(m.samples)}${m.denominator!=null?` · ${num(m.numerator)} / ${num(m.denominator)}`:""} · missing ${num(m.coverage.missing)}
-      ${["p90","p95","pending","censored","closed","verifiedFixed","knownUSD","unassignedWeight"].filter(x=>m[x]!=null).map(x=>` · ${x} ${num(m[x])}` ).join("")}
+      ${Object.keys(extras).filter(x=>m[x]!=null).map(x=>` · ${extras[x]} ${x.startsWith("p9")?fmt(m[x],m.unit):num(m[x])}` ).join("")}
+      ${Object.entries(m.excluded||{}).map(([k,v])=>` · excluded ${esc(k)} ${num(v)}`).join("")}
+      ${m.observedAt?" · observed "+date(m.observedAt)+" UTC":""}
+      ${m.daily?"<br>Daily UTC counts · "+Object.values(m.daily).map(num).join(" / "):""}
       <br>${date(m.from)} – ${date(m.to)} UTC · ${esc(m.generationScope.map(x=>x.slice(0,8)).join(", ")||"generation unknown")}</p>`:"";
     const section=(id,title,html)=>`<details data-evidence="${id}"${q.open?.[id]?" open":""}><summary>${title}</summary>${html}</details>`;
     const table=(headers,rows)=>`<div class="sc-scroll"><table><thead><tr>${headers.map(x=>`<th>${x}</th>` ).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>`<td>${x}</td>` ).join("")}</tr>` ).join("")}</tbody></table></div>`;
@@ -1974,10 +1978,11 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const cycle=group(keys.slice(15))+section("states","Time in state",table(["Primary state","Current","Reference"],Object.keys({...c.reference?.seconds,...now.seconds}).map(k=>[esc(k),duration(now.seconds[k]),duration(c.reference?.seconds[k])]))+"<p>Elapsed time summed across threads. Paused, human, upstream, review and CI waits take precedence over running and idle.</p>")
       +section("reopened","Reopened episodes",group(keys.slice(15,20),now.reopened.metrics,c.reference?.reopened.metrics||{}))
       +section("wip","Work in progress & estimates",`<p>All open work at ${date(c.asOf)} UTC · experimental remaining p50 / p90, based on the last 60 days. Human acceptance depends on the user.</p>`+table(["Thread","Age","Last progress","To first PR","To accepted done"],c.wip.map(w=>[esc(w.thread)+" · "+esc(w.phase),duration(w.age)+" · "+esc(w.bucket),duration(w.stalledAge)+(w.stalledAge>=3600?" · stalled":""),eta(w.eta.pr),eta(w.eta.done)])))
-      +section("quota","Subscription quota pacing",Object.entries(c.quota).map(([name,pools])=>`<p>${esc(name)} · ${pools.map(p=>` ${esc(p.pool)} · ${fmt(p.used,"fraction")} used · ${num(p.burn)} pp/day · target ${num(p.target)} · projected exhaustion ${p.exhaustion?date(p.exhaustion):"—"} · reset ${date(p.reset)} UTC`).join(" / ")||"Unavailable"}</p>` ).join(""));
+      +section("calibration","ETA backtests",c.calibration.length?table(["Cohort","Endpoint","Quantile","Observed","Coverage","Mean absolute error"],c.calibration.map(r=>[esc(r.dimensions.join(" · ")),esc(r.endpoint),esc(r.quantile),num(r.n),fmt(r.coverage,"fraction"),duration(r.maeSeconds)])):"<p>No eligible historical predictions at the five-minute landmark.</p>")
+      +section("quota","Subscription quota pacing",Object.entries(c.quota).map(([name,pools])=>`<p>${esc(name)} · ${pools.map(p=>` ${esc(p.pool)} · ${fmt(p.used,"fraction")} used · observed ${date(p.observedAt)} UTC · ${num(p.pace)}% expected · ${num(p.burn)} pp/day · target ${num(p.target)} · projected exhaustion ${p.exhaustion?date(p.exhaustion):"—"} · reset ${date(p.reset)} UTC`).join(" / ")||"Unavailable"}</p>` ).join(""));
     return `<div class="sc"><div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>
       <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>
-      <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
+      <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
       <div class="sc-grid">${cards}</div>
       ${section("leading","Leading quality · 9 measures",group([keys[1],...keys.slice(4,12)]))}
       ${section("delivery","Delivery · 6 measures",group([...keys.slice(12,15),keys[2],keys[3],keys[0]]))}

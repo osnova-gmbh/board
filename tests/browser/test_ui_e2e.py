@@ -224,6 +224,7 @@ def check_controls(page, screenshots):
     page.locator("#dash-open").click()
     cards = page.locator(".sc-grid > details")
     expect(cards).to_have_count(4)
+    expect(cards.nth(1).locator("strong")).to_have_text("80%")
     expect(page.locator(".sc details[open]")).to_have_count(0)
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
     cards.first.locator("summary").press("Enter")
@@ -240,11 +241,23 @@ def check_controls(page, screenshots):
     assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
     page.set_viewport_size(desktop)
+    expect(cards.nth(1).locator("strong")).to_have_text("70%")
+    page.locator("[data-sc-baseline]").select_option("legacy")
+    expect(cards.nth(1)).to_contain_text("Not comparable")
+    page.locator('[data-dash-period="week"]').click()
+    expect(page.locator('[data-dash-period="week"]')).to_have_attribute("aria-pressed", "true")
+    page.locator('[data-evidence="filters"] > summary').click()
+    engine = page.locator('[data-dash-f="engine"]')
+    engine.select_option(index=1)
+    expect(page.locator(".sc > p")).to_contain_text("filtered")
+    expect(page.locator("[data-sc-baseline]")).to_have_value("legacy")
+    engine.select_option("")
+    expect(page.locator(".sc > p")).not_to_contain_text("filtered")
+    page.locator("[data-sc-baseline]").select_option("")
+    expect(cards.nth(1)).not_to_contain_text("Not comparable")
     for name in ("cycle", "wip", "tokens"):
         page.locator(f'[data-evidence="{name}"] > summary').click()
     expect(page.locator('[data-evidence="tokens"] h4')).to_have_count(2)
-    page.locator('[data-dash-period="week"]').click()
-    expect(page.locator('[data-dash-period="week"]')).to_have_attribute("aria-pressed", "true")
     page.locator('[data-evidence="runs"] > summary').click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
@@ -318,6 +331,13 @@ def test_board(tmp_path):
     screenshots, videos = [], []
     desktop = {"width": 1440, "height": 900}
     zombie = build(tmp_path)
+    (tmp_path/"baselines").mkdir(exist_ok=True)
+    (tmp_path/"baselines"/"legacy.json").write_text(json.dumps({"name":"Earlier method"}))
+    now = time.time()
+    with (tmp_path/"quality.jsonl").open("a") as out:
+        for i, n in enumerate((7, 9)):
+            print(json.dumps(dict(schema=2, eventId=str(i), source="fixture", metric="firstPassGreenRate",
+                                  eligible=True, numerator=n, denominator=10, observedAt=now, at=now-3600-i*86400)), file=out)
     path = tmp_path / "state.json"
     state = json.loads(path.read_text(encoding="utf-8"))
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
@@ -401,10 +421,15 @@ def test_board(tmp_path):
                 videos.append(video.relative_to(OUT.resolve()).as_posix())
         browser.close()
     assert not errors
+    events = [json.loads(line) for line in (tmp_path/"quality.jsonl").read_text().splitlines()]
+    accepted = {e["thread"]: e["route"] for e in events if e["metric"] == "thread-accepted-done"}
+    assert accepted["T505"] == "single" and "bulk" in accepted.values() and "T509" not in accepted
+    assert any(e["metric"] == "ssePayloadKB" and e["value"] > 0 for e in events)
+    assert any(e["metric"] == "statsLatencyMs" and e["phase"] == "warm" for e in events)
     manifest = {
         "screenshots": sorted(screenshots, key=lambda shot: shot["path"]),
         "videos": videos,
-        "timings_ms": {"cold_load_median": median, "stats_warm": warm},
+        "timings_ms": {"cold_load_samples": timings, "cold_load_median": median, "stats_warm": warm},
         "payload_bytes": {"state_gzip": state_size, "initial_sse": size},
         "errors": errors,
     }
