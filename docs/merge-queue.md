@@ -33,3 +33,23 @@ On your own green branch you can also run `gh pr comment 12 --body "/trunk merge
 ## Recover a red main
 
 Bring current main into the fix or revert and wait for its own CI to go green. With `behind_by == 0`, Board accepts the recovery even if a failing Windows job on main was filtered out of PR checks. A branch behind red main must update first.
+
+## Native cloud ownership
+
+Codex and Antigravity cloud runs do not emit terminal tool events. For an explicit
+PR link in their reply or a `MERGE REQUEST`, Board can instead record GitHub
+attribution in `data/own-branches/<thread>.json` and `decisions.jsonl`. It checks
+same-repository origin, the default target, an unprotected head, no conflicting
+thread claim, and the authenticated GitHub author or a thread ID branch slug.
+Both PR creation and every returned PR commit must postdate thread creation.
+GitHub does not expose branch creation time; missing timestamps or old commits
+fail closed rather than guessing ownership. Existing command-derived JSON lists
+remain readable; new attribution records preserve command-derived branches.
+
+Attribution alone does not queue a PR. A head-pinned merge request still needs
+repository authorization and green CI. Trunk receives `/trunk merge` through the
+existing queue route and failures never fall back to a direct merge.
+
+Operational completion also requires behavioral verification. Reports admitting
+skipped live/queue/integration/runtime trials or mock-only testing are continued
+for real verification, including when a late summary reveals the missing trial.

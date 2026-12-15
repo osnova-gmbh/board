@@ -1224,6 +1224,14 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                            "in your own folder and with the keys already on this PC, and report what it returned. If it cannot "
                            "run, say why and what you tried instead.")
                 d["unparked"], d["options"] = True, []
+    gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
+    if gap and kind in ("complete", "park", "continue"):
+        kind, reason = "continue", "Live behavioral verification is still required: " + gap
+        message = ("Execute the live end-to-end verification for this operational change now. "
+                   "Exercise real behavior using a local server, git repository or SQLite database as applicable; "
+                   "mock-only tests do not establish completion. Report commands, outputs and remaining blockers. "
+                   "Do not dismiss the trial as outside scope. Admission: " + gap)
+        d["unparked"], d["options"] = True, []
     # before "accept as done" the board decides by itself whether an independent review is due (reviewgate.py): small
     # and green completes; otherwise the review runs first (the thread shows "working" meanwhile), its must-fix items
     # go back to the thread, and only an ok verdict lets the next "complete" through

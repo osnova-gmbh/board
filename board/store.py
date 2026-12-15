@@ -1,5 +1,7 @@
 """The shared state: state.json loaded once at import (with its start-up clean-ups), the lock around it, saving it
 and pushing it to the page (server-sent events), and the decisions log. Every module changes store.state in place."""
+import atexit
+import copy
 import calendar
 import collections
 from contextvars import ContextVar
@@ -28,6 +30,54 @@ def pending_file() -> pathlib.Path:
     return config.STATE_FILE.with_name("state.pending.json")
 
 
+def _journal():
+    return config.STATE_FILE.parent / "send-queue"
+
+
+_checkpoint_threads: set[str] = set()
+_last_entry = 0
+
+
+def record_send(msg, before, thread):
+    """One durable file per admission. Keep just the thread changes needed to replay it."""
+    global _last_entry
+    folder = _journal()
+    folder.mkdir(exist_ok=True)
+    _last_entry = max(time.time_ns(), _last_entry + 1)
+    path = folder / f"{_last_entry:020}-{msg['id']}.json"
+    tmp = path.with_suffix(".tmp")
+    data = {"message": msg, "set": {k: v for k, v in thread.items() if k not in before or v != before[k]},
+            "remove": list(before.keys() - thread.keys())}
+    if msg["thread"] not in _checkpoint_threads:
+        # A newly created thread may itself still be waiting for its first snapshot.
+        data["newThread"] = thread
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(path)
+
+
+def _recover(got):
+    seen = {m.get("id") for m in got["messages"] if isinstance(m, dict)}
+    for path in sorted(_journal().glob("*.json")):
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        msg = entry["message"]
+        if msg["id"] in seen:
+            continue
+        if "newThread" in entry:
+            got["threads"].setdefault(msg["thread"], entry["newThread"])
+        if msg["thread"] not in got["threads"]:
+            continue
+        thread = got["threads"][msg["thread"]]
+        thread.update(entry["set"])
+        for key in entry["remove"]:
+            thread.pop(key, None)
+        got["messages"].append(msg)
+        seen.add(msg["id"])
+    return got
+
+
 def load() -> dict[str, Any]:
     """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
     open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
@@ -48,8 +98,8 @@ def load() -> dict[str, Any]:
                 print(f"state: loaded {f.name}, newer than state.json (a save could not replace it)", flush=True)
             got.setdefault("messages", [])
             got.setdefault("permissions", [])
-            return got
-    return {"threads": {}, "messages": [], "permissions": [], "alwaysAllowed": {}}
+            return _recover(got)
+    return _recover({"threads": {}, "messages": [], "permissions": [], "alwaysAllowed": {}})
 
 
 CANARY = os.environ.get("BOARD_CANARY") == "1"
@@ -270,7 +320,6 @@ _live_only = ContextVar("live_only", default=False)
 def save_and_push():
     if CANARY:
         return
-    global _save_generation
     with lock:
         expired = clear_expired_snoozes()
         keep_orch_buttons()
@@ -281,19 +330,66 @@ def save_and_push():
             from . import grants
             for name in grants.NO_ALWAYS:
                 allowed["classes"].pop(name, None)
-        # serialized once, compact: the same text goes to disk and to every open page. Before, it was written twice
-        # (once indented) under this lock on every change, and at 9.7 MB every click on the page waited for it (11 Dec)
-        payload = json.dumps(state)
-        tmp = config.STATE_FILE.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        placed = _place(tmp)
+        page_payload.feed.publish(state, live_only=_live_only.get() and not expired)
+    persist()
+
+
+# The server coalesces saves. Startup, offline tools and final shutdown save synchronously.
+background = False
+_dirty = threading.Event()
+_disk = threading.Lock()
+
+
+def persist():
+    if background:
+        _dirty.set()
+    else:
+        flush()
+
+
+def flush():
+    global _save_generation, _checkpoint_threads
+    with lock:
+        _dirty.clear()
+        snap = copy.deepcopy(state)
+        entries = list(_journal().glob("*.json"))
         _save_generation += 1
         generation = _save_generation
-        page_payload.feed.publish(state, live_only=_live_only.get() and not expired)       # to the open pages: only what changed of what they show (board/payload.py)
+    with _disk:
+        if generation < _save_generation:
+            return
+        placed = _write_snapshot(snap)
+        if placed:
+            _checkpoint_threads = set(snap["threads"])
+            for path in entries:
+                path.unlink(missing_ok=True)
     _after_place(placed, generation)
+
+
+def _write_snapshot(snap):
+    tmp = config.STATE_FILE.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        f.write(json.dumps(snap))
+        f.flush()
+        os.fsync(f.fileno())
+    return _place(tmp)
+
+
+def _writer():
+    while _dirty.wait():
+        try:
+            flush()
+        except Exception as exc:
+            print("snapshot failed:", exc, flush=True)
+            _dirty.set()
+            time.sleep(1)
+
+
+def start_writer():
+    global background
+    background = True
+    threading.Thread(target=_writer, daemon=True, name="state-writer").start()
+    atexit.register(flush)
 
 
 # Windows: replacing state.json fails while another program has it open without sharing delete (a virus scanner or

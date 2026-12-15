@@ -3,6 +3,7 @@ message, for the orchestrator row and for threads; in its turn the engine's own 
 going to the agent, and what was queued after it runs afterwards. No agent is ever started: spawn is faked.
 Run:  python -I tests\\test_queued_compact.py
 """
+from unittest.mock import ANY
 import io
 import json
 import os
@@ -169,7 +170,7 @@ class QueueOrder(Base):
     def test_a_message_sent_during_the_compaction_waits_for_it(self):
         self.thread()
         out = post("/api/send", {"thread": "T1", "text": "/compact", "by": "you"})
-        self.assertEqual(out, (200, {"ok": True, "compact": True}))        # idle: it compacts at once
+        self.assertEqual(out, (200, {"ok": True, "queued": True, "id": ANY, "compact": True}))        # idle: it compacts at once
         self.assertEqual(len(self.spawned), 1)
         out = post("/api/send", {"thread": "T1", "text": "go on", "by": "you"})
         self.assertTrue(out[1].get("queued"), out)

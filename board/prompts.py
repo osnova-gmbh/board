@@ -235,7 +235,11 @@ def cloud_rule(tid, t):
             "it. Its next message then runs in the thread's cloud session.")
 
 
-SUMMARY_PROMPT = """You turn an AI coding agent's report into a short note for the project owner, who reads the board, not code.
+SUMMARY_PROMPT = """For operational code/config changes, put missing live verification in the open field even when
+GOAL REACHED says yes. Skipped, deferred or out-of-scope live, queue, integration or runtime trials remain open.
+Pure mocks, FakeRequest, stubbed handlers and source-text assertions alone leave behavior unverified when a real
+local server, git repository or SQLite database can exercise it.
+You turn an AI coding agent's report into a short note for the project owner, who reads the board, not code.
 The note is one screen: a title, a one-line summary, and a short body. The whole note must fit one screen without scrolling.
 Reply with JSON only, no other text: {"title": "...", "subtitle": "...", "summary": "...", "open": "...", "buttons": [{"label": "...", "text": "..."}]}
 Lead with the outcome, not the activity. The owner wants to know what is true now: what works, what was found, what
