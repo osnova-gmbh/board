@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1060" viewBox="0 0 1440 1060" role="img" aria-labelledby="title desc"><title id="title">Board Stats: two design options</title><desc id="desc">A quiet four-card scorecard and B compact comparison ledger, with collapsed quality, delivery and token evidence. All numbers illustrative.</desc><rect width="1440" height="1060" fill="#F4F2EB"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="2110" viewBox="0 0 1440 2110" role="img" aria-labelledby="title desc"><title id="title">Board Stats: two design options</title><desc id="desc">A quiet four-card scorecard and B compact comparison ledger, with collapsed quality, delivery and token evidence; expanded time-based cycle, state, ETA, velocity and quota study below. All numbers illustrative.</desc><rect width="1440" height="2110" fill="#F4F2EB"/>
 <text x="42" y="44" font-family="Segoe UI, sans-serif" font-size="15" fill="#595c53">board / T627 · stats design study</text>
 <text x="42" y="86" font-family="Segoe UI, sans-serif" font-size="32" fill="#292d27">Less to read. Evidence when you need it.</text>
 <text x="42" y="117" font-family="Segoe UI, sans-serif" font-size="15" fill="#595c53">Illustrative fixtures · linen / paper / sage · Step 1, no production changes</text>
@@ -67,4 +67,88 @@
 <text x="42" y="946" font-family="Segoe UI, sans-serif" font-size="17" fill="#292d27">On expansion: numerator / denominator · missing coverage · source · freshness · generation</text>
 <text x="42" y="977" font-family="Segoe UI, sans-serif" font-size="16" fill="#AD5C3A">Unknown is “—”, never zero. Pending merges stay pending for 24h. Unpriced cost stays incomplete.</text>
 <text x="42" y="1015" font-family="Segoe UI, sans-serif" font-size="16" fill="#595c53">Try both layouts, period comparison and missing data in stats-prototype.html.</text>
+
+<text x="42" y="1080" font-family="Segoe UI, sans-serif" font-size="28" fill="#292d27">Time-Based Cycle &amp; Velocity KPIs · expansion study</text>
+<text x="42" y="1110" font-family="Segoe UI, sans-serif" font-size="16" fill="#595c53">Both layouts keep this section closed by default. Expanded below: 7d fixture vs previous equal span.</text>
+<text x="42" y="1153" font-family="Segoe UI, sans-serif" font-size="22" fill="#3B5948">A · lifecycle mini-scorecard</text>
+<text x="752" y="1153" font-family="Segoe UI, sans-serif" font-size="22" fill="#3B5948">B · lifecycle comparison ledger</text>
+<rect x="42" y="1178" width="314" height="96" rx="9" fill="#FBFAF5" stroke="#d9d9cd"/>
+<text x="56" y="1201" font-family="Segoe UI, sans-serif" font-size="14" fill="#595c53">dispatch / queue wait</text>
+<text x="56" y="1230" font-family="Segoe UI, sans-serif" font-size="23" fill="#3B5948">5 / 12 min</text>
+<text x="56" y="1255" font-family="Segoe UI, sans-serif" font-size="12" fill="#595c53">p50 / p90 · previous 8 / 18 min</text>
+<rect x="374" y="1178" width="314" height="96" rx="9" fill="#FBFAF5" stroke="#d9d9cd"/>
+<text x="388" y="1201" font-family="Segoe UI, sans-serif" font-size="14" fill="#595c53">creation → first PR</text>
+<text x="388" y="1230" font-family="Segoe UI, sans-serif" font-size="23" fill="#3B5948">20 / 40 min</text>
+<text x="388" y="1255" font-family="Segoe UI, sans-serif" font-size="12" fill="#595c53">p50 / p90 · previous 25 / 50 min</text>
+<rect x="42" y="1286" width="314" height="96" rx="9" fill="#FBFAF5" stroke="#d9d9cd"/>
+<text x="56" y="1309" font-family="Segoe UI, sans-serif" font-size="14" fill="#595c53">first PR → merge</text>
+<text x="56" y="1338" font-family="Segoe UI, sans-serif" font-size="23" fill="#3B5948">30 / 75 min</text>
+<text x="56" y="1363" font-family="Segoe UI, sans-serif" font-size="12" fill="#595c53">p50 / p90 · previous 40 / 90 min</text>
+<rect x="374" y="1286" width="314" height="96" rx="9" fill="#FBFAF5" stroke="#d9d9cd"/>
+<text x="388" y="1309" font-family="Segoe UI, sans-serif" font-size="14" fill="#595c53">creation → accepted done</text>
+<text x="388" y="1338" font-family="Segoe UI, sans-serif" font-size="23" fill="#3B5948">60 / 140 min</text>
+<text x="388" y="1363" font-family="Segoe UI, sans-serif" font-size="12" fill="#595c53">p50 / p90 · previous 80 / 160 min</text>
+<rect x="752" y="1178" width="646" height="204" rx="9" fill="#FBFAF5" stroke="#d9d9cd"/>
+<text x="770" y="1205" font-family="Segoe UI, sans-serif" font-size="14" fill="#595c53">endpoint</text>
+<text x="1082" y="1205" font-family="Segoe UI, sans-serif" font-size="14" fill="#595c53">p50 / p90</text>
+<text x="1245" y="1205" font-family="Segoe UI, sans-serif" font-size="14" fill="#595c53">previous</text>
+<text x="770" y="1242" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">dispatch / queue wait</text>
+<text x="1082" y="1242" font-family="Segoe UI, sans-serif" font-size="17" fill="#3B5948">5 / 12 min</text>
+<text x="1245" y="1242" font-family="Segoe UI, sans-serif" font-size="16" fill="#595c53">8 / 18 min</text>
+<text x="770" y="1282" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">creation → first PR</text>
+<text x="1082" y="1282" font-family="Segoe UI, sans-serif" font-size="17" fill="#3B5948">20 / 40 min</text>
+<text x="1245" y="1282" font-family="Segoe UI, sans-serif" font-size="16" fill="#595c53">25 / 50 min</text>
+<text x="770" y="1322" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">first PR → merge</text>
+<text x="1082" y="1322" font-family="Segoe UI, sans-serif" font-size="17" fill="#3B5948">30 / 75 min</text>
+<text x="1245" y="1322" font-family="Segoe UI, sans-serif" font-size="16" fill="#595c53">40 / 90 min</text>
+<text x="770" y="1362" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">creation → accepted done</text>
+<text x="1082" y="1362" font-family="Segoe UI, sans-serif" font-size="17" fill="#3B5948">60 / 140 min</text>
+<text x="1245" y="1362" font-family="Segoe UI, sans-serif" font-size="16" fill="#595c53">80 / 160 min</text>
+<text x="42" y="1425" font-family="Segoe UI, sans-serif" font-size="18" fill="#3B5948">▾ time in state · one worked 60m episode</text>
+<text x="42" y="1453" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">created 08:00 → run 08:05 → PR 08:20 → merge 08:50</text>
+<text x="42" y="1476" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">→ human accepted done 09:00 · final acceptance lag 10m</text>
+<text x="42" y="1503" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">running 15m · human 14m · CI 10m · review 8m</text>
+<text x="42" y="1526" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">upstream 3m · paused/snoozed 5m · dispatch 5m = 60m</text>
+<text x="42" y="1549" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">Disjoint reasons; startWhen / waitFor retained. Unknown ≠ active.</text>
+<text x="42" y="1595" font-family="Segoe UI, sans-serif" font-size="18" fill="#3B5948">▾ active thread ETA · live snapshot, not historical period</text>
+<text x="42" y="1623" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">medium / Claude / cloud / board repo · running age 5m</text>
+<text x="42" y="1652" font-family="Segoe UI, sans-serif" font-size="19" fill="#3B5948">to first PR: p50 10m / p90 20m remaining</text>
+<text x="42" y="1680" font-family="Segoe UI, sans-serif" font-size="18" fill="#3B5948">to accepted done: p50 55m / p90 95m remaining</text>
+<text x="42" y="1704" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">40 invented histories · total p50/p90: PR 15/25m, done 60/100m</text>
+<text x="42" y="1727" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">Exact → labeled pooled fallback → unavailable if sparse / blocked.</text>
+<text x="42" y="1750" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">PR already reached: milestone shown; unmatched phase ETA unavailable.</text>
+<text x="42" y="1793" font-family="Segoe UI, sans-serif" font-size="17" fill="#3B5948">▾ CI, review, rework time &amp; throughput · current vs previous</text>
+<text x="42" y="1821" font-family="Segoe UI, sans-serif" font-size="13" fill="#292d27">first green 12/25 vs 18/35m · review 8/20 vs 12/30m (p50/p90)</text>
+<text x="42" y="1845" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">active rework 20% vs 30% · merges/day 2.14 vs 1.71</text>
+<text x="42" y="1869" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">UTC cadence 2 · 2 · 1 · 3 · 2 · 2 · 3 = 15 merges / 7d</text>
+<text x="42" y="1893" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">WIP age &lt;1h / 1–4h / 4–24h / ≥24h: 3 / 2 / 1 / 1</text>
+<text x="42" y="1917" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">stalled ≥60m without semantic progress: 2 of 7 (previous 3)</text>
+<text x="42" y="1958" font-family="Segoe UI, sans-serif" font-size="17" fill="#3B5948">▾ subscription quota pacing · independent provider pools</text>
+<text x="42" y="1985" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">Claude 12 · Codex 16 · Gemini unavailable (pp/day)</text>
+<text x="42" y="2010" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">weekly reference 100/7 = 14.29 pp/day (~14%); other caps differ</text>
+<text x="42" y="2033" font-family="Segoe UI, sans-serif" font-size="13" fill="#AD5C3A">Provider snapshots required. Token totals cannot prove quota use.</text>
+<text x="752" y="1425" font-family="Segoe UI, sans-serif" font-size="18" fill="#3B5948">▾ time in state · one worked 60m episode</text>
+<text x="752" y="1453" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">created 08:00 → run 08:05 → PR 08:20 → merge 08:50</text>
+<text x="752" y="1476" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">→ human accepted done 09:00 · final acceptance lag 10m</text>
+<text x="752" y="1503" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">running 15m · human 14m · CI 10m · review 8m</text>
+<text x="752" y="1526" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">upstream 3m · paused/snoozed 5m · dispatch 5m = 60m</text>
+<text x="752" y="1549" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">Disjoint reasons; startWhen / waitFor retained. Unknown ≠ active.</text>
+<text x="752" y="1595" font-family="Segoe UI, sans-serif" font-size="18" fill="#3B5948">▾ active thread ETA · live snapshot, not historical period</text>
+<text x="752" y="1623" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">medium / Claude / cloud / board repo · running age 5m</text>
+<text x="752" y="1652" font-family="Segoe UI, sans-serif" font-size="19" fill="#3B5948">to first PR: p50 10m / p90 20m remaining</text>
+<text x="752" y="1680" font-family="Segoe UI, sans-serif" font-size="18" fill="#3B5948">to accepted done: p50 55m / p90 95m remaining</text>
+<text x="752" y="1704" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">40 invented histories · total p50/p90: PR 15/25m, done 60/100m</text>
+<text x="752" y="1727" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">Exact → labeled pooled fallback → unavailable if sparse / blocked.</text>
+<text x="752" y="1750" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">PR already reached: milestone shown; unmatched phase ETA unavailable.</text>
+<text x="752" y="1793" font-family="Segoe UI, sans-serif" font-size="17" fill="#3B5948">▾ CI, review, rework time &amp; throughput · current vs previous</text>
+<text x="752" y="1821" font-family="Segoe UI, sans-serif" font-size="13" fill="#292d27">first green 12/25 vs 18/35m · review 8/20 vs 12/30m (p50/p90)</text>
+<text x="752" y="1845" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">active rework 20% vs 30% · merges/day 2.14 vs 1.71</text>
+<text x="752" y="1869" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">UTC cadence 2 · 2 · 1 · 3 · 2 · 2 · 3 = 15 merges / 7d</text>
+<text x="752" y="1893" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">WIP age &lt;1h / 1–4h / 4–24h / ≥24h: 3 / 2 / 1 / 1</text>
+<text x="752" y="1917" font-family="Segoe UI, sans-serif" font-size="14" fill="#292d27">stalled ≥60m without semantic progress: 2 of 7 (previous 3)</text>
+<text x="752" y="1958" font-family="Segoe UI, sans-serif" font-size="17" fill="#3B5948">▾ subscription quota pacing · independent provider pools</text>
+<text x="752" y="1985" font-family="Segoe UI, sans-serif" font-size="15" fill="#292d27">Claude 12 · Codex 16 · Gemini unavailable (pp/day)</text>
+<text x="752" y="2010" font-family="Segoe UI, sans-serif" font-size="13" fill="#595c53">weekly reference 100/7 = 14.29 pp/day (~14%); other caps differ</text>
+<text x="752" y="2033" font-family="Segoe UI, sans-serif" font-size="13" fill="#AD5C3A">Provider snapshots required. Token totals cannot prove quota use.</text>
+<text x="42" y="2080" font-family="Segoe UI, sans-serif" font-size="15" fill="#595c53">Documentation/prototype only · all values illustrative · definitions + instrumentation require approval before T629 implementation.</text>
 </svg>
