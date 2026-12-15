@@ -109,6 +109,7 @@ on first start i copy `authority.example.md` to `authority.md` and `board-settin
 | `antigravity_model` | the model antigravity threads use, a slug `agy models` lists (e.g. `gemini-4-hydrogen-high`; a slug that ends in its effort takes no separate effort). empty: agy's own default |
 | `pi_model` | the model pi threads use, as `provider/id` (empty: `openrouter/deepseek/deepseek-v4.1-flash`, deepseek v4.1 flash through openrouter) |
 | `codex_model` | the model codex threads use (empty: codex's own default) |
+| `local_worktree` | `true`: before a local Git work thread starts, fetch origin (30-second timeout) and isolate it in `.worktrees/<thread>` on `board/<thread>`, based on the remote default branch. false or missing: use the existing checkout. cloud threads, the orchestrator, probes, reviews and non-Git folders are unaffected. if fetch or setup fails, choose **Use local main**, **Defer until online / later**, or **Stop**; local main also runs in isolation. a new message after deferring retries fetch with the original task. closed/discarded threads remove only clean, unchanged or published worktrees; dirty, ignored and unpublished work stays on disk, branches stay available, and unrelated worktrees are never pruned |
 | `codex_dirs` | extra folders codex threads may write in |
 | `github_owner` | the github organisation new repos go under (empty: agents ask) |
 | `protected_setup` | machine setup agents never change, e.g. `the Ubuntu setup` |

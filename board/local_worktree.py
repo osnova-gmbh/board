@@ -26,6 +26,11 @@ def prepare(tid: str, t: dict[str, Any], msg: dict[str, Any]) -> bool:
     if (tid == "ORCH" or t.get("cloud") or t.get("kind") in ("probe", "review") or msg.get("review")
             or t.get("localWorktree") or config.setting("local_worktree", False) is not True):
         return True
+    if t.get("localWorktreePending") and (msg["id"] == t["localWorktreePending"] or
+            any(msg.get(k) for k in ("auto", "wake", "autoRetry", "resumed", "by_orch", "from_agent"))):
+        with store.lock:
+            msg["state"] = "held"
+        return False
     if t.get("localWorktreePending") and msg["id"] != t["localWorktreePending"]:
         with store.lock:
             original = next((m for m in store.state["messages"] if m["id"] == t["localWorktreePending"]), None)

@@ -140,6 +140,7 @@ def test_missing_remote_and_timeout_pause_without_launch(repo):
     assert not wt.prepare("T648", t, msg)
     assert len(t["options"]) == 3
     # A real Git repo still gets the same pause when the bounded fetch times out.
+    t.pop("localWorktreePending")
     original_git = wt.git
 
     def timed(cwd, *args):
@@ -184,3 +185,12 @@ def test_cleanup_preserves_ignored_files(repo):
     t["status"] = "done"
     wt.cleanup("T648")
     assert (path / "private.txt").read_text() == "user data"
+
+
+def test_pending_preflight_cannot_be_retried_by_scheduler(repo):
+    t, msg, _ = offline(repo)
+    with mock.patch.object(wt, "git", side_effect=AssertionError("must wait for user")):
+        assert not wt.prepare("T648", t, msg)
+        automated = {"id": "auto", "text": "continue", "state": "queued", "by_orch": True}
+        assert not wt.prepare("T648", t, automated)
+        assert automated["state"] == "held"
