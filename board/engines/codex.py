@@ -220,7 +220,7 @@ class Codex:
         agents.owner_access(str(t["cwd"]))               # what its sandbox user writes stays readable to the board
         return [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []),
                 "-c", f"model_reasoning_effort={effort}", "-c", f"service_tier={agents.tier_of(rt)}",
-                "--skip-git-repo-check", "-s", "workspace-write", "-C", t["cwd"], prompt]
+                "--skip-git-repo-check", "-s", "read-only" if agents.read_only(rt) or agents.read_only(t) else "workspace-write", "-C", t["cwd"], prompt]
 
 
 ENGINE = Codex()

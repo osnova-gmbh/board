@@ -166,13 +166,13 @@ class WhatTheCheckDecides(unittest.TestCase):
         self.assertTrue(out["block"])
         self.assertIn("live data", out["reason"])
         ok = "*** Begin Patch\n*** Add File: notes/a.txt\n+hi\n*** End Patch"
-        out, qs, _ = self.asked(event("apply_patch", {"command": ok}))
+        out, qs, _ = self.asked(event("apply_patch", {"command": ok}, cwd=str(HERE)))
         self.assertEqual((out, qs), ({"block": False}, []))
         out, qs, _ = self.asked(event("apply_patch", {"command": "no files here"}))
         self.assertTrue(out["block"])
         self.assertIn("can't see which file", out["reason"])
         secret = "*** Begin Patch\n*** Add File: .env\n+K=1\n*** End Patch"
-        out, qs, _ = self.asked(event("apply_patch", {"command": secret}))
+        out, qs, _ = self.asked(event("apply_patch", {"command": secret}, cwd=str(HERE)))
         self.assertEqual((out["block"], qs[0]["tool_name"]), (True, "Write"))
 
     def test_harmless_tools_pass_and_any_other_tool_is_a_question(self):

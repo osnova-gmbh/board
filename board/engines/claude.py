@@ -212,7 +212,7 @@ class Claude:
         from .. import prompts
         return [config.CLAUDE, "-p", "--settings", self.settings(), "--output-format", "stream-json", "--verbose",
                 "--permission-mode", "auto", "--strict-mcp-config",
-                "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents",
+                "--append-system-prompt", prompts.rules(), "--disallowedTools", "SendMessage,ListAgents,Edit,MultiEdit,Write,NotebookEdit",
                 "--model", model, "--effort", agents.claude_effort(effort)]
 
     def summary_args(self, model: str, effort: str) -> list[str]:

@@ -96,7 +96,10 @@ class SessionCookie(Server):
             runs.restart_board()
         finally:
             runs.subprocess.Popen, runs.os._exit, store.save_and_push = saved_popen, saved_exit, saved_save
-        self.assertEqual(seen["env"]["BOARD_SESSION"], config.SESSION)
+        self.assertNotIn("BOARD_SESSION", seen["env"])
+        handoff = pathlib.Path(seen["env"]["BOARD_SESSION_FILE"])
+        self.assertEqual(handoff.read_text(encoding="utf-8"), config.SESSION)
+        handoff.unlink()
         self.assertEqual(seen["exit"], 0)
 
     def test_nothing_but_the_page_is_served_without_the_cookie(self):

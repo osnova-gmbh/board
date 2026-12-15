@@ -137,14 +137,13 @@ class AlwaysIsRemembered(Base):
         self.t["runId"] = "r9"
         self.assertEqual(self.ask(PROD, run="r9")[0], "allow")
 
-    def test_always_in_every_thread(self):
+    def test_production_never_granted_in_every_thread(self):
         _, rid = self.ask(PROD)
         post("/api/permission", {"id": rid, "allow": True, "always": True, "scope": "all"})
-        self.assertEqual(self.ask(PROD2, tid="T2", run="r5")[0], "allow")
+        self.assertEqual(self.ask(PROD2, tid="T2", run="r5")[0], "card")
         store.state["threads"]["T3"] = {"id": "T3", "cwd": str(TMP), "runId": "q1", "run": "running", "status": "working"}
-        self.assertEqual(self.ask(PROD, tid="T3", run="q1")[0], "allow", "also a thread made later")
-        post("/api/revoke", {"scope": "all", "class": "production"})
-        self.assertEqual(self.ask(PROD, tid="T3", run="q1")[0], "card", "taken back: every thread asks again")
+        self.assertEqual(self.ask(PROD, tid="T3", run="q1")[0], "card", "also a thread made later")
+        self.assertNotIn("production", grants.everywhere()["classes"])
 
     def test_a_no_on_a_card_takes_always_back(self):
         _, rid = self.ask(PROD)
@@ -156,7 +155,7 @@ class AlwaysIsRemembered(Base):
         _, rid = self.ask(PROD)
         post("/api/permission", {"id": rid, "allow": True, "always": True, "scope": "all"})
         _, rid2 = self.ask(PROD, tid="T2")
-        self.assertEqual(self.perm(rid2)["state"], "allowed")
+        self.assertEqual(self.perm(rid2)["state"], "waiting")
         grants.card_refused(store.state["threads"]["T2"], ["production"], "x", "r1")
         self.assertEqual(self.ask(PROD2, tid="T2")[0], "deny")
         self.assertEqual(self.ask(PROD2, tid="T1")[0], "allow")

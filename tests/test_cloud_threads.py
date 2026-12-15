@@ -269,7 +269,7 @@ class BrokeOff(unittest.TestCase):
         self.assertEqual(t["status"], "working")
         with mock.patch.object(runs, "_enqueue") as enq:
             runs.auto_continue("T5", "b1", 1)
-        self.assertEqual(enq.call_args.kwargs, {"autoRetry": 1})
+        self.assertEqual(enq.call_args.kwargs, {"autoRetry": 1, "auto": True, "by_orch": True})
         last = {"id": "b4", "thread": "T5", "text": "x", "state": "running", "at": store.now(), "autoRetry": 3}
         store.state["messages"].append(last)
         t["run"] = "running"

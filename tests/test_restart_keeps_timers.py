@@ -52,7 +52,7 @@ class DatedEntries(unittest.TestCase):
             self.assertEqual(runs.auto_continue_due(), ["T1"])
             self.assertEqual(runs.auto_continue_due(), [])          # taken: not promised twice
         self.assertEqual(enq.call_count, 1)
-        self.assertEqual(enq.call_args.kwargs, {"autoRetry": 1})
+        self.assertEqual(enq.call_args.kwargs, {"autoRetry": 1, "auto": True, "by_orch": True})
         self.assertNotIn("autoContinue", store.state["threads"]["T1"])
 
     def test_one_that_is_not_due_stays_in_the_state(self):

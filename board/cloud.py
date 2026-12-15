@@ -46,7 +46,7 @@ def _git(cwd: str, *args: str) -> str:
     # fails a thread whose remote exists, so a timed-out read is tried again with more time
     for secs in (15, 60):
         try:
-            p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=secs,
+            p = subprocess.run(["git", *config.GIT_SAFE, "-C", cwd, *args], capture_output=True, text=True, timeout=secs,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
             continue

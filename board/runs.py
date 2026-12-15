@@ -6,6 +6,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -49,7 +50,7 @@ def spawn(args, cwd, log_path, env, prompt=None):
 
 def agent_env(**extra):
     env = dict(os.environ, **extra)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
+    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION", "BOARD_SESSION_FILE"):
         env.pop(k, None)   # never inherit "I am a child session" markers: they can switch transcript saving off
     return env
 
@@ -809,7 +810,9 @@ def _read_run(tid, msg, pid, log_path, act, watch):
             usage.seen(run_id, ev)
             with store.lock:
                 t = store.state["threads"][tid]
-                t["cloudSid"], t["cloudUrl"], t["cloudTrigger"] = ev.get("session"), ev.get("url"), ev.get("trigger")
+                url = ev.get("url")
+                t["cloudUrl"] = url if isinstance(url, str) and url.startswith("https://") else ""
+                t["cloudSid"], t["cloudTrigger"] = ev.get("session"), ev.get("trigger")
                 t["cloudModel"] = ev.get("model")
                 t["cloudProvider"] = ev.get("provider") or "claude"
                 if "tool_events" in ev:
@@ -1326,13 +1329,24 @@ def restart_blockers() -> list[str]:
 
 def restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
-    port; running agents keep going and are re-attached at its start."""
+    port. Windows closes contained jobs on exit. Surviving runs are re-attached at startup."""
     store.save_and_push()
-    log = open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8")
-    flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0   # new group, hidden console (not detached: see config.NO_WINDOW)
-    # signed-in browsers stay signed in: the new process gets the session
-    subprocess.Popen([sys.executable, "-I", str(config.HERE / "server.py")], cwd=str(config.HERE), stdout=log, stderr=subprocess.STDOUT,
-                     stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True, env=dict(os.environ, BOARD_SESSION=config.SESSION))
+    runtime = config.DATA / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0
+    fd, path = tempfile.mkstemp(dir=runtime, prefix="session-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handoff:
+            handoff.write(config.SESSION)
+        env = dict(os.environ, BOARD_SESSION_FILE=path)
+        env.pop("BOARD_SESSION", None)
+        with open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8") as log:
+            subprocess.Popen([sys.executable, "-I", str(config.HERE / "server.py")], cwd=str(config.HERE),
+                             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             creationflags=flags, close_fds=True, env=env)
+    except Exception:
+        pathlib.Path(path).unlink(missing_ok=True)
+        raise
     os._exit(0)
 
 
@@ -1394,7 +1408,7 @@ def auto_continue(tid, mid, n):
             return
     store.log_decision({"thread": tid, "decision": "auto-continue", "source": "rule", "attempt": n,
                         "reason": f"the run ended without an answer; the board continues it (try {n} of {len(AUTO_BACKOFF)})"})
-    _enqueue(tid, AUTO_CONTINUE, autoRetry=n)
+    _enqueue(tid, AUTO_CONTINUE, autoRetry=n, auto=True, by_orch=True)
 
 
 def _enqueue(tid, text, **flags):

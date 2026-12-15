@@ -93,7 +93,10 @@ def edit_rules(never: bool = True) -> dict[str, list[str]]:
         rights.append(pathlib.Path(pfile))
     live = [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
             (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**")]
+    live += [(config.DATA, "/**"), (config.HERE / ".git", "/config"), (config.HERE / ".git", "/hooks/**")]
     deny = [rule(p, tail) for p, tail in live]
+    # Claude can work in any repository. Pi also checks these paths itself (GIT_PROGRAMS).
+    deny += ["Edit(//**/.git/config)", "Edit(//**/.git/hooks/**)"]
     if never:
         deny += policy.never_claude_rules(policy.load()["never_touch"])
     return {"ask": [rule(p) for p in rights], "deny": deny}
