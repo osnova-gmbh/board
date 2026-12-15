@@ -36,6 +36,34 @@ HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other H
 COOKIE = f"board_session_{config.PORT}"
 COOKIE_MAX_AGE = 365 * 86400
 _STATS_CACHE: dict[Any, tuple[float, dict[str, Any]]] = {}
+_STATS_LOCK = threading.Lock()
+_STATS_TTL = 60.0
+
+
+def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[str, Any]:
+    usage.ensure_backfill()
+    cache_key = (period, by, tuple((d, tuple(filters[d])) for d in usage.DIMS), payload.feed.seq)
+    now_t = time.monotonic()
+    with _STATS_LOCK:
+        hit = _STATS_CACHE.get(cache_key)
+        if hit and now_t - hit[0] < _STATS_TTL:
+            return hit[1]
+    out = usage.stats(period, by, filters)
+    out["metrics"] = stats.report(period, filters)
+    out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
+    with _STATS_LOCK:
+        if len(_STATS_CACHE) > 24:
+            _STATS_CACHE.clear()
+        _STATS_CACHE[cache_key] = (time.monotonic(), out)
+    return out
+
+
+def warm_stats() -> None:
+    """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
+    try:
+        _stats_payload("week", "engine", {d: [] for d in usage.DIMS})
+    except Exception:
+        pass
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
@@ -417,21 +445,9 @@ class H(BaseHTTPRequestHandler):
             # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
             pq = parse_qs(url.query)
             try:
-                usage.ensure_backfill()
                 period, by = (pq.get("period") or ["week"])[0], (pq.get("by") or ["engine"])[0]
                 filters = {d: pq.get(d) or [] for d in usage.DIMS}
-                cache_key = (period, by, tuple((d, tuple(filters[d])) for d in usage.DIMS), payload.feed.seq)
-                now_t = time.monotonic()
-                hit = _STATS_CACHE.get(cache_key)
-                if hit and now_t - hit[0] < 15.0:
-                    out = hit[1]
-                else:
-                    out = usage.stats(period, by, filters)
-                    out["metrics"] = stats.report(period, filters)
-                    out["cleanup"] = cleanup.totals()       # what the hourly cleanup removed so far (board/cleanup.py)
-                    if len(_STATS_CACHE) > 24:
-                        _STATS_CACHE.clear()
-                    _STATS_CACHE[cache_key] = (now_t, out)
+                out = _stats_payload(period, by, filters)
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)

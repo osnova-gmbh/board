@@ -384,7 +384,7 @@ def run_once(force: bool = False) -> str:
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
     folder, on = _rev("HEAD"), enabled()
-    why = _s["why"] if on else ("turned off (BOARD_SELF_UPDATE=0)" if os.environ.get("BOARD_SELF_UPDATE") == "0"
+    why = _s["why"] if on else ("turned off" if os.environ.get("BOARD_SELF_UPDATE") == "0"
                                 else "this board keeps its data outside its folder, so it leaves the folder alone")
     return {"running": START[:7], "folder": folder[:7], "state": _s["state"] if on else "off", "why": why,
             "target": str(_s.get("target") or "")[:7], "enabled": on,
