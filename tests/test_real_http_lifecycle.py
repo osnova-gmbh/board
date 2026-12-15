@@ -94,7 +94,7 @@ class Lifecycle(BoardCase):
             self.assertTrue(cookie["httponly"])
             self.assertEqual(cookie["samesite"], "Strict")
             self.assertEqual(f"{cookie.key}={cookie.value}", self.cookie)
-        self.assertEqual(self.request("/")[1], (ROOT / "static/index.html").read_bytes())
+        self.assertEqual(self.request("/")[1].replace(b"\r\n", b"\n"), (ROOT / "static/index.html").read_bytes().replace(b"\r\n", b"\n"))
 
     def test_host_and_origin(self):
         bad = {"Host": "evil.invalid"}

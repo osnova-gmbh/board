@@ -6,7 +6,6 @@ import io
 import json
 import os
 import pathlib
-import re
 import sys
 import tempfile
 import unittest
@@ -15,11 +14,12 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-rename-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tests"))
+import test_index_ui as ui
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import config, peers, policy, store, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
-JS = (HERE / "static" / "board.js").read_text(encoding="utf-8")
 ORCH_PROMPT = (HERE / "prompts" / "orchestrator-prompt.md").read_text(encoding="utf-8")
 
 
@@ -128,13 +128,18 @@ class Rename(unittest.TestCase):
 
 class Menu(unittest.TestCase):
     def test_a_thread_row_right_click_offers_rename(self):
-        m = re.search(r"function rowMenu\(e,tid\)\{(.*?)\n  \}", JS, re.S)
-        self.assertTrue(m, "the row menu is there")
-        body = m.group(1)
-        self.assertIn("isOrch(t)", body)                         # not on the orchestrator's row
-        self.assertIn("data-rename>rename<", body)
-        self.assertIn('post("/api/threads/rename",{thread:tid,title})', body)
-        self.assertRegex(JS, r'closest\("tr\[data-t\]"\).*\n.*rowMenu\(e,row\.dataset\.t\)')
+        html, request, suppressed = ui.page_run("""
+          const e={preventDefault:noop,clientX:5,clientY:10};
+          S.threads.ORCH={id:"ORCH"}; rowMenu(e,"ORCH"); const suppressed=!ctx;
+          let request; globalThis.prompt=()=>"  New   title ";
+          post=async(path,body)=>{request=[path,body]};
+          rowMenu(e,t.id); const html=ctx.innerHTML;
+          await ctx.querySelector("[data-rename]").onclick();
+          console.log(JSON.stringify([html,request,suppressed]));
+        """)
+        self.assertTrue(suppressed)
+        self.assertIn(">rename<", html)
+        self.assertEqual(request, ["/api/threads/rename", {"thread": "T1", "title": "New title"}])
 
     def test_the_orchestrator_is_told_how_to_rename(self):
         self.assertIn("/api/threads/rename", ORCH_PROMPT)
