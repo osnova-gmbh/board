@@ -59,13 +59,22 @@ def environment(thread: dict[str, Any]) -> str:
 
 def plan_run(ctx: RunContext) -> RunPlan:
     """Use native exec's JSONL stream and stdin, keeping remote and local conversation IDs separate."""
-    from .. import cloud
+    from .. import cloud, fence, threads
     why = missing()
     if why:
         raise RuntimeError(why)
     thread = ctx.thread
     session = cloud.session(thread)
     text = cloud.native_text(ctx.tid, thread, ctx.text, session, agents.read_only(thread))
+    if not session:
+        # exec --cloud takes its first prompt on stdin and has no chat-name flag.
+        # Only put the user's own task in plain text. A row can also be named by an agent.
+        task = threads.title_from(ctx.message.get("text", ""))
+        title = threads.title_from(thread.get("title", "")) or task or ctx.tid
+        external = ctx.tid == "ORCH" or any(ctx.message.get(k) for k in ("from_agent", "by_orch", "review", "auto"))
+        if external or title not in (task, ctx.tid):
+            title = fence.block("Thread title", title, fence.new_marker())
+        text = title + "\n\n" + text
     folder = config.DATA / "runs" / f"{ctx.tid}-{ctx.run_id}"
     folder.mkdir(parents=True, exist_ok=True)
     exe = executable()
