@@ -167,7 +167,7 @@ class Signals(unittest.TestCase):
         path = TMP / "mine" / "change.py"
         path.write_text("a = 1")
         before = reviewgate.work_of("T1", t)
-        self.assertEqual(before["where"], path.parent.as_posix())
+        self.assertEqual(pathlib.Path(before["where"]).resolve(), path.parent.resolve())
         path.write_text("a = 2")
         self.assertNotEqual(reviewgate.snapshot_digest(before), reviewgate.snapshot_digest(reviewgate.work_of("T1", t)))
         self.assertEqual(reviewgate.snapshot_digest({"paths": ["b", "a"]}), reviewgate.snapshot_digest({"paths": ["a", "b"]}))
