@@ -15,7 +15,7 @@ import uuid
 from functools import wraps
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
-from . import quiet, skills_check
+from . import local_worktree, quiet, skills_check
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
 from .engines.base import RunContext
@@ -169,6 +169,8 @@ def opening(tid, msg):
     with store.lock:
         note = continuity.take_note(store.state["threads"][tid])
     text = steer.steered_text(msg["text"], while_working=False, relay=str(msg.get("relay") or "")) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
+    if store.state["threads"][tid].get("localWorktree"):
+        text += "\nBoard prepared this thread’s isolated Git worktree. Work in the current folder and branch; preserve it for subsequent runs. Do not remove it.\n"
     if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
         text = f"{msg['startFacts']}\n\n{text}"
     if tid != "ORCH" and not msg.get("compact"):
@@ -353,6 +355,8 @@ def _start_run(tid, msg):
             start_run(tid, nxt)
         return
     t = store.state["threads"][tid]
+    if not local_worktree.prepare(tid, t, msg):
+        return
     if tid == "ORCH":
         with store.lock:                 # what else waits for the orchestrator goes into this run, as one request
             intake.merge_queued(msg)
@@ -1638,6 +1642,7 @@ def stop_run(tid):
         if m:
             m["state"] = "stopped"
         t = store.state["threads"].get(tid) or {}
+        store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
     if stop_file and p:
@@ -1819,7 +1824,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
     now_s = time.time() if now_s is None else now_s
     out = []
     for tid, t in store.state["threads"].items():
-        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait")                 or t.get("driver") not in ("board", None) or stop_held(t):
+        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending")                 or t.get("driver") not in ("board", None) or stop_held(t):
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue

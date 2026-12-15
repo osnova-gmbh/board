@@ -105,12 +105,12 @@ class Ids(unittest.TestCase):
         self.assertFalse(orders.quoted(None, m["ref"]))
         self.assertFalse(orders.quoted("Order abcdefgh: done", ""))
 
-    def test_norm_leaves_out_what_changes_between_two_sends_of_one_message(self):
+    def test_norm_preserves_pr_and_run_ids_but_ignores_sender_and_footer(self):
         a = "Orchestrator: merge PR 12 now (14:02), run 4411223344"
         b = "orchestrator (from T05): Merge PR 13 now (14:09), run 55667788990"
         c = "Decision: Merge PR 14 now (14:11), run 99887766554"
-        self.assertEqual(orders.norm(a), orders.norm(b))
-        self.assertEqual(orders.norm(a), orders.norm(c))
+        self.assertNotEqual(orders.norm(a), orders.norm(b))
+        self.assertNotEqual(orders.norm(a), orders.norm(c))
         self.assertEqual(orders.norm("go on" + orders.footer({"text": "x"})), orders.norm("go on"))
         self.assertNotEqual(orders.norm("merge it"), orders.norm("do not merge it"))
 

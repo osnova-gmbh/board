@@ -483,6 +483,9 @@ def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict
         root = root or temp_root()
         with store.lock:
             state = json.loads(json.dumps({"threads": store.state.get("threads") or {}}))
+        from . import local_worktree
+        for tid in state["threads"]:
+            local_worktree.cleanup(tid)
         boards = test_boards(state, root)
         stopped, still = [], set()
         for b in boards:

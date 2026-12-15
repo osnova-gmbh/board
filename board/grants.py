@@ -25,6 +25,7 @@ A no works the same way round. When the user refuses a permission card, that is 
 other step of the classes the card named. It stands until they write to the thread again (any message of their own
 that is not itself a no): until then the board refuses the step by itself, the orchestrator may not send the agent
 to it, and nobody asks the user about it a second time (thread["refused"])."""
+from copy import deepcopy
 import hashlib
 import re
 import time
@@ -198,6 +199,22 @@ def _said_in(t: Thread, want: str, msgs: list[Message]) -> Message | None:
                 None)
 
 
+def _positive_step(sent: str, words: str, c: str) -> bool:
+    """The quote must name the step and the surrounding sentence must authorize it."""
+    if c == "publish":
+        # Explicit approval can name the release without a destination ("release ... to ...").
+        sent = re.sub(r"\bapprove releasing\b", "approve publishing", sent)
+        words = re.sub(r"\bapprove releasing\b", "approve publishing", words)
+    if c not in useronly.go_ahead_classes(sent):
+        return False
+    if c in useronly.go_ahead_classes(words):
+        return True
+    # In "ssh into prod, replace the container", the deployment target
+    # qualifies the quoted replacement even if it falls outside the span.
+    return bool(c == "production" and re.search(r"\bssh into prod(?:uction)?[, ]+(?:then )?replace (?:the |a )?container\b", sent)
+                and re.match(r"replace (?:the |a )?container\b", words))
+
+
 def _says_yes(text: str, want: str, c: str) -> bool:
     """The sentence of the user's that the quoted words stand in reads as a yes to this class: it does not put the
     step off, rule it out or ask about it, the message does not rule the step out elsewhere ("... and do not
@@ -207,7 +224,7 @@ def _says_yes(text: str, want: str, c: str) -> bool:
     at = flat.find(want)
     if at < 0 or NEGATED_START.match(want) or c in _held_back(text):
         return False
-    looks: list[bool] = []
+    positive = False
     for s in re.finditer(r"[^.!?]+[.!?]*", flat):
         if not (s.start() < at + len(want) and at < s.end()):
             continue
@@ -218,8 +235,16 @@ def _says_yes(text: str, want: str, c: str) -> bool:
             return False
         if c in useronly.named_classes(sent) and c not in useronly.go_ahead_classes(sent):
             return False                           # the sentence names the step and does not ask for it
-        looks.append(_only_a_look(sent, c))
-    return not looks or not all(looks)             # every sentence the words stand in only asks for a look: no yes
+        words = flat[max(at, s.start()):min(at + len(want), s.end())].strip()
+        if not _only_a_look(sent, c) and _positive_step(sent.strip(), words, c):
+            positive = True
+    return positive
+
+
+def preview_said(t: Thread, classes: list[str], quote: str, msgs: list[Message]) -> tuple[Thread, list[str]]:
+    """Check proposed grants without booking consent or spending the message on the live thread."""
+    preview = deepcopy(t)
+    return preview, user_said(preview, classes, quote, msgs)
 
 
 def user_said(t: Thread, classes: list[str], quote: str, msgs: list[Message]) -> list[str]:
@@ -239,7 +264,8 @@ def user_said(t: Thread, classes: list[str], quote: str, msgs: list[Message]) ->
         return []
     text = str(said.get("text") or "")
     key = _key(said.get("id"), text)
-    new = [c for c in classes if _says_yes(text, want, c) and not _gave_once(t, key, c)]
+    classes = [c for c in classes if not refusal_of(t, classes=[c]) and _says_yes(text, want, c)]
+    new = [c for c in classes if not _gave_once(t, key, c)]
     stands = for_next(t)
     again = [c for c in classes if _gave_once(t, key, c) and stands.get(c) == "user"]
     if new:

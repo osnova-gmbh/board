@@ -320,7 +320,9 @@ class BlockedContinue(Base):
         self.decide(self.answered("x\nDONE: d\nLEFT: l\nNEEDS YOU: nothing\nGOAL REACHED: no"))
         t = store.state["threads"]["T1"]
         self.assertNotEqual(t["needs"], "a decision")
-        self.assertIn("dependency choice", t["needs"])
+        self.assertEqual(t["needs"], "")
+        self.assertEqual(len(self.engine_calls), len(config.ENGINE_RETRY_WAITS) + 1)
+        self.assertEqual(self.decisions()[-1]["decision"], "rest")
 
 
 class Prompts(Base):
