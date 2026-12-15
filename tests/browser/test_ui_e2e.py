@@ -288,6 +288,7 @@ def test_board(tmp_path):
 
 def test_settings_four_tabs_persist(tmp_path):
     OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
     with server(tmp_path) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
@@ -348,10 +349,10 @@ def test_settings_four_tabs_persist(tmp_path):
                 page.get_by_role("tab", name=tab, exact=True).click()
                 page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
                 assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
-                page.screenshot(path=OUT / f"settings-{width}-{slug}.png", animations="disabled")
+                capture(page, screenshots, f"settings-{width}-{slug}.png", f"Settings: {tab}")
                 if slug == "limits":
                     page.locator("#settings-paths").scroll_into_view_if_needed()
-                    page.screenshot(path=OUT / f"settings-{width}-paths.png", animations="disabled")
+                    capture(page, screenshots, f"settings-{width}-paths.png", "Settings: Never Touch Paths")
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
@@ -359,3 +360,9 @@ def test_settings_four_tabs_persist(tmp_path):
         assert page.request.get(url + "/api/usage").json() == page.request.get(url + "/api/stats").json()["usage"]
         assert not errors, errors
         browser.close()
+
+    manifest_path = OUT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
+    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")

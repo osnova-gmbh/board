@@ -95,6 +95,8 @@ def reviewer_engine(t=None, vision=False):
     own = work_engine(t) if t is not None else ""
     ready = review_candidates(own, vision=vision)
     independent = [e for e in ready if e != own and e != engines.PI]
+    if vision and independent:
+        return independent[0]
     routing = config.setting("review_routing", None)
     if isinstance(routing, dict) and routing.get("mode", "auto") == "matrix":
         matrix = routing.get("matrix", {engines.CODEX: engines.CLAUDE, engines.CLAUDE: engines.ANTIGRAVITY, engines.ANTIGRAVITY: engines.CODEX, engines.PI: engines.CODEX})

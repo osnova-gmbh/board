@@ -6,6 +6,7 @@ Policy authority and protected paths remain in policy.py and policy.json.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import tempfile
@@ -135,6 +136,8 @@ def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
                 v = float(str(v).strip())
             except ValueError:
                 return None, f"{title}: a number"
+        if not math.isfinite(v):
+            return None, f"{title}: a finite number"
         if t == "int":
             if v != int(v):
                 return None, f"{title}: a whole number"

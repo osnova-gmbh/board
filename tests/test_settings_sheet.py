@@ -18,6 +18,8 @@ def test_settings_persist_validate_and_preserve(tmp_path, monkeypatch):
     before = path.read_text()
     assert runsettings.save("review_routing.matrix", {"codex": "codex"})
     assert runsettings.save("local_runs_max", -1)
+    assert runsettings.save("local_runs_max", float("nan"))
+    assert runsettings.save("continuity.cost_caps_usd.pi.per_day", float("inf"))
     assert runsettings.save("vision_order", ["pi"])
     assert runsettings.save("merge_queue.repos", {"invalid": "direct"})
     assert path.read_text() == before
@@ -84,6 +86,7 @@ def test_auto_matrix_and_subscription_first_failover(tmp_path, monkeypatch):
     assert runsettings.save("review_routing.matrix", {"codex": "claude"}) == ""
     work = {"id": "T1", "engine": "codex", "size": "small"}
     assert reviews.reviewer_engine(work) == "claude"
+    assert reviews.reviewer_engine(work, vision=True) == "antigravity"
     available.remove("claude")
     assert reviews.reviewer_engine(work) == "antigravity"
     available.remove("antigravity")
