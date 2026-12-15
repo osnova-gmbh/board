@@ -132,3 +132,41 @@ def test_cleanup_preserves_dirty_and_unpublished(repo):
     git(path, "push", "origin", "HEAD:refs/heads/published")
     wt.cleanup("T648")
     assert not path.exists()
+
+
+def test_missing_remote_and_timeout_pause_without_launch(repo):
+    t, msg, local, _ = repo
+    git(local, "remote", "remove", "origin")
+    assert not wt.prepare("T648", t, msg)
+    assert len(t["options"]) == 3
+    # A real Git repo still gets the same pause when the bounded fetch times out.
+    original_git = wt.git
+
+    def timed(cwd, *args):
+        if args == ("fetch", "origin"):
+            raise subprocess.TimeoutExpired("git fetch origin", 30)
+        return original_git(cwd, *args)
+
+    with mock.patch.object(wt, "git", side_effect=timed):
+        assert not wt.prepare("T648", t, msg)
+    assert msg["state"] == "held"
+
+
+def test_deferred_message_retries_original_task(repo):
+    t, msg, local = offline(repo)
+    wt.answer("T648", wt.DEFER)
+    git(local, "remote", "set-url", "origin", str(repo[3].parent / "origin.git"))
+    new = {"id": "m2", "thread": "T648", "text": "Try again now", "state": "pending"}
+    store.state["messages"].append(new)
+    assert wt.prepare("T648", t, new)
+    assert "Implement the task" in new["text"] and "Try again now" in new["text"]
+    assert msg["state"] == "deleted"
+
+
+def test_board_cannot_answer_or_restart_preflight(repo):
+    from board import threads
+    t, msg, _ = offline(repo)
+    with mock.patch.object(runs, "start_run") as launch:
+        assert threads.enqueue("T648", wt.USE, by_orch=True, orch_kind="continue") is None
+        launch.assert_not_called()
+    assert t["localWorktreePending"] == msg["id"]
