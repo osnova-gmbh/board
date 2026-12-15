@@ -729,7 +729,7 @@ class H(BaseHTTPRequestHandler):
                 orch.user_answered(tid, "moved it to done")
         return self._json(200, {"ok": True, "closed": closed})
 
-    def _set_status(self, tid: str, to: Any, by: Any) -> None:
+    def _set_status(self, tid: str, to: Any, by: Any, *, acceptance: str = "") -> None:
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request."""
         with store.lock:
@@ -745,7 +745,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
         with store.lock:
             if to == "done":
-                cycle.close(tid, t, "words" if self.path == "/api/send" else "single", self._authed and by == "you")
+                cycle.close(tid, t, acceptance or "manual", bool(acceptance))
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
                 measurements.emit("created", thread=tid, episodeId=t["episodeId"])
@@ -1310,7 +1310,8 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/accept-done":
             return self._accept_done(body.get("threads"))
         if self.path == "/api/status":
-            return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
+            return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"),
+                                    acceptance="single" if self._authed and body.get("by") == "you" else "")
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
@@ -1342,7 +1343,7 @@ class H(BaseHTTPRequestHandler):
                 # the same as the click on "accept as done", and nothing is sent to the agent
                 store.log_decision({"thread": tid, "decision": "close-in-words", "source": "user",
                                     "message": textrules.short(text, 200)})
-                return self._set_status(tid, "done", "you")
+                return self._set_status(tid, "done", "you", acceptance="words")
             with store.lock:
                 sw = startwhen.waiting(t)
                 hw = holds.hold_of(t)
