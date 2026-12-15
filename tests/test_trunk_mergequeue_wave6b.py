@@ -42,12 +42,32 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
         e = expr.strip()
         if e.startswith("${{") and e.endswith("}}"):
             e = e[3:-2].strip()
-        if "||" in e:
-            return any(eval_bool(part) for part in e.split("||"))
-        if "&&" in e:
-            return all(eval_bool(part) for part in e.split("&&"))
+        if e.startswith("(") and e.endswith(")"):
+            return eval_bool(e[1:-1])
+        # Split top-level || / && outside parentheses so expressions like `always() && (a || b)` parse accurately.
+        for op, fn in (("||", any), ("&&", all)):
+            depth = 0
+            parts = []
+            start = 0
+            i = 0
+            while i < len(e):
+                ch = e[i]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                elif depth == 0 and e[i:i + 2] == op:
+                    parts.append(e[start:i])
+                    start = i + 2
+                    i += 1
+                i += 1
+            if parts:
+                parts.append(e[start:])
+                return fn(eval_bool(part) for part in parts)
         if e.startswith("!"):
             return not eval_bool(e[1:])
+        if e == "always()":
+            return True
         if e == "github.event_name == 'pull_request'":
             return event_name == "pull_request"
         if e == "github.event_name != 'pull_request'":
@@ -67,12 +87,11 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
     if eval_bool(ui_if):
         statuses.append("ui-gate")
 
-    tests_job = jobs["tests"]
-    if "strategy" in tests_job:
-        os_list = tests_job["strategy"]["matrix"]["os"]
-        statuses.extend(f"tests ({runner})" for runner in os_list)
-    else:
-        statuses.append(str(tests_job.get("name") or "tests"))
+    for gate_key in ("tests-ubuntu", "tests-windows"):
+        gate_job = jobs[gate_key]
+        gate_if = gate_job.get("if")
+        if gate_if is None or eval_bool(str(gate_if)):
+            statuses.append(str(gate_job.get("name") or gate_key))
     return {"triggered": True, "cancel_in_progress": cancel_in_progress, "statuses": statuses}
 
 
@@ -118,50 +137,57 @@ class Queue(unittest.TestCase):
         self.assertIn("pull_request", triggers)
         self.assertIn("merge_group", triggers)
 
-        shard_job = doc["jobs"]["tests-shard"]
-        self.assertEqual(shard_job["runs-on"], "ubuntu-latest")
-        self.assertNotIn("needs", shard_job)
-        self.assertEqual(shard_job["strategy"]["matrix"]["shard"], [1, 2])
-        self.assertFalse(shard_job["strategy"]["fail-fast"])
-        shard_cmd = "\n".join(str(step.get("run", "")) for step in shard_job["steps"])
-        self.assertIn("scripts/test_shard.py", shard_cmd)
-        self.assertIn("pytest-xdist", shard_cmd)
-        self.assertIn("-n auto", shard_cmd)
-        self.assertIn("--dist loadfile", shard_cmd)
-        self.assertIn("--no-loadscope-reorder", shard_cmd)
+        for shard_key, gate_key, runner, expected_shards, expected_name in (
+            ("tests-ubuntu-shard", "tests-ubuntu", "ubuntu-latest", [1, 2], "tests (ubuntu-latest)"),
+            ("tests-windows-shard", "tests-windows", "windows-latest", [1, 2, 3, 4], "tests (windows-latest)"),
+        ):
+            shard_job = doc["jobs"][shard_key]
+            self.assertEqual(shard_job["runs-on"], runner)
+            self.assertNotIn("needs", shard_job)
+            self.assertEqual(shard_job["strategy"]["matrix"]["shard"], expected_shards)
+            self.assertFalse(shard_job["strategy"]["fail-fast"])
+            shard_cmd = "\n".join(str(step.get("run", "")) for step in shard_job["steps"])
+            self.assertIn("scripts/test_shard.py", shard_cmd)
+            self.assertIn("--run", shard_cmd)
+            self.assertIn("pytest-xdist", shard_cmd)
+            self.assertIn("-n auto", shard_cmd)
+            self.assertIn("--dist loadfile", shard_cmd)
+            self.assertIn("--no-loadscope-reorder", shard_cmd)
 
-        tests_job = doc["jobs"]["tests"]
-        self.assertEqual(tests_job["runs-on"], "ubuntu-latest")
-        self.assertEqual(tests_job.get("name"), "tests (ubuntu-latest)")
-        self.assertEqual(tests_job.get("needs"), "tests-shard")
-        self.assertEqual(tests_job.get("if"), "always()")
-        gate_step = tests_job["steps"][0]
-        self.assertEqual(gate_step.get("if"), "needs.tests-shard.result != 'success'")
-        self.assertEqual(gate_step.get("run"), "exit 1")
-        self.assertNotIn("windows-latest", workflow)
+            gate_job = doc["jobs"][gate_key]
+            self.assertEqual(gate_job.get("name"), expected_name)
+            self.assertEqual(gate_job.get("needs"), shard_key)
+            self.assertIn("always()", str(gate_job.get("if")))
+            gate_step = gate_job["steps"][0]
+            self.assertEqual(gate_step.get("if"), f"needs.{shard_key}.result != 'success'")
+            self.assertEqual(gate_step.get("run"), "exit 1")
 
-        # Real shard script partitions every non-browser test file disjointly in LPT order.
+        # Real shard script partitions every non-browser test file disjointly in LPT order for both 2-way and 4-way shards.
         import subprocess
-        shards = []
-        for idx in (1, 2):
-            proc = subprocess.run(
-                [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), "--shard", str(idx), "--total", "2"],
-                cwd=ROOT, check=True, capture_output=True, text=True,
-            )
-            files = [line for line in proc.stdout.splitlines() if line.strip()]
-            self.assertTrue(files)
-            shards.append(files)
-        all_from_shards = [f for bucket in shards for f in bucket]
-        self.assertEqual(len(all_from_shards), len(set(all_from_shards)))
         expected_files = sorted(
             p.relative_to(ROOT).as_posix()
             for p in (ROOT / "tests").rglob("*.py")
             if not any(part in {"browser", "fixtures", "__pycache__"} for part in p.relative_to(ROOT / "tests").parts[:-1])
             and (p.name.startswith("test_") or p.name.endswith("_test.py"))
         )
-        self.assertEqual(sorted(all_from_shards), expected_files)
-        self.assertEqual(shards[0][0], "tests/test_restart_keeps_timers.py")
-        self.assertEqual(shards[1][0], "tests/test_followups_http.py")
+        for total, expected_heads in (
+            (2, ["tests/test_restart_keeps_timers.py", "tests/test_followups_http.py"]),
+            (4, ["tests/test_restart_keeps_timers.py", "tests/test_followups_http.py",
+                 "tests/test_status_and_routing.py", "tests/test_decision_engine.py"]),
+        ):
+            shards = []
+            for idx in range(1, total + 1):
+                proc = subprocess.run(
+                    [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), "--shard", str(idx), "--total", str(total)],
+                    cwd=ROOT, check=True, capture_output=True, text=True,
+                )
+                files = [line for line in proc.stdout.splitlines() if line.strip()]
+                self.assertTrue(files)
+                shards.append(files)
+            all_from_shards = [f for bucket in shards for f in bucket]
+            self.assertEqual(len(all_from_shards), len(set(all_from_shards)))
+            self.assertEqual(sorted(all_from_shards), expected_files)
+            self.assertEqual([bucket[0] for bucket in shards], expected_heads)
         bad = subprocess.run(
             [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), "--shard", "3", "--total", "2"],
             cwd=ROOT, capture_output=True, text=True,
@@ -170,36 +196,36 @@ class Queue(unittest.TestCase):
 
         trunk_cfg = yaml.safe_load((ROOT / ".trunk/trunk.yaml").read_text(encoding="utf-8"))
         required_statuses = trunk_cfg["merge"]["required_statuses"]
-        self.assertEqual(required_statuses, ["lint", "ui-gate", "tests (ubuntu-latest)"])
+        self.assertEqual(required_statuses, ["lint", "ui-gate", "tests (ubuntu-latest)", "tests (windows-latest)"])
 
         # Trunk creates temporary draft PRs on trunk-merge/pr-*; push must NOT trigger a duplicate run.
         trunk_branch = "trunk-merge/pr-580/11111111-2222-3333-4444-555555555555"
         push_trunk = _eval_checks_workflow(doc, event_name="push", ref_branch=trunk_branch)
         self.assertFalse(push_trunk["triggered"])
 
-        # Trunk temporary PR triggers ONCE via pull_request and reports all 3 required statuses even without UI edits.
+        # Trunk temporary PR triggers ONCE via pull_request and reports all 4 required statuses even without UI edits.
         pr_trunk = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=False)
         self.assertTrue(pr_trunk["triggered"])
         self.assertFalse(pr_trunk["cancel_in_progress"])
         self.assertEqual(set(pr_trunk["statuses"]), set(required_statuses))
 
-        # Regular PR keeps UI path filtering and cancels superseded runs.
+        # Regular PR keeps Linux-only parallel tests + UI path filtering and cancels superseded runs.
         pr_docs = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/docs-only", ui_changed=False)
         self.assertTrue(pr_docs["triggered"])
         self.assertTrue(pr_docs["cancel_in_progress"])
         self.assertEqual(pr_docs["statuses"], ["lint", "tests (ubuntu-latest)"])
 
         pr_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/ui", ui_changed=True)
-        self.assertEqual(set(pr_ui["statuses"]), set(required_statuses))
+        self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
 
-        # Push to main and merge_group run all 3 required statuses without cancelling in progress.
+        # Push to main and merge_group run all 4 required statuses without cancelling in progress.
         for ev, kwargs in (("push", {"ref_branch": "main"}), ("merge_group", {})):
             res = _eval_checks_workflow(doc, event_name=ev, **kwargs)
             self.assertTrue(res["triggered"])
             self.assertFalse(res["cancel_in_progress"])
             self.assertEqual(set(res["statuses"]), set(required_statuses))
 
-        # Full Windows suite runs nightly with pytest-xdist instead of blocking PRs/Trunk.
+        # Nightly Windows suite remains intact alongside Trunk/main Windows coverage.
         nightly_path = ROOT / ".github/workflows/nightly-windows.yml"
         self.assertTrue(nightly_path.is_file())
         nightly = yaml.safe_load(nightly_path.read_text(encoding="utf-8"))

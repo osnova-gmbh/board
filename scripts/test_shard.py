@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,8 +60,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shard", type=int, required=True)
     parser.add_argument("--total", type=int, required=True)
-    args = parser.parse_args(argv)
-    for path in select_shard(discover_test_files(), args.shard, args.total):
+    parser.add_argument("--run", action="store_true", help="Invoke pytest on the selected shard files.")
+    args, extra = parser.parse_known_args(argv)
+    files = select_shard(discover_test_files(), args.shard, args.total)
+    if args.run:
+        if extra and extra[0] == "--":
+            extra = extra[1:]
+        return subprocess.run([sys.executable, "-m", "pytest", *files, *extra], cwd=ROOT).returncode
+    if extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
+    for path in files:
         print(path)
     return 0
 

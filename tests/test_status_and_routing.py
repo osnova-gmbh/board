@@ -40,12 +40,13 @@ def wait_for(cond, secs=5.0):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        wait_for(lambda: not decisions._engine_busy, secs=2.0)
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
         decisions._engine_busy.clear()
-        if store.DECISIONS_LOG.exists():
-            store.DECISIONS_LOG.unlink()
+        with store._dec_lock:
+            store.DECISIONS_LOG.unlink(missing_ok=True)
         self.started, self.engine_calls, self.reply = [], [], ASK
         runs.start_run = lambda tid, msg: self.started.append(msg)
         self.gate = threading.Event()

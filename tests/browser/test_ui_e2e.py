@@ -494,3 +494,124 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
 
     manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_stop_projection_http_and_restart(tmp_path, viewport_width):
+    """The real state endpoint adds observations without persisting or releasing legacy stops."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    future = "2099-01-01T00:00:00Z"
+    patches = {
+        "T1": {"hold": {"by": "user", "why": "keep stopped", "at": stamp}},
+        "T2": {"hold": {"by": "orchestrator", "why": "judge", "at": stamp}},
+        "T3": {"handoff": {"item": "route work", "why": "external access", "at": stamp}},
+        "T4": {"waitFor": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+        "T5": {"startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+        "T6": {"snoozeUntil": future},
+        "T7": {"held": True},
+        "T8": {"parked": {"on": "outside", "note": "external report", "at": stamp}},
+        "T9": {"hold": {"by": "user", "why": "chain", "at": stamp},
+               "startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp},
+               "waitFor": {"text": "external report", "conds": [{"at": future}], "set": stamp},
+               "parked": {"on": "outside", "note": "report", "at": stamp}},
+    }
+    expected = {"T1": ("hold", "user"), "T2": ("hold", "orchestrator"), "T3": ("needs", "orchestrator"),
+                "T4": ("wait", "board"), "T5": ("wait", "board"), "T6": ("hold", "user"),
+                "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
+    threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
+                     "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"threads": threads, "messages": [], "permissions": []}), encoding="utf-8")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        for restart in range(2):
+            with server(tmp_path, reset=restart == 0) as (url, _):
+                OUT.mkdir(parents=True, exist_ok=True)
+                baseline = json.loads(path.read_text(encoding="utf-8"))
+                ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
+                                          record_video_dir=OUT / "projection-videos")
+                page = ctx.new_page()
+                page.goto("/")
+                response = page.request.get("/api/state")
+                assert response.status == 200
+                state = response.json()
+                for tid, (blocker, owner) in expected.items():
+                    effective = state["threads"][tid]["effective"]
+                    assert (effective["blocker"], effective["owner"]) == (blocker, owner)
+                    assert state["threads"][tid]["tab"] == "waiting"
+                    for key in patches[tid]:
+                        assert state["threads"][tid][key] == baseline["threads"][tid][key]
+                disk = json.loads(path.read_text(encoding="utf-8"))
+                assert all("effective" not in t for t in disk["threads"].values())
+                for tid, patch in patches.items():
+                    assert all(disk["threads"][tid][key] == baseline["threads"][tid][key] for key in patch)
+                # Current main's tab behavior remains authoritative despite projected ownership.
+                page.locator('[data-f="waiting"]').click()
+                expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
+                expect(page.locator('#rows [data-t="T1"]')).to_have_count(1)
+                page.screenshot(path=OUT / f"projection-{viewport_width}-restart-{restart}.png")
+                assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
+                ctx.close()
+        browser.close()
+
+
+def assert_accept_text_fits(button):
+    # Inspect rendered text, not just the border box: nowrap can spill while the box fits.
+    overflow = button.evaluate("""el => {
+        const box = el.getBoundingClientRect(), range = document.createRange();
+        range.selectNodeContents(el);
+        return [...range.getClientRects()].some(r =>
+            r.left < box.left - 1 || r.right > box.right + 1 ||
+            r.top < box.top - 1 || r.bottom > box.bottom + 1);
+    }""")
+    assert not overflow, f"accept text spills outside its button: {button.text_content()}"
+    assert button.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
+
+
+@pytest.mark.parametrize("width", [390, 1440, 970])
+def test_accept_row_and_orchestrator_fit(tmp_path, width):
+    OUT.mkdir(parents=True, exist_ok=True)
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text())
+    state["threads"]["T505"]["title"] = "ReconcileInvoiceTotalsAfterRefunds"
+    latest = next(m for m in reversed(state["messages"]) if m["thread"] == "ORCH")
+    latest.update(answer="T505 is complete and ready to accept.", summary="T505 is ready.", title="Accept the finished work")
+    path.write_text(json.dumps(state), encoding="utf-8")
+    screenshots = []
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": width, "height": 900 if width > 390 else 844})
+        page.goto(url)
+        row = page.locator('#rows [data-t="T510"]')
+        button = row.locator(".accept-button")
+        button.scroll_into_view_if_needed()
+        capture(page, screenshots, f"accept-row-{width}.png", "row accept")
+        assert_accept_text_fits(button)
+        expect(button).to_have_text("accept")
+        with page.expect_response("**/api/status") as response:
+            button.click()
+        assert response.value.status == 200
+        expect(row).to_have_count(0)
+        page.locator('#rows [data-t="ORCH"] .row-name').click()
+        toggle = page.locator("#panel-view")
+        if toggle.get_attribute("data-view") == "screens":
+            toggle.click()
+        page.locator("#scr-feed").press("Home")
+        card = page.locator("#scr-feed .scr").first
+        button = card.locator(".accept-button")
+        expect(button).to_have_count(1)
+        expect(button).to_contain_text("ReconcileInvoiceTotalsAfterRefunds")
+        button.scroll_into_view_if_needed()
+        capture(page, screenshots, f"accept-orchestrator-{width}.png", "orchestrator accept")
+        assert_accept_text_fits(button)
+        with page.expect_response("**/api/status") as response:
+            button.click()
+        assert response.value.status == 200
+        assert page.request.get(url + "/api/state").json()["threads"]["T505"]["status"] == "done"
+        browser.close()
+    manifest_path = OUT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
+    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
