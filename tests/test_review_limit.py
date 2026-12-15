@@ -156,9 +156,9 @@ class Accept(Base):
 
     def test_no_repeat_event_after_accept(self):
         self.stop()
-        self.assertEqual([x["kinds"] for x in self.round_items()], [["parked"]])
+        self.assertEqual([x["kinds"] for x in self.round_items()], [["handoff"]])
         orch_call("/api/threads/review-limit", {"thread": "T1", "decision": "accept"})
-        self.assertNotIn("parked", [k for x in self.round_items() for k in x["kinds"]])
+        self.assertFalse({"parked", "handoff"}.intersection(k for x in self.round_items() for k in x["kinds"]))
         n = self.kinds().count("handoff")
         self.assertEqual(self.decide(self.answered()), "complete")   # its next report: no stop, no hand-over
         self.assertEqual(self.kinds().count("handoff"), n)
@@ -221,7 +221,7 @@ class AutoClear(Base):
         self.assertNotIn("reviewLimit", self.t)
         d = [x for x in store.recent_decisions("T1", n=99) if x["decision"] == "review-limit"][-1]
         self.assertEqual((d["choice"], d["source"]), ("accept", "orchestrator"))
-        self.assertNotIn("parked", [k for x in self.round_items() for k in x["kinds"]])
+        self.assertFalse({"parked", "handoff"}.intersection(k for x in self.round_items() for k in x["kinds"]))
 
     def test_an_unfinished_report_after_the_orchestrators_message_keeps_it_open(self):
         self.stop()
