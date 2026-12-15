@@ -208,3 +208,13 @@ def test_remote_default_branch_change_and_narrow_refspec(repo):
     assert wt.prepare("T648", t, msg)
     assert git(t["cwd"], "rev-parse", "HEAD") == git(source, "rev-parse", "trunk")
     assert (pathlib.Path(t["cwd"]) / "file").read_text() == "new default"
+
+
+def test_unicode_repository_path(repo):
+    t, msg, local, _ = repo
+    moved = local.with_name("local-\u00e4-\u0431")
+    local.rename(moved)
+    t["cwd"] = str(moved)
+    assert wt.prepare("T648", t, msg)
+    assert pathlib.Path(t["cwd"]) == moved / ".worktrees" / "T648"
+    assert (pathlib.Path(t["cwd"]) / "file").read_text() == "fresh"

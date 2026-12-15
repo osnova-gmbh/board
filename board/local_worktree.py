@@ -17,7 +17,7 @@ OPTIONS = [{"label": label, "text": text, "rec": False} for label, text in
 def git(cwd: str, *args: str) -> str:
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
     p = subprocess.run(["git", *config.GIT_SAFE, *args], cwd=cwd, env=env,
-                       capture_output=True, text=True, timeout=30, check=True)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=True)
     return p.stdout.strip()
 
 
