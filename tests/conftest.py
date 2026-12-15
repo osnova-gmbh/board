@@ -30,6 +30,26 @@ def _board_modules() -> dict:
     return {k: m for k, m in sys.modules.items() if k == "board" or k.startswith("board.")}
 
 
+_SLOW_FILE_RANK = {
+    name: idx for idx, name in enumerate((
+        "test_restart_keeps_timers.py",
+        "test_followups_http.py",
+        "test_status_and_routing.py",
+        "test_decision_engine.py",
+        "test_reattach_offset.py",
+        "test_selfupdate_canary_wave4a.py",
+        "test_idle_working_rows.py",
+        "test_screen_card_fits.py",
+    ))
+}
+
+
+def pytest_collection_modifyitems(items):
+    # Preserve intra-file order (Timsort is stable) while scheduling heavy files first.
+    fallback = len(_SLOW_FILE_RANK)
+    items.sort(key=lambda item: _SLOW_FILE_RANK.get(item.path.name, fallback))
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_make_collect_report(collector):
     report = yield
