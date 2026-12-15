@@ -323,7 +323,7 @@ class PageShowsNeedsYou(unittest.TestCase):
             assert m, head
             return m.group(0)
         js = "\n".join(["let S={threads:{},messages:[],permissions:" + json.dumps(perms) + "};",
-                        "const isOrch=t=>t.id==='ORCH';", grab("const snoozed="), grab("const sumWait="),
+                        "const isOrch=t=>t.id==='ORCH';", grab("const snoozed="), grab("const onHold="), grab("const sumWait="),
                         grab("const summarizing="), grab("function waitingPerms("), grab("const busy="),
                         grab("const tabOf="), f"console.log(JSON.stringify(tabOf({json.dumps(thread)})));"])
         r = subprocess.run([NODE, "-"], input=js, capture_output=True, text=True, encoding="utf-8", timeout=30)
@@ -334,6 +334,10 @@ class PageShowsNeedsYou(unittest.TestCase):
         for status in ("working", "need"):
             t = {"id": "T05", "status": status, "run": "running"}
             self.assertEqual(self.tab(t, [{"thread": "T05", "state": "waiting"}]), "need")
+
+    def test_user_hold_keeps_a_waiting_card_in_waiting(self):
+        t = {"id": "T05", "status": "need", "run": "idle", "hold": {"by": "user", "stop": True}}
+        self.assertEqual(self.tab(t, [{"thread": "T05", "state": "waiting"}]), "waiting")
 
     def test_running_without_a_card_is_working(self):
         t = {"id": "T05", "status": "need", "run": "running"}
