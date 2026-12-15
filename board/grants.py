@@ -579,7 +579,7 @@ def repo_rule_words(body: dict[str, Any], msgs: list[Message], pol: dict[str, An
     repo = str(body.get("repo") or "").strip().removeprefix("https://github.com/").removesuffix(".git").strip("/")
     if not policy.REPO_NAME.match(repo):
         return "", "the repository is owner/name, e.g. osnova-gmbh/board"
-    owner, name = repo.lower().split("/", 1)
+    owner = repo.lower().split("/", 1)[0]
     if owner not in {str(o).lower() for o in pol.get("own_orgs") or []}:
         return "", f"{repo} is not a repository of the user's own (own_orgs): only the user adds a rule for it, on the page"
     if policy._prod(repo, pol):

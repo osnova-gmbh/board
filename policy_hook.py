@@ -90,7 +90,7 @@ def board_approves(event: dict, command: str) -> str:
     body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command},
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
     end = time.monotonic() + PEEK_WAIT
-    for attempt in range(2):
+    for _attempt in range(2):
         c = None
         try:
             remaining = end - time.monotonic()

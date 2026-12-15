@@ -273,7 +273,10 @@ class LinksDoNotEscape(unittest.TestCase):
         self.assertTrue(policy.never_hit(rules, f"{real}/a"))
         self.assertTrue(policy.never_hit(rules, f"{link}/a"))
         force([f"{link}/**"])
-        self.assertTrue(any(real in r for r in agents.edit_rules()["deny"]))
+        deny = agents.edit_rules()["deny"]
+        self.assertIn(f"Edit({claude_spec(link)}/**)", deny)
+        resolved = (self.root / "real").resolve().as_posix()
+        self.assertIn(f"Edit({claude_spec(resolved)}/**)", deny)
 
     def test_a_bare_word_is_a_path_only_when_it_is_written_or_exists(self):
         force([{"glob": "**/.env"}])

@@ -3,7 +3,6 @@ them, the decision engine and the orchestrator carry their own forms, the note w
 result title, and the screens head a card with that title, never the status word.
 Run:  python -m pytest tests/test_clear_questions.py -q -p no:cacheprovider
 """
-import json
 import os
 import pathlib
 import sys
@@ -79,7 +78,8 @@ class NoteAndScreens(unittest.TestCase):
 
     def test_screens_head_a_card_with_the_notes_title(self):
         js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
-        self.assertIn('head=(m&&m.title)||t.title||t.id', js)
+        self.assertIn('const dTitle=typeof displayTitle==="function"?displayTitle(t):String(t.title||"")', js)
+        self.assertIn('head=(m&&m.title)||dTitle||t.id', js)
         self.assertNotIn('title:tag', js)
 
 

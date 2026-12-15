@@ -173,7 +173,7 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
         req["cwd"] = args["cwd"]
     limit = CARD_WAIT if limit is None else limit
     clock = AwakeClock(wait)
-    for attempt in range(5):  # reuse the same proof across transport failures
+    for _attempt in range(5):  # reuse the same proof across transport failures
         sent = send_request(req)
         if sent is True:
             break

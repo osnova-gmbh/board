@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-hook-imports-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -115,7 +116,8 @@ class MissingModuleAsks(unittest.TestCase):
         rules = {"sha": {"policy_hook.py": "x", "perm_mcp.py": "y"}, "home": str(HERE), "port": 1, "data": str(TMP),
                  "expect": "z", "thread": "T1", "run": "r1"}
         call = pi_gate.codex_call({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(TMP)})
-        self.assertEqual(pi_gate.gate(call, rules), {"block": False})
+        with mock.patch.dict(os.environ):
+            self.assertEqual(pi_gate.gate(call, rules), {"block": False})
         self.assertEqual(len(asked), 1, "the failed check goes to the board as a question, not to a refusal")
         self.assertIn("board/ghcalls.py is missing", asked[0]["input"]["description"])
         self.assertEqual(asked[0]["input"]["command"], MERGE)
