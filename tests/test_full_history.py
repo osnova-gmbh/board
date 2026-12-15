@@ -61,6 +61,6 @@ def test_conversation_turns_after_board_adoption(tmp_path, monkeypatch):
     path.write_text('\n'.join(json.dumps({'type': role, 'uuid': str(i), 'timestamp': '2026-01-02T00:00:00Z',
                                         'message': {'content': text}}) for i, (role, text) in enumerate(entries)))
     monkeypatch.setattr(threads, 'conversation_file', lambda _: path)
-    page = threads.history_page({'id': 'T', 'ccid': 'aaaaaaaa'})
+    page = threads.history_page({'id': 'T', 'ccid': '', 'oldCcids': ['aaaaaaaa']})
     assert len(page['messages']) == 3
     assert {m.get('text') for m in page['messages']} == {'board question', 'outside board', ''}
