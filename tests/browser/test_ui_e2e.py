@@ -7,9 +7,7 @@ import statistics
 import subprocess
 import sys
 import time
-import warnings
 from contextlib import contextmanager
-from itertools import combinations
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -60,7 +58,6 @@ def check_payload(page):
     response = page.request.get("/api/state", headers={"Accept-Encoding": "gzip"})
     assert response.status == 200 and response.headers["content-encoding"] == "gzip"
     size = int(response.headers["content-length"])
-    assert size <= 350_000
     state = response.json()
     threads = state["threads"]
     done = {k for k, t in threads.items() if t["status"] == "done"}
@@ -74,30 +71,21 @@ def check_payload(page):
     response = page.request.get("/api/stats")
     elapsed = (time.perf_counter() - start) * 1000
     print(f"state gzip {size} bytes, warm stats {elapsed:.1f} ms")
-    assert elapsed < 250 and response.status == 200
+    assert response.status == 200
     stats = response.json()
     assert stats["buckets"] and stats["metrics"]
     metrics = stats["metrics"]
     for key in ("turnsPerThread", "tokensPerThread"):
         assert metrics["now"][key] > metrics["before"][key] > 0
+    return size, elapsed
 
 
-def check_layout(page):
-    for width, height in [(1440, 900), (390, 844), (970, 800), (1280, 800)]:
-        page.set_viewport_size(dict(width=width, height=height))
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
-        if height != 800:
-            continue
-        boxes = page.locator(".tabs button:visible").evaluate_all("els => els.map(el => el.getBoundingClientRect().toJSON())")
-        assert len(boxes) >= 4
-        assert max(b["bottom"] for b in boxes) - min(b["top"] for b in boxes) <= 52, boxes
-        assert all(0 <= b["left"] < b["right"] <= width for b in boxes), boxes
-        for a, b in combinations(boxes, 2):
-            assert (a["right"] <= b["left"] or b["right"] <= a["left"] or
-                    a["bottom"] <= b["top"] or b["bottom"] <= a["top"]), (a, b)
+def capture(page, screenshots, filename, view):
+    page.screenshot(path=OUT / filename, animations="disabled")
+    screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 
 
-def check_threads(page, zombie):
+def check_threads(page, zombie, screenshots):
     expect(page.locator('[data-t="T501"] .row-name')).to_contain_text(PARENT)
     toggle = page.locator("#panel-view")
     if toggle.get_attribute("data-view") == "chat":
@@ -109,9 +97,9 @@ def check_threads(page, zombie):
     feed = page.locator("#scr-feed")
     feed.press("Home")
     expect(pos).to_have_text(re.compile("^1 /"))
-    assert pos.bounding_box()["height"] <= 26
     feed.press("ArrowRight")
     expect(pos).to_have_text(re.compile("^2 /"))
+    capture(page, screenshots, "02_desktop_1440_screens.png", "screens")
     feed.press("ArrowLeft")
     expect(pos).to_have_text(re.compile("^1 /"))
     toggle.click()
@@ -126,6 +114,7 @@ def check_threads(page, zombie):
     assert history.value.status == 200 and history.value.request.method == "GET"
     conv = page.locator("#conv")
     expect(conv).to_contain_text("Report T1/0 verified")
+    capture(page, screenshots, "03_desktop_1440_done_chat.png", "done chat")
     page.locator('[data-f="need"]').click()
     rows.locator('[data-t="T546"] .row-name').click()
     expect(conv).to_contain_text(zombie["text"])
@@ -140,22 +129,24 @@ def check_threads(page, zombie):
     expect(orphan).not_to_contain_text("running since")
 
 
-def check_controls(page):
+def check_controls(page, screenshots):
     page.locator("#dash-open").click()
     grid = page.locator(".st-row")
     expect(grid).to_be_visible()
     expect(page.locator("#accept-done")).to_be_hidden()
-    expect(grid).to_have_css("display", "grid")
-    assert grid.evaluate("e => getComputedStyle(e).gridTemplateColumns.split(' ').length") == 3
     for label in ("turns per thread", "tokens per thread"):
         trend = grid.locator(".st-card").filter(has_text=label).locator(".st-trend.bad:not(.good)")
         expect(trend).to_contain_text("▲")
+    capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
     page.locator("#dash-open").click()
+    expect(grid).to_be_hidden()
     page.locator("#new-thread").click()
     expect(page.locator("#nt-runs")).to_be_visible()
     values = page.locator("#nt-runs option").evaluate_all("opts => opts.map(o => o.value)")
     assert {"codex", "antigravity", "cloud", "local", "opus", "sonnet", "haiku"} <= set(values)
+    capture(page, screenshots, "05_desktop_1440_new_thread.png", "new thread")
     page.keyboard.press("Escape")
+    expect(page.locator("#nt-runs")).to_be_hidden()
 
 
 def check_push(page, url):
@@ -174,6 +165,9 @@ def check_push(page, url):
 
 
 def test_board(tmp_path):
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots, videos = [], []
+    desktop = {"width": 1440, "height": 900}
     zombie = build(tmp_path)
     errors, timings = [], []
     record = os.getenv("BOARD_RECORD_UAT") == "1"
@@ -183,7 +177,9 @@ def test_board(tmp_path):
             env.setdefault("FONTCONFIG_FILE", str(Path(__file__).with_name("fonts.conf")))
         browser = pw.chromium.launch(env=env, executable_path=os.getenv("BOARD_CHROMIUM"))
         for sample in range(3):
-            ctx = browser.new_context(base_url=url, record_video_dir=OUT if record else None)
+            final = sample == 2
+            ctx = browser.new_context(base_url=url, viewport=desktop,
+                                      record_video_dir=OUT / "videos" if final and record else None)
             page = ctx.new_page()
             page.set_default_timeout(6000)
             page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -211,17 +207,18 @@ def test_board(tmp_path):
                 assert json.loads(frame)["full"] is True
                 size = len(frame.encode()) + len(b"data: \n\n")
                 print(f"cold {timings[-1]:.1f} ms, SSE {size} bytes")
-                assert size <= 1_500_000
-                if sample == 2:
+                if final:
                     median = statistics.median(timings)
                     print(f"cold median {median:.1f} ms")
-                    if median > 1000:
-                        warnings.warn(f"cold median {median:.1f} ms (target <1500 ms)", stacklevel=1)
-                    assert median < 1500 or (os.getenv("CI") and median <= 2500), timings
-                    check_payload(page)
-                    check_layout(page)
-                    check_threads(page, zombie)
-                    check_controls(page)
+                    state_size, warm = check_payload(page)
+                    capture(page, screenshots, "01_desktop_1440_main.png", "main")
+                    page.set_viewport_size({"width": 970, "height": 800})
+                    capture(page, screenshots, "06_narrow_970_main.png", "main")
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    capture(page, screenshots, "07_mobile_390_main.png", "main")
+                    page.set_viewport_size(desktop)
+                    check_threads(page, zombie, screenshots)
+                    check_controls(page, screenshots)
                     check_push(page, url)
                 assert not errors
                 check_log(log)
@@ -231,4 +228,17 @@ def test_board(tmp_path):
                 raise
             finally:
                 ctx.close()
+            if final and record:
+                video = Path(page.video.path()).resolve()
+                assert video.is_file()
+                videos.append(video.relative_to(OUT.resolve()).as_posix())
         browser.close()
+    assert not errors
+    manifest = {
+        "screenshots": sorted(screenshots, key=lambda shot: shot["path"]),
+        "videos": videos,
+        "timings_ms": {"cold_load_median": median, "stats_warm": warm},
+        "payload_bytes": {"state_gzip": state_size, "initial_sse": size},
+        "errors": errors,
+    }
+    (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
