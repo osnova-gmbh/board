@@ -132,7 +132,9 @@ class ThreadCondition(WireModel):
     @field_validator("is_", mode="before")
     @classmethod
     def state(cls, value: Any) -> Any:
-        return (value or "done").strip().lower().replace(" ", "_") if isinstance(value, str) or value is None else value
+        # Legacy JSON clients use false-like values to request the default state.
+        value = value or "done"
+        return value.strip().lower().replace(" ", "_") if isinstance(value, str) else value
 
     @field_validator("outcome", mode="before")
     @classmethod
@@ -149,7 +151,8 @@ class PrCondition(WireModel):
     @classmethod
     def clean(cls, value: Any, info: ValidationInfo) -> Any:
         if info.field_name == "is_":
-            return (value or "merged").strip().lower() if isinstance(value, str) or value is None else value
+            value = value or "merged"
+            return value.strip().lower() if isinstance(value, str) else value
         return value.strip() if isinstance(value, str) else value
 
 

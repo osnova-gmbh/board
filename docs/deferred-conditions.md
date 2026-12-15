@@ -1,6 +1,6 @@
 # Deferred conditions and structured outcomes
 
-The existing JSON shapes for `start_when` and `/api/threads/wait` (`until`) remain valid. The existing selector is normalized before the Pydantic v2 discriminated adapter runs (including on Pydantic 2.0/2.1). Conditions use their existing selector (`thread`, `pr`, `run`, `at`, or `user_message`); state files need no migration. Existing scheduler metadata is preserved by the scheduler, while API validation ignores old clients' extra annotations.
+The existing JSON shapes for `start_when` and `/api/threads/wait` (`until`) remain valid. The existing selector is normalized before the Pydantic v2 discriminated adapter runs (including on Pydantic 2.0/2.1). Conditions use their existing selector (`thread`, `pr`, `run`, `at`, or `user_message`); state files need no migration. Legacy false-like `is` values (`null`, `false`, zero, an empty string/list/object) keep their default meaning: `done` for a thread and `merged` for a PR. Truthy invalid states remain validation errors. Existing scheduler metadata is preserved by the scheduler, while API validation ignores old clients' extra annotations.
 
 Set `"timezone": "Europe/Berlin"` in `board-settings.json` to interpret wall times on a remote board. An empty or absent setting uses host local time. Legacy numeric ISO dates such as `{"at": 20260101}` are stringified as before and interpreted as wall dates, not epoch timestamps; invalid numeric dates remain invalid. Each time condition may override it:
 

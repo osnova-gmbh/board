@@ -893,6 +893,26 @@ class Branches(Base):
 
 
 class TypedConditions(Base):
+    def test_legacy_falsey_is_defaults_survive_all_three_apis(self):
+        for selector, ref, expected in (("thread", "T02", {"thread": "T02", "is": "done"}),
+                                         ("pr", "a/b#1", {"pr": "a/b#1"})):
+            for empty in (None, "", False, 0, 0.0, [], {}):
+                with self.subTest(selector=selector, is_value=empty):
+                    condition = {selector: ref, "is": empty}
+                    tid, _ = self.new(condition)
+                    self.assertEqual(store.state["threads"][tid]["startWhen"]["conds"], [expected])
+                    code, out = orch_call("/api/threads/start-when", {
+                        "thread": tid, "action": "change", "start_when": condition})
+                    self.assertEqual(code, 200, out)
+                    self.assertEqual(store.state["threads"][tid]["startWhen"]["conds"], [expected])
+                    code, out = orch_call("/api/threads/wait", {"thread": "T03", "until": condition})
+                    self.assertEqual(code, 200, out)
+                    self.assertEqual(store.state["threads"]["T03"]["waitFor"]["conds"], [expected])
+        for selector, ref in (("thread", "T02"), ("pr", "a/b#1")):
+            for invalid in (True, 1, 1.0, ["done"], {"state": "done"}):
+                with self.subTest(selector=selector, invalid=invalid):
+                    self.assertTrue(startwhen.check({selector: ref, "is": invalid})[1])
+
     def test_explicit_timezones_and_roundtrip(self):
         from board.startwhen_models import TimeCondition, condition_dict, parse_condition
         for wall, zone, expected in (
