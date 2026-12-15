@@ -67,12 +67,27 @@ jobs:
           name: board-uat
           path: uat-artifacts/
 
-  tests:
-    name: tests (ubuntu-latest)
-    needs: lint
+  tests-shard:
+    name: tests-shard (${{ matrix.shard }}/2)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: tests
-        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile -q -p no:cacheprovider
+        run: |
+          mapfile -t files < <(python -I scripts/test_shard.py --shard ${{ matrix.shard }} --total 2)
+          uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest "${files[@]}" -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+
+  tests:
+    name: tests (ubuntu-latest)
+    needs: tests-shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify test shards
+        if: needs.tests-shard.result != 'success'
+        run: exit 1
