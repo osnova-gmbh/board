@@ -742,6 +742,17 @@
     return j;
   }
 
+  $("accept-done").addEventListener("click",async e=>{
+    const button=e.currentTarget, ready=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
+    if(!ready.length) return status("No completed threads to accept.");
+    button.disabled=true;
+    try{
+      const result=await post("/api/accept-done",{threads:Object.fromEntries(ready.map(t=>[t.id,t.updated]))},SLOW_WAIT);
+      status(result.closed.length ? "Accepted "+result.closed.join(", ") : "No completed threads to accept.");
+    }catch(err){ status(err.message,true); }
+    finally{ button.disabled=false; }
+  });
+
   // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
   const roundsOf=()=>((S.threads||{}).ORCH||{}).rounds||{};   // sent on ORCH's thread (board/payload.py)
   const roundsCfg=()=>{ const r=roundsOf(); return {on:r.on!==false, every:r.every_min||15}; };

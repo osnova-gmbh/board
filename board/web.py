@@ -516,6 +516,34 @@ class H(BaseHTTPRequestHandler):
         p.write_bytes(data)
         return self._json(200, {"ok": True, "path": str(p), "url": f"/uploads/{tid}/{p.name}", "name": safe, "size": size})
 
+    def _accept_done(self, selected):
+        """Close only the completed versions the signed-in page showed when the user clicked."""
+        if not isinstance(selected, dict):
+            return self._json(400, {"error": "threads must map ids to update times"})
+        closed = []
+        with store.lock:
+            busy = {m["thread"] for m in store.state["messages"]
+                    if m.get("state") in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing")}
+            busy.update(p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding"))
+            for tid, updated in selected.items():
+                t = store.state["threads"].get(tid)
+                if (not t or tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
+                        or not t.get("complete") or not updated or t.get("updated") != updated
+                        or tid in busy or tid in store.procs or t.get("run") == "running" or status.deciding(t)
+                        or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
+                        or status.waiting_review(t) or status.asks_user(tid, t)):
+                    continue
+                t.update(status="done", complete=False, updated=store.now())
+                t.pop("snoozeUntil", None)
+                t.pop("parked", None)
+                grants.closed(t)
+                closed.append(tid)
+        if closed:
+            store.save_and_push()
+            for tid in closed:
+                orch.user_answered(tid, "moved it to done")
+        return self._json(200, {"ok": True, "closed": closed})
+
     def _set_status(self, tid: str, to: Any, by: Any) -> None:
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request."""
@@ -1058,6 +1086,8 @@ class H(BaseHTTPRequestHandler):
                 t.pop("agy_sid", None)           # so does an Antigravity thread (agy keeps the old conversation)
             store.save_and_push()
             return self._json(200, {"ok": True, "archived": len(old)})
+        if self.path == "/api/accept-done":
+            return self._accept_done(body.get("threads"))
         if self.path == "/api/status":
             return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
         if self.path == "/api/continue":

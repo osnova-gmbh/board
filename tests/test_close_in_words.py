@@ -93,6 +93,23 @@ class Closing(unittest.TestCase):
     def messages(self):
         return [m for m in store.state["messages"] if m["thread"] == "T01"]
 
+    def test_accept_done_requires_page_and_rechecks_selected_versions(self):
+        rows = store.state["threads"]
+        body = {"threads": {"T01": rows["T01"]["updated"]}}
+        for tid, changes in (("T02", {"run": "running"}), ("T03", {"complete": False}),
+                             ("T04", {"waitingReview": "T09"}), ("T05", {}), ("T06", {}), ("T07", {})):
+            rows[tid] = dict(rows["T01"], id=tid, **changes)
+            body["threads"][tid] = rows[tid]["updated"]
+        rows["T09"] = {"kind": "review", "status": "working", "run": "running"}
+        rows["T05"]["updated"] = "newer"
+        store.state["messages"].append({"thread": "T06", "state": "queued"})
+        store.state["permissions"].append({"thread": "T07", "state": "waiting"})
+        self.assertEqual(post("/api/accept-done", body, cookie=False, agent="ORCH")[0], 403)
+        self.assertEqual(post("/api/accept-done", body), (200, {"ok": True, "closed": ["T01"]}))
+        self.assertEqual(post("/api/accept-done", body)[1]["closed"], [])
+        self.assertEqual(rows["T01"]["status"], "done")
+        self.assertTrue(all(rows[tid]["status"] == "need" for tid in body["threads"] if tid != "T01"))
+
     def test_the_words_close_the_thread_as_the_click_does(self):
         click = json.loads(json.dumps(store.state["threads"]["T01"]))
         code, out = post("/api/status", {"thread": "T01", "status": "done", "by": "you"})

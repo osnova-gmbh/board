@@ -83,6 +83,22 @@ def run(body):
 
 
 @unittest.skipUnless(NODE, "node is not installed")
+class CleanTopBar(unittest.TestCase):
+    def test_one_accept_done_next_to_settings(self):
+        self.assertEqual(HTML.count("Accept done"), 1)
+        self.assertEqual(HTML.count('id="accept-done"'), 1)
+        self.assertRegex(HTML, r'Accept done</button>\s*<div class="board-menu">')
+        self.assertIn('post("/api/accept-done"', PAGE)
+
+    def test_no_recovery_chrome(self):
+        for path in (ROOT / "static").rglob("*"):
+            if path.is_file():
+                data = path.read_bytes().lower()
+                for term in ("send log", "undo-bar", "out-ind", "upd-line", "upd-now", "upd-hold",
+                             "restart now", "bulk-bar", "scr-bulk", "detach"):
+                    self.assertFalse(term.encode() in data, f"{term} in {path.name}")
+
+
 class WorkingTab(unittest.TestCase):
     def tab(self, thread, messages=()):
         return run(f"S.messages={json.dumps(list(messages))}; console.log(JSON.stringify(tabOf({json.dumps(thread)})));")
