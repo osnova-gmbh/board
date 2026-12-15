@@ -255,7 +255,7 @@ def test_atomic_bounded_replay_and_expiry(monkeypatch):
 
 
 def test_published_cross_language_vectors(monkeypatch):
-    doc = (pathlib.Path(__file__).resolve().parents[1] / "docs/mobile-auth-contract.md").read_text()
+    doc = (pathlib.Path(__file__).resolve().parents[1] / "docs/mobile-auth-contract.md").read_text(encoding="utf-8")
     vectors = json.loads(doc.split("```json\n", 1)[1].split("```", 1)[0])
     monkeypatch.setattr(auth.time, "time", lambda: 1700000000)
     for vector in vectors:
