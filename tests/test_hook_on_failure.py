@@ -47,6 +47,10 @@ class OnFailure(unittest.TestCase):
             self.assertEqual(agents.claude_version(), (2, 1, 346))
             agents.claude_version()
         self.assertEqual(run.call_count, 1, "asked once")
+        with mock.patch.object(claude.time, "time", return_value=claude._version[agents.config.CLAUDE][0] + claude.VERSION_TTL + 1), \
+                mock.patch.object(agents.subprocess, "run",
+                                  return_value=subprocess.CompletedProcess([], 0, stdout="2.1.400 (Claude Code)")):
+            self.assertEqual(agents.claude_version(), (2, 1, 400), "an upgrade is seen after the TTL")
         claude._version.clear()
         with mock.patch.object(agents.subprocess, "run", side_effect=FileNotFoundError):
             self.assertIsNone(agents.claude_version())
