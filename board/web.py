@@ -1244,6 +1244,8 @@ class H(BaseHTTPRequestHandler):
             if why:
                 return self._json(409, {"error": why})
             store.save_and_push()
+            # Admission may be released only after the user hold and stopped messages reach disk.
+            store.flush()
             with store.lock:
                 why = cloudturns.finish_abandon(thread_id, str(body.get("run") or ""))
             if why:
