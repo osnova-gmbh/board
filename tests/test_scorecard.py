@@ -195,3 +195,25 @@ def test_both_http_routes_from_disk():
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_quota_resets_and_fixture_exclusions():
+    data = [row("quota", str(i), i*m.DAY, start=m.DAY, reset=8*m.DAY, provider="Claude", pool="a", used=u)
+            for i, u in [(1, 0), (2, .125)]]
+    result = cycle.quota(data, 3*m.DAY)
+    assert result["Claude"][0]["burn"] == 12.5
+    assert result["Claude"][0]["target"] == 100/7
+    assert result["Codex"] == [] and result["Gemini"] == []
+    assert cycle.quota(data, 8*m.DAY)["Claude"] == []
+    report = statsimport.suite(dict(metric="realVsMockTestRatio", at=12, repo="o/r", headSha="abc",
+                                    suite="unit", version="v1", outcomes=["real", "mockOnly", "unknown"]))
+    value = m.audit([report], 10, 15)["realVsMockTestRatio"]
+    assert value["value"] == .5 and value["excluded"] == {"unknown": 1}
+
+
+def test_backtest_uses_preceding_histories():
+    history = [dict(created=i*m.DAY, launch=i*m.DAY, dimensions=["small","pi","local","o/r"],
+                    states=[(i*m.DAY,"running")], reopened=False, done=i*m.DAY+600) for i in range(1,33)]
+    result = cycle.backtest(history, 33*m.DAY)
+    assert {r["quantile"] for r in result} == {"p50","p90"}
+    assert all(r["n"] == 2 and r["maeSeconds"] == 0 and r["coverage"] == 1 for r in result)

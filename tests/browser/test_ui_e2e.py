@@ -347,7 +347,7 @@ def test_board(tmp_path):
         threads[tid]["batch"] = "b1"
     threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
     path.write_text(json.dumps(state), encoding="utf-8")
-    errors, timings = [], []
+    errors, timings, samples = [], [], []
     record = os.getenv("BOARD_RECORD_UAT") == "1"
     with server(tmp_path) as (url, log), sync_playwright() as pw:
         env = os.environ.copy()
@@ -376,6 +376,9 @@ def test_board(tmp_path):
                 response = page.goto("/", wait_until="domcontentloaded")
                 page.locator("#rows tr[data-t]").first.wait_for()
                 timings.append((time.perf_counter() - start) * 1000)
+                samples.append(dict(metric="coldLoadMs", source="Playwright", eventId=f"{time.time_ns()}-{sample}",
+                                    fixture="scale-500-v1", browser=browser.version, device="desktop-1440",
+                                    commit=os.getenv("GITHUB_SHA"), at=time.time(), value=timings[-1]))
                 assert response.status == 200
                 redirect = response.request.redirected_from.response()
                 assert redirect.status == 303 and redirect.url == url + "/" and redirect.headers["location"] == "/"
@@ -426,6 +429,7 @@ def test_board(tmp_path):
     assert accepted["T505"] == "single" and "bulk" in accepted.values() and "T509" not in accepted
     assert any(e["metric"] == "ssePayloadKB" and e["value"] > 0 for e in events)
     assert any(e["metric"] == "statsLatencyMs" and e["phase"] == "warm" for e in events)
+    (OUT / "cold-load.jsonl").write_text("".join(json.dumps(s)+"\n" for s in samples), encoding="utf-8")
     manifest = {
         "screenshots": sorted(screenshots, key=lambda shot: shot["path"]),
         "videos": videos,
