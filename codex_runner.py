@@ -221,13 +221,9 @@ def command_body(command: str) -> str:
     """Decode only a complete known shell wrapper; never match a command inside another command.
     App-server renders argv with shell quoting, including on Windows: its displayed -Command argument is escaped."""
     try:
-        argv = shlex.split(command, posix=os.name != "nt")
-        if os.name == "nt" and '\\"' in command:
-            # The app-server sometimes displays a double-quoted, escaped argv.
-            # Only decode that form when each backslash is escaped as well.
-            argv = shlex.split(command.replace("\\", "\\\\").replace('\\\\"', '\\"'))
-        elif os.name == "nt":
-            argv = [a[1:-1] if len(a) >= 2 and a[0] in ("'", '"') and a[0] == a[-1] else a for a in argv]
+        # app-server displays argv using shell quoting on every host. Decode that
+        # representation once; doubling backslashes again corrupts PowerShell paths.
+        argv = shlex.split(command, posix=True)
     except ValueError:
         return command.strip()
     if len(argv) < 3 or not known_shell(argv[0]):
