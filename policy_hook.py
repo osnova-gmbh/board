@@ -114,12 +114,24 @@ def board_approves(event: dict, command: str) -> str:
     return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
 
 
-def sensitive_cli(command: str) -> bool:
-    """Conservative fallback even when shell quoting or nesting could not be parsed.
+CLI_PROGRAMS = {"git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm"}
 
-    False positives only ask the board; clean policy reads still take the normal fast path.
+
+def cli_programs(policy: ModuleType, command: str) -> set[str]:
+    """Programs actually started, including wrappers, substitutions and literal inline code.
+
+    Search patterns, echo arguments and commit messages are data rather than invocations.
     """
-    return bool(re.search(r"(?i)(?<![\w-])(?:git|gh|docker|ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.exe)?(?![\w.-])", command))
+    commands = [command, *policy.spelled_commands(command)]
+    return {policy._prog(policy._words(policy._bare(part, wide=True)))
+            for text in commands for part in policy._started(text)}
+
+
+def sensitive_cli(policy: ModuleType, command: str) -> bool:
+    # The cheap spelling filter also keeps old policy stand-ins usable for unrelated tools.
+    if not re.search(r"(?i)(?<![\w-])(?:git|gh|docker|ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.exe)?(?![\w.-])", command):
+        return False
+    return bool(cli_programs(policy, command) & CLI_PROGRAMS)
 
 
 def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
@@ -129,11 +141,11 @@ def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
         shlex.split(command, posix=False)
     except ValueError:
         return False
-    if re.search(r"(?i)(?<![\w-])(?:ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.exe)?(?![\w.-])", command):
+    if cli_programs(policy, command) & (CLI_PROGRAMS - {"git", "gh", "docker"}):
         return False
     if policy.clean(command, [], cwd=cwd) and all(policy._glue(policy._bare(part)) for part in policy.segments(command)):
         return True
-    if re.search(r"[;$`|&<>(){}\n\r]", command):
+    if re.search(r"[;$`%|&<>(){}\n\r]", command):
         return False
     words = policy._words(command)
     return bool(words and policy._prog(words) == "docker" and policy._docker_read(words))
@@ -159,7 +171,7 @@ def decide(event: dict, expect: str = "") -> dict | None:
         verdict = policy.file_verdict(event["tool_name"], event.get("tool_input"), cwd)
     else:
         verdict = policy.command_verdict(command, cwd)
-        if verdict.action in SILENT and sensitive_cli(command) and not cli_understood(policy, command, cwd):
+        if verdict.action in SILENT and sensitive_cli(policy, command) and not cli_understood(policy, command, cwd):
             return failed("the rule parser cannot fully classify this network or CLI command")
     if verdict.action == "allow":
         answer, why = "allow", verdict.why

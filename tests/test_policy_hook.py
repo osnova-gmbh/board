@@ -484,7 +484,8 @@ class FileAndCliTools(HookCase):
                         self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
 
     def test_safe_reads_keep_fast_passthrough(self):
-        self.assert_decisions("", ["git status", "git log -3", "gh pr view 12", "gh pr checks 12", "docker ps", "docker logs web"])
+        self.assert_decisions("", ["git status", "git log -3", "gh pr view 12", "gh pr checks 12", "docker ps", "docker logs web", 'echo "ssh frobnicate"',
+                                   'rg "curl" .', 'git commit -m "fix ssh behavior"'])
         self.assert_decisions("ask", ['git status "unterminated', 'docker ps "unterminated'])
 
     def test_fallback_covers_none_and_pass_verdicts(self):
