@@ -38,6 +38,22 @@ def pytest_make_collect_report(collector):
     return report
 
 
+@pytest.fixture(autouse=True)
+def _restore_gate_environment():
+    # In-process calls to pi_gate and policy_hook set these for the permission bridge.
+    # A leaked test port can make ordinary command arguments look like board access.
+    keys = ("BOARD_HOME", "BOARD_DATA", "BOARD_DIR", "BOARD_THREAD", "BOARD_RUN", "BOARD_PORT", "BOARD_CARD_WAIT")
+    before = {key: os.environ.get(key) for key in keys}
+    try:
+        yield
+    finally:
+        for key, value in before.items():
+            if value is None:
+                os.environ.pop(key, None)
+            elif os.environ.get(key) != value:
+                os.environ[key] = value
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _own_board(request):
     mods = _BOARDS.get(str(request.path))
