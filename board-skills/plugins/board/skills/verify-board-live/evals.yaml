@@ -1,0 +1,18 @@
+triggers:
+  - "Verify the running Board instance end to end with Playwright at 1440px and 390px, record full interaction video, and critique the screenshots."
+  - "Run live API, process restart continuity, and merge queue verification on Board and publish an evidence manifest."
+  - "Perform standalone end-to-end live verification of the latest Board revision without implementing new fixes."
+distractors:
+  - "Design three structural UI options for a new Board analytics dashboard."
+  - "Dispatch a cloud Codex thread through Board to refactor board/store.py."
+  - "Rank these Board bugs by severity and build a conflict-free cloud execution wave plan."
+cases:
+  - id: desktop-mobile-video-and-critique
+    prompt: "Run live UAT on the running Board revision."
+    expected:
+      - "Record full interaction videos and screenshots at 1440px desktop and 390px phone against a real Board server."
+      - "Publish an evidence manifest marking each criterion pass, fail, or blocked without overclaiming zero regressions for untested behavior."
+  - id: isolated-restart-check
+    prompt: "Verify Board settings survive a process restart."
+    expected:
+      - "Use isolated BOARD_DATA and a non-system port rather than restarting a shared owner instance without authorization."
