@@ -2,7 +2,7 @@
 user changes it) the board looks over the open threads and, when some need attention that ORCH can move, sends ORCH one
 board event that lists them, one line each: what is wrong and the thread's latest closing lines. ORCH acts on what it can
 move by its prompt's rule. A round is skipped while ORCH runs or has a message waiting (it comes right after ORCH's run),
-and while ORCH is on hold; a thread that has not changed since the round that last listed it is never listed again, and
+and while ORCH is on hold; unchanged ordinary items are suppressed, while unresolved handoffs retry and then escalate, and
 an empty list sends nothing.
 Only what ORCH can move is listed. A thread whose only way forward is the user's (its goal is reached and it waits to be
 accepted, or it needs a step only the user decides) is not: it is counted, and the count is the one line of digest the
@@ -180,7 +180,8 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
         return None
     if ((t.get("status") == "done" or (t.get("status") == "working" and not t.get("handoff"))) or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
-            or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
+            or t.get("waitFor") or (t.get("startWhen") and not t["startWhen"].get("blocked"))
+            or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
         return None
     if t.get("handoff"):
         return [("handoff", "still unresolved with the orchestrator: " + textrules.short(t["handoff"].get("item"), 200))]
@@ -362,6 +363,9 @@ def reconcile_handoffs(now_s: float) -> None:
             if isinstance(entry, dict) and entry.get("msg") and (m is None or m.get("state") == "deleted"):
                 del seen[tid]
             continue
+        if isinstance(entry, dict) and entry.get("handoff") and entry["handoff"] != t["handoff"]:
+            del seen[tid]
+            continue
         # A run, explicit wait, close or user question resolves this round's responsibility.
         if (t.get("status") == "done" or _going(tid, t) or t.get("startWhen") or t.get("waitFor")
                 or holds.hold_of(t) or t.get("held") or store.ts(t.get("snoozeUntil")) > now_s
@@ -388,7 +392,7 @@ def reconcile_handoffs(now_s: float) -> None:
             del seen[tid]
         else:
             # Keep the bounded count, but remove the old signature/message suppression.
-            seen[tid] = {"misses": misses}
+            seen[tid] = {"misses": misses, "handoff": dict(t["handoff"])}
 
 
 def due(now_s: float | None = None) -> bool:
@@ -439,7 +443,8 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
             for x in new:
                 previous = seen.get(x["thread"])
                 misses = previous.get("misses", 0) if isinstance(previous, dict) else 0
-                seen[x["thread"]] = {"sig": x["sig"], "at": now_s, "misses": misses}
+                seen[x["thread"]] = {"sig": x["sig"], "at": now_s, "misses": misses,
+                                       "handoff": (store.state["threads"].get(x["thread"]) or {}).get("handoff")}
             record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s, len(waits))
     if not new:
         store.save_and_push()
