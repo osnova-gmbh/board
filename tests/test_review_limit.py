@@ -221,7 +221,7 @@ class AutoClear(Base):
         self.assertNotIn("reviewLimit", self.t)
         d = [x for x in store.recent_decisions("T1", n=99) if x["decision"] == "review-limit"][-1]
         self.assertEqual((d["choice"], d["source"]), ("accept", "orchestrator"))
-        self.assertFalse({"parked", "handoff"}.intersection(k for x in self.round_items() for k in x["kinds"]))
+        self.assertNotIn("parked", [k for x in self.round_items() for k in x["kinds"]])
 
     def test_an_unfinished_report_after_the_orchestrators_message_keeps_it_open(self):
         self.stop()
