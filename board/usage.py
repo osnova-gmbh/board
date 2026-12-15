@@ -854,13 +854,16 @@ def summary() -> dict[str, Any]:
     ledger, _ = load()
     from . import stats
     measured = stats.gather(state={}, runs=ledger, decisions=[])["runs"]
+    calls = paid_calls()
     rows = []
     for engine in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI):
         mine = [r for r in measured if r.get("engine", engines.CLAUDE) == engine]
+        helpers = [r for r in calls if r.get("engine") == engine]
         rows.append({"engine": engine, "runs": len(mine),
                      "tokens": sum(r.get("own", 0) or 0 for r in mine),
                      "measured_runs": sum(isinstance(r.get("tokens"), (int, float)) for r in mine),
-                     "estimated_spend": round(sum(r.get("spend", r.get("cost", 0) if engine == engines.PI else 0) or 0 for r in mine), 6),
+                     "measured_calls": len(helpers),
+                     "estimated_spend": round(sum(r["cost"] for r in helpers) + sum(r.get("spend", r.get("cost", 0) if engine == engines.PI else 0) or 0 for r in mine), 6),
                      "spend_runs": sum(isinstance(r.get("spend", r.get("cost") if engine == engines.PI else None), (int, float)) for r in mine),
                      "tracking": "enforced paid usage" if engine == engines.PI else "subscription · no enforced USD tracking"})
     return {"engines": rows, "note": "API list-price estimates; missing measurements are unknown, not zero spend. Subscription fees are separate."}

@@ -140,6 +140,15 @@ def test_paid_caps_block_real_dispatch_and_driver_before_launch(tmp_path, monkey
     runs.start_run("T1", msg)
     assert msg["state"] == "failed" and "per thread" in msg["answer"]
     assert not (tmp_path / "runs").exists()
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as process:
+        monkeypatch.setattr(store, "procs", {"T1": process})
+        monkeypatch.setattr(store, "log_decision", lambda _: None)
+        t.update(run="running", pid=process.pid)
+        queued = {"id": "m2", "thread": "T1", "text": "next", "state": "queued"}
+        runs.start_run("T1", queued)
+        assert queued["state"] == "queued" and t["run"] == "running"
+        process.stdin.close()
+    t.update(run="idle")
     import pytest
     with pytest.raises(RuntimeError, match="per thread"):
         pi.ENGINE.plan_run(RunContext("T1", t, msg, "blocked", "work"))
@@ -148,6 +157,8 @@ def test_paid_caps_block_real_dispatch_and_driver_before_launch(tmp_path, monkey
     # One-shot spend contributes to the same rolling day cap without inflating thread-run counts.
     usage.record_call("decider", {"engine": "pi", "model": "deepseek", "effort": "low", "cost_usd": 15})
     assert "per day" in continuity.over_cap("pi", "T9")
+    paid = next(r for r in usage.summary()["engines"] if r["engine"] == "pi")
+    assert paid["estimated_spend"] == 20 and paid["measured_calls"] == 1
     assert not reviews.review_ready("pi")
     assert len(usage.load()[0]) == 1
     assert runsettings.save("continuity.cost_caps_usd.pi.per_day", 30) == ""
