@@ -124,10 +124,15 @@ class Signals(unittest.TestCase):
             child = reviews.spawn_review("T1", {"reviewLevel": "deep"}, "quality")
             rt = store.state["threads"][child]
             msg = store.state["messages"][-1]
-            msg.update(state="failed")
-            with store.lock:
-                self.assertTrue(reviews.engine_fallback(child, rt, msg, {}, "codex"))
-            self.assertEqual(rt["engine"], "antigravity")
+            tried = [rt["engine"]]
+            for _ in range(3):
+                msg.update(state="failed")
+                with store.lock:
+                    self.assertTrue(reviews.engine_fallback(child, rt, msg, {}, rt["engine"]))
+                self.assertNotIn(rt["engine"], tried)
+                tried.append(rt["engine"])
+            self.assertEqual(set(tried[:-1]), {"claude", "codex", "antigravity"})
+            self.assertEqual(tried[-1], "pi")
             self.assertEqual(reviewgate.starts(t), 1)
 
     def test_stop_survives_duplicate_and_late_reply(self):
