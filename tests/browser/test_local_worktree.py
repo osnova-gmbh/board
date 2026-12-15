@@ -40,14 +40,16 @@ def test_offline_buttons(tmp_path):
             row.get_by_role("button", name="Defer until online / later", exact=True).click()
             expect(row).to_contain_text("Deferred until you resume")
             assert not (repo / ".worktrees" / tid).exists()
-            row.get_by_role("button", name="Use local main", exact=True).click()
+            # The response is sent after the click's preflight and launch have completed.
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url == url + "/api/send") as sent:
+                row.get_by_role("button", name="Use local main", exact=True).click()
+            assert sent.value.ok, sent.value.text()
             # Python stands in for the CLI and exits on Claude flags without contacting a model.
-            # The real launch path must already have isolated the run.
-            page.wait_for_function("""async tid => {
-                const s = await (await fetch('/api/state')).json();
-                return !!s.threads[tid].localWorktree;
-            }""", arg=tid)
+            current = page.request.get("/api/state").json()["threads"][tid]
             path = repo / ".worktrees" / tid
+            assert current["localWorktree"]["path"] == str(path)
+            assert current["cwd"] == str(path)
+            assert current.get("runId"), current
             assert git(path, "rev-parse", "HEAD") == git(repo, "rev-parse", "main")
             assert (path / "file").read_text() == "local base"
             browser.close()

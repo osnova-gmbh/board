@@ -4,17 +4,29 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
 
-TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-local-worktree-"))
-os.environ["BOARD_DATA"] = str(TMP)
+_DATA = tempfile.TemporaryDirectory(prefix="board-local-worktree-")
+TMP = pathlib.Path(_DATA.name)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-for name in list(sys.modules):
-    if name == "board" or name.startswith("board."):
-        del sys.modules[name]
-from board import config, local_worktree as wt, runs, status, store
+with mock.patch.dict(os.environ, BOARD_DATA=str(TMP)):
+    for name in list(sys.modules):
+        if name == "board" or name.startswith("board."):
+            del sys.modules[name]
+    from board import cleanup, config, local_worktree as wt, runs, status, store, web
+
+_SAVE_AND_PUSH = store.save_and_push
+
+
+@pytest.fixture(scope="module", autouse=True)
+def isolated_board_data():
+    try:
+        yield
+    finally:
+        _DATA.cleanup()
 
 
 def git(cwd, *args):
@@ -218,3 +230,29 @@ def test_unicode_repository_path(repo):
     assert wt.prepare("T648", t, msg)
     assert pathlib.Path(t["cwd"]) == moved / ".worktrees" / "T648"
     assert (pathlib.Path(t["cwd"]) / "file").read_text() == "fresh"
+
+
+@pytest.mark.parametrize("caller", ["status", "periodic"])
+def test_removed_worktree_state_survives_reload(repo, tmp_path, monkeypatch, caller):
+    t, msg, local, _ = repo
+    assert wt.prepare("T648", t, msg)
+    path = pathlib.Path(t["cwd"])
+    monkeypatch.setattr(config, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(store, "save_and_push", _SAVE_AND_PUSH)
+    store.save_and_push()
+    assert store.load()["threads"]["T648"]["cwd"] == str(path)
+    if caller == "status":
+        handler = SimpleNamespace(_json=lambda code, body: (code, body))
+        assert web.H._set_status(handler, "T648", "done", "test") == (200, {"ok": True})
+    else:
+        t["status"] = "done"
+        store.save_and_push()
+        # Confine periodic housekeeping to the worktree and an empty disposable root.
+        root = tmp_path / "empty-temp"
+        root.mkdir()
+        monkeypatch.setattr(cleanup, "test_boards", lambda state, root: [])
+        cleanup.run_once(root=root)
+    assert not path.exists()
+    restored = store.load()["threads"]["T648"]
+    assert restored["cwd"] == str(local)
+    assert "localWorktree" not in restored

@@ -140,3 +140,4 @@ def cleanup(tid: str) -> None:
     with store.lock:
         t["cwd"] = wt["cwd"]
         t.pop("localWorktree", None)
+    store.save_and_push()
