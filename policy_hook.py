@@ -122,16 +122,24 @@ def cli_programs(policy: ModuleType, command: str) -> set[str]:
 
     Search patterns, echo arguments and commit messages are data rather than invocations.
     """
-    commands = [command, *policy.spelled_commands(command)]
-    return {policy._prog(policy._words(policy._bare(part, wide=True)))
-            for text in commands for part in policy._started(text)}
+    programs: set[str] = set()
+    for text in [command, *policy.spelled_commands(command)]:
+        for part in policy._started(text):
+            bare = policy._bare(part, wide=True)
+            programs.add(policy._prog(policy._words(bare)))
+            try:
+                programs.add(policy._prog(shlex.split(bare)))
+            except ValueError:
+                pass                        # the policy spelling still catches an unterminated CLI command
+    return programs
 
 
 def sensitive_cli(policy: ModuleType, command: str) -> bool:
-    # The cheap spelling filter also keeps old policy stand-ins usable for unrelated tools.
-    if not re.search(r"(?i)(?<![\w-])(?:git|gh|docker|ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.exe)?(?![\w.-])", command):
-        return False
+    if not hasattr(policy, "_started"):
+        # Older policy copies can still leave unrelated tools alone; a named CLI cannot bypass the check.
+        return bool(re.search(r"(?i)(?<![\w-])(?:git|gh|docker|ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.(?:exe|cmd|bat|ps1|com))?(?![\w.-])", command))
     return bool(cli_programs(policy, command) & CLI_PROGRAMS)
+
 
 
 def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:

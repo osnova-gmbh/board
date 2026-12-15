@@ -483,6 +483,12 @@ class FileAndCliTools(HookCase):
                     with self.subTest(tool=tool, command=command):
                         self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
 
+    def test_cli_program_spellings_and_wrappers_are_checked(self):
+        self.assert_decisions("ask", ["gh.cmd frobnicate", "docker.bat frobnicate", "git.exe frobnicate",
+                                      "helm.ps1 frobnicate", "git.com frobnicate", "g'i't frobnicate",
+                                      "g\\it frobnicate", "timeout 30 gh frobnicate", "bash -c 'gh frobnicate'",
+                                      "/usr/bin/gh frobnicate", '& "C:/Program Files/GitHub CLI/gh.exe" frobnicate'])
+
     def test_safe_reads_keep_fast_passthrough(self):
         self.assert_decisions("", ["git status", "git log -3", "gh pr view 12", "gh pr checks 12", "docker ps", "docker logs web", 'echo "ssh frobnicate"',
                                    'rg "curl" .', 'git commit -m "fix ssh behavior"'])
