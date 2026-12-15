@@ -254,7 +254,7 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
                "where": "cloud" if t.get("cloud") else "local", "cwd": cwd, "repo": repo_of(cwd),
                "kind": kind or kind_of(tid, t)}
         row.update(episodeId=t.get("episodeId", tid), size=t.get("size") or t.get("sizeEstimate"),
-                   sizeSource="triage" if t.get("size") else "estimate", runPurpose=(msg or {}).get("runPurpose"))
+                   sizeSource="triage" if t.get("size") else "estimate", runPurpose="rework" if (msg or {}).get("reviewFix") else (msg or {}).get("runPurpose"))
         if msg and msg.get("id"):
             row["msg"] = msg["id"]
         if gen := _safe(generations.record):

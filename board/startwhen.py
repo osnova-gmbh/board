@@ -439,6 +439,8 @@ def discard(tid: str, source: str, why: str = "") -> bool:
         if msg:
             msg["state"] = "deleted"
         t["options"], t["needs"] = [], ""
+        from . import cycle
+        cycle.close(tid, t, "discard", False)
         t["status"], t["complete"], t["discarded"], t["updated"] = "done", False, True, store.now()
         _drop_events(tid)
     store.log_decision({"thread": tid, "decision": "start-when-discarded", "source": source,

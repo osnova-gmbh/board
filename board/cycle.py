@@ -77,6 +77,8 @@ def episodes(rows, runs, threads):
             e = get(tid, r.get("episodeId") or tid)
             e["work"].append(r)
             e["progress"].append(r["at"])
+            if r.get("outcome") == "answered" and number(r.get("end")):
+                e["progress"].append(r["end"])
             if "launch" not in e:
                 e.update(launch=r["at"], dimensions=[r.get(k) for k in ("size", "engine", "where", "repo")], sizeSource=r.get("sizeSource"))
             elif e["dimensions"][1] != r.get("engine"):
@@ -147,7 +149,7 @@ def estimate(target, histories, end, now):
                 continue
             if e.get(end, now + 1) <= at:
                 continue
-            if e.get("closed", now + 1) <= now or (end == "pr" and e.get("done", now + 1) <= now and "pr" not in e):
+            if e.get("closed", now + 1) <= now or (end == "pr" and e.get("done", now + 1) <= now and e.get("pr", now + 1) > now):
                 competing += 1
                 continue
             finish = e.get(end, now + 1)
@@ -283,3 +285,32 @@ def quota(rows, now):
                 )
             )
     return result
+
+
+def backtest(history, now):
+    """Rolling origins at five minutes. Score held-out, observed outcomes only, grouped by launch tuple."""
+    scores = defaultdict(list)
+    candidates = sorted((e for e in history if e.get("dimensions") and e["created"] < now - 300), key=lambda e: e["created"])
+    for target in candidates[-50:]:
+        origin = target["created"] + 300
+        if target.get("launch", now) > origin:
+            continue
+        for end in ("pr", "done"):
+            if not origin < target.get(end, origin) <= now:
+                continue
+            prediction = estimate(target, history, end, origin)
+            for q in ("p50", "p90"):
+                if prediction[q] is not None:
+                    error = prediction[q] - (target[end] - origin)
+                    scores[(tuple(target["dimensions"]), end, q)].append(error)
+    return [
+        dict(
+            dimensions=dims,
+            endpoint=end,
+            quantile=q,
+            n=len(errors),
+            coverage=sum(x >= 0 for x in errors) / len(errors),
+            maeSeconds=sum(map(abs, errors)) / len(errors),
+        )
+        for (dims, end, q), errors in scores.items()
+    ]

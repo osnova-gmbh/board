@@ -27,9 +27,11 @@ def reviews(facts, lo, hi, work, filters):
             results.setdefault((rid, d.get("headSha")), d)
         if k == "review-findings" and d.get("reopens") and lo <= at:
             rework.add(tid)
-    selected = [d for d in results.values() if periods._at(d) >= lo and (not filters or d.get("thread") in work)]
+    reviewers = statsview.review_threads(facts, lo, hi, filters) if filters else None
+    all_results = [d for d in results.values() if periods._at(d) >= lo]
+    selected = [d for d in all_results if reviewers is None or d["from"] in reviewers]
     found = [d for d in selected if d["must_count"] > 0]
-    rework.update(d["thread"] for d in found if d.get("thread"))
+    rework.update(d["thread"] for d in all_results if d.get("thread") and d["must_count"] > 0)
     out = {
         "reviewMustFixCatchRate": m.rate(
             lo, hi, "Board verdicts", len(found), len(selected), verifiedFixed=sum(d["from"] in fixed for d in found)
@@ -102,9 +104,11 @@ def pair(facts, days, filters=None):
 
 
 def prepare(facts, threads, calls, uses):
+    facts["runTimes"] = [r["at"] for r in facts["runList"]]
     facts["history"] = cycle.episodes(facts["quality"], facts["runList"], threads)
     now = facts["at"]
     facts["wip"] = cycle.snapshot(facts["history"], now)
+    facts["calibration"] = cycle.backtest(facts["history"], now)
     facts["quota"] = cycle.quota(facts["quality"], now)
     facts["tokens"] = [
         dict(key=k, label=label, since=now - span, **tokenstats.window(facts["runs"], calls, uses, now - span, now))
@@ -126,6 +130,7 @@ def report(facts: dict[str, Any], days: int, filters, baseline):
         tokens=facts["tokens"],
         wip=facts["wip"],
         quota=facts["quota"],
+        calibration=facts["calibration"],
         dropped=m.lost,
         baselines=[dict(id=k, name=str(v.get("name") or k)) for k, v in facts["baselines"].items()],
     )

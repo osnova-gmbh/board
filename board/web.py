@@ -1525,6 +1525,9 @@ class H(BaseHTTPRequestHandler):
                             t["approvals"].append(ok.group(1).strip())
                         store.log_decision({"thread": tid, "decision": "standing-approval", "message": ok.group(1).strip()})
                     t.pop("escalated", None)
+                    if t.get("status") == "done" and not msg.get("review") and tid != "ORCH":
+                        t["episodeId"] = uuid.uuid4().hex
+                        measurements.emit("created", thread=tid, episodeId=t["episodeId"])
                     if own_words and not msg.get("review"):
                         # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
                         # asked, so its card goes at once, and the thread is working from here (its run starts now, or one
