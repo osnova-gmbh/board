@@ -1124,7 +1124,7 @@
   function newThreadBody(f){ const b={first_message:String(f.first_message||"").trim()};
     const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd;
     if(f.runs==="local"){ b.cloud=false; b.local_why="you picked this pc in the form"; }   // empty: the board's default
-    else if(f.runs){ b.cloud=true; if(f.runs!=="cloud"){ b.engine="claude"; b.cloud_model=String(f.runs); } // a named Claude model is an explicit agent choice
+    else if(f.runs){ b.cloud=true; if(f.runs==="codex"||f.runs==="antigravity"){ b.engine=String(f.runs); } else if(f.runs!=="cloud"){ b.engine="claude"; b.cloud_model=String(f.runs); } // an explicit cloud engine or named Claude model
       b.repos=String(f.repos||"").split(/[,\s]+/).filter(Boolean).map(x=>x.includes("github.com")?x:"https://github.com/"+x); }
     return b; }
   // the form itself: opened from the tabs bar, the thread starts at once and is selected
@@ -1442,7 +1442,7 @@
   // a card's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
   // your own messages to a card's thread that wait or run: said on the thread's newest card, outside its gray, so a
   // message you sent is never shown nowhere (13 Dec: sent from the deck while the thread ran, it was on no card at all)
-  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turnâ€¦":"sent into the running turn Â· waiting for its reply";
+  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
   // what still waits for an answer: queued, taken by the intake run, running, being steered in. a message steered into a
   // run that gave no reply counts only while that run goes (or within the last 5 minutes): an old one whose run is long over has no answer
   // coming (13 Dec: seven such messages, days old, stood on their threads' cards for good)
@@ -1450,7 +1450,7 @@
     &&(m.state==="queued"||m.state==="running"||m.state==="intake"||m.state==="steering"||(m.state==="steered"&&!m.reply&&!m.noReply&&(t.run==="running"||Date.now()-(Date.parse(m.steeredAt||m.at)||0)<300000)
       &&!S.messages.some(x=>x!==m&&x.thread===tid&&x.answer&&(x.answeredAt||"")>(m.steeredAt||m.at||""))))); };
   // under the answer, set off from it: a box of its own that says these wait, so they never read as part of the answer
-  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">you Â· ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">Â· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
+  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">you · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
   function scrHtml(s,i,n,err,icons,open,mine){
     const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
     const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}</button>`).join("");
