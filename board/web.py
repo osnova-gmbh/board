@@ -1658,7 +1658,7 @@ class H(BaseHTTPRequestHandler):
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._flags() or None, engine=engine, model=model,
-                                     on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     on_created=made, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             if lane == "intake":

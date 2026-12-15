@@ -340,7 +340,8 @@ def estimate_size(first: str) -> str:
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
-               start_by: str = "orchestrator", start_otherwise: str = "", **extra: Any) -> str:
+               start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
+               **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -353,6 +354,8 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     if model is None:
         model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
     with store.lock:
+        if eligible and not eligible():
+            return ""
         nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
         tid = f"T{max(nums or [0]) + 1:02d}"
         where = " ".join(str(where or cwd).split())

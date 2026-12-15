@@ -125,3 +125,26 @@ def test_equal_timestamps_use_turn_order(turn):
     assert not decider.superseded_by_user("T1", msg, msg["at"])
     store.state["messages"].append(dict(msg, id="new"))
     assert decider.superseded_by_user("T1", msg, msg["at"])
+
+
+def test_stop_blocks_late_failure_rest_and_probe_creation(turn):
+    t, msg = turn
+    runs.stop_run("T1")
+    for failure in ("empty reply", "usage limit"):
+        assert decisions.engine_gave_up("T1", t, msg, failure, {}, 4, revision=0) == "superseded"
+        assert not t.get("limit")
+    spec = dict(title="read", folder="scratch", question="Count local files", evidence="total")
+    with interleave(threads.new_thread, "call", lambda: runs.stop_run("T1")):
+        result = decisions.apply_decision("T1", t, msg, {}, dict(decision="spawn", reason="Need a count", spawn=spec), msg["at"])
+    assert result == "superseded"
+    assert set(store.state["threads"]) == {"T1", "T2"}
+    assert "waitingProbe" not in t
+
+
+def test_prompt_displays_enforced_streak_after_rest(turn):
+    t, msg = turn
+    decs = [{"decision": "continue", "at": msg["at"]}] * 10
+    decs.append(dict(decision="rest", rest="brake", reason="brake: 10 automatic continues in a row", at=msg["at"]))
+    decs.extend([decs[0]] * 3)
+    prompt = decisions.engine_prompt("T1", t, msg, {}, [msg], decs)
+    assert "Automatic continues since the user last wrote: 3 of 10." in prompt
