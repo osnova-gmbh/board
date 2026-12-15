@@ -477,7 +477,8 @@ def current_turn(tid: str, t: Thread, msg: Message, revision: int | None) -> boo
     """Check under store.lock immediately before changing the thread, including on failure."""
     return (store.state["threads"].get(tid) is t and (revision is None or t.get("decisionRevision", 0) == revision)
             and t.get("status") != "done" and not holds.hold_of(t) and status.is_latest(tid, msg)
-            and not any(m["thread"] == tid and m.get("state") == "queued" for m in store.state["messages"]))
+            and not any(m["thread"] == tid and not m.get("review") and m.get("state") == "queued"
+                        for m in store.state["messages"]))
 
 
 def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int | None = None) -> str | None:
@@ -1456,9 +1457,12 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             return outcome
     elif kind == "spawn":
         with store.lock:
-            if not fresh():
-                return superseded()
-            commit()
+            # The probe was admitted under the creation lock. Its result may already have reached
+            # the parent during start_run. Record the spawn without replacing that newer turn.
+            if fresh():
+                commit()
+            else:
+                store.log_decision(entry)
         store.save_and_push()
     else:
         with store.lock:
