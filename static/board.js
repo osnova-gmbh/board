@@ -672,9 +672,6 @@
   function saveDismissed(){ try{ localStorage.setItem(DISMISS_KEY,JSON.stringify([...dismissed].slice(-300))); }catch(e){} }
   // the threads a set of orchestrator buttons acts on: "Send T07: …" or a "T07: …" label
   const optTargets=opts=>[...new Set((opts||[]).map(o=>((o.text||"").match(/^Send\s+(T\d+)\b/)||(o.label||"").match(/^(T\d+)\b/)||[])[1]).filter(Boolean))];
-  // an orchestrator answer's question is settled once you clicked one of its buttons or dismissed it,
-  // or every thread its buttons act on got a newer message (the question there has moved on)
-  function orchSettled(m, opts){ return qFate(m, opts, false)!==""; }
   // a question's words without times, numbers and punctuation: "Independent architecture review (20:21)" and "(20:45)"
   // are the same ask
   const askKey=s=>String(s||"").toLowerCase().replace(/^send\s+t\d+\s*:\s*/,"").replace(/\d{1,2}:\d{2}/g,"").replace(/[^a-z0-9]+/g," ").trim();
