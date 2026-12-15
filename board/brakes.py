@@ -11,9 +11,8 @@ COUNTED = set(ENGINE_KINDS) | {"approve", "answer", "escalate"}     # what the p
 
 
 def norm_kind(raw: str | None) -> str:
-    w = (raw or "").strip().strip("*`<>[] ").lower().split()
-    k = w[0].rstrip(".,:;|") if w else ""
-    if k == "ask" and len(w) > 1 and w[1].startswith("user"):
+    k = " ".join((raw or "").strip("*`<>[] .,:;\t\n").lower().split())
+    if k == "ask user":
         k = "ask-user"
     k = LEGACY_KINDS.get(k, k)
     return k if k in ENGINE_KINDS else ""
@@ -82,8 +81,15 @@ def spend_last_hour(tid: str, msgs: list[Message], now_s: float, decs: list[dict
 def user_spoke_at(tid: str, msgs: list[Message]) -> str:
     """When the user last wrote to the thread. Buttons count; the engine's, the board's and other agents' messages
     (sent without the page's token, marked from_agent) don't: an agent can't reset the user's brakes."""
-    return max((m["at"] for m in msgs if m["thread"] == tid and not m.get("by_orch") and not m.get("auto")
-                and not m.get("from_agent") and m.get("state") != "deleted"), default="")
+    return store.last_user_message(tid, msgs).get("at", "")
+
+
+def after_user(d: dict[str, Any], user: Message) -> bool:
+    """Break ties by message identity. Backdated runs cannot reset a later brake."""
+    stamp, since = d.get("at") or "", user.get("at") or ""
+    if stamp == since and "userMessageId" in d:
+        return bool(d["userMessageId"] == user.get("id"))
+    return stamp >= since
 
 
 def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -96,9 +102,9 @@ def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) 
         if d.get("decision") == "rest" and d.get("rest") == "brake" and str(d.get("reason") or "").startswith("brake: ") \
                 and "continues" in str(d.get("reason")):
             last = i
-    since = user_spoke_at(tid, msgs)
+    user = store.last_user_message(tid, msgs)
     return [d for d in decs[last + 1:] if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
-            and (d.get("at") or "") >= since]
+            and after_user(d, user)]
 
 
 def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: float) -> tuple[str, str] | None:

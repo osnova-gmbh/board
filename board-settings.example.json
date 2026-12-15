@@ -1,4 +1,5 @@
 {
+  "local_worktree": false,
  "_about": "Board settings. Copied from board-settings.example.json on first start; edit this copy freely (it stays out of git). The board reads it fresh for every decision. The texts here are filled into the decision engine's prompt.",
  "events": {
   "_about": "How fast the orchestrator (ORCH) hears about an engine decision it should know about (ask-user, pause, complete, park). The engine picks a level per event, following the rules below (derived from authority.md). Events that are waiting are always merged into the next message, never dropped; a message never interrupts a running ORCH turn.",

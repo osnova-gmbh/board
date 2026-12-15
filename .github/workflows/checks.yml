@@ -67,15 +67,49 @@ jobs:
           name: board-uat
           path: uat-artifacts/
 
-  tests:
-    needs: lint
+  tests-ubuntu-shard:
+    name: tests-ubuntu-shard (${{ matrix.shard }}/2)
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
-    runs-on: ${{ matrix.os }}
+        shard: [1, 2]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: tests
-        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile -q -p no:cacheprovider
+        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 2 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+
+  tests-ubuntu:
+    name: tests (ubuntu-latest)
+    needs: tests-ubuntu-shard
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Ubuntu test shards
+        if: needs.tests-ubuntu-shard.result != 'success'
+        run: exit 1
+
+  tests-windows-shard:
+    name: tests-windows-shard (${{ matrix.shard }}/4)
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'trunk-merge/')
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: tests
+        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 4 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+
+  tests-windows:
+    name: tests (windows-latest)
+    needs: tests-windows-shard
+    if: always() && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'trunk-merge/'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Windows test shards
+        if: needs.tests-windows-shard.result != 'success'
+        run: exit 1

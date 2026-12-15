@@ -171,6 +171,7 @@ def spawn_review(tid, msg, kind):
     """Measure outside the lock. Reserve a snapshot until new_thread publishes the child before launch."""
     with store.lock:
         t = store.state["threads"][tid]
+        revision = t.get("decisionRevision", 0)
     seen = reviewgate.snapshot(tid, t)
     repo = seen.get("repo") or t.get("repo") or usage.repo_of(t["cwd"]).removeprefix("folder: ")
     work = seen.get("work") or tid
@@ -182,8 +183,10 @@ def spawn_review(tid, msg, kind):
     wait = [{"pr": pr, "is": "green"} for pr in seen.get("waitForGreen", [])] if kind == "security" else []
 
     def attach(child):
-        msg.update(state="answered", answeredAt=store.now(), reviewThread=child,
+        msg.update(state="answered", answeredAt=store.now(), reviewThread=child, reviewRevision=revision,
                    answer=f"the {kind} review runs independently in {child}; its verdict comes back here.")
+        if t.get("decisionRevision", 0) != revision or t.get("waitFor") or status.asks_user(tid, t):
+            return
         t["options"] = [o for o in (t.get("options") or []) if o.get("review") != kind]
         t["waitingReview"] = child
         if t.get("run") != "running" and (textrules.is_none(t.get("needs")) or t.get("complete")):
@@ -284,6 +287,18 @@ def review_handback(rtid, t, msg):
     return t.get("reviewOf"), s
 
 
+def _can_return(parent, pt, pm, revision):
+    """A verdict can still be recorded after the parent moves on, but must not steer it."""
+    # Standalone findings can reopen an already finished thread. A queued review request
+    # cannot undo a later closure, including a closure followed by a manual reopen.
+    standalone = pm is not None and not pm.get("review") and "reviewRevision" not in pm
+    return (store.state["threads"].get(parent) is pt and pt.get("decisionRevision", 0) == revision
+            and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded") or pt.get("held")
+                     or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
+            and (pt.get("status") != "done" or standalone)
+            and (pm is None or (pm.get("state") == "answered" and status.is_latest(parent, pm))))
+
+
 def deliver_review(parent, rtid, kind, s, answer, failed):
     """The verdict reaches the reviewed thread: must-fix items go to it for fixing (the orchestrator's call by
     authority rule 4), a decision that is only the user's goes to the user, an ok verdict is just recorded there."""
@@ -294,6 +309,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
         if not pt:
             return
         pm = next((m for m in reversed(store.state["messages"]) if m["thread"] == parent and m.get("reviewThread") == rtid), None)
+        revision = pm.get("reviewRevision", 0) if pm else pt.get("decisionRevision", 0)
         verdict, must, ask = (s.get("verdict") or "").lower(), (s.get("must_fix") or "").strip(), (s.get("needs") or "").strip()
         if rt is not None:
             rt.pop("reviewReturning", None)
@@ -337,29 +353,37 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
                   "must_fix": textrules.short(must, 300), "ask_user": textrules.short(ask, 200), "passed": ok,
                   "must_count": 0 if failed else count_items(must), "should_count": should_count,
                   "level": level, "failed": bool(failed)})
+    def eligible():
+        return _can_return(parent, pt, pm, revision)
+
     user_only = not failed and not textrules.is_none(ask) and useronly.affirms_user_only(ask)
     if user_only and not parts:
         with store.lock:
+            if not eligible() or pt.get("status") == "done":
+                return
             pt["needs"], pt["status"] = f"{kind} review ({rtid}): {ask}", "need"
             pt["options"] = pt.get("options") or status.fallback_options(pt)
         store.save_and_push()
         events.record_event(parent, "ask-user", f"{kind} review: {textrules.short(ask, 120)}", events.event_level("ask-user", ""))
         return
     if parts:
-        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) else ask)
+        send_findings(parent, rtid, kind, parts, "" if textrules.is_none(ask) else ask, eligible=eligible)
         return
     # nothing to fix: the decision engine picks the next step with the verdict in hand, so no stale "needs you" stays
     with store.lock:
-        go = (pm is not None and parent not in store.procs and not pt.get("deciding")
+        current = eligible() and pt.get("status") != "done"
+        go = (current and pm is not None and parent not in store.procs and not pt.get("deciding")
               and not any(m["thread"] == parent and m["state"] == "queued" for m in store.state["messages"]))
         if go:
             pt["asked"] = "" if textrules.is_none(pt.get("needs")) else pt.get("needs", "")
             pt["deciding"], pt["status"], pt["needs"] = True, "working", status.DECIDING_NOTE
-        elif failed and parent not in store.procs and pt.get("status") == "working" and not pt.get("deciding"):
+        elif current and failed and parent not in store.procs and pt.get("status") == "working" and not pt.get("deciding"):
             pt["status"] = "need"          # its review broke off and nothing else can move it: back as it stood
     store.save_and_push()
     if go:
-        threading.Thread(target=decisions.decide_next, args=(parent, pm, {} if failed else s), daemon=True).start()
+        kwargs = {"expected_revision": revision} if pm and "reviewRevision" in pm else {}
+        threading.Thread(target=decisions.decide_next, args=(parent, pm, {} if failed else s),
+                         kwargs=kwargs, daemon=True).start()
 
 
 ITEM_SPLIT = re.compile(r"(?:;|\n)\s*|(?:^|\s)(?:\(?\d{1,2}[.)]|[-*•])\s+")
@@ -425,9 +449,9 @@ def without_user_steps(text, t):
     return fix, held
 
 
-def send_findings(parent, rtid, kind, parts, ask=""):
-    """Every finding of a review goes to the reviewed thread, which fixes them. A thread already done is reopened
-    for them: a finding never stays behind in the review's report. A thread the board must not run (discarded, on
+def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
+    """Every finding goes to the still-eligible reviewed thread. A standalone review can reopen a done thread
+    for fixes. A thread the board must not run (discarded, on
     hold, waiting for its start condition) is left as it is: the findings go to the orchestrator, which routes them.
     A step in them that only the user may take is split off and named as theirs, so the rest is never held back with
     it. Returns whether the thread got them."""
@@ -448,25 +472,22 @@ def send_findings(parent, rtid, kind, parts, ask=""):
         pt = store.state["threads"].get(parent) or {}
         closed = bool(pt.get("discarded") or holds.hold_of(pt) or startwhen.waiting(pt))
         done = pt.get("status") == "done"
+        if not closed and eligible and not eligible():
+            return False
     store.log_decision({"thread": parent, "decision": "review-findings", "from": rtid, "review": kind,
                         "findings": labels, "to": "ORCH" if closed else parent, "reopens": done and not closed})
+    def admitted():
+        reviewgate.findings_sent(pt)
+        if done and pt.get("status") == "done":
+            pt.update(complete=False, status="working")
+
     msg = None
     if not closed:
         msg = threads.enqueue(parent, (f"This thread was done; the board reopened it for these review findings.\n{text}"
                                        if done else text),
                               read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
                               by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}",
-                              reviewFix=rtid)
-    if msg:
-        with store.lock:                 # what the thread does next follows findings: no new full review for it
-            reviewgate.findings_sent(pt)
-    reopened = bool(msg) and done
-    if reopened:
-        with store.lock:                 # reopened only once the findings really are in its queue
-            pt["complete"] = False
-            if pt.get("status") == "done":
-                pt["status"] = "working"
-        store.save_and_push()
+                              reviewFix=rtid, eligible=eligible, on_admit=admitted)
     if closed:
         why = "discarded" if pt.get("discarded") else "on hold" if holds.hold_of(pt) else "waiting for its start condition"
         threads.enqueue("ORCH", f"Review findings (board, {time.strftime('%H:%M')}): {parent} is {why}, so the board "

@@ -109,6 +109,7 @@ def put(tid: str, t: dict[str, Any], conds: list[dict[str, Any]], then: str, by:
     w["text"] = startwhen.plain(w)
     if note:
         w["note"] = textrules.short(note, 240)
+    store.invalidate_decision(t)
     t["waitFor"] = w
     t.pop("parked", None)
     t["needs"], t["complete"] = "", False
@@ -182,9 +183,10 @@ def due(now_s: float | None = None) -> list[str]:
             _waking.add(tid)
         try:
             if users:
-                ask_user(tid, facts, then)
+                if not ask_user(tid, facts, then, w):
+                    continue
             elif threads.enqueue(tid, text, read_as=then, by_orch=True, orch_kind=WAKE_KIND,
-                                 orch_reason="the board woke it: " + why, wake=True) is None:
+                                 orch_reason="the board woke it: " + why, wake=True, expected_wait=w) is None:
                 continue
             with store.lock:
                 if wait_of(t) is w:
@@ -200,14 +202,17 @@ def due(now_s: float | None = None) -> list[str]:
     return woke
 
 
-def ask_user(tid: str, facts: str, then: str) -> None:
+def ask_user(tid: str, facts: str, then: str, expected: dict[str, Any] | None = None) -> bool:
     """What the thread waited for has happened and its next step is one only the user may approve (a merge the
     policy keeps for them): one question on its row, with a button that is the go-ahead."""
     ask = textrules.short(f"{facts}. Go ahead: {then.rstrip('. ')}?", 300)
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t:
-            return
+        if not t or (expected is not None and (wait_of(t) is not expected or tid in store.procs or holds.hold_of(t)
+                                               or t.get("status") == "done" or status.asks_user(tid))):
+            return False
+        if expected is not None:
+            t.pop("waitFor", None)
         t["status"], t["needs"], t["complete"] = "need", ask, False
         t["options"] = [{"label": "go ahead", "rec": True, "text": f"{facts}. Go ahead: {then}"},
                         {"label": "not now", "rec": False,
@@ -218,6 +223,7 @@ def ask_user(tid: str, facts: str, then: str) -> None:
         t["updated"] = store.now()
     store.save_and_push()
     events.record_event(tid, "ask-user", ask, events.event_level("ask-user", ""))
+    return True
 
 
 def short(t: dict[str, Any] | None) -> str:

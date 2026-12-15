@@ -36,7 +36,7 @@ def main() -> int:
     over = {"continuity": cfg, "codex_model": os.environ.get("BOARD_SPIKE_CODEX_MODEL", config.CODEX_MODEL)}
     config.setting = lambda name, default=None: over[name] if name in over else real_setting(name, default)
     # the decision after the answer: a fixed one that starts nothing more, so the check costs one Codex run
-    decider.ENGINE = lambda prompt, cwd: ("DECISION: park\nREASON: the check ends here", {})
+    decider.ENGINE = lambda prompt, cwd: ("DECISION: park\nREASON: the check ends here\nWAITS FOR: your inspection of the result", {})
     decider.ENGINE_FALLBACK = None
 
     store.state.update({"threads": {}, "messages": [], "permissions": []})
