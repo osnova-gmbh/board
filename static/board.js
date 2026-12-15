@@ -33,9 +33,9 @@
     });
   })();
   let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=null, connected=false, dataAt=null, sending=false;
-  const LABEL={need:"needs you",working:"working",done:"done"};
+  const LABEL={need:"needs you",working:"working",waiting:"waiting",done:"done"};
   // the line above a tab's rows that says what the tab holds (no tab has one now)
-  const TAB_NOTE={};   // three states only: working, needs you, done (there is no "waiting" tab)
+  const TAB_NOTE={};
   const SNOOZE=[["1 hour",1],["1 day",24],["3 days",72],["1 week",168],["1 month",720]];
   let snoozeOpen=null;
   const snoozed=t=>!!(t&&t.snoozeUntil&&Date.parse(t.snoozeUntil)>Date.now());
@@ -74,7 +74,7 @@
     return r&&t.status!=="done"&&!r.reviewDone&&r.status!=="done" ? `<div class="row-snooze">in review by <a href="#${esc(r.id)}" data-go="${esc(r.id)}">${esc(r.id)}</a> · its verdict comes back here</div>` : ""; };
   // a thread that waits to start (made with a start condition): its agent runs once the board sees the condition hold
   const waitStart=t=>!!(t&&t.startWhen&&t.status!=="done");
-  // parked (server word): not finished, and the board can't take it further. there is no "waiting" tab: it is in
+  // parked (server word): not finished, and the board can't take it further. idle waits have their own "waiting" tab: it is in
   // "needs you", and its row says what is open (the server's own line, or this note from an older server)
   const parked=t=>!!(t&&t.parked&&t.status==="need"&&!t.complete&&nothing(t.needs));
   // a thread the board moved to another engine because its account ran out (board/continuity.py row_note)
@@ -262,9 +262,9 @@
     return {acts,again}; }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
-    const c={need:0,working:0,parked:0,done:0};
-    threads.filter(t=>!isOrch(t)&&!onHold(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
-    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; if($("n-parked")) $("n-parked").textContent=c.parked||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
+    const c={need:0,working:0,waiting:0,done:0};
+    threads.filter(t=>!isOrch(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
+    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-waiting").textContent=c.waiting||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
     const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`accept (${readyN})`:"accept"; accBtn.disabled=!readyN; }
     document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
@@ -335,11 +335,11 @@
     return t.batch&&S.batches&&S.batches[t.batch]&&batchMembers(t.batch).length>1?t.batch:""; };
   function batchProgress(bid){ const c={n:0,done:0,accept:0,working:0,need:0,wait:0};
     batchMembers(bid).forEach(t=>{ c.n++; if(t.status==="done") c.done++; else if(t.complete) c.accept++; else if(waitStart(t)) c.wait++;
-      else if(tabOf(t)==="working") c.working++; else c.need++; });
+      else if(tabOf(t)==="working") c.working++; else if(tabOf(t)==="waiting") c.wait++; else c.need++; });
     return c; }
   function batchLine(bid){ const p=batchProgress(bid);
     return [`${p.done} of ${p.n} done`, p.accept?`${p.accept} to accept`:"", p.working?`${p.working} working`:"",
-            p.need?`${p.need} needs you`:"", p.wait?`${p.wait} waiting to start`:""].filter(Boolean).join(" · "); }
+            p.need?`${p.need} needs you`:"", p.wait?`${p.wait} waiting`:""].filter(Boolean).join(" · "); }
   const batchFold=(()=>{ try{ return JSON.parse(localStorage.getItem("batchFold")||"{}")||{}; }catch(e){ return {}; } })();
   const folded=bid=>{ if(bid in batchFold) return !!batchFold[bid]; const p=batchProgress(bid); return p.n>0&&p.done===p.n; };
   function foldBatch(bid){ batchFold[bid]=!folded(bid); try{ localStorage.setItem("batchFold",JSON.stringify(batchFold)); }catch(e){} }
@@ -371,9 +371,9 @@
   // the board's own review placeholders and "compacted" lines never get a summary: no "summary coming" for them
   const summarizing=t=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===t.id&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title)) return sumWait(m); } return false; };
   // running, deciding or summarizing: the thread is working, whatever its status says
-  // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
+  // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!((t.limit||t.handoff||t.waitFor||(t.parked&&t.parked.on==="outside"))&&t.status!=="done"));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held?["queued"]:[])].includes(m.state)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -391,7 +391,7 @@
   // a stop asked for: the row says "stopping…" until the run has ended (a runner ends its turn softly: up to 20 s)
   const stopAsked=new Map();
   const stopping=tid=>{ const at=stopAsked.get(tid); return !!at&&Date.now()-at<30000; };
-  // three tabs only: working, needs you, done. a thread that isn't finished and isn't working needs you
+  // Every thread belongs to one of needs you, working, waiting or done.
   // a thread's own icons: move to done (or reopen), snooze, pin. the table's rows and the screens both carry them
   function rowIcons(t){ if(isOrch(t)) return ""; const zz=snoozed(t);
     const snoozeBtn = (isOrch(t)||t.status==="done") ? "" : `<div class="snooze-wrap"><button class="done-ico${zz?" is-snoozed":""}" data-snooze-open="${esc(t.id)}" title="${zz?"snoozed until "+esc(untilText(t.snoozeUntil))+" · click to change":"snooze"}" aria-label="snooze ${esc(t.id)}" aria-haspopup="menu" aria-expanded="${snoozeOpen===t.id}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.8M5 4.5L3 6.5M19 4.5l2 2"/></svg></button>${snoozeOpen===t.id?`<div class="snooze-menu" role="menu"><div class="snooze-head">snooze for</div>${SNOOZE.map(([l,h])=>`<button role="menuitem" data-snooze="${h}" data-thread="${esc(t.id)}">${l}</button>`).join("")}${zz?`<button role="menuitem" data-snooze="0" data-thread="${esc(t.id)}">wake now</button>`:""}</div>`:""}</div>`;
@@ -402,7 +402,7 @@
   // a thread that waits to start asks nothing of you while its condition can still happen: it is under "working"
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
+  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"waiting":"need"):busy(t)?"working":t.status==="done"?"done":snoozed(t)?"waiting":heldByYou(t)||waitStart(t)&&t.startWhen.blocked?"need":(onHold(t)||t.held||t.startWhen||t.waitFor||t.handoff||t.parked||t.limit||t.waitingReview||t.waitingProbe)?"waiting":"need";
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)

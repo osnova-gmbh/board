@@ -148,9 +148,9 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T14", "status": "need", "deciding": True}), "working")
         self.assertEqual(self.tab({"id": "T14", "status": "done", "run": "running"}), "working")
 
-    def test_waiting_to_start_is_working_until_blocked(self):
+    def test_waiting_to_start_is_waiting_until_blocked(self):
         # nothing is asked of the user while its condition can still happen; a blocked one asks (start or discard)
-        self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"}}), "working")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"}}), "waiting")
         self.assertEqual(self.tab({"id": "T14", "status": "need",
                                    "startWhen": {"text": "T13 is done", "blocked": "T13 was discarded"}}), "need")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"},
@@ -165,22 +165,22 @@ class WorkingTab(unittest.TestCase):
         self.assertFalse(run("console.log(JSON.stringify(orchAsked({id:'T14',status:'need',needs:DECIDING_NOTE,"
                              "lastDecision:{kind:'ask-user',at:'2026-12-11T00:00:00Z'}})));"))
 
-    def test_an_item_handed_to_the_orchestrator_is_working(self):
+    def test_an_item_handed_to_the_orchestrator_is_waiting(self):
         ho = {"item": "check for Docker containers labelled for this work", "why": "no Docker in this session"}
         self.assertEqual(self.tab({"id": "T14", "status": "need", "handoff": ho, "parked": {"note": "x", "on": "orchestrator"}}),
-                         "working")
+                         "waiting")
 
     def test_a_wait_on_something_outside_the_board_is_not_needs_you(self):
         outside = {"note": "the customer's answers", "on": "outside", "why": "it waits for something outside the thread"}
-        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside}), "working")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside}), "waiting")
         put_off = dict(outside, on="you")
-        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": put_off, "needs": "Not finished: x"}), "need")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": put_off, "needs": "Not finished: x"}), "waiting")
 
-    def test_a_resting_thread_is_working(self):
+    def test_a_resting_thread_is_waiting(self):
         # a brake or a failing engine makes the thread rest; the board goes on by itself: not "needs you"
         rest = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake", "why": "brake: 40 decisions"}
         self.assertEqual(self.tab({"id": "T14", "status": "need", "limit": rest, "parked": {"note": "x", "on": "board"}}),
-                         "working")
+                         "waiting")
 
     def test_answer_without_summary_is_working(self):
         msgs = [{"thread": "T14", "state": "answered", "answer": "long raw report"}]
@@ -1336,7 +1336,7 @@ class Screens(unittest.TestCase):
             "console.log(JSON.stringify([tabOf(S.threads.Z1), f.map(s=>s.tid), f.filter(s=>s.zz).map(s=>[s.tid,s.state,s.acts.map(a=>a.label)]),"
             " scrHtml({...f.find(s=>s.tid==='Z1')},0,1,'')]));")
         tab, order, snoozed_cards, html = got
-        self.assertEqual(tab, "working")                                  # not under "needs you" in the table
+        self.assertEqual(tab, "waiting")                                  # not under "needs you" in the table
         self.assertEqual(order[0], "ORCH")
         self.assertEqual(order[-2:], ["Z3", "Z1"])                        # after every other card, newest first
         self.assertNotIn("Z2", order)                                     # snoozed and working: waits for nobody
@@ -1398,7 +1398,7 @@ class Screens(unittest.TestCase):
                               "Nothing is needed from you: the orchestrator lifts the hold.", ["continue here"]])
         self.assertEqual(c2, ["held by you", "you stopped every agent",
                               "Nothing starts it until you write to it or press continue here.", ["continue here"]])
-        self.assertEqual((tab1, tab2), ("working", "need"))              # the orchestrator's hold is not under "needs you"
+        self.assertEqual((tab1, tab2), ("waiting", "need"))              # the orchestrator's hold is not under "needs you"
 
     def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
         self.assertIn('let view="screens"', PAGE)
