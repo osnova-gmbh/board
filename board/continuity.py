@@ -20,6 +20,7 @@ Off until the user turns it on in board-settings.json:
   "continuity": {"enabled": true, "order": {"work": ["claude", "codex", "pi"], "orch": ["claude", "codex"],
                  "decider": ["codex", "claude", "pi"], "review": ["claude", "codex"], "probe": ["claude", "codex"]},
                  "wait_minutes": 45, "return": "stay"}"""
+import calendar
 import json
 import os
 import pathlib
@@ -55,7 +56,7 @@ def _stamp(secs: float) -> str:
 
 def _secs(stamp: str) -> float:
     try:
-        return time.mktime(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+        return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
     except (TypeError, ValueError):
         return 0.0
 
@@ -376,6 +377,10 @@ def transcript_file(tid: str) -> Any:
     return config.DATA / "transcripts" / f"{re.sub(r'[^A-Za-z0-9_-]', '_', tid)}.jsonl"
 
 
+def _clean_text(text: str) -> str:
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def record_turn(tid: str, msg: Message, engine: str, run: str) -> None:
     """The thread's portable transcript: one engine-neutral line per finished run (who asked what, what the agent
     answered, on which engine), so any engine can continue the thread from it."""
@@ -389,7 +394,7 @@ def record_turn(tid: str, msg: Message, engine: str, run: str) -> None:
     try:
         f.parent.mkdir(parents=True, exist_ok=True)
         with open(f, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+            fh.write(_clean_text(json.dumps(row, ensure_ascii=False)) + "\n")
         if f.stat().st_size > TRANSCRIPT_MAX:
             lines = f.read_text(encoding="utf-8").splitlines()
             f.write_text("\n".join(lines[len(lines) // 3:]) + "\n", encoding="utf-8")
@@ -496,8 +501,12 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     branch = ""
     if from_cloud:
         branch = _cloud_branch(tid, t)
+        # Legacy Claude sessions with a pushed branch used local branch recovery.
+        legacy = not t.get("cloudProvider") and t.get("cloudSid") and branch
         for k in cloud.KEYS:
-            t.pop(k, None)                       # on this PC from now on (cloud.set_cloud, off)
+            t.pop(k, None)
+        if not legacy and new in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY):
+            t.update(cloud=True, cloudProvider=new)
         old = "cloud"
     # a conversation can't move between engines (threads.change_engine): the new one starts fresh with a hand-over;
     # the old engine's conversation id stays, so a return can resume it

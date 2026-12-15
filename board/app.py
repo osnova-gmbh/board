@@ -15,6 +15,7 @@ from . import agents, ciwatch, cleanup, intake, config, continuity, decisions, g
 class Server(ThreadingHTTPServer):
     """The board's HTTP server. On Windows SO_REUSEADDR lets a second program bind a port a board already listens on and
     take its connections, so there the port is taken exclusively: a second board on the same port fails to start."""
+    daemon_threads = True
     allow_reuse_address = sys.platform != "win32"
 
     def server_bind(self) -> None:
@@ -153,40 +154,41 @@ def main() -> None:
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
-    for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
-        _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
-        if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
-                and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
-            _st = time.strftime("%H:%M")
-            _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
-                              {"label": "where did you stop?", "text": f"Don't continue yet ({_st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
-                             + [dict(o, rec=False) for o in (_t.get("options") or [])])[:4]
-    for _tid in list(store.state["threads"]):
-        _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer") and m.get("state") == "answered"), None)
-        if _last and not _last.get("subtitle"):
-            threading.Thread(target=summaries.summarize, args=(_last,), daemon=True).start()
-    # a restart never takes buttons away. a waiting thread without any gets them back from its last answer:
-    # after a review "fix the findings", otherwise the agent's own next steps, and at least "continue".
-    for _tid, _t in store.state["threads"].items():
-        if _t.get("run") == "running" or _t.get("options") or _t.get("status") == "done" or _tid == "ORCH":
-            continue
-        _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer")), None)
-        if not _last or _last.get("state") in ("stopped", "failed"):
-            continue
-        _s = textrules.parse_summary(_last["answer"])
-        _must = (_s.get("must_fix") or "").strip()
-        if _last.get("review") and _must and not re.match(r"(?i)^(nothing|none|-)\b", _must):
-            _t["options"] = [{"label": "fix the findings", "rec": True,
-                              "text": f"An independent {_last['review']} review found these must-fix items: {_must} Fix them, re-check, and report."}]
-        else:
-            _t["options"] = _s["options"][:3]
-        if not _t["options"] and not _t.get("complete"):
-            _t["options"] = [{"label": "continue", "rec": True, "text": "Do the next item from your LEFT line now, check it works, and report."}]
-    for _t in store.state["threads"].values():   # moved to done by the board, not by the user (the user's close clears complete):
-        if _t.get("status") == "done" and _t.get("complete") and _t.get("run") != "running" \
-                and _t.get("kind") not in ("review", "probe"):   # back to needs you (reviews and probes close themselves)
-            _t["status"] = "need"
-    summaries.recheck_complete_at_start()
+        pending_summaries = []
+        for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
+            _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
+            if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
+                    and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
+                _st = time.strftime("%H:%M")
+                _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
+                                  {"label": "where did you stop?", "text": f"Don't continue yet ({_st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
+                                 + [dict(o, rec=False) for o in (_t.get("options") or [])])[:4]
+        for _tid in list(store.state["threads"]):
+            _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer") and m.get("state") == "answered"), None)
+            if _last and not _last.get("subtitle"):
+                pending_summaries.append(_last)
+        # a restart never takes buttons away. a waiting thread without any gets them back from its last answer:
+        # after a review "fix the findings", otherwise the agent's own next steps, and at least "continue".
+        for _tid, _t in store.state["threads"].items():
+            if _t.get("run") == "running" or _t.get("options") or _t.get("status") == "done" or _tid == "ORCH":
+                continue
+            _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer")), None)
+            if not _last or _last.get("state") in ("stopped", "failed"):
+                continue
+            _s = textrules.parse_summary(_last["answer"])
+            _must = (_s.get("must_fix") or "").strip()
+            if _last.get("review") and _must and not re.match(r"(?i)^(nothing|none|-)\b", _must):
+                _t["options"] = [{"label": "fix the findings", "rec": True,
+                                  "text": f"An independent {_last['review']} review found these must-fix items: {_must} Fix them, re-check, and report."}]
+            else:
+                _t["options"] = _s["options"][:3]
+            if not _t["options"] and not _t.get("complete"):
+                _t["options"] = [{"label": "continue", "rec": True, "text": "Do the next item from your LEFT line now, check it works, and report."}]
+        for _t in store.state["threads"].values():   # moved to done by the board, not by the user (the user's close clears complete):
+            if _t.get("status") == "done" and _t.get("complete") and _t.get("run") != "running" \
+                    and _t.get("kind") not in ("review", "probe"):   # back to needs you (reviews and probes close themselves)
+                _t["status"] = "need"
+        summaries.recheck_complete_at_start()
     with store.lock:                             # there is no "waiting" state: a parked thread shows what is open
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
@@ -203,6 +205,8 @@ def main() -> None:
         _t = store.state["threads"].get(_tid) or {}
         if _t.get("bridge") != "http" and _t.get("runId"):
             permissions.FILE_BRIDGE_RUNS.add(str(_t["runId"]))
+    for answer in pending_summaries:
+        threading.Thread(target=summaries.summarize, args=(answer,), daemon=True).start()
     threading.Thread(target=permissions.watch_permissions, daemon=True).start()
     steps.resume()                               # steps the orchestrator was deciding when the board stopped
     orch.WATCHES.append(decisions.policy_changed)   # policy.json edited by hand: waiting threads are decided again

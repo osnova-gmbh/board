@@ -34,12 +34,12 @@ def asks_user(tid: str, t: Thread | None = None) -> bool:
     if not t or tid == "ORCH" or t.get("status") == "done" or t.get("deciding") or tid in store.procs or t.get("run") == "running":
         return False
     ld = t.get("lastDecision") or {}
-    if not (ld.get("kind") in ASKS_USER_KINDS or (ld.get("kind") == "park" and ld.get("words") == "asks you")):
+    if not isinstance(ld, dict) or not (ld.get("kind") in ASKS_USER_KINDS or (ld.get("kind") == "park" and ld.get("words") == "asks you")):
         return False
     needs = (t.get("needs") or "").strip()
     if textrules.is_none(needs) or needs == DECIDING_NOTE or needs.startswith("the board restarted while"):
         return False
-    last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("state") != "deleted"
+    last = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"
                  and not m.get("review") and not m.get("reviewThread")), None)
     if last is None:
         return True
@@ -173,15 +173,16 @@ def first_task(tid: str) -> str:
     """The thread's original task: its first message (what it was started to do), cut to a readable size."""
     # in a review thread the review request itself is the task; elsewhere a review run is never the task
     rv = (store.state["threads"].get(tid) or {}).get("kind") == "review"
-    m = next((m for m in store.state["messages"] if m["thread"] == tid and (rv or not m.get("review"))), None)
-    return textrules.short(m["text"], 3000) if m else ""
+    m = next((m for m in store.state["messages"] if isinstance(m, dict) and m.get("thread") == tid and (rv or not m.get("review"))), None)
+    return textrules.short(str(m.get("text") or ""), 3000) if m else ""
 
 
 def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
     """A waiting thread always gets buttons: its agent's own next steps, else continue / where are you."""
     stamp = stamp or time.strftime("%H:%M")
-    own: list[dict[str, Any]] = [dict(o, rec=False) for o in (t.get("options") or [])
-                                 if o.get("label") != "allow for this thread" and not o.get("review") and not o.get("batch")][:3]
+    options = t.get("options")
+    own: list[dict[str, Any]] = [dict(o, rec=False) for o in (options if isinstance(options, list) else [])
+                                 if isinstance(o, dict) and o.get("label") != "allow for this thread" and not o.get("review") and not o.get("batch")][:3]
     base: list[dict[str, Any]] = [{"label": "continue with LEFT", "rec": False,
              "text": f"Do the next item from your LEFT line now, check it works, and report ({stamp})."},
             {"label": "where are you?", "rec": False,

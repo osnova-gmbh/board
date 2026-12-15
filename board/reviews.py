@@ -150,10 +150,13 @@ def review_option(kind):
 def spawn_review(tid, msg, kind):
     """A review asked for a thread runs in a temporary review thread of its own, never in the thread or in ORCH:
     independent, and the reviewed thread can keep working meanwhile. The verdict goes back when it's done."""
+    def existing():
+        return next((k for k, v in store.state["threads"].items() if v.get("kind") == "review" and v.get("reviewOf") == tid
+                        and v.get("reviewKind") == kind and not v.get("reviewDone")), None)
+
     with store.lock:
         t = store.state["threads"][tid]
-        open_rv = next((k for k, v in store.state["threads"].items() if v.get("kind") == "review" and v.get("reviewOf") == tid
-                        and v.get("reviewKind") == kind and not v.get("reviewDone")), None)
+        open_rv = existing()
     if open_rv:
         rtid = open_rv                          # the same review is already running: don't start a second one
     else:
@@ -168,7 +171,10 @@ def spawn_review(tid, msg, kind):
         effort = pick["effort"] if level else (t.get("effort") or pick["effort"])
         repo = t.get("repo") or usage.repo_of(t["cwd"]).removeprefix("folder: ")
         title = f"{kind} review of {tid} — {t.get('title') or tid} ({repo})"
-        rtid = threads.new_thread(title, f"independent {kind} review of {tid}: {t.get('title', '')}",
+        with store.lock:
+            # Snapshot and repo discovery may be slow. Recheck before inserting.
+            open_rv = existing()
+            rtid = open_rv or threads.new_thread(title, f"independent {kind} review of {tid}: {t.get('title', '')}",
                           t["cwd"], f"Independent {kind} review of {tid} ({time.strftime('%H:%M')})",
                           f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
                           msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
