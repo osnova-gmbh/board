@@ -26,6 +26,47 @@ SID = "019f0000-0000-7000-8000-000000000003"
 ALIAS = "019f0000-0000-7000-8000-000000000004"
 
 
+class CliSupport(unittest.TestCase):
+    def probe(self, version=("1.5.30", ""), help_=("", "--remote-agent"), acp=("", "--stdio"), returncode=0):
+        results = [subprocess.CompletedProcess(["agy"], returncode, stdout, stderr)
+                   for stdout, stderr in (version, help_, acp)]
+        antigravity_cloud._supports.cache_clear()
+        self.addCleanup(antigravity_cloud._supports.cache_clear)
+        with mock.patch.object(antigravity_cloud.subprocess, "run", side_effect=results) as run:
+            supported = antigravity_cloud._supports("agy", 0.0)
+        self.assertEqual([call.args[0] for call in run.call_args_list],
+                         [["agy", "--version"], ["agy", "--help"], ["agy", "acp", "--help"]])
+        return supported
+
+    def test_windows_help_on_stderr_with_version_on_stdout(self):
+        self.assertTrue(self.probe())
+
+    def test_all_probes_accept_either_output_stream(self):
+        for stderr in (False, True):
+            with self.subTest(stderr=stderr):
+                def output(text):
+                    return ("", text) if stderr else (text, "")
+                self.assertTrue(self.probe(version=output("1.5.30"),
+                                           help_=output("--remote-agent"), acp=output("--stdio")))
+
+    def test_missing_flags_are_rejected(self):
+        for stream in ("stdout", "stderr"):
+            output = ("usage", "") if stream == "stdout" else ("", "usage")
+            with self.subTest(stream=stream, flag="--remote-agent"):
+                self.assertFalse(self.probe(help_=output))
+            with self.subTest(stream=stream, flag="--stdio"):
+                self.assertFalse(self.probe(acp=output))
+
+    def test_old_or_missing_version_is_rejected(self):
+        for version in ("1.5.29", "1.4.99", "unknown", ""):
+            for stderr in (False, True):
+                with self.subTest(version=version, stderr=stderr):
+                    self.assertFalse(self.probe(version=("", version) if stderr else (version, "")))
+
+    def test_failed_help_is_rejected_even_with_required_flags(self):
+        self.assertFalse(self.probe(returncode=1))
+
+
 class Placement(unittest.TestCase):
     def test_effort_without_a_model_suffix(self):
         t = {"cloudPick": "gemini-4-neon", "effort": "ultra"}
