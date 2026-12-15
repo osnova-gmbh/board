@@ -39,9 +39,9 @@ class Route(unittest.TestCase):
             for size, want in (("small", SONNET), ("medium", SONNET), ("large", OPUS), ("hierarchical", OPUS),
                                ("", OPUS), ("huge", OPUS)):
                 self.assertEqual(agents.claude_model("T1", {"engine": "claude", "size": size}), want, size)
-            # large: Opus plans; once it has, its runs start on Sonnet
-            self.assertEqual(agents.plan_switch("T1", {"size": "large"}), SONNET)
-            self.assertEqual(agents.claude_model("T1", {"size": "large", "planned": True}), SONNET)
+            # Large work stays on Opus; opusplan remains an explicit thread choice.
+            self.assertEqual(agents.plan_switch("T1", {"size": "large"}), "")
+            self.assertEqual(agents.claude_model("T1", {"size": "large", "planned": True}), OPUS)
             self.assertEqual(agents.plan_switch("T1", {"size": "large", "planned": True}), "")
             for size in ("small", "medium", "hierarchical"):
                 self.assertEqual(agents.plan_switch("T1", {"size": size}), "")
@@ -103,7 +103,7 @@ class Start(unittest.TestCase):
 
     def test_a_large_thread_plans_on_opus_then_goes_on_on_sonnet(self):
         with settings():
-            t = self.thread("T6", size="large")
+            t = self.thread("T6", size="large", model="opusplan")
             rid, cfg, msg = self.start(t)
         self.assertEqual(flag(cfg["argv"], "--model"), OPUS)
         self.assertEqual(cfg["switch_model"]["to"], SONNET)
@@ -132,7 +132,7 @@ class Start(unittest.TestCase):
         self.assertNotIn(agents.CLAUDE_PLAN_NOTE, prompt)
 
     def test_a_first_run_that_fails_to_start_leaves_the_plan_to_the_next(self):
-        t = self.thread("T8", size="large")
+        t = self.thread("T8", size="large", model="opusplan")
         store.state["threads"]["T8"] = t
         msg = {"id": "m-T8", "thread": "T8", "text": "go", "state": "queued", "at": store.now()}
         store.state["messages"].append(msg)

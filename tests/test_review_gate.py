@@ -420,7 +420,7 @@ class ReviewThreads(Base):
         self.addCleanup(setattr, reviews, "reviewer_engine", self._reviewer)
 
     def spawn(self, level, engine):
-        reviews.reviewer_engine = lambda t=None, visual=False: engine
+        reviews.reviewer_engine = lambda t=None, **kw: engine
         made = {}
 
         def new_thread(*a, **kw):
@@ -495,10 +495,10 @@ class ReviewThreads(Base):
         self.assertIn("INDEPENDENT reviewer", text)
         self.assertIn("Fix the parser so the CLI reads dates.", text)
 
-    def test_reviewer_engine_setting(self):
+    def test_auto_without_a_parent_uses_an_active_subscription(self):
         self.settings["review_engine"] = "nonsense"
         with mock.patch.object(reviews, "review_ready", return_value=True):      # whatever CLIs this machine has
-            self.assertEqual(reviews.reviewer_engine(), "codex")
+            self.assertIn(reviews.reviewer_engine(), ("claude", "codex", "antigravity"))
 
 
 class Delivery(Base):
@@ -677,7 +677,7 @@ class WhatTheReviewSaw(Base):
         store.state["threads"]["T1"].update(title="Repair queue", repo="org/board")
         made = {}
         old_new, old_engine = threads.new_thread, reviews.reviewer_engine
-        reviews.reviewer_engine = lambda t=None, visual=False: "claude"
+        reviews.reviewer_engine = lambda t=None, **kw: "claude"
 
         def new_thread(*a, **kw):
             self.assertEqual(a[0], "quality review of T1 — Repair queue (org/board)")
