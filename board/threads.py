@@ -96,6 +96,10 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
     read_as: the words the first backstop reads, when the board added a sentence of its own that quotes a step (the
     one the user refused on a card: "Leave out the step ... (the command)")."""
     with store.lock:
+        pending = (store.state["threads"].get(tid) or {}).get("localWorktreePending")
+    if pending and any(flags.get(k) for k in ("auto", "wake", "autoRetry", "resumed", "by_orch", "from_agent")):
+        return None
+    with store.lock:
         h = holds.hold_of(store.state["threads"].get(tid)) if tid != "ORCH" else None
     if h:
         holds.log(tid, "hold-kept", h, "rule", kind=flags.get("orch_kind") or ("auto" if flags.get("auto") else "board"),

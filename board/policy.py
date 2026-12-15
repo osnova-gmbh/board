@@ -3908,3 +3908,63 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
         return Verdict("allow", ids, ("it has a go-ahead: " + titles(went_ahead)) if went_ahead
                        else ("the policy allows it: " + titles(ids)), True)
     return Verdict("pass", ids, "", is_clean)
+
+
+FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+
+
+SOURCE_FILE_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".c", ".h", ".cpp", ".hpp",
+                       ".cs", ".java", ".kt", ".rb", ".php", ".swift", ".sh", ".ps1", ".ipynb"}
+SSH_KEY_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss", "id_ecdsa_sk", "id_ed25519_sk"}
+
+
+def file_names_keys(path: str) -> bool:
+    """Check credential paths without treating ordinary id_* source filenames as private keys."""
+    name = posixpath.basename(path)
+    stem, suffix = posixpath.splitext(name.lower())
+    if stem.startswith("id_") and suffix in SOURCE_FILE_SUFFIXES and stem not in SSH_KEY_NAMES:
+        path = posixpath.join(posixpath.dirname(path), "source" + suffix)
+    return names_keys(path)
+
+
+def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdict:
+    """Classify a file mutation without interpreting its content as a shell command.
+
+    Check both the spelling and resolved target, so symlinks cannot escape the folder or
+    hide a never-touch/protected path. Refusals never qualify for the hook's approval peek.
+    """
+    path = inp.get(FILE_TOOLS[tool]) if isinstance(inp, dict) else None
+    if not isinstance(path, str) or not path.strip() or not cwd:
+        return Verdict("user", ["flagged-step"], "the file tool has no readable path or working folder")
+    pol = load()
+    hit = never_hit(pol.get("never_touch") or [], path, cwd)
+    if hit:
+        return Verdict("refuse", ["never-touch"], f"{hit['glob']} is on the user's never-touch list")
+    # A Windows drive is absolute policy context, even on a host that cannot resolve it.
+    # Do not let pathlib reinterpret it as a child of the local board data directory.
+    if os.name != "nt" and _DRIVE.match(_unquote(path.strip())):
+        return Verdict("user", ["flagged-step"], "the Windows file path cannot be resolved on this host")
+    forms = never_forms(path, cwd)
+    data = never_spelled(data_folder or os.environ.get("BOARD_DATA") or str(HERE / "data"))
+    rights = {never_spelled(str(HERE / name)) for name in ("policy.json", "authority.md", "board-settings.json")}
+    pfile = os.environ.get("BOARD_POLICY") or ""
+    if pfile and pfile not in PRESETS:
+        rights.add(never_spelled(pfile))
+    if any(f == data or f.startswith(data.rstrip("/") + "/") for f in forms):
+        return Verdict("refuse", ["machine-setup"], "the board's live data is protected")
+    if any(f in rights or re.search(r"(?:^|/)\.git/(?:config$|hooks(?:/|$))", f) for f in forms):
+        return Verdict("user", ["machine-setup"], "the file is protected board rights or Git setup")
+    if not inside_folder(path, cwd) or not forms:
+        return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
+    # Compare like spellings: Windows short names and a symlinked cwd can differ from their
+    # resolved names. A lexical target belongs under the lexical cwd, a real target under the real cwd.
+    relative_forms = []
+    for resolve in (True, False):
+        target = never_spelled(path, cwd, resolve=resolve)
+        base = never_spelled(cwd, resolve=resolve)
+        if target != base and not target.startswith(base.rstrip("/") + "/"):
+            return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
+        relative_forms.append(posixpath.relpath(target, base))
+    if any(_dotfile(f) or file_names_keys(f) for f in relative_forms):
+        return Verdict("user", ["flagged-step"], "the file is a protected dotfile or credential file")
+    return Verdict("allow", ["local-work"], "work in the thread's own folder", True)

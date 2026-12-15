@@ -159,7 +159,7 @@ class Claude:
                    "timeout": agents.HOOK_TIMEOUT,
                    # a hook that times out or crashes blocks the command instead of letting it through (Claude Code 2.1.295 on)
                    **({"onFailure": "block"} if self.hook_fails_closed() else {})}
-            s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
+            s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit")]}
             env = policy.auto_mode_environment(cwd, go_aheads)
             if env:
                 s["autoMode"] = {"environment": ["$defaults", *env]}
