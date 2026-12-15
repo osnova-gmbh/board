@@ -241,11 +241,29 @@ class SecondBoard(unittest.TestCase):
         self.start()
         self.wait_for(lambda: len(self.retries("T1")) == 1 and "autoContinue" not in self.state()["threads"]["T1"], 40,
                       "T1's promised continue was kept")
-        self.wait_for(lambda: len(self.retries()) >= 7, 90, "every thread that rested went on")
+        def every_rest_went_on():
+            st = self.state()
+            return (all("limit" not in st["threads"][f"L{i}"] for i in range(6))
+                    and all(any(m["thread"] == f"L{i}" and m["text"].startswith(self.RETRY) for m in st["messages"])
+                            for i in range(6)))
+
+        def board_is_quiet():
+            st = self.state()
+            if any(t.get("run") == "running" for t in st["threads"].values()):
+                return False
+            if any(m["state"] in ("running", "steering")
+                   or (m["state"] == "queued" and not st["threads"].get(m["thread"], {}).get("hold"))
+                   for m in st["messages"]):
+                return False
+            now = time.time()
+            return all(not isinstance(t.get("autoContinue"), dict)
+                       or store.ts(t["autoContinue"].get("due")) > now + 3
+                       for t in st["threads"].values())
+
+        self.wait_for(every_rest_went_on, 90, "every thread that rested went on")
         # let what is going settle, so that the kill does not cut a run off mid-start (that run is continued once, by design:
         # app.continue_cut_off, and it would show here as a message of the restart's own)
-        self.wait_for(lambda: all(t.get("run") != "running" for t in self.state()["threads"].values())
-                      and not [m for m in self.state()["messages"] if m["state"] in ("running", "steering")], 30, "the board is quiet")
+        self.wait_for(board_is_quiet, 45, "the board is quiet")
         self.stop()
 
         # third start: nothing more is sent, nothing is sent twice
