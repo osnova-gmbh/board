@@ -115,3 +115,27 @@ def test_replay_preserves_consumers_and_disk(monkeypatch):
         store.state["threads"]["T2"] = t
         assert store.state == before
         assert disk.read_bytes() == original
+
+
+@pytest.mark.parametrize(("thread", "messages", "permissions", "kind"), [
+    ({"run": "running"}, [], [], "activity"),
+    ({"deciding": True}, [], [], "activity"),
+    ({"needAfterSummary": "m1"}, [], [], "activity"),
+    ({}, [{"id": "m1", "thread": "T2", "state": "queued"}], [], "activity"),
+    ({}, [{"id": "m1", "thread": "T2", "state": "running"}], [], "activity"),
+    ({"held": True}, [{"id": "m1", "thread": "T2", "state": "held"}], [], "start"),
+    ({"run": "running"}, [], [{"id": "p1", "thread": "T2", "state": "waiting"}], "permission"),
+    ({}, [], [{"id": "p1", "thread": "OTHER", "state": "waiting"}], "idle"),
+    ({}, [], [{"id": "p1", "thread": "T2", "state": "allowed"}], "idle"),
+    ({"status": "done", "run": "running"}, [], [], ""),
+])
+def test_page_projection_preserves_legacy_payload(thread, messages, permissions, kind):
+    state = {"threads": {"T2": {"id": "T2", **thread}}, "messages": messages, "permissions": permissions}
+    original = copy.deepcopy(state)
+    page = payload.page_state(state)
+    effective = page["threads"]["T2"].pop("effective")
+    assert effective["kind"] == kind
+    assert page == {"threads": {"T2": {**state["threads"]["T2"], "olderCount": 0, "autoAllowed": 0}},
+                    "messages": messages, "permissions": [p for p in permissions if p["state"] == "waiting"],
+                    "batches": {}, "alwaysAllowed": {}}
+    assert state == original

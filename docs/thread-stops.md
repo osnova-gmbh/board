@@ -517,3 +517,59 @@ parks: they would reach the user's screen once, with a button.
 ## Rest limits
 
 Brake, stuck and engine-failed rests share a cap of six consecutive rests on the same ground. The seventh attempt hands the thread to the orchestrator. Interrupted runs keep their own three tries.
+
+## T615: observational projection (steps 1–3 compatibility boundary)
+
+Implemented against `origin/main` at `aa80bb7`. That revision still explicitly has no waiting tab;
+T606's error report did not supply a landed waiting-tab or rounds handoff fix. T615 does not recreate
+that separate task. Its replay baseline includes main's actual handoff behavior.
+
+`board/stops.py` now supplies the frozen `Effective` value and `effective_state(thread, now, facts)`.
+The five **blocker** values are `""` (no blocker), `rest`, `wait`, `hold`, and `needs`.
+The separate projected page state remains `working`, `needs`, or `done`. This is a proposed semantic
+view, not an assertion that today's readers agree. `payload.page_state` adds it as `t.effective` to
+the outgoing copy only. Neither disk state, the browser's tab decisions, rounds eligibility,
+`orch.thread_now` wording, nor any wake/retry/release path consumes it as policy.
+
+The explicit precedence is: done; permission card; activity; handoff; limit; hold; start condition;
+wait condition; legacy held; completion; active snooze; user question; park; review/probe wait; idle.
+Activity and card facts are supplied by the caller; the classifier does not inspect global state.
+
+| Legacy field | Blocker | Owner | Kind / compatibility note |
+|---|---|---|---|
+| `limit` | rest | board | existing rest kind, or usage-limit |
+| `handoff` | needs | orchestrator | review-limit when that flag is also present |
+| `hold` | hold | recorded user or orchestrator | no new expiry |
+| `startWhen` | wait | board | blocked condition becomes user-owned needs |
+| `waitFor` | wait | board | condition is not evaluated here |
+| `held` | needs | user | start; retained for saved-state compatibility |
+| `complete` | needs | user | accept |
+| `snoozeUntil` | hold | user | only while strictly later than `now` |
+| `needs` | needs | user | question |
+| `parked` | wait / needs | board / user | outside and board / you and report |
+| `waitingReview`, `waitingProbe` | wait | board | existing review/probe reference |
+
+Legacy `until` and `at` are exposed verbatim when present. Missing deadlines stay empty. A past
+rest/hold deadline does not escalate or release anything: existing consumers still own clearing it.
+The proposed invariant that every working thread has a clock is therefore **not yet enforced**.
+
+The original steps 1–2 suggested deleting `held`, renaming `heldAsk` to `pendingAsk`, renaming
+`hold-returned` log entries, and renaming `limits.hold`. T615's explicit additive, observational,
+zero-drift scope takes precedence: persisted flags, message states, logs, and callable names stay
+compatible. The projection uses `needs/start` for legacy `held` and introduces no new overloaded
+hold names. Removing or migrating these compatibility paths needs a later behavioral change.
+Likewise, replacing readers' decisions with the projection would change legacy precedence and is
+not part of this observational release.
+
+Replay evidence: `tests/fixtures/stop_replay.json` records actual `rounds.thread_items` and
+`orch.thread_now` results from a clean checkout of `aa80bb7`: 20 realistic states at three explicit
+clock values, including the four-stop chain, both hold owners, handoff plus hold, blocked start,
+expired snooze and resting threads. Tests compare all 60 snapshots before and after projection,
+assert input and disk preservation, and enumerate all 128 combinations of the seven requested
+flags at three times. Page-payload tests cover activity, cards, and legacy held messages while
+checking every pre-existing payload field is preserved.
+
+Steps 4–5 can now use this view as a comparison oracle. Before enabling policy, decide expiry
+values and owner escalation, migrate the legacy compatibility names, and explicitly approve any
+precedence changes when connecting browser/rounds/orchestrator readers. Introduce fake-clock
+wake/escalation tests before changing setters or collapsing them into `t.block`.
