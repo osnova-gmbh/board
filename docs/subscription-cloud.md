@@ -76,3 +76,34 @@ Live Antigravity verification on Windows on 14 December 2026 established new clo
 Live Codex verification established cloud creation (`BOARD_CODEX_CLOUD_OK`) and a follow-up on the same cloud UUID returning `Linux` and `/workspace/osnova-gmbh/board`. The separate native client built successfully and all three Rust cloud-policy regression tests passed. The local requirements file was verified byte-for-byte unchanged, with `in_app_updates = false` still present. No separately billed API request was used.
 
 The implementation and tested native client are preserved on an isolated local branch. They have not been merged, deployed to the running board or used to migrate existing chats. Integration must copy the tested cloud-only binary into the live board's `.cloud-clients` folder (or configure its explicit path) and install the Windows `pywinpty` dependency in the board's Python environment.
+
+## Branch ownership evidence (T630)
+
+Cloud merging still requires a branch created or pushed by the requesting thread. Initial task instructions,
+`git_info.branch`, session IDs, PR authorship, answers and green checks are declarations or snapshots, not proof
+of that action. They must not be converted into synthetic push events or ownership records.
+
+Investigation of the pinned native source above found:
+
+- `exec/src/remote.rs::run_turn` prints only `thread.id` at startup and resumes with `exclude_turns: true`.
+- `cloud-client/src/activation.rs` exposes Git metadata but represents activated thread history as `turns: [(); 0]`.
+- `cloud-client/src/items.rs::CommandSummary` has real command, cwd, status and exit-code fields. However,
+  `app-server-client/src/cloud_backend/events.rs::thread_item_from_cloud` explicitly drops
+  `ItemSummary::CommandExecution(_)` with `return None`. This explains why the supported JSON stream can omit
+  the evidence even though execution happened. A provider history API is not an ownership receipt in Board:
+  the current runner neither fetches nor binds it to a Board run.
+- Board's `run.json` saves launch configuration (prompt, cwd, session, model and environment), not remote execution
+  receipts. `events.read` accepts observed command starts; `ownbranches` reads those events from each thread's
+  own saved JSONL logs. Text inside a prompt or answer does not become an observed command.
+
+Source paths refer to [pinned OpenAI source](https://github.com/openai/codex/tree/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs).
+The isolated cloud checkout contains no live Board data or saved runs for the reported examples. Their historical
+ownership cannot be established here. This change therefore grants no new ownership and does not backfill live data.
+It improves the refusal with a supported remedy: continue the same thread using a runner that actually reports
+commands, create and push a fresh feature branch carrying the task commits, and open a PR for that branch. Selecting
+local execution remains the user's choice. Repeating an old command as text, replaying another thread's log, or
+pushing another thread's branch is not a remedy.
+
+Code scope is the ownership refusal and regression coverage. No agent prompt, resume behavior, permission receipt,
+provider client, repository rule or landing mechanism changes. Supporting native history in future requires verified
+provider/session/run binding and creation/push evidence; merely exposing Git metadata would weaken the boundary.

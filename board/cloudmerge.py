@@ -82,9 +82,17 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return (f"pull request #{pr} goes into {info.get('baseRefName') or '(unknown)'}, not into {default}: the board "
                 f"merges only into {default}; the user or the orchestrator merges this one"), ""
     branch = str(info.get("headRefName") or "")
-    if info.get("isCrossRepository") or PROTECTED.match(branch) or branch not in ownbranches.of(tid):
+    if info.get("isCrossRepository") or PROTECTED.match(branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""
+    if branch not in ownbranches.of(tid):
+        return (f"pull request #{pr} is not this thread's own: no recorded creation or push command for branch "
+                f"{branch or '(unknown)'} in this thread's runs. "
+                "Native cloud clients can omit remote command events; a session ID, initial branch declaration, "
+                "final answer or green checks do not prove ownership. "
+                "Continue this same thread through a command-reporting runner (local execution requires the user's "
+                "choice), create and push a fresh feature branch carrying the task's commits, then open its PR and "
+                "wait for green. Do not replay commands or edit ownership records to claim the existing branch."), ""
     if info.get("state") != "OPEN":
         return f"pull request #{pr} is not open (it is {str(info.get('state') or 'unknown').lower()})", ""
     if str(info.get("headRefOid") or "").lower() != sha:
