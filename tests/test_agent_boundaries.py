@@ -225,6 +225,10 @@ class FileHookApprovals(Base):
         self.assertEqual(store.state["permissions"], [])
 
     def test_real_peek_resolves_paths_from_execution_cwd_without_expanding_the_thread_folder(self):
+        foreign = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": "Edit",
+                                                        "input": {"file_path": "C:/elsewhere/code.py"}, "cwd": str(self.repo)})
+        self.assertEqual(foreign["status"], 200, foreign)
+        self.assertFalse(json.loads(foreign["body"])["allow"])
         outside = self.folder / "outside"
         outside.mkdir()
         req = {"thread": "T1", "run": "r1", "tool": "Edit", "input": {"file_path": "code.py"}, "cwd": str(outside)}

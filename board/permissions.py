@@ -595,7 +595,9 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
         key = policy.FILE_TOOLS[tool]
         path = inp.get(key)
         folder = str(t.get("cwd") or "")
-        file_input = {key: os.path.join(str(req.get("cwd") or folder), path)} if isinstance(path, str) else inp
+        file_input = inp
+        if isinstance(path, str) and path.strip() and not re.match(r"^(?:[/\\~$%]|[A-Za-z]:)", path.strip().strip("\"'")):
+            file_input = {key: os.path.join(str(req.get("cwd") or folder), path)}
         v = policy.file_verdict(tool, file_input, folder)
         if v.action == "refuse":
             return "deny", {"message": v.why, "by": "file policy", "classes": v.classes}
