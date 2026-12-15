@@ -82,6 +82,46 @@ def run(body):
     return json.loads(r.stdout)
 
 
+def page_run(body):
+    """Run the board closure with a minimal DOM, inert timers and no network."""
+    if not NODE:
+        raise unittest.SkipTest("node is not installed")
+    dom = """
+    const noop=()=>{}, nodes={}, innerWidth=900, innerHeight=600;
+    function element(){
+      const children={};
+      return {style:{setProperty:noop}, dataset:{}, children:[], value:"", innerHTML:"",
+        classList:{toggle:noop,add:noop,remove:noop,contains:()=>false},
+        listeners:{}, addEventListener(name,fn){this.listeners[name]=fn},
+        setAttribute:noop, removeAttribute:noop, appendChild:noop,
+        closest:()=>element(), remove:noop, focus:noop, getBoundingClientRect:()=>({width:100,height:30}),
+        querySelectorAll:()=>[], querySelector:id=>children[id]??=element()};
+    }
+    const document={...element(), body:element(), documentElement:element(), createElement:element,
+      getElementById:id=>nodes[id]??=element()};
+    const window={...element(),getSelection:()=>null}, location={origin:"http://localhost",hash:""};
+    const ResizeObserver=class{observe(){}}, MutationObserver=ResizeObserver;
+    let setTimeout=noop;
+    const EventSource=class{addEventListener(){}}, setInterval=noop, requestAnimationFrame=noop, cancelAnimationFrame=noop;
+    const localStorage={getItem:key=>key==="board.view"?"chat":null,setItem:noop}, sessionStorage=localStorage;
+    const fetch=()=>new Promise(()=>{}), matchMedia=()=>({matches:false,addEventListener:noop});
+    """
+    script, end, _ = PAGE.rpartition("})();")
+    assert end
+    setup = """
+    const t={id:"T1",title:"Build",status:"need",driver:"board",run:"idle",options:[]};
+    S.threads.T1=t; threads=[t]; filter="all"; sel=t.id; connected=true;
+    const clickMenu=menu=>$("board-menu").listeners.click({
+      target:{closest:()=>({dataset:{menu}})},stopPropagation:noop
+    });
+    """
+    result = subprocess.run([NODE, "-"], input=dom+script+"(async()=>{"+setup+body+"})();})();",
+                            capture_output=True, encoding="utf-8", timeout=10)
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class CleanTopBar(unittest.TestCase):
     def test_one_accept_done_next_to_settings(self):
@@ -170,13 +210,21 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(run(tab % 60000), "working")          # still within the summary's time
 
     def test_summarizing_label_follows_the_same_wait(self):
-        # while summarizing: the label and raw answer, no question and no buttons. What the agent
-        # wrote while it worked stays on screen until the summary takes its place (the user, 9 Dec)
-        self.assertIn(': sumWait(m)', PAGE)
-        self.assertIn('<span class="who">${esc(answerBy(t,m))} · summarizing…</span>${full}</div>`',
-                      PAGE)
-        self.assertIn("const qHtml=qBtns&&!deciding(t)&&!summarizing(t) ? ", PAGE)
-        self.assertIn('summarizing(t) ? `<span class="number">summarizing…</span>`', PAGE)
+        result = page_run("""
+          const m={id:"M1",thread:t.id,state:"answered",answer:"raw report"};
+          S.messages=[m]; t.options=[{label:"Proceed",text:"go"}];
+          function snapshot(){ renderPanel(); return [summarizing(t),busy(t),tabOf(t),rowActs(t).acts,$("conv").innerHTML]; }
+          const waiting=snapshot(); m.summary="ready";
+          console.log(JSON.stringify([waiting,snapshot()]));
+        """)
+        waiting, ready = result
+        self.assertEqual(waiting[:3], [True, True, "working"])
+        for html in waiting[3:]:
+            self.assertIn("summarizing…", html)
+            self.assertNotIn("Proceed", html)
+        self.assertIn("raw report", waiting[4])
+        self.assertEqual(ready[:3], [False, False, "need"])
+        self.assertIn("Proceed", ready[3])
 
     def test_summarizing_keeps_the_words_not_the_steps_or_summary_lines(self):
         live = "Reading the gateway config.\n· running: cat examples/gateway.json\nAll three files read.\nDONE: read\nNEEDS YOU: nothing"
@@ -187,8 +235,29 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(run(strip + "console.log(JSON.stringify(liveParts(undefined)));"), {"words": "", "doing": ""})
 
     def test_counts_and_pill_use_the_same_rule(self):
-        self.assertIn("const k=tabOf(t)", PAGE)
-        self.assertIn('busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`', PAGE)
+        count, need, row = page_run("""
+          t.run="running"; renderTable0();
+          console.log(JSON.stringify([$("n-working").textContent,$("n-need").textContent,$("rows").innerHTML]));
+        """)
+        self.assertEqual((count, need), (1, 0))
+        self.assertIn('class="pill working">working', row)
+
+    def test_done_row_ignores_stale_fields(self):
+        closed, reopened = page_run("""
+          t.complete=true; t.needs="stale"; t.status="done"; renderTable0();
+          const closed=$("rows").innerHTML; t.status="need"; renderTable0();
+          console.log(JSON.stringify([closed,$("rows").innerHTML]));
+        """)
+        self.assertIn('class="pill done">done', closed)
+        self.assertIn(">reopen<", closed)
+        for label in ("complete · accept", "stale"):
+            self.assertNotIn(label, closed)
+            self.assertIn(label, reopened)
+
+    def test_review_title_includes_parent(self):
+        self.assertEqual(page_run("""
+          console.log(JSON.stringify(displayTitle({id:"T2",title:"Quality review of T1"})));
+        """), "Quality review of T1 — Build")
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -233,7 +302,6 @@ class ParkedTab(unittest.TestCase):
         self.assertNotIn('data-f="parked"', HTML)
         self.assertNotIn('id="n-parked"', HTML)
         self.assertNotIn(">waiting<", HTML)
-        self.assertIn('<span class="pill ${esc(t.status)}">${esc(t.status!=="done"&&t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>', PAGE)
         self.assertNotIn('TAB_NOTE={parked', PAGE)
         self.assertEqual(run("console.log(JSON.stringify(Object.keys(TAB_NOTE)));"), [])
 
@@ -463,8 +531,12 @@ class NoNoneButtons(unittest.TestCase):
             self.assertFalse(self.junk(o), o)
 
     def test_row_and_panel_buttons_skip_them(self):
-        self.assertIn("(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return \"\";", PAGE)
-        self.assertIn("(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return \"\";", PAGE)
+        for html in page_run("""
+          t.options=[{label:"none",text:"none"},{label:"Proceed",text:"go"}]; renderPanel();
+          console.log(JSON.stringify([rowActs(t).acts,$("conv").innerHTML]));
+        """):
+            self.assertNotIn(">none<", html)
+            self.assertIn(">Proceed<", html)
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -485,9 +557,13 @@ class OneAcceptButton(unittest.TestCase):
             self.assertFalse(self.drop({"label": lb, "text": "x"}), lb)
         self.assertFalse(self.drop({"label": "Accept as done", "text": "close it"}, complete=False))
 
-    def test_every_render_uses_it(self):
-        self.assertIn("(t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return;", PAGE)   # the cards
-        self.assertNotRegex(PAGE, r"\(t\.options\|\|\[\]\)\.(map|forEach)\(\(?o(,i)?\)?=>\{? ?(if\(!?)?junkOpt\(o\)")
+    def test_row_and_panel_offer_one_accept(self):
+        for html in page_run("""
+          t.complete=true; t.options=[{label:"Accept as done",text:"close it"},{label:"Verify",text:"verify"}];
+          renderPanel(); console.log(JSON.stringify([rowActs(t).acts,$("conv").innerHTML]));
+        """):
+            self.assertEqual(html.lower().count(">accept as done<"), 1)
+            self.assertIn(">Verify<", html)
 
 
 @unittest.skipUnless(NODE, "node is not installed")
@@ -1736,13 +1812,13 @@ class Dashboard(unittest.TestCase):
                       func("dashChart"), const("STAT_WHY"), func("statFmt"), func("statTrend"), func("statSpark"),
                       func("statCard"), func("statsHtml"), func("dashHtml")])
     NOW: ClassVar[dict[str, Any]] = {
-        "threads": 14, "threadsPerDay": 2.0, "threadsPerHour": 0.083, "turnsPerThread": 6.5, "tokensPerThread": 1433231,
+        "threads": 14, "threadsPerDay": 2.0, "threadsPerHour": 0.083, "turnsPerThread": 8.0, "tokensPerThread": 2000000,
         "complexity": 1.9, "complexityEstimated": 3, "decisions": 21, "decisionsPerThread": 1.5, "decisionsPerHour": 0.125,
         "decisionsPerWorkHour": 0.8, "decisionsBy": {"engine": 10, "orchestrator": 5, "card": 3, "failed": 1, "done": 2},
         "prsOpened": 9, "prsMerged": 7, "reviews": 4, "reviewsBy": {"quality": 3, "<sec>": 1}, "reviewsMustFix": 2,
     }
     METRICS: ClassVar[dict[str, Any]] = {
-        "now": NOW, "before": dict(NOW, threadsPerDay=1.0, decisionsPerThread=3.0, complexity=1.9),
+        "now": NOW, "before": dict(NOW, turnsPerThread=6.0, tokensPerThread=1400000, threadsPerDay=1.0, decisionsPerThread=3.0, complexity=1.9),
         "series": {"labels": ["Mon 01 Dec", "Tue 02 Dec", "Wed 03 Dec"], "threadsPerDay": [1.0, 1.5, 2.0],
                    "decisionsPerThread": [3.0, None, 1.5]},
     }
@@ -1774,12 +1850,18 @@ class Dashboard(unittest.TestCase):
         self.assertIn("0.13 per hour · 0.8 per hour of agent work · 21 in the last 7 days", top)
         self.assertEqual(top.count('<svg class="st-spark"'), 2)         # a gap in a series is skipped, not drawn as 0
 
+    def test_rising_turns_and_tokens_are_bad(self):
+        html = self.html()
+        for label, change in (("turns per thread", 33), ("tokens per thread", 43)):
+            trend = re.search(r'class="st-trend (\w+)">([^<]+)', html.split(label, 1)[1])
+            self.assertEqual(trend.groups(), ("bad", f"▲ +{change}% vs 7 days before"))
+
     def test_constraints_counts_and_why(self):
         h = self.html()
         row = h[h.index('class="st-row"'):h.index('class="st-whys"')]
         for label in ("turns per thread", "tokens per thread", "complexity", "pull requests merged", "reviews"):
             self.assertIn(label, row)
-        self.assertIn('<div class="st-val">1.4M</div>', row)
+        self.assertIn('<div class="st-val">2.0M</div>', row)
         self.assertIn("mostly medium · estimated for 3 of 14, the orchestrator&#39;s size for 11", row.replace("'", "&#39;"))
         none = self.html(dict(self.DATA, metrics=dict(self.METRICS, now=dict(self.NOW, complexityEstimated=0))))
         self.assertIn("the orchestrator's size for all 14", none)

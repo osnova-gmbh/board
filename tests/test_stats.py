@@ -1,6 +1,9 @@
 """The stats page's metrics (board/stats.py), the tokens a run used (board/usage.py) and the triage size on a thread.
 No agent runs. Run:  python -I tests\\test_stats.py
 """
+import http.client
+import threading
+from http.server import ThreadingHTTPServer
 import io
 import json
 import os
@@ -17,7 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, stats, store, threads, usage, web
+from board import config, payload, stats, store, threads, usage, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 DAY = 86400
@@ -35,6 +38,43 @@ def run(rid, tid, at, kind="work", engine="claude", tokens=None, cum=False, dur=
         r.update(tokens=tokens, cum=cum)
     r.update(kw)
     return r
+
+
+class StatsCache(unittest.TestCase):
+    def test_published_change_invalidates_cached_stats(self):
+        state = {"threads": {"T1": {"id": "T1"}}, "messages": [], "permissions": []}
+        with (mock.patch.object(store, "state", state), mock.patch.object(payload, "feed", payload.Feed()),
+              mock.patch.object(web, "_STATS_CACHE", {}), mock.patch.object(stats, "report", wraps=stats.report) as report,
+              ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server):
+            worker = threading.Thread(target=server.serve_forever, args=(0.01,))
+            worker.start()
+
+            def get():
+                conn = http.client.HTTPConnection(*server.server_address, timeout=5)
+                try:
+                    conn.request("GET", "/api/stats", headers={"Host": f"127.0.0.1:{config.PORT}",
+                                                              "Cookie": f"{web.COOKIE}={config.SESSION}"})
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 200)
+                    return json.loads(response.read())["metrics"]["now"]["decisions"]
+                finally:
+                    conn.close()
+
+            try:
+                payload.feed.subscribe(store.state)
+                seq = payload.feed.seq
+                before = get()
+                self.assertEqual(get(), before)
+                self.assertEqual(report.call_count, 1)
+                with store.lock:
+                    state["permissions"].append({"id": "P1", "thread": "T1", "at": stamp(time.time()-60), "state": "waiting"})
+                    payload.feed.publish(store.state)
+                self.assertGreater(payload.feed.seq, seq)
+                self.assertEqual(get(), before + 1)
+                self.assertEqual(report.call_count, 2)
+            finally:
+                server.shutdown()
+                worker.join()
 
 
 class Tokens(unittest.TestCase):

@@ -11,6 +11,8 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-menu-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tests"))
+import test_index_ui as ui
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import config, runs, store, textrules, threads, web
@@ -91,7 +93,10 @@ class MenuIsProtected(unittest.TestCase):
     def test_who_decides_comes_first_in_the_menu(self):
         self.assertIn('<button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>', PAGE)
         self.assertLess(PAGE.index('data-menu="who"'), PAGE.index('data-menu="restart"'))
-        self.assertIn('if(it.dataset.menu==="who"){', PAGE)
+        self.assertTrue(ui.page_run("""
+          let opened=false; whoOpen=async()=>{opened=true};
+          await clickMenu("who"); console.log(JSON.stringify(opened));
+        """))
         self.assertIn('<dialog class="who marked" id="who"', PAGE)
 
 
@@ -145,7 +150,12 @@ class NotDoneYet(unittest.TestCase):
             self.assertEqual(textrules.not_finished(text + "\n" + fin), "", text)
 
     def test_page_offers_no_accept_on_a_closed_thread(self):
-        self.assertIn('const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ?', PAGE)
+        opened, closed = ui.page_run("""
+          t.complete=true; renderPanel(); const opened=$("conv").innerHTML;
+          t.status="done"; renderPanel(); console.log(JSON.stringify([opened,$("conv").innerHTML]));
+        """)
+        self.assertIn('data-act-status="done"', opened)
+        self.assertNotIn('data-act-status="done"', closed)
 
 
 class QueueNotSteered(unittest.TestCase):
@@ -189,15 +199,28 @@ class OrchQuestionsKeepTheirButtons(unittest.TestCase):
 
     def test_page_shows_earlier_sets_and_a_dock(self):
         self.assertIn('id="dock"', PAGE)
-        self.assertIn("function orchSettled", PAGE)
-        self.assertIn("data-dismiss", PAGE)
+        html = ui.page_run("""
+          sel="ORCH"; S.threads.ORCH={...t,id:sel,options:[{label:"Proceed",text:"go"}]};
+          const first={id:"M1",thread:sel,at:"2026-01-01T10:00:00Z",state:"answered",answer:"first",summary:"first",options:[{label:"Earlier"}]};
+          S.messages=[first,{...first,id:"M2",at:"2026-01-01T10:10:00Z",answer:"second",summary:"second"}];
+          renderPanel(); console.log(JSON.stringify($("conv").innerHTML));
+        """)
+        self.assertIn("superseded by a newer answer", html)
+        self.assertIn('data-dismiss="M2"', html)
+        self.assertNotIn(">Earlier<", html)
 
     def test_dock_points_to_questions_and_copies_no_buttons(self):
-        dock = PAGE[PAGE.index("const dockLine"):PAGE.index("let dockRaf")]
-        self.assertIn("open question", dock)
+        empty, dock = ui.page_run("""
+          updateDock(); const empty=$("dock").hidden;
+          const question=mid=>({classList:{contains:()=>false},closest:()=>({dataset:{mid}}),innerHTML:"private action"});
+          $("conv").querySelectorAll=()=>[question("M1"),question("M1"),question("M2")];
+          updateDock(); console.log(JSON.stringify([empty,$("dock").innerHTML]));
+        """)
+        self.assertTrue(empty)
+        self.assertIn("2 open questions", dock)
         self.assertIn("data-dock-next", dock)
-        self.assertNotIn("innerHTML}", dock)          # the old dock copied each answer's buttons (q.innerHTML)
-        self.assertNotIn('class="quick', dock)
+        self.assertEqual(dock.count("<button"), 1)
+        self.assertNotIn("private action", dock)
 
 
 class QuietWindowsAndStaticFiles(unittest.TestCase):

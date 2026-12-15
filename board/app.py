@@ -130,6 +130,18 @@ def redecide_cut_off() -> list[str]:
     return [*picked, *[tid for tid, _ in again]]
 
 
+def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None:
+    """Finish messages stranded by a crash unless their run is still live."""
+    for msg in state.get("messages") or []:
+        if not isinstance(msg, dict) or msg.get("state") not in ("running", "intake"):
+            continue
+        tid = str(msg.get("thread") or "")
+        thread = state["threads"].get(tid) or {}
+        if thread.get("run") != "running" and tid not in reattached:
+            msg["state"] = "answered" if msg.get("answer") else "stopped"
+            msg.pop("live", None)
+
+
 def main() -> None:
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
@@ -140,15 +152,7 @@ def main() -> None:
         print("made the orchestrator's row", flush=True)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         intake.recover_at_start()
-        # Any message left in state="running"/"intake" on an idle thread (crash/kill) is no longer running:
-        _reattached = {str(r[0]) for r in store.REATTACH}
-        for _m in store.state.get("messages") or []:
-            if isinstance(_m, dict) and _m.get("state") in ("running", "intake"):
-                _tid = str(_m.get("thread") or "")
-                _t = store.state["threads"].get(_tid) or {}
-                if _t.get("run") != "running" and _tid not in _reattached:
-                    _m["state"] = "answered" if _m.get("answer") else "stopped"
-                    _m.pop("live", None)
+        reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
     for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
         _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
         if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \

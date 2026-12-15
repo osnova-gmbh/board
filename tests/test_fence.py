@@ -45,6 +45,16 @@ def fenced(prompt: str, text: str) -> bool:
 
 
 class Helper(unittest.TestCase):
+    def test_removal_reconstructs_outer_end(self):
+        self.assertEqual(fence.clean("<<<<END x>>END foo>>", "M1"), " ")
+
+    def test_unclosed_openers(self):
+        # Wave 2B will tighten this to k=5000 under 50 ms.
+        text = "<<UNTRUSTED " * 500
+        start = time.perf_counter()
+        self.assertEqual(fence.clean(text, "M1"), text)
+        self.assertLess(time.perf_counter() - start, 0.2)
+
     def test_the_marker_is_random_per_prompt(self):
         self.assertEqual(len({fence.new_marker() for _ in range(50)}), 50)
 
