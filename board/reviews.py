@@ -73,32 +73,46 @@ def review_ready(e):
             and not continuity.model_unavailable(e))
 
 
-def review_candidates(reviewed="", skip=()):
-    """The engines a review can run on, Claude first (then the user's "review" order, then the rest), those that can
-    run one now. The reviewed engine's own come last: a review by the same engine beats none."""
+def review_candidates(reviewed="", skip=(), vision=False):
+    """Available subscriptions first, including the author before paid Pi as a last resort."""
+    preferred = config.setting("vision_order", ["antigravity", "claude", "codex"]) if vision else continuity.order("review")
+    if not isinstance(preferred, list):
+        preferred = []
     order = []
-    for e in [FIRST, *continuity.order("review"), *REVIEW_ENGINES]:
-        if e not in order and e not in skip and review_ready(e):
+    for e in [*preferred, "claude", "codex", "antigravity", "pi"]:
+        if e not in order and e not in skip and review_ready(e) and (not vision or e != "pi"):
             order.append(e)
     own = continuity.account(reviewed) if reviewed else ""
-    return [e for e in order if e != own] + [e for e in order if e == own]
+    return [e for e in order if e != own and e != "pi"] + [e for e in order if e == own and e != "pi"] + [e for e in order if e == "pi"]
 
 
 def work_engine(t):
-    # Codex and Antigravity can also be cloud runs.
     return continuity.account(str(t.get("engine") or FIRST))
 
 
-def reviewer_engine(t=None):
-    """Honor a preferred reviewer within the available independent engines."""
-    want = config.setting("review_engine", "")
-    if want not in REVIEW_ENGINES or agents.engine_missing(want):
-        want = agents.agents_engine()
+def reviewer_engine(t=None, vision=False):
+    """Auto distributes independent subscription reviews; the editable matrix can prefer a route."""
     own = work_engine(t) if t is not None else ""
-    ready = review_candidates(own)
-    if want in ready and want != own:
-        return want
-    return next(iter(ready), want if want in REVIEW_ENGINES else FIRST)
+    ready = review_candidates(own, vision=vision)
+    independent = [e for e in ready if e != own and e != "pi"]
+    routing = config.setting("review_routing", {})
+    if isinstance(routing, dict) and routing.get("mode", "auto") == "matrix":
+        matrix = routing.get("matrix", {})
+        want = matrix.get(own) if isinstance(matrix, dict) else None
+        if want in independent:
+            return want
+    elif "review_routing" not in config.settings():
+        # Preserve a previously explicit preference until the user chooses the new routing controls.
+        want = config.setting("review_engine", "")
+        if want in independent:
+            return want
+    if independent:
+        if vision:
+            return independent[0]
+        identity = str((t or {}).get("id") or (t or {}).get("goal") or "")
+        index = sum(identity.encode("utf-8")) % len(independent)
+        return independent[index]
+    return next(iter(ready), FIRST)
 
 
 MAX_BROKEN = 5          # broken-off reviews of one thread that stay out of the review count; after that they count
@@ -126,7 +140,7 @@ def engine_fallback(tid, rt, msg, sig, eng):
     if old not in tried:
         tried.append(old)
     parent = store.state["threads"].get(rt.get("reviewOf") or "") or rt
-    new = next(iter(review_candidates(work_engine(parent), skip=tried)), "")
+    new = next(iter(review_candidates(work_engine(parent), skip=tried, vision=bool(rt.get("visionReview")))), "")
     rt["engineTries"] = tried
     if not new:
         return False
@@ -163,7 +177,7 @@ def spawn_review(tid, msg, kind):
     work = seen.get("work") or tid
     key = json.dumps([repo, work, seen["snapshot_digest"], kind])
     level = msg.get("reviewLevel") or ""
-    engine = reviewer_engine(t)
+    engine = reviewer_engine(t, vision=bool(seen.get("uiFiles")))
     pick = reviewgate.tier(engine, "deep", t)
     wait = [{"pr": pr, "is": "green"} for pr in seen.get("waitForGreen", [])] if kind == "security" else []
 
@@ -223,7 +237,7 @@ def spawn_review(tid, msg, kind):
             f"independent {kind} review of {tid}: {t.get('title', '')}", t["cwd"], publish,
             f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
             msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
-            kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen,
+            kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen, visionReview=bool(seen.get("uiFiles")),
             reviewClaim=key, start_when=wait,
             **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
             model=pick["model"], effort=pick["effort"] if level else (t.get("effort") or pick["effort"]),

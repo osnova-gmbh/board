@@ -520,7 +520,10 @@ def claude_route(tid: str, t: dict[str, Any]) -> str:
         return own
     if t.get("kind") in ("review", "probe") or config.setting("claude_routing", True) is False:
         return CLAUDE_OPUS
-    return CLAUDE_ROUTES.get(str(t.get("size") or "").strip().lower(), CLAUDE_OPUS)
+    size = str(t.get("size") or "").strip().lower()
+    models = config.setting("models", {})
+    named = models.get(size) if isinstance(models, dict) else None
+    return claude_spelled(named) or CLAUDE_ROUTES.get(size, CLAUDE_OPUS)
 
 
 def opus_style(tid: str, t: dict[str, Any]) -> bool:

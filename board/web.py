@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import adopt, pagefiles, quiet
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -59,6 +59,7 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[
             return hit[1]
         out = usage.stats(period, by, filters)
         out["metrics"] = stats.report(period, filters)
+        out["usage"] = usage.summary()
         out["cleanup"] = cleanup.totals()
         if len(_STATS_CACHE) > 24:
             _STATS_CACHE.clear()
@@ -468,6 +469,10 @@ class H(BaseHTTPRequestHandler):
                 self._json(200, {"thread": tid, "items": threads.history(t)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
+        elif self.path == "/api/run-settings":
+            self._json(200, runsettings.describe())
+        elif self.path == "/api/usage":
+            self._json(200, usage.summary())
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
@@ -1000,6 +1005,14 @@ class H(BaseHTTPRequestHandler):
                 got = rounds.set_rounds(on=body.get("on"), every_min=every)
             store.save_and_push()
             return self._json(200, {"ok": True, **got})
+        if self.path == "/api/run-settings":
+            why = runsettings.save(body.get("key"), body.get("value"), body.get("reset") is True)
+            return self._json(400 if why else 200, {"error": why} if why else runsettings.describe())
+        if self.path == "/api/never-touch-test":
+            rules, problems = policy.never_parse(body.get("rules"))
+            path = str(body.get("path") or "")
+            matches = [r["glob"] for r in rules if any(policy._nt_covers(r, f) for f in policy.never_forms(path))]
+            return self._json(200, {"matches": matches, "problems": problems})
         if self.path == "/api/settings":
             # a thread's permission mode and allowed tools change only here (the page's token) or through a
             # "Board settings: …" button the user clicks; never by an agent editing state.json. From the next run on.

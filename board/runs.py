@@ -337,7 +337,7 @@ def _start_run(tid, msg):
     if msg.get("compact"):                         # a "/compact" item: the engine's compaction, not a message
         return start_compact(tid, msg)
     reviewer = store.state["threads"][tid].get("kind") == "review"
-    if msg.get("review") and not (reviewer and store.state["threads"][tid].get("engine") == engines.PI):
+    if msg.get("review") and not (reviewer and store.state["threads"][tid].get("engine") in (engines.PI, engines.ANTIGRAVITY)):
         # an independent review runs in its own fresh agent, in its own thread. (A Pi reviewer runs below, as a Pi
         # thread does: its session and the board's gate; opening() gives it the review prompt)
         if reviewer:

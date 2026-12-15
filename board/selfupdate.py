@@ -37,7 +37,11 @@ _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "cur
 
 
 def enabled() -> bool:
-    return os.environ.get("BOARD_SELF_UPDATE") == "1"
+    override = os.environ.get("BOARD_SELF_UPDATE")
+    if override is not None:
+        return override == "1"
+    settings = config.setting("self_update", {})
+    return isinstance(settings, dict) and settings.get("mode") == "auto"
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:
@@ -627,6 +631,9 @@ def loop() -> None:
 
 
 def run_once(force: bool = False) -> str:
+    settings = config.setting("self_update", {})
+    if force and isinstance(settings, dict) and settings.get("mode") == "off":
+        return "off"
     if not enabled() and not force:
         return "off"
     if not _lock.acquire(blocking=False):

@@ -174,6 +174,23 @@ def setting_on() -> bool:
 def tier(engine: str, level: str = "deep", t: dict[str, Any] | None = None) -> dict[str, str]:
     """The model and effort a review runs with on this engine: every review is a deep one (an older "light" too). An
     engine without a named model takes the thread's (or the setting's) own: the large one the user runs work on."""
+    if t is not None:
+        big = t.get("size") in ("large", "hierarchical", "complex")
+        if t.get("engine") == "codex" and t.get("model") == config.setting("codex_model_large", config.CODEX_MODEL_LARGE):
+            big = True
+        if engine == "claude":
+            models = config.setting("models", {})
+            key = "large" if big else "small"
+            model = (models.get(key) if isinstance(models, dict) else None) or ("opus" if big else "sonnet")
+            effort = str(t.get("effort") or ("high" if big else "medium"))
+        elif engine == "codex":
+            model = config.own_model(t, "codex") or config.setting("codex_model_large" if big else "codex_model_small", config.CODEX_MODEL_LARGE if big else config.CODEX_MODEL_SMALL)
+            effort = str(t.get("effort") or (config.setting("codex_effort_large", "medium") if big else "medium"))
+        elif engine == "antigravity":
+            model, effort = config.agy_model({"size": "large" if big else "small"}), str(t.get("effort") or "medium")
+        else:
+            model, effort = config.pi_model(t), str(t.get("effort") or "medium")
+        return {"model": str(model), "effort": effort}
     base = dict(TIERS.get(engine, TIERS["claude"])["deep"])
     over = config.setting("review_tiers", {})
     named = isinstance(over, dict) and isinstance(over.get(engine), dict) and isinstance(over[engine].get("deep"), dict)

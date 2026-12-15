@@ -828,3 +828,18 @@ def stats(period: str = "week", by: str = "engine", filters: dict[str, list[str]
                    "backfilled": sum(1 for r in chosen if r.get("backfilled"))},
         "options": options, "dims": list(DIMS),
     }
+
+
+def summary() -> dict[str, Any]:
+    """Measured ledger values; estimated API spend is not a subscription invoice."""
+    ledger, _ = load()
+    rows = []
+    for engine in ("codex", "claude", "antigravity", "pi"):
+        mine = [r for r in ledger.values() if r.get("engine", "claude") == engine]
+        rows.append({"engine": engine, "runs": len(mine),
+                     "tokens": sum(r.get("tokens", 0) or 0 for r in mine),
+                     "measured_runs": sum(isinstance(r.get("tokens"), (int, float)) for r in mine),
+                     "estimated_spend": round(sum(r.get("spend", 0) or 0 for r in mine), 6),
+                     "spend_runs": sum(isinstance(r.get("spend"), (int, float)) for r in mine),
+                     "tracking": "enforced paid usage" if engine == "pi" else "subscription · no enforced USD tracking"})
+    return {"engines": rows, "note": "API list-price estimates; missing measurements are unknown, not zero spend. Subscription fees are separate."}
