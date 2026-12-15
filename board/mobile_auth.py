@@ -69,7 +69,7 @@ def verify(headers: Message | Mapping[str, str], method: str, target: str, body:
     if bearer:
         match = _BEARER.fullmatch(bearer[0])
         token = os.environ.get("BOARD_MOBILE_BEARER_TOKEN", "")
-        if match and token and hmac.compare_digest(match[1].encode(), token.encode("utf-8")):
+        if match and len(match[1]) <= 2048 and token and hmac.compare_digest(match[1].encode(), token.encode("utf-8")):
             return "bearer"
         return ""
     match = _POP.fullmatch(pop[0])

@@ -116,9 +116,11 @@ def test_unsupported_authorization_never_falls_back_to_cookie(server, bad):
 
 
 @pytest.mark.parametrize("change", ["old", "future", "bad-key", "unknown", "revoked", "version", "hex-case", "short-nonce", "unicode", "timestamp", "extra", "duplicate", "both", "body", "method", "path", "query"])
-def test_bad_pop(server, monkeypatch, change):
-    args = {}
-    target, method, raw = "/api/state", "GET", b""
+@pytest.mark.parametrize("method,target", [("GET", "/api/state"), ("GET", "/api/events"),
+    ("POST", "/api/send"), ("POST", "/api/permission"), ("POST", "/api/policy"), ("POST", "/api/run-settings")])
+def test_bad_pop(server, monkeypatch, change, method, target):
+    raw = b"{}" if method == "POST" else b""
+    args = {"method": method, "target": target, "body": raw}
     if change in ("old", "future"):
         args["ts"] = int(time.time()) + (-121 if change == "old" else 121)
     if change == "bad-key":
@@ -132,11 +134,11 @@ def test_bad_pop(server, monkeypatch, change):
     if change == "timestamp":
         args["ts"] = "0" + str(int(time.time()))
     if change == "method":
-        args["method"] = "POST"
+        args["method"] = "POST" if method == "GET" else "GET"
     if change == "path":
-        args["target"] = "/api/events"
+        args["target"] = "/api/other"
     if change == "query":
-        args["target"] = "/api/state?x=1"
+        args["target"] = target + "?x=1"
     header = sign(**args)
     if change == "version":
         header = header.replace("v1.", "v2.", 1)
@@ -148,8 +150,7 @@ def test_bad_pop(server, monkeypatch, change):
     if change == "extra":
         header += ".extra"
     if change == "body":
-        method, target, raw = "POST", "/api/send", b'{"tampered":true}'
-        header = sign("POST", target, b"{}")
+        raw = b'{"tampered":true}'
     headers = [(auth.HEADER, header)]
     if change == "duplicate":
         headers += [(auth.HEADER.lower(), header)]
@@ -264,3 +265,46 @@ def test_published_cross_language_vectors(monkeypatch):
         assert hashlib.sha512(raw).hexdigest() == vector["bodySha512"]
         assert hmac.new(vector["secret"].encode(), canonical.encode(), hashlib.sha512).hexdigest() == vector["mac"]
         assert auth.verify({auth.HEADER: vector["header"]}, vector["method"], vector["target"], raw) == vector["device"]
+
+
+@pytest.mark.parametrize("extra", [
+    [("Authorization", "Bearer " + TOKEN)], [("Transfer-Encoding", "chunked")],
+    [("Content-Length", "0")], [("Content-Length", "-1")],
+    [("Content-Length", str(auth.MAX_BODY + 1))],
+])
+def test_http_rejects_ambiguous_framing_and_duplicate_bearer(server, extra):
+    assert request(server, "POST", "/api/policy", headers=[("Authorization", "Bearer " + TOKEN), *extra])[0] == 401
+
+
+def test_short_http_body_is_not_authenticated(server):
+    import socket
+    with socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as conn:
+        wire = ("POST /api/policy HTTP/1.0\r\nHost: phone.example\r\nContent-Length: 9\r\n"
+                "Authorization: Bearer " + TOKEN + "\r\n\r\n{}")
+        conn.sendall(wire.encode())
+        conn.shutdown(socket.SHUT_WR)
+        assert b"401" in conn.recv(4096).split(b"\r\n", 1)[0]
+
+
+def test_skew_boundary_and_future_nonce_retention(monkeypatch):
+    wall, mono = 1700000000, time.monotonic()
+    monkeypatch.setattr(auth.time, "time", lambda: wall)
+    monkeypatch.setattr(auth.time, "monotonic", lambda: mono)
+    future = sign(ts=wall + 120)
+    assert auth.verify({auth.HEADER: sign(ts=wall - 120)}, "GET", "/api/state", b"") == "primary"
+    assert auth.verify({auth.HEADER: future}, "GET", "/api/state", b"") == "primary"
+    wall += 181
+    mono += 181
+    assert auth.verify({auth.HEADER: future}, "GET", "/api/state", b"") == ""
+
+
+def test_audit_has_safe_identity_without_credentials(server):
+    log = store.DECISIONS_LOG
+    before = log.stat().st_size if log.exists() else 0
+    header = sign()
+    assert request(server, headers=[(auth.HEADER, header)])[0] == 200
+    with log.open("rb") as stream:
+        stream.seek(before)
+        entry = stream.read().decode()
+    assert '"via": "mobile:primary"' in entry or '"via":"mobile:primary"' in entry
+    assert SECRET not in entry and TOKEN not in entry and header not in entry

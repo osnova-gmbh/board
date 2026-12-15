@@ -286,7 +286,7 @@ class H(BaseHTTPRequestHandler):
 
     _token_ok = _signed_in          # the old name
 
-    _authed = False                 # the page's session (set in do_POST)
+    _authed = False                 # verified browser session or opt-in native credentials
     _relayed = ""                   # the user's assistant session relayed this request: who relays (board/relay.py)
 
     def _user(self) -> bool:
