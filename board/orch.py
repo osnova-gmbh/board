@@ -4,7 +4,7 @@ import re
 import threading
 import time
 from typing import Any
-from . import fence, followups
+from . import fence, followups, quality
 from . import batches, config, decider, events, intake, orders, status, store, textrules, threads, useronly
 
 def flush_events(now_s: float | None = None) -> str | None:
@@ -256,6 +256,8 @@ def board_view() -> str:
             if live:                          # named by kind: ORDERS are yours, DECISIONS the decision engine's
                 lines.append(f"{k} has open: " + "; ".join(orders.describe(m, textrules.short) for m in live)
                              + ". Send it no second order until this is answered: the board refuses it.")
+    if health := quality.health():
+        lines.append(health)
     if not lines:
         return ""
     return ("The board's note, read now: where every open thread stands by the board's own check. Use these states, "

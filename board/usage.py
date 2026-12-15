@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import config, store
+from . import config, generations, store
 from .engines import events
 
 LEDGER = config.DATA / "usage.jsonl"
@@ -254,6 +254,8 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
                "kind": kind or kind_of(tid, t)}
         if msg and msg.get("id"):
             row["msg"] = msg["id"]
+        if gen := _safe(generations.record):
+            row["gen"] = gen
         gone = missing(row)
         if gone:
             row["missing"] = gone

@@ -22,13 +22,14 @@ Must-fix items go back to the thread (reviews.deliver_review).
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import pathlib
 import re
 import subprocess
 from typing import Any
 
-from . import config, status, store, textrules
+from . import config, engines, ownbranches, status, store, textrules
 
 SIZES = ("small", "medium", "large")
 # the orchestrator's "hierarchical" is large work split further: reviewed as large
@@ -55,9 +56,10 @@ FILE_REF = re.compile(r"[\w.-]+(?:/[\w.-]+)*\.(?:py|ts|tsx|js|jsx|mjs|css|html|m
 # the thread's or the setting's model (config.codex_model / config.pi_model). One level: "deep"; an older "light"
 # (a setting, a queued message) runs as deep.
 TIERS: dict[str, dict[str, dict[str, str]]] = {
-    "claude": {"deep": {"model": "opus", "effort": "high"}},
-    "codex":  {"deep": {"model": "", "effort": "high"}},
-    "pi":     {"deep": {"model": "", "effort": "high"}},
+    engines.CLAUDE: {"deep": {"model": "opus", "effort": "high"}},
+    engines.CODEX:  {"deep": {"model": "", "effort": "high"}},
+    engines.ANTIGRAVITY: {"deep": {"model": "", "effort": "high"}},
+    engines.PI:     {"deep": {"model": "", "effort": "high"}},
 }
 
 # What a change is, by its path: documentation, tests and data need no quality review of their own
@@ -328,10 +330,10 @@ def thread_texts(tid: str) -> tuple[str, list[str]]:
     return "\n".join(m.get("text") or "" for m in mine) + "\n" + "\n".join(answers), answers
 
 
-def named_worktree(cwd: str, texts: str) -> tuple[str, str] | None:
+def named_worktree(cwd: str, texts: str, trees: list[tuple[str, str]] | None = None) -> tuple[str, str] | None:
     """The worktree the thread names (its path, its .worktrees/<name> or its branch), the one named last."""
     low, best, at = texts.replace("\\", "/").lower(), None, -1
-    for path, branch in worktrees(cwd):
+    for path, branch in worktrees(cwd) if trees is None else trees:
         keys = [path.lower(), "/".join(path.lower().split("/")[-2:])] + ([branch.lower()] if len(branch) > 3 else [])
         pos = max((low.rfind(k) for k in keys if k), default=-1)
         if pos > at:
@@ -372,19 +374,20 @@ def pr_diff(cwd: str, number: str) -> dict[str, Any]:
     repo = "/".join(str(j.get("url") or "").split("/")[3:5])
     head = str(j.get("headRefOid") or "")
     return {"files": len(per), "lines": int(j.get("additions") or 0) + int(j.get("deletions") or 0), "paths": list(per),
-            "per_file": per, "added": "\n".join(by.values()), "added_by": by, "sig": "pr:" + head, "head": head,
+            "per_file": per, "added": "\n".join(by.values()), "added_by": by, "sig": "pr:" + head,
+            "diffHash": hashlib.sha256(raw.encode()).hexdigest() if raw else "", "head": head,
             "branch": str(j.get("headRefName") or ""), "pr": str(number), "repo": repo, "where": f"PR #{number}",
             "ci": ci_of(j.get("statusCheckRollup")), "src": [{"kind": "pr", "pr": str(number), "repo": repo, "head": head}]}
 
 
 def ci_of(rollup: Any) -> str:
-    """A pull request's checks (gh's statusCheckRollup): "red" when one failed, "green" when all passed, else ""."""
+    """A pull request's checks (gh's statusCheckRollup): "red" when one failed, "green" when all passed, else pending or unknown."""
     states = [str(c.get("conclusion") or c.get("state") or "").upper() for c in rollup or [] if isinstance(c, dict)]
     if any(x in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for x in states):
         return "red"
     if states and all(x in ("SUCCESS", "NEUTRAL", "SKIPPED") for x in states):
         return "green"
-    return ""
+    return "pending" if states else "unknown"
 
 
 def linked_worktree(cwd: str) -> bool:
@@ -439,6 +442,7 @@ def files_since(cwd: str, since: int) -> dict[str, Any]:
                 pass
             budget -= len(data)
         sig.update(f"{rel}\0{st.st_size}:{st.st_mtime_ns}\0".encode())
+        sig.update(data)
         per[rel] = data.count(b"\n") if b"\0" not in data else 0
         if data and b"\0" not in data:
             by[rel] = data.decode("utf-8", "replace")
@@ -519,7 +523,8 @@ def merge(parts: list[dict[str, Any]]) -> dict[str, Any]:
     sig = hashlib.sha256("\0".join(str(p.get("sig") or "") for p in parts).encode()).hexdigest()
     prs = [str(p["pr"]) for p in parts if p.get("pr")]
     cis = [str(p.get("ci") or "") for p in parts if p.get("pr")]
-    ci = "red" if "red" in cis else "green" if cis and all(c == "green" for c in cis) else ""
+    ci = next((state for state in ("red", "pending", "unknown") if state in cis),
+              "green" if cis and all(c == "green" for c in cis) else "")
     return {"ci": ci, "files": len(per), "lines": sum(per.values()), "paths": list(per), "per_file": per, "added_by": by,
             "added": "\n".join(by.values())[:DIFF_TEXT_MAX], "sig": "m:" + sig, "where": ", ".join(str(p.get("where") or "") for p in parts),
             "pr": prs[0] if prs else "", "src": [s for p in parts for s in p.get("src") or []], "parts": parts}
@@ -533,7 +538,17 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     if not cwd:
         return {}
     texts, answers = thread_texts(tid)
-    wt = named_worktree(cwd, texts)
+    # Resolve recorded provenance against Git's own list before considering prose.
+    path = str(t.get("worktree") or t.get("worktreePath") or "").replace("\\", "/").rstrip("/")
+    branch = str(t.get("branch") or "").removeprefix("refs/heads/")
+    trees = worktrees(cwd)
+    wt = next((w for w in trees if path and w[0] == path), None)
+    if not wt and branch:
+        wt = next((w for w in trees if w[1] == branch), None)
+    if not wt and not (path or branch):
+        owned = ownbranches.of(tid)
+        matches = [w for w in trees if w[1] in owned]
+        wt = matches[0] if len(matches) == 1 else named_worktree(cwd, texts, trees)
     parts = []
     if wt:
         d = diff_of(wt[0])
@@ -545,6 +560,8 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
             parts.append(d)
     if parts:
         return merge(parts)
+    if wt:
+        return {}
     d = own_folder_diff(cwd, store.ts(t.get("created")) if t.get("created") else 0)
     if d and "src" not in d:
         d["src"] = [{"kind": "wt", "where": cwd, "head": d.get("head", "")}]
@@ -590,6 +607,8 @@ def checks_of(report: str, ci: str = "") -> tuple[bool, re.Match[str] | None, bo
     checks there count even when the report doesn't mention them; red ones always count."""
     if ci == "red":
         return False, re.search(r"(?s).+", "the pull request's checks are red"), False
+    if ci in ("pending", "unknown"):
+        return False, None, True
     m = NOT_GREEN.search(report or "")
     unknown = not m and not CHECKS_MENTIONED.search(report or "") and ci != "green"
     return (not m and not unknown), m, unknown
@@ -810,7 +829,7 @@ def covered(tid: str, kind: str, a: dict[str, Any]) -> str:
         for v in store.state["threads"].values():
             seen = v.get("reviewSeen") or {}
             if (v.get("kind") == "review" and v.get("reviewOf") not in (tid, None) and v.get("reviewKind") == kind
-                    and not v.get("reviewDone") and seen.get("where") == where):
+                    and not v.get("reviewDone") and seen.get("where") == where and seen.get("sig") == a["sig"]):
                 return str(v.get("reviewOf"))
     return ""
 
@@ -879,12 +898,30 @@ def signature(tid: str, t: dict[str, Any]) -> str:
     return str(d.get("sig") or "") if d.get("files") else ""
 
 
+def snapshot_digest(d: dict[str, Any]) -> str:
+    """Stable across ordering of PRs and paths. Local sig includes the raw diff and untracked bytes."""
+    if d.get("parts"):
+        value: Any = sorted(snapshot_digest(part) for part in d["parts"])
+    else:
+        value = [sorted(d.get("paths") or []), d.get("diffHash") or d.get("sig"),
+                 d.get("diff") or d.get("added_by") or d.get("added") or ""]
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
 def snapshot(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     """What a review starting now looks at: the thread's latest work, its changes' fingerprint, where they are (worktree
     or pull request, at which commit) and which files. Not under the lock (it runs git and gh)."""
     work = last_work(tid)
     d = work_of(tid, t)
     seen: dict[str, Any] = seen_of((work or {}).get("id", ""), d)
+    seen["snapshot_digest"] = snapshot_digest(d)
+    waiting = []
+    for part in d.get("parts") or [d]:
+        repo = part.get("repo") or t.get("repo")
+        if repo and part.get("pr") and part.get("ci") != "green":
+            waiting.append(f"{repo}#{part['pr']}")
+    if waiting:
+        seen["waitForGreen"] = waiting
     if d.get("files"):
         seen["paths"] = list(d.get("paths") or [])[:200]
         seen["code_lines"] = code_size(d)[1]
@@ -903,6 +940,7 @@ def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen
         t.setdefault("reviewOk", {})[kind] = {**{k: v for k, v in seen.items() if k != "paths"}, "at": store.now()}
         (t.get("reviewFix") or {}).pop(kind, None)
     elif verdict:
+        (t.get("reviewOk") or {}).pop(kind, None)
         t.setdefault("reviewFix", {})[kind] = {"must": textrules.short(must, 2000), "seen": {k: v for k, v in seen.items() if k != "paths"},
                                                "paths": list(seen.get("paths") or []), "at": store.now()}
     return ok

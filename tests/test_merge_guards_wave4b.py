@@ -23,7 +23,7 @@ HEAD = "a" * 40
 class MergeLoss(unittest.TestCase):
     def test_five_line_loss_requires_exact_directive(self):
         r = Repo()
-        self.addCleanup(shutil.rmtree, r.dir)
+        self.addCleanup(shutil.rmtree, r.dir, ignore_errors=True)
         files = {"static__board.js": lines("old", 2), "general.py": lines("base", 2)}
         r.commit("start", **files)
         r.git("branch", "feature")

@@ -227,11 +227,13 @@ def test_review_race(board_state):
     board_state["threads"]["T1"].update(cwd=str(DATA), repo="board")
     barrier = threading.Barrier(2, timeout=5)
 
-    def create(*args, **kw):
+    def create(*args, before=None, **kw):
         board_state["threads"]["T2"] = kw
+        if before:
+            before("T2")
         return "T2"
 
-    with (patch.object(reviews.reviewgate, "snapshot", side_effect=lambda *a: barrier.wait()),
+    with (patch.object(reviews.reviewgate, "snapshot", side_effect=lambda *a: (barrier.wait(), {"snapshot_digest": "d1", "repo": "board", "work": "T1"})[1]),
           patch.object(reviews, "reviewer_engine", return_value="claude"),
           patch.object(reviews.reviewgate, "tier", return_value=dict(model="", effort="high")),
           patch.object(reviews.threads, "new_thread", side_effect=create) as new, patch.object(store, "save_and_push"),
