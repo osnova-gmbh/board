@@ -122,7 +122,10 @@ def test_bad_pop(server, monkeypatch, change, method, target):
     raw = b"{}" if method == "POST" else b""
     args = {"method": method, "target": target, "body": raw}
     if change in ("old", "future"):
-        args["ts"] = int(time.time()) + (-121 if change == "old" else 121)
+        # Freeze the boundary: crossing a wall-clock second makes +121 legitimately +120.
+        now = 1700000000
+        monkeypatch.setattr(auth.time, "time", lambda: now)
+        args["ts"] = now + (-121 if change == "old" else 121)
     if change == "bad-key":
         args["key"] = "wrong"
     if change == "unknown":
