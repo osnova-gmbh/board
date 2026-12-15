@@ -420,12 +420,15 @@ class ReviewThreads(Base):
         self.addCleanup(setattr, reviews, "reviewer_engine", self._reviewer)
 
     def spawn(self, level, engine):
-        reviews.reviewer_engine = lambda t=None: engine
+        reviews.reviewer_engine = lambda t=None, visual=False: engine
         made = {}
 
         def new_thread(*a, **kw):
+            on_created = kw.pop("on_created", None)
             made.update(kw)
             store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "cwd": str(WORK), **kw}
+            if on_created:
+                on_created("T9")
             return "T9"
         old = threads.new_thread
         threads.new_thread = new_thread
@@ -674,12 +677,15 @@ class WhatTheReviewSaw(Base):
         store.state["threads"]["T1"].update(title="Repair queue", repo="org/board")
         made = {}
         old_new, old_engine = threads.new_thread, reviews.reviewer_engine
-        reviews.reviewer_engine = lambda t=None: "claude"
+        reviews.reviewer_engine = lambda t=None, visual=False: "claude"
 
         def new_thread(*a, **kw):
             self.assertEqual(a[0], "quality review of T1 — Repair queue (org/board)")
+            on_created = kw.pop("on_created", None)
             made.update(kw)
             store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "cwd": str(WORK), **kw}
+            if on_created:
+                on_created("T9")
             return "T9"
         threads.new_thread = new_thread
         try:

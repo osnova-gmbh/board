@@ -20,6 +20,7 @@ jobs:
   lint:
     outputs:
       windows: ${{ steps.paths.outputs.windows }}
+      ui: ${{ steps.paths.outputs.ui }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +35,9 @@ jobs:
           if grep -zEq '^(board/(agents|peers|app|cleanup|reviewgate)\.py|board/engines/.*|policy_hook\.py|pi_gate\.py|.*_runner\.py|start-board\.cmd)$' "$RUNNER_TEMP/changed"; then
             echo "windows=true" >> "$GITHUB_OUTPUT"
           fi
+          if grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload)\.py)' "$RUNNER_TEMP/changed"; then
+            echo "ui=true" >> "$GITHUB_OUTPUT"
+          fi
       - run: node --check static/board.js
       - run: python -I scripts/check_encoding.py
       - uses: astral-sh/setup-uv@v6
@@ -43,6 +47,8 @@ jobs:
         run: uvx mypy
 
   ui-gate:
+    needs: lint
+    if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
