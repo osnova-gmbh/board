@@ -64,6 +64,9 @@
 <text x="758" y="815" font-family="Segoe UI, sans-serif" font-size="16" fill="#3B5948">▸ tokens &amp; generation · 24h / 7d</text>
 <path d="M752 835h646" stroke="#d9d9cd"/>
 <text x="758" y="861" font-family="Segoe UI, sans-serif" font-size="16" fill="#3B5948">▸ how the numbers are counted</text>
+<path d="M42 887h646 M752 887h646" stroke="#d9d9cd"/>
+<text x="48" y="913" font-family="Segoe UI, sans-serif" font-size="16" fill="#3B5948">▸ time-based cycle &amp; velocity</text>
+<text x="758" y="913" font-family="Segoe UI, sans-serif" font-size="16" fill="#3B5948">▸ time-based cycle &amp; velocity</text>
 <text x="42" y="946" font-family="Segoe UI, sans-serif" font-size="17" fill="#292d27">On expansion: numerator / denominator · missing coverage · source · freshness · generation</text>
 <text x="42" y="977" font-family="Segoe UI, sans-serif" font-size="16" fill="#AD5C3A">Unknown is “—”, never zero. Pending merges stay pending for 24h. Unpriced cost stays incomplete.</text>
 <text x="42" y="1015" font-family="Segoe UI, sans-serif" font-size="16" fill="#595c53">Try both layouts, period comparison and missing data in stats-prototype.html.</text>
