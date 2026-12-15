@@ -10,10 +10,11 @@ verified ledger, rollback register and ownership/wave plan; reconstruct them via
 [plan-board-recovery](../plan-board-recovery/SKILL.md) when absent. Check current
 repository instructions and `docs/merge-queue.md` before dispatch or landing.
 
-1. Dispatch workers **exclusively through cloud VMs / Board cloud threads**.
-   Never run recovery workers on or saturate the owner's local PC. Use bounded
-   cloud concurrency, isolated branches/worktrees and temporary `BOARD_DATA`.
-   If cloud dispatch is unavailable, report the block; do not fall back locally.
+1. Dispatch workers **exclusively through cloud VMs / Board cloud threads** (see
+   [dispatch-from-board](../dispatch-from-board/SKILL.md)). Never run recovery
+   workers on or saturate the owner's local PC. Use bounded cloud concurrency,
+   isolated branches/worktrees and temporary `BOARD_DATA`. If cloud dispatch is
+   unavailable, report the block; do not fall back locally.
 2. Give each worker finding evidence, owned files/state, base SHA, acceptance
    checks, rollback anchor and required artifacts. Supervise status and collect
    commits, logs and reproduction results. Stop overlap; serialize conflicting

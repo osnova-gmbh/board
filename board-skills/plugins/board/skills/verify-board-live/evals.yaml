@@ -1,0 +1,27 @@
+skill: verify-board-live
+description: Trigger evaluation cases for the verify-board-live skill.
+cases:
+  - id: positive-playwright-uat-video
+    prompt: "Verify the running Board instance end to end with Playwright at 1440px and 390px, record full interaction video, and critique the screenshots."
+    should_trigger: true
+    rationale: "Real-instance Playwright desktop/mobile UAT with video and vision critique."
+  - id: positive-restart-and-queue-check
+    prompt: "Run live API, process restart continuity, and merge queue verification on Board and publish an evidence manifest."
+    should_trigger: true
+    rationale: "Live API, restart survival, and queue transition verification."
+  - id: positive-post-merge-smoke-uat
+    prompt: "Perform standalone end-to-end live verification of the latest Board revision without implementing new fixes."
+    should_trigger: true
+    rationale: "Standalone UAT verification returning an evidence report."
+  - id: distractor-design-new-screen
+    prompt: "Design three structural UI options for a new Board analytics dashboard."
+    should_trigger: false
+    rationale: "UI design belongs to design-board."
+  - id: distractor-dispatch-worker
+    prompt: "Dispatch a cloud Codex thread through Board to refactor board/store.py."
+    should_trigger: false
+    rationale: "Dispatching a thread belongs to dispatch-from-board."
+  - id: distractor-plan-recovery
+    prompt: "Rank these Board bugs by severity and build a conflict-free cloud execution wave plan."
+    should_trigger: false
+    rationale: "Wave planning belongs to plan-board-recovery."

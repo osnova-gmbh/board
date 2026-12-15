@@ -1,0 +1,5 @@
+{
+  "name": "board",
+  "version": "0.1.0",
+  "description": "Installable Board skills for designing UI, auditing/recovering Board, and dispatching tasks through Board."
+}

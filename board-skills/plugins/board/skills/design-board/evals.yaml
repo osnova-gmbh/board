@@ -1,0 +1,27 @@
+skill: design-board
+description: Trigger evaluation cases for the design-board skill.
+cases:
+  - id: positive-modal-redesign
+    prompt: "Redesign the Board settings modal and navigation tabs so they work cleanly on desktop and mobile."
+    should_trigger: true
+    rationale: "Significant change to a Board modal and navigation requires sketch-first A/B/C options."
+  - id: positive-new-view
+    prompt: "Design a new thread queue view and filter bar in Board's UI."
+    should_trigger: true
+    rationale: "Designing a new Board UI view and interaction triggers design-board."
+  - id: positive-recovery-ui-rework
+    prompt: "The mobile thread drawer layout is broken; rework the drawer interaction and header layout."
+    should_trigger: true
+    rationale: "Significant UI layout/interaction rework during recovery still loads design-board."
+  - id: distractor-backend-lock-bug
+    prompt: "Fix the bug in board/threads.py where store.lock is held across a git subprocess call."
+    should_trigger: false
+    rationale: "Pure backend concurrency bug with no UI design work."
+  - id: distractor-live-uat
+    prompt: "Run Playwright desktop and mobile verification on the running Board instance and record a video."
+    should_trigger: false
+    rationale: "Live UAT verification belongs to verify-board-live, not design-board."
+  - id: distractor-dispatch-task
+    prompt: "Dispatch a cloud thread through Board to fix the flaky CI test."
+    should_trigger: false
+    rationale: "Dispatching a task belongs to dispatch-from-board."

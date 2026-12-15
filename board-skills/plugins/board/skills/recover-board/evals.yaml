@@ -1,0 +1,27 @@
+skill: recover-board
+description: Trigger evaluation cases for the recover-board skill.
+cases:
+  - id: positive-emergency-recovery
+    prompt: "Board is broken after last night's merge—run an emergency end-to-end recovery until live UAT passes."
+    should_trigger: true
+    rationale: "Full end-to-end emergency recovery across all four phases."
+  - id: positive-periodic-health-sweep
+    prompt: "Run a periodic full-stack health sweep of Board across settings, backend, runners, tests, and live UI."
+    should_trigger: true
+    rationale: "Explicit full-stack health sweep routes through recover-board."
+  - id: positive-audit-fix-verify-loop
+    prompt: "Audit Board, plan recovery waves, execute fixes in the cloud, and verify the live instance."
+    should_trigger: true
+    rationale: "Requests the full four-phase recovery loop."
+  - id: distractor-audit-only
+    prompt: "Only audit Board's settings and test authenticity; do not plan or implement any fixes."
+    should_trigger: false
+    rationale: "Standalone read-only audit belongs to audit-board."
+  - id: distractor-ui-design
+    prompt: "Sketch three layout options for a new Board keyboard shortcuts modal."
+    should_trigger: false
+    rationale: "UI design belongs to design-board."
+  - id: distractor-dispatch-single-task
+    prompt: "Send a task to Board to add a missing unit test for board/holds.py."
+    should_trigger: false
+    rationale: "Single task dispatch belongs to dispatch-from-board."
