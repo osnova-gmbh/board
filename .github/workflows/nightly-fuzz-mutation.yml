@@ -1,0 +1,76 @@
+name: Nightly fuzz, mutation and browser checks
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BOARD_POLICY: strict
+
+jobs:
+  fuzz:
+    name: Deep fuzzing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest
+      - run: BOARD_FUZZ_ITERS=1000 python -m pytest tests/test_fuzz_invariants.py -v
+        env:
+          BOARD_FUZZ_SEED: ${{ github.run_id }}
+
+  mutation:
+    name: Sentinel mutation gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install pytest
+      - run: python -I scripts/mutation_gate.py --min-kill 85 --out mutation-report.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation-report
+          path: mutation-report.json
+
+  uat:
+    name: Playwright UAT capture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Record browser scenarios when available
+        env:
+          BOARD_RECORD_UAT: '1'
+        run: |
+          if [ ! -d tests/browser ]; then
+            echo "No browser suite on this revision"
+            exit 0
+          fi
+          python -m pip install pytest-playwright
+          python -m playwright install --with-deps chromium
+          python -m pytest tests/browser/ -v --video=on --screenshot=on
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: playwright-uat
+          if-no-files-found: ignore
+          path: |
+            test-results/
+            artifacts/
+            **/*.webm
+            **/*.mp4
+            **/*.png

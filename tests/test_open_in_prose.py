@@ -11,7 +11,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import buttons, config, store, summaries, textrules
+from board import buttons, config, status, store, summaries, textrules
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 T16 = """Skill file now served as plain text
@@ -34,6 +34,12 @@ GOAL REACHED: yes"""
 
 
 class OpenInProse(unittest.TestCase):
+    def test_done_clears_a_stale_question(self):
+        t = {"status": "need", "needs": "Release now?", "lastDecision": {"kind": "ask-user", "at": store.now()}}
+        self.assertTrue(status.asks_user("T9001", t))
+        t["status"] = "done"
+        self.assertFalse(status.asks_user("T9001", t))
+
     def test_t16_answer_is_caught(self):
         found = textrules.open_in_prose(T16)
         self.assertIn("Still open", found)

@@ -18,6 +18,8 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-rounds-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tests"))
+import test_index_ui as ui
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import config, payload, rounds, store, web
@@ -334,11 +336,15 @@ class Setting(Base):
         self.assertFalse(store.state["orchRounds"]["on"])
 
     def test_page_shows_the_last_round(self):
-        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
-        html = (HERE / "static" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('data-menu="rounds"', html)
-        self.assertIn("rounds-line", js)
-        self.assertIn("/api/orch-rounds", js)
+        before, after, off = ui.page_run("""
+          const rounds={on:true,every_min:9}; S.threads.ORCH={id:"ORCH",rounds};
+          const before=roundsLine(); rounds.last={at:"2026-01-01T10:20:00Z",result:"2 reviewed"};
+          const after=roundsLine(); rounds.on=false;
+          console.log(JSON.stringify([before,after,roundsLine()]));
+        """)
+        self.assertIn("every 9 min · none yet", before)
+        self.assertRegex(after, r"every 9 min · last .+: 2 reviewed")
+        self.assertIn("round: off", off)
 
 
 class ReviewFixes(Base):

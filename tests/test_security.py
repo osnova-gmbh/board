@@ -11,11 +11,13 @@ import json
 import os
 import pathlib
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-security-test-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -24,7 +26,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import agents, app, config, permissions, runs, store, threads, web
+from board import agents, app, config, decider, permissions, reviews, runs, summaries, store, threads, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 from http.server import ThreadingHTTPServer
 
@@ -428,9 +430,43 @@ class PromptsOnStdin(unittest.TestCase):
         self.assertIn(".cmd/.bat", msg["answer"])
 
     def test_engine_and_summary_prompts_go_on_stdin(self):
-        for mod in ("decider", "summaries", "reviews"):
-            src = (HERE / "board" / f"{mod}.py").read_text(encoding="utf-8")
-            self.assertNotIn('config.CLAUDE, "-p", prompt', src, mod)
+        prompt = "private prompt — do not expose in argv"
+        reply = json.dumps({"result": json.dumps({"summary": "ready"})})
+        with (mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, reply, "")) as spy,
+              mock.patch.object(agents, "engine_missing", return_value=False),
+              mock.patch.object(summaries.continuity, "is_out", return_value=False),
+              mock.patch.object(summaries.continuity, "over_cap", return_value=False)):
+            decider.run_engine_claude(prompt, str(TMP))
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual(summaries.summary_note(prompt, "T1")["summary"], "ready")
+            self.assertEqual(spy.call_count, 2)
+            for call in spy.call_args_list:
+                self.assertEqual(call.kwargs["input"], prompt)
+                self.assertNotIn(prompt, " ".join(call.args[0]))
+
+        # Reviews are long-lived Popen runs. Observe the actual pipe write and
+        # stop launch before it registers the fake process or starts a watcher.
+        class Spawned(Exception):
+            pass
+
+        state = {"threads": {"T1": {"cwd": str(TMP)}, "T2": {"reviewOf": "T1", "engine": "claude"}}, "messages": []}
+        spawn = runs.spawn
+
+        def spawn_only(*args):
+            spawn(*args)
+            raise Spawned
+
+        closed = threading.Event()
+        with (mock.patch.object(store, "state", state), mock.patch.object(config, "LOGS", TMP),
+              mock.patch.object(subprocess, "Popen") as popen, mock.patch.object(runs.peers, "contain")):
+            proc = popen.return_value
+            proc.stdin.close.side_effect = closed.set
+            with mock.patch.object(runs, "spawn", spawn_only), self.assertRaises(Spawned):
+                reviews.start_review("T2", {"orch_reason": prompt}, "quality")
+            self.assertTrue(closed.wait(3))
+            self.assertEqual(popen.call_args.kwargs["stdin"], subprocess.PIPE)
+            self.assertIn(prompt, proc.stdin.write.call_args.args[0].decode())
+            self.assertNotIn(prompt, " ".join(popen.call_args.args[0]))
 
 
 class ReadsAndSecrets(unittest.TestCase):

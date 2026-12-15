@@ -12,7 +12,6 @@ Run:  python -I tests\\test_send_never_hangs.py
 import json
 import os
 import pathlib
-import re
 import sys
 import tempfile
 import threading
@@ -134,10 +133,18 @@ class PageNeverStuck(unittest.TestCase):
         self.assertEqual(got, {"a": {"ok": True, "queued": True}, "b": True})
 
     def test_send_button_and_box_never_depend_on_a_running_thread(self):
-        got = re.findall(r"ta\.disabled=([^;]+); orb\.disabled=([^;]+);", ui.PAGE)
-        # no thread picked: nothing to send to; a picked thread: only "not run from the board" or a send in flight
-        self.assertEqual(got, [("true", "true"), ("!onBoard", "!onBoard||sending")])
-        self.assertRegex(ui.afunc("send"), r"finally\{ sending=false; renderPanel\(\); \}")
+        got = ui.page_run("""
+          t.run="running"; renderPanel(); $("msg").value="next";
+          const snapshot=()=>[$("msg").disabled,$("orb").disabled,$("msg").value];
+          let release,request;
+          post=(path,body)=>new Promise((resolve,reject)=>{request=[path,body]; release=reject});
+          const before=snapshot(), pending=send("next",true), during=snapshot();
+          release(new Error("timeout")); await pending; const failed=snapshot();
+          post=async()=>({queued:true}); await send("next",true);
+          console.log(JSON.stringify([request,before,during,failed,snapshot()]));
+        """)
+        self.assertEqual(got, [["/api/send", {"thread": "T1", "text": "next", "by": "you"}],
+                               [False, False, "next"], [False, True, "next"], [False, False, "next"], [False, False, ""]])
 
 
 @unittest.skipUnless(ui.NODE, "node is not installed")
@@ -166,10 +173,23 @@ class OtherRequestsGiveUp(unittest.TestCase):
         self.assertTrue(got["notes"][0][1])
 
     def test_the_restart_check_never_waits_on_one_request(self):
-        m = re.search(r"while\(Date\.now\(\)-t0<60000\)\{ try\{ const r=await (\w+)\(\"/api/state\",\{[^}]*\},(\d+)\)", ui.PAGE)
-        self.assertIsNotNone(m, "the restart loop checks the board with a time limit")
-        self.assertEqual(m.group(1), "fetchWithin")
-        self.assertLessEqual(int(m.group(2)), 5000)
+        attempts, reloaded = ui.page_run("""
+          const attempts=[]; let reloaded=false;
+          post=async()=>({}); setTimeout=fn=>fn();
+          globalThis.history={replaceState:noop}; location.reload=()=>{reloaded=true};
+          fetchWithin=async(path,options,wait)=>{
+            attempts.push([path,wait]);
+            if(attempts.length===1) throw new Error("timeout");
+            return {status:401};
+          };
+          await clickMenu("restart");
+          console.log(JSON.stringify([attempts,reloaded]));
+        """)
+        self.assertTrue(reloaded)
+        self.assertEqual(len(attempts), 2)
+        for path, wait in attempts:
+            self.assertEqual(path, "/api/state")
+            self.assertTrue(0 < wait <= 5000)
 
 
 if __name__ == "__main__":
