@@ -7,6 +7,7 @@ asked (no git, not a repository) or the file isn't in HEAD yet, the file on disk
 from __future__ import annotations
 
 import hashlib
+import os
 import pathlib
 import subprocess
 import threading
@@ -47,7 +48,7 @@ def head() -> str | None:
 
 def read(rel: str) -> bytes:
     """rel is a fixed name from the server's own table ("static/index.html", "static/board.js"), never from a request."""
-    cid = head()
+    cid = None if os.environ.get("BOARD_PAGE_FROM_DISK") == "1" else head()  # browser tests exercise uncommitted edits
     if cid:
         key = (cid, rel)
         with _lock:

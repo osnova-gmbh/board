@@ -1,9 +1,5 @@
 name: checks
 
-# Cost model: pull requests run lint and the Ubuntu tests. The Windows tests
-# run after merge on main (and on manual dispatch). Agents push to open pull
-# requests many times; the Windows run happens once per change to main
-# instead of once per push.
 on:
   push:
     branches: [main]
@@ -21,9 +17,24 @@ permissions:
 
 jobs:
   lint:
+    outputs:
+      windows: ${{ steps.paths.outputs.windows }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      # On pull_request HEAD is the test merge and its first parent is the base.
+      # Disabling rename detection checks both old and new names.
+      - id: paths
+        if: github.event_name == 'pull_request'
+        run: |
+          git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          if grep -zEq '^(board/(agents|peers|app|cleanup|reviewgate)\.py|board/engines/.*|policy_hook\.py|pi_gate\.py|.*_runner\.py|start-board\.cmd)$' "$RUNNER_TEMP/changed"; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
+          fi
+      - run: node --check static/board.js
+      - run: python -I scripts/check_encoding.py
       - uses: astral-sh/setup-uv@v6
       - name: ruff
         run: uvx ruff check .
@@ -45,14 +56,34 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 -I scripts/check_merge_losses.py origin/main ${{ github.event.pull_request.head.sha }}
 
+  ui-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BOARD_UAT_OUT: uat-artifacts
+      BOARD_RECORD_UAT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Chromium
+        run: uv run --python 3.11 --with pytest --with playwright python -m playwright install --with-deps chromium
+      - name: Browser contracts
+        run: uv run --python 3.11 --with pytest --with playwright python -m pytest tests/browser -vs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: board-uat
+          path: uat-artifacts/
+
   tests:
+    needs: lint
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ github.event_name == 'pull_request' && needs.lint.outputs.windows != 'true' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: tests
-        run: uv run --python 3.11 --with pytest --with pip python -m pytest tests -q -p no:cacheprovider
+        run: uv run --python 3.11 --with pytest --with pip python -m pytest tests --ignore=tests/browser -q -p no:cacheprovider
