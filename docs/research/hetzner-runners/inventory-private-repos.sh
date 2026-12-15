@@ -7,6 +7,7 @@ set -euo pipefail
 
 ORG="${1:-osnova-gmbh}"
 REPOS=(agent-db cogit-library cogit-saas-migrate cogit-core cogit-app)
+ACCESS_ERRORS=0
 
 echo "=== Organization Plan & Runner Groups (${ORG}) ==="
 gh api "orgs/${ORG}" --jq '{login, plan: .plan.name, owned_private_repos, public_repos}' || echo "WARN: cannot read org plan"
@@ -16,7 +17,11 @@ gh api "orgs/${ORG}/settings/billing/actions" || echo "WARN: cannot read actions
 for repo in "${REPOS[@]}"; do
   echo ""
   echo "=== ${ORG}/${repo} ==="
-  gh api "repos/${ORG}/${repo}" --jq '{full_name, private, default_branch}' || { echo "ACCESS_ERROR: ${ORG}/${repo}"; continue; }
+  if ! gh api "repos/${ORG}/${repo}" --jq '{full_name, private, default_branch}'; then
+    echo "ACCESS_ERROR: ${ORG}/${repo}" >&2
+    ACCESS_ERRORS=$((ACCESS_ERRORS + 1))
+    continue
+  fi
 
   echo "--- .trunk/trunk.yaml ---"
   if TRUNK_B64="$(gh api "repos/${ORG}/${repo}/contents/.trunk/trunk.yaml" --jq '.content' 2>/dev/null)"; then
@@ -38,3 +43,8 @@ for repo in "${REPOS[@]}"; do
     grep -nE 'runs-on:|matrix:|services:|container:|sudo |apt-get|playwright|docker |upload-artifact|cache@|trunk-merge|cancel-in-progress' <<< "${WF_TXT}" | sed 's/^/      /' || true
   done <<< "${WF_NAMES}"
 done
+
+if [[ "${ACCESS_ERRORS}" -gt 0 ]]; then
+  echo "ERROR: ${ACCESS_ERRORS}/${#REPOS[@]} repositories could not be read." >&2
+  exit 1
+fi
