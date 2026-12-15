@@ -10,6 +10,7 @@ import pathlib
 import re
 import sqlite3
 import time
+import uuid
 from typing import Any
 
 from . import config, store
@@ -313,15 +314,29 @@ def _linked(path: pathlib.Path) -> bool:
         return True
 
 
+def _verify_index(connection: sqlite3.Connection) -> None:
+    fence = _index_file().with_suffix(".required")
+    if not fence.exists():
+        return
+    try:
+        expected = json.loads(fence.read_text(encoding="utf-8"))["identity"]
+        found = connection.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()
+        if not expected or not found or found[0] != expected:
+            raise ValueError("identity mismatch")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise sqlite3.DatabaseError("cloud request replay index fence is invalid") from error
+
+
 def _indexed(kind: str, key: str, *, uncertain: bool) -> bool:
     db = _index_file()
     if not db.exists():
-        return False
+        return uncertain if db.with_suffix(".required").exists() else False
     if _linked(db) or _linked(db.parent):
         return uncertain
     try:
         connection = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         try:
+            _verify_index(connection)
             return connection.execute("SELECT 1 FROM receipts WHERE kind=? AND key=?", (kind, key)).fetchone() is not None
         finally:
             connection.close()
@@ -352,12 +367,24 @@ def compact(now: float | None = None) -> int:
     db = _index_file()
     if db.exists() and _linked(db):
         return 0
+    fence = db.with_suffix(".required")
+    if fence.exists() and not db.exists():
+        raise sqlite3.DatabaseError("cloud request replay index is missing; restore it before cleanup")
+    if fence.exists() and _linked(fence):
+        return 0
     connection = sqlite3.connect(db, timeout=5)
     count = 0
     try:
         connection.execute("PRAGMA synchronous=FULL")
+        _verify_index(connection)
+        connection.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT)")
+        row = connection.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()
+        identity = row[0] if row else uuid.uuid4().hex
+        connection.execute("INSERT OR IGNORE INTO metadata VALUES ('identity', ?)", (identity,))
         connection.execute("CREATE TABLE IF NOT EXISTS receipts (kind TEXT, key TEXT, payload TEXT, PRIMARY KEY(kind,key))")
         connection.commit()
+        if not fence.exists():
+            _write_json(fence, {"identity": identity})
         folder = root / "collected"
         if folder.is_dir() and not _linked(folder):
             for path in folder.glob("*.json"):
@@ -393,6 +420,9 @@ def compact(now: float | None = None) -> int:
                             or not record.get("thread") or not record.get("run")
                             or abandoned_run(guard(str(record["thread"])), str(record["run"])) != archive
                             or guard(str(record["thread"])).exists()):
+                        continue
+                    release = json.loads(released.read_text(encoding="utf-8"))
+                    if not isinstance(release, dict) or release.get("run") != record["run"] or not release.get("at"):
                         continue
                     payloads = []
                     safe = True

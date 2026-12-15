@@ -229,6 +229,31 @@ class Reconnect(unittest.TestCase):
         finally:
             connection.close()
 
+    def test_missing_or_replaced_compact_index_cannot_authorize_replay(self):
+        path = cloudturns.claim(self.cfg)
+        cloudturns.completed(path)
+        marker = cloudturns.collected(path, "m1")
+        old = time.time() - cloudturns.FULL_RECEIPT_KEEP_S - 10
+        os.utime(marker, (old, old))
+        cloudturns.compact()
+        db = cloudturns._index_file()
+        backup = db.with_suffix(".backup")
+        db.rename(backup)
+        try:
+            self.assertTrue(cloudturns.seen(path, "m1"))
+            with self.assertRaises(cloudturns.sqlite3.DatabaseError):
+                cloudturns.compact()
+            self.assertFalse(db.exists())
+            db.write_bytes(b"")
+            self.assertTrue(cloudturns.seen(path, "fresh-message"))
+            with self.assertRaises(cloudturns.sqlite3.DatabaseError):
+                cloudturns.compact()
+        finally:
+            db.unlink(missing_ok=True)
+            backup.rename(db)
+        self.assertTrue(cloudturns.seen(path, "m1"))
+        self.assertFalse(cloudturns.seen(path, "fresh-message"))
+
     def test_retention_leaves_active_recent_malformed_and_unreleased_artifacts(self):
         path = cloudturns.claim(self.cfg)
         before = (path / "request.json").read_bytes()

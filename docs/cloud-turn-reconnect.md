@@ -119,7 +119,9 @@ time, session and unknown remote status). Replay checks and legacy-run retiremen
 cannot make an old request executable or turn a retired run back into a blocked legacy run. Minimal replay keys
 cannot safely have a time-to-live: removing them would permit old requests to execute twice. This bounds full
 receipt retention and filesystem growth while retaining the small safety ledger. A missing/unreadable index
-never authorizes replay; compaction failure keeps full records. No live receipt cleanup was performed here.
+never authorizes replay: a separately retained `history.required` identity fence detects a missing/replaced
+index and prevents cleanup from recreating an empty ledger. Restore that ledger before continuing if it is lost.
+Compaction failure keeps full records. No live receipt cleanup was performed here.
 
 Synthetic subprocess regressions cover active turns, uncertain acknowledgement, matching result collection,
 wrong-thread rejection, EOF/unknown status, stop-before-launch, legacy failures, held/closed work, concurrent
