@@ -3900,7 +3900,7 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
 FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 
 
-def file_verdict(tool: str, inp: Any, cwd: str) -> Verdict:
+def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdict:
     """Classify a file mutation without interpreting its content as a shell command.
 
     Check both the spelling and resolved target, so symlinks cannot escape the folder or
@@ -3914,7 +3914,7 @@ def file_verdict(tool: str, inp: Any, cwd: str) -> Verdict:
     if hit:
         return Verdict("refuse", ["never-touch"], f"{hit['glob']} is on the user's never-touch list")
     forms = never_forms(path, cwd)
-    data = never_spelled(os.environ.get("BOARD_DATA") or str(HERE / "data"))
+    data = never_spelled(data_folder or os.environ.get("BOARD_DATA") or str(HERE / "data"))
     rights = {never_spelled(str(HERE / name)) for name in ("policy.json", "authority.md", "board-settings.json")}
     pfile = os.environ.get("BOARD_POLICY") or ""
     if pfile and pfile not in PRESETS:

@@ -121,8 +121,8 @@ class BoardAnswersTheLook(unittest.TestCase):
         grants.run_started(self.t, {"id": "m1"}, "r1")
         self.assertTrue(self.look("gh pr merge 12 --merge")["allow"])
 
-    def test_only_shell_commands_and_never_another_threads_state(self):
-        self.assertEqual(permissions.peek({"thread": "T1", "run": "r1", "tool": "Write", "input": {"file_path": "x"}}), {"allow": False})
+    def test_only_supported_tools_and_never_another_threads_state(self):
+        self.assertEqual(permissions.peek({"thread": "T1", "run": "r1", "tool": "Read", "input": {"file_path": "x"}}), {"allow": False})
         self.assertEqual(permissions.peek({"thread": "T9", "run": "r1", "tool": "Bash", "input": {"command": "ls"}}), {"allow": False})
 
     def test_a_run_that_is_not_the_current_one_gets_no_yes(self):

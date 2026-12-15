@@ -242,6 +242,15 @@ class FileHookApprovals(Base):
         self.assertEqual(got["status"], 200, got)
         self.assertTrue(json.loads(got["body"])["allow"])
 
+    def test_real_peek_protects_configured_live_data_even_if_environment_changes(self):
+        self.t["allowed"] = ["Write"]
+        with mock.patch.dict(os.environ, {"BOARD_DATA": str(self.folder / "other-data")}):
+            got = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": "Write",
+                                                      "input": {"file_path": str(config.DATA / "state.json")}})
+        self.assertEqual(got["status"], 200, got)
+        self.assertFalse(json.loads(got["body"])["allow"])
+        self.assertEqual(store.state["permissions"], [])
+
     def test_real_peek_sanitizes_input_even_when_called_without_the_hook(self):
         self.t["allowed"] = ["Write"]
         got = self.child("POST", "/api/perm/peek", {"thread": "T1", "run": "r1", "tool": "Write",
