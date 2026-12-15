@@ -515,8 +515,8 @@ class FileAndCliTools(HookCase):
                                       "/usr/bin/gh frobnicate", '& "C:/Program Files/GitHub CLI/gh.exe" frobnicate'])
 
     def test_listed_clis_behind_additional_wrappers_ask(self):
-        wrappers = ("env -i {}", "env -u TOKEN {}", "env -S '{}'", "watch -n 2 {}", "doas -u root {}",
-                    "su root -c '{}'", "runuser -u root -- {}", "runuser -c '{}' root", "builtin {}")
+        wrappers = ("env -i {}", "env -u TOKEN {}", "env -S '{}'", "env --split-string='{}'", "env -S'{}'", "watch -n 2 {}", "doas -u root {}",
+                    "su root -c '{}'", "su root -c'{}'", "runuser -u root -- {}", "runuser -c '{}' root", "builtin {}")
         for tool in ("Bash", "PowerShell"):
             for wrapper in wrappers:
                 for program in ("git", "gh", "docker", "curl", "aws", "terraform"):

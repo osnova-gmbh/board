@@ -124,7 +124,7 @@ CLI_PROGRAMS = {"git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gclou
 
 
 CLI_WRAPPERS = {"env", "watch", "doas", "su", "runuser", "builtin"}
-WRAPPER_VALUES = {"env": {"-u", "--unset", "-C", "--chdir"}, "watch": {"-n", "--interval"},
+WRAPPER_VALUES = {"env": {"-u", "--unset", "-C", "--chdir", "-a", "--argv0"}, "watch": {"-n", "--interval"},
                   "doas": {"-u", "-C"}, "runuser": {"-u", "--user", "-g", "--group", "-G", "--supp-group"}}
 
 
@@ -139,6 +139,8 @@ def unwrap_cli(policy: ModuleType, words: list[str]) -> list[str]:
                 return shlex.split(words[i + 1]) if i + 1 < len(words) else []
             if word.startswith(("--command=", "--session-command=")):
                 return shlex.split(word.split("=", 1)[1])
+            if word.startswith("-c") and len(word) > 2:
+                return shlex.split(word[2:])
     i = 1
     while i < len(words):
         word = words[i]
@@ -146,6 +148,10 @@ def unwrap_cli(policy: ModuleType, words: list[str]) -> list[str]:
             return words[i + 1:]
         if program == "env" and word in {"-S", "--split-string"}:
             return shlex.split(words[i + 1]) + words[i + 2:] if i + 1 < len(words) else []
+        if program == "env" and word.startswith("--split-string="):
+            return shlex.split(word.split("=", 1)[1]) + words[i + 1:]
+        if program == "env" and word.startswith("-S") and len(word) > 2:
+            return shlex.split(word[2:]) + words[i + 1:]
         if word in WRAPPER_VALUES.get(program, set()):
             i += 2
         elif word.startswith("-") or (program == "env" and re.match(r"^[A-Za-z_]\w*=", word)):
