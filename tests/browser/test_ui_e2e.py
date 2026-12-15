@@ -86,6 +86,8 @@ def check_payload(page):
 
 
 def capture(page, screenshots, filename, view):
+    if view == "main":
+        page.locator(".toolbar").evaluate("el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
     page.screenshot(path=OUT / filename, animations="disabled")
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 
@@ -237,6 +239,40 @@ def check_controls(page, screenshots):
     expect(page.locator("#nt-runs")).to_be_hidden()
 
 
+def check_accept(page, screenshots):
+    row = page.locator('#rows [data-t="T505"]')
+    row.locator('.row-name').click()
+    accept = row.locator('.accept-button')
+    expect(accept).to_have_text("accept")
+    expect(accept).to_have_css("background-color", "rgb(173, 92, 58)")
+    with page.expect_response("**/api/status") as response:
+        accept.click()
+    assert response.value.status == 200
+    expect(row).to_have_count(0)
+    batch = page.locator("#accept-done")
+    expect(batch).to_have_text("accept (7)")
+    with page.expect_response("**/api/accept-done") as response:
+        batch.click()
+    assert response.value.status == 200
+    expect(batch).to_have_text("accept")
+    expect(batch).to_be_disabled()
+    expect(page.locator("#n-done")).to_have_text("509")
+    capture(page, screenshots, "10_accept_disabled.png", "accepted")
+
+
+def check_accept_layout(page):
+    button = page.locator("#accept-done")
+    button.scroll_into_view_if_needed()
+    expect(button).to_have_text("accept (8)")
+    expect(button).to_have_css("background-color", "rgb(173, 92, 58)")
+    bounds = button.bounding_box()
+    menu = page.locator(".board-menu").bounding_box()
+    assert bounds["height"] >= 48
+    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
+    assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
 def check_push(page, url):
     row = page.locator('#rows [data-t="T509"]')
     expect(row).to_be_visible()
@@ -308,10 +344,16 @@ def test_board(tmp_path):
                     median = statistics.median(timings)
                     print(f"cold median {median:.1f} ms")
                     state_size, warm = check_payload(page)
+                    check_accept_layout(page)
                     capture(page, screenshots, "01_desktop_1440_main.png", "main")
+                    page.set_viewport_size({"width": 1280, "height": 900})
+                    check_accept_layout(page)
+                    capture(page, screenshots, "09_desktop_1280_main.png", "main")
                     page.set_viewport_size({"width": 970, "height": 800})
+                    check_accept_layout(page)
                     capture(page, screenshots, "06_narrow_970_main.png", "main")
                     page.set_viewport_size({"width": 390, "height": 844})
+                    check_accept_layout(page)
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
                     check_waiting_tabs(page, screenshots)
@@ -319,6 +361,7 @@ def test_board(tmp_path):
                     check_threads(page, zombie, screenshots)
                     check_controls(page, screenshots)
                     check_push(page, url)
+                    check_accept(page, screenshots)
                 assert not errors
                 check_log(log)
             except Exception:
