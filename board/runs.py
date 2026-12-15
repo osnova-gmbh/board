@@ -1686,6 +1686,8 @@ def _restart_board():
     """Save, start a fresh board process (detached, so it outlives this one), and exit. The new process waits for the
     port. Windows closes contained jobs on exit. Surviving runs are re-attached at startup."""
     store.save_and_push()
+    if store.background:
+        store.flush()
     runtime = config.DATA / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0
