@@ -128,6 +128,7 @@ def test_backpressure(board_state, monkeypatch):
 def test_sse_disconnect_logging_and_shutdown(failure, level, caplog):
     assert app.Server.daemon_threads
     finished = threading.Event()
+    timeouts = []
 
     class FailingStream(web.H):
         def end_headers(self):
@@ -135,6 +136,7 @@ def test_sse_disconnect_logging_and_shutdown(failure, level, caplog):
             if self.path == "/api/events":
                 # Inject just the socket write failure after serving real HTTP headers.
                 def fail_write(_data):
+                    timeouts.append(self.request.gettimeout())
                     raise failure("test stream failure")
                 self.wfile.write = fail_write
 
@@ -159,6 +161,7 @@ def test_sse_disconnect_logging_and_shutdown(failure, level, caplog):
         records = [r for r in caplog.records if r.name == web.__name__]
         assert len(records) == 1
         assert records[0].levelno == level
+        assert timeouts == [30]
         assert not payload.feed.listeners
     finally:
         conn.close()
