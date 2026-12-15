@@ -591,6 +591,18 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
     no = grants.refusal_of(t, step_text(req))
     if no:
         return said_no(no)
+    if tool in policy.FILE_TOOLS:
+        key = policy.FILE_TOOLS[tool]
+        path = inp.get(key)
+        folder = str(t.get("cwd") or "")
+        file_input = inp
+        if isinstance(path, str) and path.strip() and not re.match(r"^(?:[/\\~$%]|[A-Za-z]:)", path.strip().strip("\"'")):
+            file_input = {key: os.path.join(str(req.get("cwd") or folder), path)}
+        v = policy.file_verdict(tool, file_input, folder, str(config.DATA))
+        if v.action == "refuse":
+            return "deny", {"message": v.why, "by": "file policy", "classes": v.classes}
+        if v.action == "allow":
+            return "allow", {"by": "policy", "classes": v.classes, "why": v.why}
     if secret_request(tool, inp) and not keys_read_by_policy(tool, inp):
         return keys_file(t, req)
     run = str(req.get("run") or "") or None
@@ -811,6 +823,9 @@ REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256", "c
 def request_fields(raw: dict[str, Any]) -> dict[str, Any]:
     """Keep the bridge envelope; the execution folder is context, never a new file permission."""
     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+    if req.get("tool") in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
+        key = policy.FILE_TOOLS[req["tool"]]
+        req["input"] = {key: req["input"].get(key)}
     cwd = req.get("cwd")
     if not isinstance(cwd, str) or not cwd.strip() or config.is_unc(cwd) or any(ord(c) < 32 for c in cwd):
         req.pop("cwd", None)
@@ -950,9 +965,16 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
     on: it is booked as an allowed step, and the hook tells Claude Code "allow", so the auto-mode classifier does not
     second-guess what the board approved. Anything else (a no, a card, the orchestrator's look) is left to the normal
     path: nothing is booked, no card shown, and the hook goes on as before. Returns {"allow": bool, "why": str}."""
-    req = {k: raw[k] for k in REQUEST_KEYS if k in raw and k != "proof_sha256"}
-    if req.get("tool") not in ("Bash", "PowerShell") or not isinstance(req.get("input", {}), dict):
+    req = request_fields(raw)
+    req.pop("proof_sha256", None)
+    if req.get("tool") not in ("Bash", "PowerShell", *policy.FILE_TOOLS) or not isinstance(req.get("input", {}), dict):
         return {"allow": False}
+    if req["tool"] in policy.FILE_TOOLS:
+        key = policy.FILE_TOOLS[req["tool"]]
+        path = req.get("input", {}).get(key)
+        if not isinstance(path, str) or not path.strip():
+            return {"allow": False}
+        req["input"] = {key: path}                  # file content is neither permission metadata nor an audit record
     req["id"] = uuid.uuid4().hex[:12]
     req["proof_sha256"] = hashlib.sha256(secrets.token_bytes(16)).hexdigest()    # nobody fetches an answer to this
     memo = look_ahead(req)

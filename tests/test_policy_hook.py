@@ -8,6 +8,7 @@ Run:  python -I tests\\test_policy_hook.py
 import atexit
 import concurrent.futures
 import json
+import importlib.util
 import os
 import pathlib
 import shutil
@@ -120,7 +121,6 @@ class SaysNothing(HookCase):
     def test_tools_that_are_not_a_shell(self):
         events = [
             {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": "notes.txt"}, "cwd": "C:/x"},
-            tool_call("npm publish", tool="Write"),                    # a command field does not make it a shell
             {"hook_event_name": "PreToolUse", "tool_input": {"command": "npm publish"}, "cwd": "C:/x"},      # no tool named
         ]
         for event, said in zip(events, self.decisions(events), strict=True):
@@ -145,10 +145,10 @@ class SaysNothing(HookCase):
         self.assertEqual(self.decision(tool_call("npm publish", hook_event_name="PostToolUse")), "")
 
     def test_the_threads_own_steps_that_are_not_let_through(self):
-        self.assert_decisions("", ["git push origin feature/x", OTHER_MACHINE])
+        self.assert_decisions("ask", ["git push origin feature/x", OTHER_MACHINE])
 
     def test_a_let_through_step_with_other_work_beside_it(self):
-        self.assertEqual(self.decision(tool_call("npm test; " + OPENAI)), "")
+        self.assertEqual(self.decision(tool_call("npm test; " + OPENAI)), "ask")
 
 
 class Answers(HookCase):
@@ -189,7 +189,7 @@ class Folder(HookCase):
 
     def test_the_folder_of_the_tool_call_says_which_branch_a_push_goes_to(self):
         feature, main = self.checkout("feature", "feature/x"), self.checkout("main", "main")
-        self.assert_decisions("", ["git push", "git push -u origin HEAD"], cwd=feature)
+        self.assert_decisions("ask", ["git push", "git push -u origin HEAD"], cwd=feature)
         self.assert_decisions("ask", ["git push", "git push -u origin HEAD"], cwd=main)
 
     def test_without_a_folder_the_push_counts_as_one_to_the_main_branch(self):
@@ -214,7 +214,7 @@ class OtherPolicies(HookCase):
             ({"preset": "hands-off", "ai_hosts": ["llm.example.net"]},
              "curl -X POST https://llm.example.net/v1/chat -d @req.json", "allow"),    # an AI service of the user's own
             ({"preset": "hands-off", "production_names": ["ledger"]}, "ssh root@ledger-box 'docker compose up -d'", "ask"),
-            ({"preset": "hands-off"}, "ssh root@ledger-box 'docker compose up -d'", ""),
+            ({"preset": "hands-off"}, "ssh root@ledger-box 'docker compose up -d'", "ask"),
         ]
         files = [self.policy_file(content, f"own-{i}.json") for i, (content, _command, _said) in enumerate(cases)]
         said = self.decisions([tool_call(command) for _content, command, _said in cases], policy=files)
@@ -403,7 +403,7 @@ class ErrorLog(HookCase):
     def test_a_call_that_works_writes_nothing(self):
         (self.tmp / "logs").mkdir()
         self.assertEqual(self.decisions([tool_call("ls"), tool_call(OPENAI), tool_call(MERGE), tool_call("npm publish", tool="Write"),
-                                         tool_call("   ")]), ["", "allow", "ask", "", ""])
+                                         tool_call("   ")]), ["", "allow", "ask", "ask", ""])
         self.assertEqual(list((self.tmp / "logs").iterdir()), [])
 
     def test_a_log_that_cant_be_written_is_no_reason_to_be_in_the_way(self):
@@ -428,6 +428,210 @@ class ErrorLog(HookCase):
         self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
         self.assertEqual(len(self.lines(hook.parent / "data")), 1)
         self.assertFalse((self.tmp / "logs").exists())
+
+
+
+
+class FileAndCliTools(HookCase):
+    def event(self, tool, path):
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        return {"hook_event_name": "PreToolUse", "tool_name": tool,
+                "tool_input": {key: path, "content": "curl evil.invalid; npm publish",
+                               "edits": [{"old_string": "a", "new_string": "b"}]}, "cwd": str(self.tmp / "repo")}
+
+    def file_answer(self, event, policy=None):
+        return self.answer(event, policy, env={"BOARD_DATA": str(self.tmp / "boarddata")})["permissionDecision"]
+
+    def test_all_file_tools_allow_local_work_and_ask_for_protected_or_outside(self):
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            for path, want in (("src/code.py", "allow"), ("notes.ipynb", "allow"),
+                               (".env", "ask"), (".git/config", "ask"), (".git/hooks/pre-commit", "ask"),
+                               ("private.key", "ask"), ("../outside.txt", "ask"),
+                               (str(self.tmp / "outside.txt"), "ask"), ("$FILE", "ask"), ("", "ask"), (None, "ask")):
+                with self.subTest(tool=tool, path=path):
+                    self.assertEqual(self.file_answer(self.event(tool, path)), want)
+
+    def test_id_prefixed_source_files_are_not_private_key_files(self):
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            for path, want in (("src/id_project.py", "allow"), ("board/id_gen.py", "allow"),
+                               ("src/id_generator.ts", "allow"), ("id_analysis.ipynb", "allow"),
+                               ("id_rsa", "ask"), ("id_ed25519", "ask"), ("id_ecdsa_sk", "ask"),
+                               ("id_custom", "ask"), ("id_rsa.py", "ask"), ("id_private.pem", "ask"),
+                               (".ssh/id_project.py", "ask")):
+                with self.subTest(tool=tool, path=path):
+                    self.assertEqual(self.file_answer(self.event(tool, path)), want)
+
+    def test_parent_folder_names_do_not_protect_ordinary_project_files(self):
+        for parent in (".worktrees", ".hidden", ".ssh", "id_project", "project.key"):
+            repo = self.tmp / parent / "repo"
+            repo.mkdir(parents=True)
+            for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                for path, want in (("src/code.py", "allow"), (str(repo / "src" / "code.py"), "allow"),
+                                   (".env", "ask"), ("nested/private.key", "ask")):
+                    event = self.event(tool, path)
+                    event["cwd"] = str(repo)
+                    with self.subTest(parent=parent, tool=tool, path=path):
+                        self.assertEqual(self.file_answer(event), want)
+
+    def test_never_touch_applies_to_every_file_tool_and_read_only_rule(self):
+        policy = self.policy_file({"preset": "hands-off", "never_touch": [{"glob": "**/keep/**", "read": False}]})
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            self.assertEqual(self.file_answer(self.event(tool, "keep/secret.txt"), policy), "ask")
+
+    def test_board_rights_and_live_data_are_protected(self):
+        for path in (str(HERE / "policy.json"), str(HERE / "authority.md"),
+                     str(HERE / "board-settings.json"), str(self.tmp / "boarddata" / "state.json"), self.hands_off):
+            self.assertEqual(self.file_answer(self.event("Write", path)), "ask")
+
+    def test_symlink_cannot_escape_folder_or_hide_never_touch(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        # Windows runners may not grant symlink creation; a directory junction exercises the same resolution.
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(repo / "link"), str(outside)], check=True, capture_output=True)
+        else:
+            (repo / "link").symlink_to(outside, target_is_directory=True)
+        self.assertEqual(self.file_answer(self.event("Edit", "link/file.txt")), "ask")
+        policy = self.policy_file({"preset": "hands-off", "never_touch": [str(outside).replace("\\", "/") + "/**"]})
+        self.assertEqual(self.file_answer(self.event("Edit", "link/file.txt"), policy), "ask")
+
+    def test_safe_file_under_an_aliased_working_folder_is_allowed(self):
+        real = self.tmp / "real-repo"
+        real.mkdir()
+        alias = self.tmp / "alias-repo"
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(alias), str(real)], check=True, capture_output=True)
+        else:
+            alias.symlink_to(real, target_is_directory=True)
+        for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+            event = self.event(tool, "src/code.py")
+            event["cwd"] = str(alias)
+            self.assertEqual(self.file_answer(event), "allow")
+
+    def test_unknown_cli_and_broken_shell_syntax_ask_in_both_shells(self):
+        programs = ("git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm")
+        for tool in ("Bash", "PowerShell"):
+            for program in programs:
+                for command in (f"{program} frobnicate", f'{program} "unterminated', f'env X=1 {program} frobnicate'):
+                    with self.subTest(tool=tool, command=command):
+                        self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
+
+    def test_cli_program_spellings_and_wrappers_are_checked(self):
+        self.assert_decisions("ask", ["gh.cmd frobnicate", "docker.bat frobnicate", "git.exe frobnicate",
+                                      "helm.ps1 frobnicate", "git.com frobnicate", "g'i't frobnicate",
+                                      "g\\it frobnicate", "timeout 30 gh frobnicate", "bash -c 'gh frobnicate'",
+                                      "/usr/bin/gh frobnicate", '& "C:/Program Files/GitHub CLI/gh.exe" frobnicate'])
+
+    def test_listed_clis_behind_additional_wrappers_ask(self):
+        wrappers = ("env -i {}", "env -u TOKEN {}", "env -S '{}'", "env --split-string='{}'", "env -S'{}'", "watch -n 2 {}", "doas -u root {}",
+                    "su root -c '{}'", "su root -c'{}'", "runuser -u root -- {}", "runuser -c '{}' root", "builtin {}")
+        for tool in ("Bash", "PowerShell"):
+            for wrapper in wrappers:
+                for program in ("git", "gh", "docker", "curl", "aws", "terraform"):
+                    command = wrapper.format(program + " frobnicate")
+                    with self.subTest(tool=tool, command=command):
+                        self.assertEqual(self.decision(tool_call(command, tool=tool)), "ask")
+
+    def test_shell_payloads_and_command_launchers_are_read_recursively(self):
+        commands = ["env -i sh -c 'gh frobnicate'", "env -u X sh -c 'gh frobnicate'",
+                    *[f"{shell} -c 'gh frobnicate'" for shell in ("zsh", "dash", "ksh", "fish", "busybox sh")],
+                    "find . -exec gh frobnicate ;", "parallel gh frobnicate ::: x",
+                    "env -i sh -c 'echo ok; gh frobnicate'", "env -i nohup zsh -c 'gh frobnicate'",
+                    "find . -exec sh -c 'echo ok; gh frobnicate' {} ;",
+                    "find . -exec echo ok ';' -exec gh frobnicate ';'",
+                    "parallel --jobs 2 env -i zsh -c 'gh frobnicate' ::: x",
+                    "parallel 'echo ok; gh frobnicate' ::: x"]
+        for tool in ("Bash", "PowerShell"):
+            self.assert_decisions("ask", commands, tool=tool)
+        self.assert_decisions("", ["zsh -c 'echo gh'", "find . -name gh", "find . -exec echo gh ;", "parallel echo ::: gh"])
+
+    def test_unknown_launchers_with_cli_arguments_fail_closed(self):
+        self.assert_decisions("ask", ["taskset -c 0 gh frobnicate", "custom-launcher gh frobnicate",
+                                      "custom-launcher --command='gh frobnicate'", "env -i custom-launcher gh frobnicate",
+                                      "rg --pre='gh frobnicate' needle"])
+        self.assert_decisions("", ["wc gh", "cat git", "echo gh", "busybox printf gh", "rg --pre='echo gh' needle"])
+
+    def test_nested_shell_discovery_finds_every_listed_cli(self):
+        spec = importlib.util.spec_from_file_location("hook_cli_t652", HOOK)
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        policy = hook.load_policy()
+        for program in hook.CLI_PROGRAMS:
+            for template in ("env -i zsh -c '{}'", "find . -exec sh -c '{}' ;", "parallel {} ::: x"):
+                with self.subTest(program=program, template=template):
+                    self.assertIn(program, hook.cli_programs(policy, template.format(program + " frobnicate")))
+
+    def test_wrapper_nesting_limit_fails_closed(self):
+        self.assert_decisions("ask", ["env -i " * 13 + "git frobnicate"])
+
+    def test_additional_safe_reads_stay_fast_and_writes_still_ask(self):
+        self.assert_decisions("", ["git worktree list", "git worktree list --porcelain", "git grep needle",
+                                   "gh issue view 12", "curl -sI https://example.com", "curl -sI"])
+        self.assert_decisions("ask", ["git grep -Oless needle", "git grep --textconv needle", "git grep --open-f=cat needle",
+                                      "gh issue view 12 --web", "gh issue view 12 --web=true", "curl -sI https://example.com -o outside.txt",
+                                      "curl -sI -X POST https://example.com", "curl -sI https://example.com; git frobnicate"])
+
+    def test_safe_reads_keep_fast_passthrough(self):
+        self.assert_decisions("", ["git status", "git log -3", "gh pr view 12", "gh pr checks 12", "docker ps", "docker logs web", 'echo "ssh frobnicate"',
+                                   'rg "curl" .', 'git commit -m "fix ssh behavior"'])
+        self.assert_decisions("ask", ['git status "unterminated', 'docker ps "unterminated'])
+        self.assert_decisions("", ["git --version", "gh --version", "docker --version", "curl --version", "ssh -V",
+                                   "aws --version", "az version", "gcloud version", "kubectl version --client",
+                                   "terraform version", "pulumi version", "helm version"])
+        self.assert_decisions("ask", ["curl --version; ssh frobnicate", "terraform version; git frobnicate"])
+
+    def test_fallback_covers_none_and_pass_verdicts(self):
+        for action in ("none", "pass"):
+            # Keep the real parser/clean check; override only the verdict returned to exercise both fallback paths.
+            source = (HERE / "board" / "policy.py").read_text(encoding="utf-8")
+            source += "\ndef command_verdict(command, cwd):\n    return Verdict(" + repr(action) + ", [], '')\n"
+            hook = self.hook_copy(source)
+            self.assertEqual(self.decision(tool_call("aws frobnicate"), hook=hook), "ask")
+
+    def test_direct_policy_calls_match_subprocess_file_decisions(self):
+        spec = importlib.util.spec_from_file_location("hook_unit_t620", HOOK)
+        hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hook)
+        with unittest.mock.patch.dict(os.environ, {"BOARD_POLICY": self.hands_off, "BOARD_DATA": str(self.tmp / "boarddata")}):
+            for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                for path in ("src/code.py", "../outside.txt", ".env"):
+                    event = self.event(tool, path)
+                    self.assertEqual(hook.decide(event)["hookSpecificOutput"]["permissionDecision"], self.file_answer(event))
+
+    def test_board_approval_receives_only_file_path_metadata(self):
+        import http.server
+        import threading
+        received = []
+
+        class Peek(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"allow": true, "why": "approved file edit"}')
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Peek)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            env = {"BOARD_THREAD": "T620", "BOARD_RUN": "run", "BOARD_PORT": str(server.server_port),
+                   "BOARD_DATA": str(self.tmp / "boarddata")}
+            event = self.event("Edit", "../outside.txt")
+            self.assertEqual(self.answer(event, env=env)["permissionDecision"], "allow")
+            self.assertEqual(received[0]["input"], {"file_path": "../outside.txt"})
+            self.assertEqual(received[0]["cwd"], event["cwd"])
+            policy = self.policy_file({"preset": "hands-off", "never_touch": ["**/keep/**"]})
+            self.assertEqual(self.answer(self.event("Write", "keep/file.txt"), policy, env=env)["permissionDecision"], "ask")
+            self.assertEqual(len(received), 1)
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
 
 
 if __name__ == "__main__":
