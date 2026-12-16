@@ -1,0 +1,17 @@
+test_marker_shaped_values_keys_real_outer_marker_and_persistence (t800_independent.Correction.test_marker_shaped_values_keys_real_outer_marker_and_persistence) ... ok
+test_original_f1_controlled_allow_keeps_complete_evidence (t800_independent.Correction.test_original_f1_controlled_allow_keeps_complete_evidence) ... ok
+test_f2_non_objects_rejected_before_request_and_valid_objects_supported (t800_independent.Correction.test_f2_non_objects_rejected_before_request_and_valid_objects_supported) ... ok
+test_f2_missing_input_field_rejected (t800_independent.Correction.test_f2_missing_input_field_rejected) ... ok
+test_http_retry_identity (t800_independent.Correction.test_http_retry_identity) ... ok
+test_malformed_wire (t800_independent.Correction.test_malformed_wire) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 5.741s
+
+OK
+F1: six real requests round-trip both renderers and SQLite, including protected target equal to the real generated outer marker; no receipts/grants.
+Original F1 controlled-allow repro now retains the entire argument; allow is a fixture, not model judgment.
+F2 fixed: 36 malformed tool/argument combinations denied before HTTP/engine/receipt; actual empty objects retain pass or normal decision behavior.
+Missing tool_input is also denied explicitly before generic or harmless-tool routing.
+HTTP RETRY: same request accepted; changed nested input, cwd, tool or proof rejected.
+MALFORMED: invalid JSON, array event and excessive nesting denied by actual gate process.

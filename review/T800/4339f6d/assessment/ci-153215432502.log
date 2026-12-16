@@ -1,0 +1,268 @@
+﻿2026-12-16T06:39:09.4808874Z Current runner version: '2.338.2'
+2026-12-16T06:39:09.4843943Z ##[group]Runner Image Provisioner
+2026-12-16T06:39:09.4845344Z Hosted Compute Agent
+2026-12-16T06:39:09.4846430Z Version: 20261111.635
+2026-12-16T06:39:09.4847569Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-16T06:39:09.4848904Z Build Date: 2026-11-11T01:49:01Z
+2026-12-16T06:39:09.4850133Z Worker ID: {0ec61fd4-71fe-415e-9907-039ca44868e0}
+2026-12-16T06:39:09.4851610Z Region: eastus
+2026-12-16T06:39:09.4852573Z Cloud: Azure
+2026-12-16T06:39:09.4853644Z ##[endgroup]
+2026-12-16T06:39:09.4856442Z ##[group]Operating System
+2026-12-16T06:39:09.4857605Z Ubuntu
+2026-12-16T06:39:09.4858492Z 26.04.1
+2026-12-16T06:39:09.4859624Z LTS
+2026-12-16T06:39:09.4860616Z ##[endgroup]
+2026-12-16T06:39:09.4861907Z ##[group]Runner Image
+2026-12-16T06:39:09.4863135Z Image: ubuntu-26.04
+2026-12-16T06:39:09.4864204Z Version: 20261129.15.1
+2026-12-16T06:39:09.4866483Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-16T06:39:09.4869292Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-16T06:39:09.4871317Z ##[endgroup]
+2026-12-16T06:39:09.4873254Z ##[group]GITHUB_TOKEN Permissions
+2026-12-16T06:39:09.4876371Z Contents: read
+2026-12-16T06:39:09.4877343Z Metadata: read
+2026-12-16T06:39:09.4878650Z ##[endgroup]
+2026-12-16T06:39:09.4882126Z Secret source: Actions
+2026-12-16T06:39:09.4883862Z Cache mode: write
+2026-12-16T06:39:09.4885492Z Prepare workflow directory
+2026-12-16T06:39:09.5380053Z Prepare all required actions
+2026-12-16T06:39:09.5552842Z Getting action download info
+2026-12-16T06:39:09.8707246Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-16T06:39:09.9604776Z Download action repository 'astral-sh/setup-uv@v6' (SHA:d0cc045d04ccac9d8b7881df0226f9e82c39688e)
+2026-12-16T06:39:10.2301836Z Complete job name: tests-ubuntu-shard (3/3)
+2026-12-16T06:39:10.3264687Z ##[group]Run actions/checkout@v4
+2026-12-16T06:39:10.3265680Z with:
+2026-12-16T06:39:10.3266164Z   repository: osnova-gmbh/board
+2026-12-16T06:39:10.3270374Z   token: ***
+2026-12-16T06:39:10.3271009Z   ssh-strict: true
+2026-12-16T06:39:10.3271502Z   ssh-user: git
+2026-12-16T06:39:10.3271992Z   persist-credentials: true
+2026-12-16T06:39:10.3272515Z   clean: true
+2026-12-16T06:39:10.3272993Z   sparse-checkout-cone-mode: true
+2026-12-16T06:39:10.3273568Z   fetch-depth: 1
+2026-12-16T06:39:10.3274046Z   fetch-tags: false
+2026-12-16T06:39:10.3274525Z   show-progress: true
+2026-12-16T06:39:10.3275015Z   lfs: false
+2026-12-16T06:39:10.3275457Z   submodules: false
+2026-12-16T06:39:10.3275943Z   set-safe-directory: true
+2026-12-16T06:39:10.3276486Z   allow-unsafe-pr-checkout: false
+2026-12-16T06:39:10.3277318Z ##[endgroup]
+2026-12-16T06:39:10.5879707Z Syncing repository: osnova-gmbh/board
+2026-12-16T06:39:10.5881901Z ##[group]Getting Git version info
+2026-12-16T06:39:10.5882770Z Working directory is '/home/runner/work/board/board'
+2026-12-16T06:39:10.5883852Z [command]/usr/bin/git version
+2026-12-16T06:39:10.5906157Z git version 2.56.1
+2026-12-16T06:39:10.5926913Z ##[endgroup]
+2026-12-16T06:39:10.5940432Z Temporarily overriding HOME='/home/runner/work/_temp/b6664d09-7b76-431d-8510-fd5b34f3fbeb' before making global git config changes
+2026-12-16T06:39:10.5942291Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-16T06:39:10.5945766Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/board/board
+2026-12-16T06:39:10.6005505Z Deleting the contents of '/home/runner/work/board/board'
+2026-12-16T06:39:10.6009095Z ##[group]Initializing the repository
+2026-12-16T06:39:10.6013686Z [command]/usr/bin/git init /home/runner/work/board/board
+2026-12-16T06:39:10.6116716Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-16T06:39:10.6118667Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-16T06:39:10.6119821Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-16T06:39:10.6121222Z hint: call:
+2026-12-16T06:39:10.6121771Z hint:
+2026-12-16T06:39:10.6122410Z hint: 	git config --global init.defaultBranch <name>
+2026-12-16T06:39:10.6123186Z hint:
+2026-12-16T06:39:10.6123900Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-16T06:39:10.6125003Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-16T06:39:10.6125923Z hint:
+2026-12-16T06:39:10.6126542Z hint: 	git branch -m <name>
+2026-12-16T06:39:10.6127618Z hint:
+2026-12-16T06:39:10.6128987Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-16T06:39:10.6130214Z Initialized empty Git repository in /home/runner/work/board/board/.git/
+2026-12-16T06:39:10.6138109Z [command]/usr/bin/git remote add origin https://github.com/osnova-gmbh/board
+2026-12-16T06:39:10.6186267Z ##[endgroup]
+2026-12-16T06:39:10.6187182Z ##[group]Disabling automatic garbage collection
+2026-12-16T06:39:10.6189452Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-16T06:39:10.6220014Z ##[endgroup]
+2026-12-16T06:39:10.6220837Z ##[group]Setting up auth
+2026-12-16T06:39:10.6226111Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-16T06:39:10.6257690Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-16T06:39:10.6679665Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-16T06:39:10.6710161Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-16T06:39:10.6978338Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-16T06:39:10.7013399Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-16T06:39:10.7282553Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-16T06:39:10.7331351Z ##[endgroup]
+2026-12-16T06:39:10.7333034Z ##[group]Fetching the repository
+2026-12-16T06:39:10.7344210Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +5f0041281f673b89c3a73bfaa9be53de7b86f89c:refs/remotes/pull/721/merge
+2026-12-16T06:39:11.6698521Z From https://github.com/osnova-gmbh/board
+2026-12-16T06:39:11.6701215Z  * [new ref]         5f0041281f673b89c3a73bfaa9be53de7b86f89c -> pull/721/merge
+2026-12-16T06:39:11.6705841Z ##[endgroup]
+2026-12-16T06:39:11.6707882Z ##[group]Determining the checkout info
+2026-12-16T06:39:11.6710016Z ##[endgroup]
+2026-12-16T06:39:11.6713633Z [command]/usr/bin/git sparse-checkout disable
+2026-12-16T06:39:11.6767227Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-16T06:39:11.6805680Z ##[group]Checking out the ref
+2026-12-16T06:39:11.6809915Z [command]/usr/bin/git checkout --progress --force refs/remotes/pull/721/merge
+2026-12-16T06:39:11.8097941Z Note: switching to 'refs/remotes/pull/721/merge'.
+2026-12-16T06:39:11.8098947Z 
+2026-12-16T06:39:11.8099682Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-16T06:39:11.8101783Z changes and commit them, and you can discard any commits you make in this
+2026-12-16T06:39:11.8103557Z state without impacting any branches by switching back to a branch.
+2026-12-16T06:39:11.8104553Z 
+2026-12-16T06:39:11.8105244Z If you want to create a new branch to retain commits you create, you may
+2026-12-16T06:39:11.8107282Z do so (now or later) by using -c with the switch command. Example:
+2026-12-16T06:39:11.8108860Z 
+2026-12-16T06:39:11.8109579Z   git switch -c <new-branch-name>
+2026-12-16T06:39:11.8111080Z 
+2026-12-16T06:39:11.8111890Z Or undo this operation with:
+2026-12-16T06:39:11.8113529Z 
+2026-12-16T06:39:11.8114249Z   git switch -
+2026-12-16T06:39:11.8115178Z 
+2026-12-16T06:39:11.8116608Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-16T06:39:11.8118450Z 
+2026-12-16T06:39:11.8120031Z HEAD is now at 5f00412 Merge 4339f6d91260e1d5fd89b79c25765c06ec3bffb2 into 6477b826d04528bdfb5e667456468e9f56d82d8b
+2026-12-16T06:39:11.8125547Z ##[endgroup]
+2026-12-16T06:39:11.8163310Z [command]/usr/bin/git log -1 --format=%H
+2026-12-16T06:39:11.8188045Z 5f0041281f673b89c3a73bfaa9be53de7b86f89c
+2026-12-16T06:39:11.8741457Z ##[group]Run astral-sh/setup-uv@v6
+2026-12-16T06:39:11.8742678Z with:
+2026-12-16T06:39:11.8743574Z   activate-environment: false
+2026-12-16T06:39:11.8744847Z   working-directory: /home/runner/work/board/board
+2026-12-16T06:39:11.8746274Z   server-url: https://github.com
+2026-12-16T06:39:11.8757517Z   github-token: ***
+2026-12-16T06:39:11.8758506Z   enable-cache: auto
+2026-12-16T06:39:11.8761223Z   cache-dependency-glob: **/*requirements*.txt
+**/*requirements*.in
+**/*constraints*.txt
+**/*constraints*.in
+**/pyproject.toml
+**/uv.lock
+**/*.py.lock
+
+2026-12-16T06:39:11.8764111Z   restore-cache: true
+2026-12-16T06:39:11.8765157Z   save-cache: true
+2026-12-16T06:39:11.8766172Z   prune-cache: true
+2026-12-16T06:39:11.8767173Z   ignore-nothing-to-cache: false
+2026-12-16T06:39:11.8768346Z   ignore-empty-workdir: false
+2026-12-16T06:39:11.8769499Z   add-problem-matchers: true
+2026-12-16T06:39:11.8770579Z ##[endgroup]
+2026-12-16T06:39:12.0729398Z (node:2416) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-16T06:39:12.0733170Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-16T06:39:12.0824425Z Trying to find version for uv in: /home/runner/work/board/board/uv.toml
+2026-12-16T06:39:12.0827856Z Could not find file: /home/runner/work/board/board/uv.toml
+2026-12-16T06:39:12.0831695Z Trying to find version for uv in: /home/runner/work/board/board/pyproject.toml
+2026-12-16T06:39:12.0849395Z Could not determine uv version from uv.toml or pyproject.toml. Falling back to latest.
+2026-12-16T06:39:12.0854458Z Getting latest version from GitHub API...
+2026-12-16T06:39:12.3542595Z manifest-file not provided, reading from local file.
+2026-12-16T06:39:12.3599427Z manifest-file does not contain version 0.13.16, arch x86_64, platform unknown-linux-gnu. Falling back to GitHub releases.
+2026-12-16T06:39:12.3603949Z Downloading uv from "https://github.com/astral-sh/uv/releases/download/0.13.16/uv-x86_64-unknown-linux-gnu.tar.gz" ...
+2026-12-16T06:39:12.6441531Z [command]/usr/bin/tar xz --warning=no-unknown-keyword --overwrite -C /home/runner/work/_temp/8f4d4c63-d034-4e27-8f67-460adb8aa2e6 -f /home/runner/work/_temp/88f0f47d-f923-4a62-9987-5288e7c5cc30
+2026-12-16T06:39:12.8744337Z Added /home/runner/.local/bin to the path
+2026-12-16T06:39:12.8747388Z Added /opt/hostedtoolcache/uv/0.13.16/x86_64 to the path
+2026-12-16T06:39:12.8777255Z Set UV_CACHE_DIR to /home/runner/work/_temp/setup-uv-cache
+2026-12-16T06:39:12.8779911Z Successfully installed uv version 0.13.16
+2026-12-16T06:39:12.8790524Z Searching files using cache dependency glob: /home/runner/work/board/board/**/*requirements*.txt,/home/runner/work/board/board/**/*requirements*.in,/home/runner/work/board/board/**/*constraints*.txt,/home/runner/work/board/board/**/*constraints*.in,/home/runner/work/board/board/**/pyproject.toml,/home/runner/work/board/board/**/uv.lock,/home/runner/work/board/board/**/*.py.lock
+2026-12-16T06:39:12.9322367Z /home/runner/work/board/board/pyproject.toml
+2026-12-16T06:39:12.9714013Z Found 1 files to hash.
+2026-12-16T06:39:13.0572488Z Trying to restore uv cache from GitHub Actions cache with key: setup-uv-1-x86_64-unknown-linux-gnu-3.14.4-pruned-c27003f4af8fa9ed06777fb2cb911cdc33b225751b5939e88a6c8e77f68d50ef
+2026-12-16T06:39:13.1035975Z Cache hit for: setup-uv-1-x86_64-unknown-linux-gnu-3.14.4-pruned-c27003f4af8fa9ed06777fb2cb911cdc33b225751b5939e88a6c8e77f68d50ef
+2026-12-16T06:39:13.1146378Z (node:2416) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-16T06:39:13.2666618Z Received 1876734 of 1876734 (100.0%), 16.9 MBs/sec
+2026-12-16T06:39:13.2667365Z Cache Size: ~2 MB (1876734 B)
+2026-12-16T06:39:13.2694236Z [command]/usr/bin/tar -xf /home/runner/work/_temp/e331bff3-394e-4f84-829e-d3f8ec11264c/cache.tzst -P -C /home/runner/work/board/board --use-compress-program unzstd
+2026-12-16T06:39:13.2874258Z Cache restored successfully
+2026-12-16T06:39:13.2879355Z uv cache restored from GitHub Actions cache with key: setup-uv-1-x86_64-unknown-linux-gnu-3.14.4-pruned-c27003f4af8fa9ed06777fb2cb911cdc33b225751b5939e88a6c8e77f68d50ef
+2026-12-16T06:39:13.3119151Z ##[group]Run uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard 3 --total 3 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+2026-12-16T06:39:13.3121291Z [36;1muv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard 3 --total 3 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider[0m
+2026-12-16T06:39:13.3161075Z shell: /usr/bin/bash -e {0}
+2026-12-16T06:39:13.3161445Z env:
+2026-12-16T06:39:13.3161720Z   UV_CACHE_DIR: /home/runner/work/_temp/setup-uv-cache
+2026-12-16T06:39:13.3162057Z ##[endgroup]
+2026-12-16T06:39:13.4198634Z Downloading cpython-3.11.18-linux-x86_64-gnu (download) (27.2MiB)
+2026-12-16T06:39:13.9026362Z  Downloaded cpython-3.11.18-linux-x86_64-gnu (download)
+2026-12-16T06:39:14.0314231Z Using CPython 3.11.18
+2026-12-16T06:39:14.0314835Z Creating virtual environment at: .venv
+2026-12-16T06:39:14.0964821Z Downloading pydantic-core (2.2MiB)
+2026-12-16T06:39:14.1167219Z  Downloaded pydantic-core
+2026-12-16T06:39:14.1208987Z Installed 5 packages in 3ms
+2026-12-16T06:39:14.1632796Z Downloading pip (1.9MiB)
+2026-12-16T06:39:14.1636247Z Downloading pygments (1.2MiB)
+2026-12-16T06:39:14.2743581Z  Downloaded pygments
+2026-12-16T06:39:14.2812145Z  Downloaded pip
+2026-12-16T06:39:14.2983821Z Installed 15 packages in 16ms
+2026-12-16T06:39:38.9094466Z bringing up nodes...
+2026-12-16T06:39:38.9114874Z bringing up nodes...
+2026-12-16T06:39:38.9141357Z 
+2026-12-16T06:39:49.1640681Z ................uu.uuuu.....uuu..uuuu.uu...............u....u........... [  3%]
+2026-12-16T06:39:51.8971103Z ...............uuu........uuuuuu....uuuuuuuuuu.............uuuuuuuuuuuuu [  6%]
+2026-12-16T06:39:52.0069076Z uuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu...uuu...uuu............................. [  8%]
+2026-12-16T06:39:52.4805416Z ................uu.uu................................uuu...............u [ 13%]
+2026-12-16T06:39:53.0011580Z uuuuuuuuuuuuuuuuuuu............uu............uu..uu......uuuuuu.....uuu. [ 16%]
+2026-12-16T06:39:54.6566986Z ........s............................................................... [ 20%]
+2026-12-16T06:39:56.4826209Z ......................uuu......uuuuuuuuu..u....................uu....... [ 24%]
+2026-12-16T06:39:57.1470576Z ..........................................uuuuu...uuu..uuuuuuuuu........ [ 28%]
+2026-12-16T06:39:59.2137163Z ....uuuuu.........uu.................................................... [ 33%]
+2026-12-16T06:40:00.1426596Z ..........................................uuu.uuuuuuuuuuuuuuuuuuuuuuuuuu [ 36%]
+2026-12-16T06:40:00.1650275Z uuuuuuuuuuu..uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuu.uuuuuuuuuuu.uuu [ 36%]
+2026-12-16T06:40:00.2064648Z uuuuuuuuuuuu....uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu....uuuuuuuuuuuuu.uuu.... [ 37%]
+2026-12-16T06:40:00.2855390Z ....uuu......uuuuuu.uuu...........uuuu.uuuuuuuuuuuuuuuuuu....uuuuu.uuuuu [ 39%]
+2026-12-16T06:40:00.4081667Z u.uuu....uuu.uuuuuuuuuuuu.uuuu.uuuu.uuu.uuuu.uu...uuu.uu..uuuuu...uuuu.. [ 40%]
+2026-12-16T06:40:00.5197972Z uuuuu...uuuu..uuuuuuuuuuuuuuu.uu.uuuuuuuuuuuuuuuu.uuuuuuuuuuuuuu.uuuu..u [ 41%]
+2026-12-16T06:40:00.6968469Z u..uuuu.uu.uuuu......uuu.uu.uuuuuuuuuuu.....uuuu.uuuu.uuuuuuuuuuuuuuuuuu [ 42%]
+2026-12-16T06:40:00.7877755Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 42%]
+2026-12-16T06:40:00.9743714Z uuuu.uuuuuuuuuu...uuu.uuuu...uuuuuuuu......uuuuu..uuuuuuuuuuuuuuuuuuuuuu [ 44%]
+2026-12-16T06:40:01.1591112Z uuuuuuuuuuuuuuuuuuu....uuuu.uuu..uuu...uuuuuuuuuuuu.uuuuu.uuu.uuuuuuuuuu [ 44%]
+2026-12-16T06:40:01.3873726Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 44%]
+2026-12-16T06:40:01.5386417Z u.uuuuuuuu..uuu.uuuuuuu.uuuuuuuuuu.uuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 45%]
+2026-12-16T06:40:01.6493914Z uuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuu [ 45%]
+2026-12-16T06:40:01.7566538Z uuuuuuuuuuu..uuu.uuuuu.uu...uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 46%]
+2026-12-16T06:40:01.8026516Z uuuuuuuuu.uu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuu [ 46%]
+2026-12-16T06:40:01.9542686Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuu..xxxxx.x.................. [ 48%]
+2026-12-16T06:40:02.0832651Z ........................uuuuuuuuu.uuu.uuuuuuu.uuu.uuuuuuuuuuuuuuuuuuuuuu [ 50%]
+2026-12-16T06:40:02.1383415Z uuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 50%]
+2026-12-16T06:40:02.1696160Z uuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 50%]
+2026-12-16T06:40:02.1939221Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuu [ 50%]
+2026-12-16T06:40:02.2319649Z uuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 50%]
+2026-12-16T06:40:02.2749593Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu [ 50%]
+2026-12-16T06:40:02.3218333Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 50%]
+2026-12-16T06:40:02.3655897Z uuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 50%]
+2026-12-16T06:40:02.4130183Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuu.uuuuuuu [ 50%]
+2026-12-16T06:40:02.4792848Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 50%]
+2026-12-16T06:40:02.5266512Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuu [ 50%]
+2026-12-16T06:40:02.5866245Z u....uu....uuuuuuuuu.uuuuuuuu.uuuu..uuuuu.uuuuuuuuu.uuuuu.uu.uu.uuu.uuuu [ 51%]
+2026-12-16T06:40:02.6578275Z uu..uuu..uuuuuuuuuu..uuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 52%]
+2026-12-16T06:40:02.7398760Z u.uuu.uuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuu [ 52%]
+2026-12-16T06:40:02.8387460Z uuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuu [ 52%]
+2026-12-16T06:40:02.9248228Z uuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuu.uuuuuuuu [ 53%]
+2026-12-16T06:40:02.9968952Z uuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuu [ 53%]
+2026-12-16T06:40:03.0506654Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu [ 53%]
+2026-12-16T06:40:03.1094414Z u.uuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu [ 53%]
+2026-12-16T06:40:09.3383453Z uuuu.uuuu...........................uuuuu............................... [ 57%]
+2026-12-16T06:40:20.5113610Z .....................uuuuuu............................................. [ 62%]
+2026-12-16T06:40:32.0839719Z ........................................................................ [ 66%]
+2026-12-16T06:40:32.4154689Z ....................uu...............................uu................u [ 71%]
+2026-12-16T06:40:32.5539079Z u..........................uuuuuuu.uuuuuuuuuuu.uuuuuuuuuuuuu...uuuuu.... [ 73%]
+2026-12-16T06:40:33.0188051Z .u..u..uu.uuuuuuuuu...uuuu.............................................. [ 77%]
+2026-12-16T06:40:33.2912273Z ........................................................................ [ 82%]
+2026-12-16T06:40:33.6450230Z ..............................................uu..uuu.uuu....uuu........ [ 86%]
+2026-12-16T06:40:34.6656302Z ..........uuuuuu.uuuuuu.uuuuu....uuuuuuuuuuuuuu......................... [ 89%]
+2026-12-16T06:40:35.7710437Z .............uuu....uuuuuuuu..uuu..uu................................... [ 93%]
+2026-12-16T06:41:05.3848217Z ........................................................................ [ 98%]
+2026-12-16T06:41:13.4920280Z ......................                                                   [100%]
+2026-12-16T06:41:13.4921277Z 1449 passed, 1 skipped, 6 xfailed, 2526 subtests passed in 118.27s (0:01:58)
+2026-12-16T06:41:13.5681292Z Post job cleanup.
+2026-12-16T06:41:13.7002921Z Cache hit occurred on key setup-uv-1-x86_64-unknown-linux-gnu-3.14.4-pruned-c27003f4af8fa9ed06777fb2cb911cdc33b225751b5939e88a6c8e77f68d50ef, not saving cache.
+2026-12-16T06:41:13.7005116Z (node:5554) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-16T06:41:13.7006508Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-16T06:41:13.7184256Z Post job cleanup.
+2026-12-16T06:41:13.8047690Z [command]/usr/bin/git version
+2026-12-16T06:41:13.8087225Z git version 2.56.1
+2026-12-16T06:41:13.8124499Z Temporarily overriding HOME='/home/runner/work/_temp/54e9a203-e799-4673-a4da-4ca3b6e70a78' before making global git config changes
+2026-12-16T06:41:13.8125945Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-16T06:41:13.8130128Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/board/board
+2026-12-16T06:41:13.8169632Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-16T06:41:13.8206291Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-16T06:41:13.8496911Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-16T06:41:13.8523622Z http.https://github.com/.extraheader
+2026-12-16T06:41:13.8534747Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+2026-12-16T06:41:13.8568734Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-16T06:41:13.8844651Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-16T06:41:13.8878414Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-16T06:41:13.9304617Z Cleaning up orphan processes
+2026-12-16T06:41:13.9695604Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, astral-sh/setup-uv@v6. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
