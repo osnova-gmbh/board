@@ -524,7 +524,8 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         saved = json.loads(path.read_text(encoding="utf-8"))
         assert saved["threads"]["T509"]["hold"]["stop"] is True
         assert saved["threads"]["T509"]["hold"]["why"] == "wait for my decision"
-        assert next(m for m in saved["messages"] if m["id"] == "queued-native-work")["state"] == "stopped"
+        live_state = context.request.get(url + "/api/state").json()
+        assert next(m for m in live_state["messages"] if m["id"] == "queued-native-work")["state"] == "stopped"
         assert saved["threads"]["T509"]["cloudSid"] == "remote"
         assert not guard.exists()
         archive = guard.parent / "abandoned" / (guard.name + "-" + hashlib.sha256(b"r1").hexdigest())

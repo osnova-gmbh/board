@@ -8,12 +8,10 @@ import json
 import os
 import pathlib
 import re
-import sqlite3
 import time
-import uuid
 from typing import Any
 
-from . import config, store
+from . import config, db as board_db, store
 
 CHECK = re.compile(r"Check Cloud thread ([A-Za-z0-9-]+) \(message ([A-Za-z0-9-]+)\)")
 WAIT = ("Cloud request unresolved: the remote turn may still be running. "
@@ -314,34 +312,14 @@ def _linked(path: pathlib.Path) -> bool:
         return True
 
 
-def _verify_index(connection: sqlite3.Connection) -> None:
-    fence = _index_file().with_suffix(".required")
-    if not fence.exists():
-        return
-    try:
-        expected = json.loads(fence.read_text(encoding="utf-8"))["identity"]
-        found = connection.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()
-        if not expected or not found or found[0] != expected:
-            raise ValueError("identity mismatch")
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise sqlite3.DatabaseError("cloud request replay index fence is invalid") from error
-
-
 def _indexed(kind: str, key: str, *, uncertain: bool) -> bool:
     db = _index_file()
+    fence = db.with_suffix(".required")
     if not db.exists():
-        return uncertain if db.with_suffix(".required").exists() else False
+        return uncertain if fence.exists() else False
     if _linked(db) or _linked(db.parent):
         return uncertain
-    try:
-        connection = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
-        try:
-            _verify_index(connection)
-            return connection.execute("SELECT 1 FROM receipts WHERE kind=? AND key=?", (kind, key)).fetchone() is not None
-        finally:
-            connection.close()
-    except sqlite3.Error:
-        return uncertain  # never forget replay protection on an unreadable index
+    return board_db.SqliteBoardStore.cloud_receipt_exists(db, fence, kind, key, uncertain=uncertain)
 
 
 def seen(path: pathlib.Path, message: str) -> bool:
@@ -368,23 +346,11 @@ def compact(now: float | None = None) -> int:
     if db.exists() and _linked(db):
         return 0
     fence = db.with_suffix(".required")
-    if fence.exists() and not db.exists():
-        raise sqlite3.DatabaseError("cloud request replay index is missing; restore it before cleanup")
     if fence.exists() and _linked(fence):
         return 0
-    connection = sqlite3.connect(db, timeout=5)
+    connection = board_db.SqliteBoardStore.open_cloud_receipt_index(db, fence, _write_json)
     count = 0
     try:
-        connection.execute("PRAGMA synchronous=FULL")
-        _verify_index(connection)
-        connection.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT)")
-        row = connection.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()
-        identity = row[0] if row else uuid.uuid4().hex
-        connection.execute("INSERT OR IGNORE INTO metadata VALUES ('identity', ?)", (identity,))
-        connection.execute("CREATE TABLE IF NOT EXISTS receipts (kind TEXT, key TEXT, payload TEXT, PRIMARY KEY(kind,key))")
-        connection.commit()
-        if not fence.exists():
-            _write_json(fence, {"identity": identity})
         folder = root / "collected"
         if folder.is_dir() and not _linked(folder):
             for path in folder.glob("*.json"):
@@ -399,8 +365,8 @@ def compact(now: float | None = None) -> int:
                             or collected(guard(str(record["thread"])), str(record["message"])) != path):
                         continue
                     minimal = {k: record[k] for k in ("thread", "message", "run", "status", "at") if k in record}
-                    with connection:
-                        connection.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", ("message", path.stem, json.dumps(minimal)))
+                    board_db.SqliteBoardStore.put_cloud_receipts(
+                        connection, [("message", path.stem, json.dumps(minimal))])
                     path.unlink()  # only after the index transaction committed
                     count += 1
                 except (OSError, ValueError):
@@ -447,11 +413,10 @@ def compact(now: float | None = None) -> int:
                     if not safe:
                         continue
                     minimal = {k: record[k] for k in ("thread", "run", "session", "provider", "by", "reason", "at", "remote_status", "status") if k in record}
-                    with connection:
-                        for mid in record.get("blocked_messages") or []:
-                            marker = collected(guard(str(record["thread"])), str(mid))
-                            connection.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", ("message", marker.stem, '{"status":"abandoned"}'))
-                        connection.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", ("run", archive.name, json.dumps(minimal)))
+                    rows = [("message", collected(guard(str(record["thread"])), str(mid)).stem, '{"status":"abandoned"}')
+                            for mid in record.get("blocked_messages") or []]
+                    rows.append(("run", archive.name, json.dumps(minimal)))
+                    board_db.SqliteBoardStore.put_cloud_receipts(connection, rows)
                     for entry in payloads:
                         entry.unlink()
                     if (archive / "guard").exists():

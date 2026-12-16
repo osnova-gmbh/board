@@ -5,6 +5,7 @@ import io
 import os
 import pathlib
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -221,7 +222,7 @@ class Reconnect(unittest.TestCase):
         self.legacy()
         self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
         self.assertIn("blocked", cloudturns.reason(self.tid, self.thread, "m1"))
-        connection = cloudturns.sqlite3.connect(cloudturns._index_file())
+        connection = sqlite3.connect(cloudturns._index_file())
         try:
             row = connection.execute("SELECT payload FROM receipts WHERE kind='run' AND key=?", (archive.name,)).fetchone()
             self.assertEqual(json.loads(row[0])["by"], "user")
@@ -241,12 +242,12 @@ class Reconnect(unittest.TestCase):
         db.rename(backup)
         try:
             self.assertTrue(cloudturns.seen(path, "m1"))
-            with self.assertRaises(cloudturns.sqlite3.DatabaseError):
+            with self.assertRaises(sqlite3.DatabaseError):
                 cloudturns.compact()
             self.assertFalse(db.exists())
             db.write_bytes(b"")
             self.assertTrue(cloudturns.seen(path, "fresh-message"))
-            with self.assertRaises(cloudturns.sqlite3.DatabaseError):
+            with self.assertRaises(sqlite3.DatabaseError):
                 cloudturns.compact()
         finally:
             db.unlink(missing_ok=True)
