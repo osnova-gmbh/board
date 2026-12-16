@@ -1,0 +1,8 @@
+test_direct_and_file_intake_drop_explicit_incomplete_flag (__main__.Incomplete.test_direct_and_file_intake_drop_explicit_incomplete_flag) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.968s
+
+OK
+{"mode": "direct", "raw_limit_error": "The complete tool input is unavailable. This step was not run.", "intake_result": "card", "card_state": "waiting", "flag_retained": false, "input": {"message": "TRUNCATED_SCOPE_ONLY"}}
+{"mode": "file", "raw_limit_error": "The complete tool input is unavailable. This step was not run.", "intake_result": "card", "card_state": "waiting", "flag_retained": false, "input": {"message": "TRUNCATED_SCOPE_ONLY"}}

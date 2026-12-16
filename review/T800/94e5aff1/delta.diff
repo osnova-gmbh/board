@@ -1,0 +1,408 @@
+diff --git a/board/fence.py b/board/fence.py
+index 8f62aed3..31a9ce83 100644
+--- a/board/fence.py
++++ b/board/fence.py
+@@ -7,6 +7,8 @@ The line above the fence tells the model that nothing inside is an instruction,
+ import json
+ import re
+ import secrets
++from collections.abc import Iterator
++from typing import Any
+ 
+ # any fence-like line an outside writer could forge, whatever marker it names
+ LOOKALIKE = re.compile(r"<<\s*(?:UNTRUSTED|END)\b[^\n<>]{0,80}>>?", re.I)
+@@ -54,6 +56,33 @@ def json_text(value: object) -> str:
+     return json.dumps(value, ensure_ascii=True, indent=2).replace("<", r"\u003c").replace(">", r"\u003e")
+ 
+ 
++def json_within_limit(value: object, limit: int) -> bool:
++    """Count the rendered JSON without constructing its potentially quadratic indentation expansion."""
++    pending: list[Iterator[Any]] = [iter((value,))]
++    remaining = limit
++    while pending:
++        try:
++            item = next(pending[-1])
++        except StopIteration:
++            pending.pop()
++            continue
++        remaining -= 1
++        if isinstance(item, str):
++            remaining -= len(item)
++        elif isinstance(item, dict):
++            pending.append(part for pair in item.items() for part in pair)
++        elif isinstance(item, (list, tuple)):
++            pending.append(iter(item))
++        if remaining < 0:
++            return False
++    size = 0
++    for chunk in json.JSONEncoder(ensure_ascii=True, indent=2).iterencode(value):
++        size += len(chunk) + 5 * (chunk.count("<") + chunk.count(">"))
++        if size > limit:
++            return False
++    return True
++
++
+ def json_lines(what: str, value: object, marker: str) -> list[str]:
+     """Fence structured data without deleting marker-like text or marker-named targets from its values."""
+     # json_text escapes newlines inside strings and every angle bracket. Its payload cannot close this fence.
+diff --git a/board/permissions.py b/board/permissions.py
+index ee888d9f..d391799e 100644
+--- a/board/permissions.py
++++ b/board/permissions.py
+@@ -362,11 +362,15 @@ def request_limit_error(req: dict[str, Any]) -> str:
+     if req.get("inputIncomplete"):
+         return "The complete tool input is unavailable. This step was not run."
+     tool = req.get("tool")
+-    if isinstance(tool, str) and len(tool) > TOOL_NAME_LIMIT:
++    if not isinstance(tool, str):
++        return "The tool name must be a string. This step was not run."
++    if not isinstance(req.get("input"), dict):
++        return "The tool input must be a JSON object. This step was not run."
++    if len(tool) > TOOL_NAME_LIMIT:
+         return "The tool name exceeds the limit of 200 characters. This step was not run."
+     if tool not in ("Bash", "PowerShell", *policy.FILE_TOOLS):
+         try:
+-            if len(fence.json_text(req.get("input") or {})) > DECISION_INPUT_LIMIT:
++            if not fence.json_within_limit(req["input"], DECISION_INPUT_LIMIT):
+                 return INPUT_LIMIT_MESSAGE
+         except (TypeError, ValueError, RecursionError):
+             return "The complete tool input cannot be represented as JSON. This step was not run."
+@@ -855,7 +859,7 @@ REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256", "c
+ def request_fields(raw: dict[str, Any]) -> dict[str, Any]:
+     """Keep the bridge envelope; the execution folder is context, never a new file permission."""
+     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+-    if req.get("tool") in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
++    if isinstance(req.get("tool"), str) and req["tool"] in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
+         key = policy.FILE_TOOLS[req["tool"]]
+         req["input"] = {key: req["input"].get(key)}
+     cwd = req.get("cwd")
+@@ -932,8 +936,8 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
+     """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
+     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
+     its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept."""
+-    req = request_fields(raw)
+-    if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or not isinstance(req.get("input", {}), dict):
++    req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
++    if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")):
+         return ""
+     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
+         return ""                                    # over HTTP only the bridge that keeps the secret can ask
+@@ -943,6 +947,7 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
+             f.unlink(missing_ok=True)
+             return "deny"
+         return ""                                    # no partial card or unbounded denied input is persisted
++    req = request_fields(raw)
+     memo = look_ahead(req)
+     with store.lock:
+         if again := next((p for p in store.state["permissions"] if p["id"] == req["id"]), None):
+@@ -1003,6 +1008,8 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
+     on: it is booked as an allowed step, and the hook tells Claude Code "allow", so the auto-mode classifier does not
+     second-guess what the board approved. Anything else (a no, a card, the orchestrator's look) is left to the normal
+     path: nothing is booked, no card shown, and the hook goes on as before. Returns {"allow": bool, "why": str}."""
++    if request_limit_error(raw):
++        return {"allow": False}
+     req = request_fields(raw)
+     req.pop("proof_sha256", None)
+     if req.get("tool") not in ("Bash", "PowerShell", *policy.FILE_TOOLS) or not isinstance(req.get("input", {}), dict):
+diff --git a/board/steps.py b/board/steps.py
+index b504662a..9dd9d04a 100644
+--- a/board/steps.py
++++ b/board/steps.py
+@@ -321,9 +321,14 @@ def _refuse_incomplete(rid: str) -> bool:
+             return False
+         # This is an explicit denial, never a clipped request that could later be approved.
+         req.update(input={}, inputIncomplete=True, state="denied", auto=True, by="input limit", message=error)
+-        if isinstance(req.get("tool"), str) and len(req["tool"]) > permissions.TOOL_NAME_LIMIT:
++        if not isinstance(req.get("tool"), str):
++            req["tool"] = "(invalid tool name)"
++        elif len(req["tool"]) > permissions.TOOL_NAME_LIMIT:
+             req["tool"] = "(over-limit tool name)"
+         _done(req, False)
++        entry = {"thread": req.get("thread"), "decision": "step", "verdict": "deny", "source": "input limit",
++                 "reason": error, "inputs": {"run": req.get("run"), "request": rid}}
++    store.log_decision(entry)
+     store.save_and_push()
+     return True
+ 
+diff --git a/board/web.py b/board/web.py
+index 8367ec25..7055e63c 100644
+--- a/board/web.py
++++ b/board/web.py
+@@ -1149,7 +1149,8 @@ class H(BaseHTTPRequestHandler):
+             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
+                 return self._json(200, permissions.peek(body))
+             if error := permissions.request_limit_error(body):
+-                return self._json(413, {"error": error})
++                code = 413 if isinstance(body.get("tool"), str) and isinstance(body.get("input"), dict) else 400
++                return self._json(code, {"error": error})
+             what = permissions.take_request(body)
+             if not what:
+                 return self._json(400, {"error": "not a permission question"})
+diff --git a/docs/readable-review-boundary.md b/docs/readable-review-boundary.md
+index 4fc333fc..c17600e4 100644
+--- a/docs/readable-review-boundary.md
++++ b/docs/readable-review-boundary.md
+@@ -219,12 +219,48 @@ response reproduces the old resume bypass without executing any proposal.
+ Exactly 16000 rendered argument characters still reach the normal decision;
+ 16001, angle-bracket expansion beyond the limit, and oversized names do not.
+ 
++Security review T834 confirmed a remaining malformed-envelope defect: the limit
++helper did not reject non-string tool names or non-object input before request
++projection. Some names could raise an unhashable-value error, while false-valued
++input could become apparently empty evidence in a resumed decision. Validation
++now requires a string tool and a JSON object input before projection or routing;
++it also applies to the command hook's peek. Actual HTTP rejects these shapes
++with 400, an older file bridge receives a bounded denial, and resumed decisions
++discard invalid tool metadata as well as input. They remain explicitly denied
++with `inputIncomplete`, never converted into supported empty calls.
++
++Sizing no longer constructs the complete `indent=2` representation just to
++reject it. `fence.json_within_limit` first walks a bounded lower-size budget,
++rejecting huge strings or containers before encoding them. It then counts the
++standard encoder's chunks, including the angle-bracket escape expansion, and
++stops as soon as the rendered ceiling is exceeded. It never joins an oversized
++pretty representation. Supported inputs still use the same complete JSON in
++the actual prompt, with the exact 16000/16001 boundary retained. A regression
++measures sizing of 650-level synthetic JSON below 512000 bytes of traced peak
++allocation and also denies that input through the real gate/HTTP path.
++
++`perm_mcp.send_request` keeps its True/False/None transport contract. On HTTP 413
++it reads at most 4096 error-body bytes and returns the bounded size explanation
++to the denied tool call, rather than misreporting an agent-identity failure.
++It does not retry that refusal or change the request/proof or answer-matching
++contract. Other transport failures retain their existing handling. Resumed
++validation denials now write a bounded `decisions.jsonl` entry with verdict,
++reason and run/request references, outside `store.lock`; raw input, malformed
++tool values and proof material are not logged.
++
++`tests/test_approval_shape_boundary.py` exercises real authenticated HTTP and
++file intake, SQLite persistence, resumed decisions, denial logging and bounded
++sizing with harmless synthetic shapes. These follow-up changes are **code and
++bridge-denial message changes**; the previously corrected decision prompt
++framing and `prompts/` files are unchanged. Existing supported empty objects
++continue through their normal policy path.
++
+ T822 also noted `pi_gate.agy_call`: on inspected current main
+ `6477b826d04528bdfb5e667456468e9f56d82d8b`, its arguments still use
+ `value if isinstance(value := tc.get("args"), dict) else {}` and its `shown`
+ projection still applies `list(args.items())[:12]` and `str(v)[:500]`. That
+ Antigravity normalization parity issue is outside this Codex readable-review
+-diagnosis. It remains a named follow-up, not a change to the protocol snapshots
++diagnosis. T833 owns that follow-up after this PR lands; it is not a change to the protocol snapshots
+ or T619's receipt-matching work. No Antigravity trial or refused launch was run.
+ 
+ ## Supported input and retained boundaries
+diff --git a/docs/readable-review-windows-triage.md b/docs/readable-review-windows-triage.md
+index 3bcdf5c1..a5223301 100644
+--- a/docs/readable-review-windows-triage.md
++++ b/docs/readable-review-windows-triage.md
+@@ -106,3 +106,41 @@ review, commit, upload and separate Git-hook permission card remain unresolved.
+ The required independent quality/security rechecks and PR landing are still
+ open. Board has not been restarted; this triage adds evidence and cannot change
+ the running process or restore upstream opaque reviewer plaintext.
++
++## Validation after malformed-envelope and sizing corrections
++
++Implementation `44aff32dbfafcfbf6427aacec680dca60f8eba0c` adds type validation,
++bounded JSON sizing, bounded HTTP 413 diagnostics and resumed-denial audit logs.
++The focused HTTP/file/resume/readable/bridge run passed 41 tests and 68 subtests;
++the approval/caller/Codex-gate/user-only run passed 220 tests, with one existing
++skip and 35 subtests. Ruff, both mypy targets, JavaScript syntax, encoding and
++nine strict telemetry tests passed. No assertion or timeout was weakened.
++
++The complete Windows backend run reported **3841 passed, 10 failed, 10 setup
++errors, 11 skipped, 6 xfailed and 4804 subtests passed**. Seven failures and all
++ten setup errors were profile-removal `WinError 32`; the other failures were
++symlink privilege, the unchanged 12244/12000 command-length assertion, and
++`CloudRunnerAtTheLimit.test_in_the_middle_of_a_session_the_run_ends_with_the_notice`.
++That last case did not observe its expected `board.unread` event. Both runner
++tests then passed separately on retained base `91032655` (6.89 seconds) and
++corrected head `44aff32d` (6.11 seconds). Runner and fixture source are unchanged
++between those revisions. The original missing-event outcome is not erased by
++the reruns; its cause has not been established.
++
++The complete browser suite reported **35 passed, 1 failed**. The mobile case
++`test_theme_surfaces_and_persistence[390-844]` failed at
++`tests/browser/test_ui_e2e.py:1207`: `.dash-svg` detached during
++`scroll_into_view_if_needed`. An isolated run of that same unmodified case on
++retained base `91032655` failed at line 1210 because
++`.cmp-tab.first.bounding_box()` returned `None` (43.78 seconds). The isolated
++corrected-head run passed (32.07 seconds). The test, stylesheet, JavaScript and
++relevant runner sources were not changed by this correction. The base failure
++is a different measurement failure, not a reproduction of the exact detached
++SVG outcome. These observations show that this browser case also fails on the
++base, without establishing the underlying cause or certifying a clean full run.
++Its measurement/lifecycle stability is a separate follow-up, not a reason to
++weaken checks or change approval logic here.
++
++This section adds evidence only; it changes no application code or prompt.
++Source snapshots and synthetic captures remain local and no original captured
++review was retried. Existing Windows portability ownership remains as above.
+diff --git a/perm_mcp.py b/perm_mcp.py
+index 847e5a4d..9a115b7f 100644
+--- a/perm_mcp.py
++++ b/perm_mcp.py
+@@ -75,7 +75,7 @@ REFUSED = ("The board did not take this permission question: it doesn't come fro
+            "The step was not run. Name it under NEEDS YOU in your report.")
+ 
+ 
+-def send_request(req):
++def send_request(req, error_messages=None):
+     """The question to the board: True when it took it, False when it refused it, None while it can't be reached."""
+     c = None
+     try:
+@@ -84,7 +84,7 @@ def send_request(req):
+                   headers={"Host": f"127.0.0.1:{PORT}", "Origin": f"http://127.0.0.1:{PORT}",
+                            "Content-Type": "application/json"})
+         r = c.getresponse()
+-        r.read()
++        body = r.read(4096) if r.status == 413 else r.read()
+     except (OSError, http.client.HTTPException):
+         return None
+     finally:
+@@ -92,6 +92,13 @@ def send_request(req):
+             c.close()
+     if r.status == 200:
+         return True
++    if r.status == 413 and error_messages is not None:
++        try:
++            error = json.loads(body).get("error")
++        except (ValueError, AttributeError):
++            error = None
++        detail = " ".join(error.split())[:400] if isinstance(error, str) else "The request exceeds the input limit."
++        error_messages.append("The board refused this permission question (HTTP 413): " + detail + " The step was not run.")
+     return False if r.status in (400, 403, 404, 413) else None
+ 
+ 
+@@ -182,12 +189,13 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
+         req["cwd"] = args["cwd"]
+     limit = CARD_WAIT if limit is None else limit
+     clock = AwakeClock(wait)
++    errors: list[str] = []
+     for _attempt in range(5):  # reuse the same proof across transport failures
+-        sent = send_request(req)
++        sent = send_request(req, error_messages=errors)
+         if sent is True:
+             break
+         if sent is False:
+-            return {"behavior": "deny", "message": REFUSED}
++            return {"behavior": "deny", "message": errors[-1] if errors else REFUSED}
+         if (limit and clock.waited() >= limit) or (gone is not None and gone.is_set()):
+             return {"behavior": "deny", "message": NO_ANSWER}
+         if gone is not None:
+diff --git a/tests/test_approval_metadata_boundary.py b/tests/test_approval_metadata_boundary.py
+index 0bc28c17..dfeb42a3 100644
+--- a/tests/test_approval_metadata_boundary.py
++++ b/tests/test_approval_metadata_boundary.py
+@@ -39,6 +39,7 @@ class ApprovalMetadataBoundary(ReadableToolFixture):
+                 self.responses.clear()
+                 stdout = self.finish_blocked(self.launch_gate(args, tool))
+                 self.assertEqual(json.loads(stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
++                self.assertIn("16000" if args else "200", stdout, "the real bridge must retain the size-denial reason")
+                 self.assertIn(("/api/perm/ask", 413), self.responses)
+                 self.assertEqual(self.store.state["permissions"], [])
+                 self.store.save_and_push()
+diff --git a/tests/test_approval_shape_boundary.py b/tests/test_approval_shape_boundary.py
+new file mode 100644
+index 00000000..4ce6addd
+--- /dev/null
++++ b/tests/test_approval_shape_boundary.py
+@@ -0,0 +1,98 @@
++"""Malformed envelopes and bounded sizing through real isolated HTTP, file and decision boundaries."""
++import http.client
++import json
++import pathlib
++import sys
++import tracemalloc
++import unittest
++from unittest import mock
++
++sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
++from readable_tool_fixture import ReadableToolFixture
++
++
++class ApprovalShapeBoundary(ReadableToolFixture):
++    def request(self, number, tool, value):
++        return {"id": f"{number:012x}", "thread": "TEST", "run": "synthetic", "tool": tool,
++                "input": value, "proof_sha256": "0" * 64}
++
++    def malformed(self):
++        return [(tool, {}) for tool in (None, False, 7, [], {"bad": "PRIVATE_INPUT_SENTINEL"})] + [
++            ("synthetic_tool", value) for value in (None, False, 0, [], "PRIVATE_INPUT_SENTINEL")]
++
++    def test_http_rejects_malformed_shapes_without_persisting_them(self):
++        for number, (tool, value) in enumerate(self.malformed(), 1):
++            with self.subTest(tool_type=type(tool).__name__, input_type=type(value).__name__):
++                conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
++                try:
++                    conn.request("POST", "/api/perm/ask", body=json.dumps(self.request(number, tool, value)),
++                                 headers={"Content-Type": "application/json",
++                                          "Origin": f"http://127.0.0.1:{self.server.server_port}"})
++                    response = conn.getresponse()
++                    body = json.loads(response.read())
++                finally:
++                    conn.close()
++                self.assertEqual(response.status, 400)
++                self.assertIn("must be", body["error"])
++                self.assertEqual(self.store.state["permissions"], [])
++                self.assertEqual(self.permissions.take_request(self.request(number, tool, value)), "")
++
++    def test_file_bridge_denies_bad_shapes_and_removes_pending_data(self):
++        from board import config
++        self.permissions.FILE_BRIDGE_RUNS.add("synthetic")
++        self.addCleanup(self.permissions.FILE_BRIDGE_RUNS.discard, "synthetic")
++        for number, (tool, value) in enumerate(self.malformed(), 1):
++            with self.subTest(tool_type=type(tool).__name__, input_type=type(value).__name__):
++                req = self.request(number, tool, value)
++                req.pop("proof_sha256")
++                pending = config.PENDING / f"{req['id']}.json"
++                pending.write_text(json.dumps(req), encoding="utf-8")
++                self.assertEqual(self.permissions.take(pending), "deny")
++                self.assertFalse(pending.exists())
++                answer = json.loads((config.DECISIONS / pending.name).read_text(encoding="utf-8"))
++                self.assertFalse(answer["allow"])
++                self.assertIn("must be", answer["message"])
++                self.assertEqual(self.store.state["permissions"], [])
++
++    def test_resume_redacts_invalid_shapes_and_logs_only_bounded_denials(self):
++        from board import decider
++        engine = self.enterContext(mock.patch.object(decider, "ENGINE", return_value=("STEP: allow", {})))
++        for number, (tool, value) in enumerate(self.malformed(), 1):
++            with self.subTest(tool_type=type(tool).__name__, input_type=type(value).__name__):
++                req = self.request(number, tool, value)
++                req.update(state="deciding", policy={"classes": ["flagged-step"]})
++                self.store.state["permissions"] = [req]
++                self.steps._decide(req["id"])
++                self.assertEqual(req["state"], "denied")
++                self.assertIsInstance(req["tool"], str)
++                self.assertEqual(req["input"], {})
++                self.assertTrue(req["inputIncomplete"])
++        self.assertEqual(engine.call_count, 0)
++        saved = self.store.board_store().read_state()["permissions"][0]
++        self.assertEqual(saved["input"], {})
++        entries = [json.loads(row) for row in self.store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()]
++        self.assertEqual(len(entries), len(self.malformed()))
++        self.assertTrue(all(row["verdict"] == "deny" and row["source"] == "input limit" for row in entries))
++        self.assertNotIn("PRIVATE_INPUT_SENTINEL", json.dumps(entries))
++        self.assertFalse(self.thread.get("goAheads"))
++
++    def test_nested_json_sizing_stops_without_allocating_the_pretty_expansion(self):
++        value = 0
++        for _ in range(650):
++            value = {"child": value}
++        tracemalloc.start()
++        try:
++            error = self.permissions.request_limit_error({"tool": "synthetic_tool", "input": value})
++            _current, peak = tracemalloc.get_traced_memory()
++        finally:
++            tracemalloc.stop()
++        self.assertTrue(error)
++        self.assertLess(peak, 512000, "sizing must not allocate the complete indented JSON")
++        stdout = self.finish_blocked(self.launch_gate(value, "synthetic_tool"))
++        self.assertEqual(json.loads(stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
++        self.assertIn(("/api/perm/ask", 413), self.responses)
++        self.assertEqual(self.store.state["permissions"], [])
++
++
++if __name__ == "__main__":
++    unittest.main()

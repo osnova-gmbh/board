@@ -1,0 +1,11 @@
+const fs=require('fs');
+const vm=require('vm');
+const s=fs.readFileSync('static/board.js','utf8');
+const start=s.indexOf('  const fileName=');
+const end=s.indexOf("  // the decision engine's latest decision",start);
+const context=vm.createContext({});
+vm.runInContext(s.slice(start,end)+';globalThis.renderDescription=describe;',context);
+const input={message:'a'.repeat(350),tail:'PROTECTED_TARGET_SENTINEL'};
+const result=context.renderDescription({tool:'Codex tool synthetic',input});
+console.log(JSON.stringify({inputLength:JSON.stringify(input).length,detailLength:result.detail.length,sentinelVisible:result.detail.includes('PROTECTED_TARGET_SENTINEL'),detail:result.detail}));
+if(result.detail.includes('PROTECTED_TARGET_SENTINEL')||result.detail.length!==301)process.exit(1);
