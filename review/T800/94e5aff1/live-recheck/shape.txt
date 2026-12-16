@@ -1,0 +1,9 @@
+test_file_bridge_denies_bad_shapes_and_removes_pending_data (__main__.ApprovalShapeBoundary.test_file_bridge_denies_bad_shapes_and_removes_pending_data) ... ok
+test_http_rejects_malformed_shapes_without_persisting_them (__main__.ApprovalShapeBoundary.test_http_rejects_malformed_shapes_without_persisting_them) ... ok
+test_nested_json_sizing_stops_without_allocating_the_pretty_expansion (__main__.ApprovalShapeBoundary.test_nested_json_sizing_stops_without_allocating_the_pretty_expansion) ... ok
+test_resume_redacts_invalid_shapes_and_logs_only_bounded_denials (__main__.ApprovalShapeBoundary.test_resume_redacts_invalid_shapes_and_logs_only_bounded_denials) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 1.335s
+
+OK

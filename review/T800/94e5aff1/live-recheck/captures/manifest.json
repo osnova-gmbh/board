@@ -1,0 +1,131 @@
+{
+  "screenshots": [
+    {
+      "path": "01_desktop_1440_main.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "02_desktop_1440_screens.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "screens"
+    },
+    {
+      "path": "03_desktop_1440_done_chat.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "done chat"
+    },
+    {
+      "path": "04_desktop_1440_quota.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "quota comparison"
+    },
+    {
+      "path": "04_desktop_1440_stats.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats"
+    },
+    {
+      "path": "04_mobile_390_stats.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "stats evidence"
+    },
+    {
+      "path": "05_desktop_1440_new_thread.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "new thread"
+    },
+    {
+      "path": "06_narrow_970_main.png",
+      "viewport": {
+        "width": 970,
+        "height": 800
+      },
+      "view": "main"
+    },
+    {
+      "path": "07_mobile_390_main.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "main"
+    },
+    {
+      "path": "08_desktop_1440_grouped.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "grouped"
+    },
+    {
+      "path": "09_desktop_1280_main.png",
+      "viewport": {
+        "width": 1280,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "10_accept_disabled.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "accepted"
+    },
+    {
+      "path": "11_desktop_1440_waiting.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "waiting"
+    },
+    {
+      "path": "12_mobile_390_waiting.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "waiting mobile"
+    }
+  ],
+  "videos": [],
+  "timings_ms": {
+    "cold_load_samples": [
+      1490.9805340030289,
+      789.4215890009946,
+      735.5023449999862
+    ],
+    "cold_load_median": 789.4215890009946,
+    "stats_warm": 70.5549369995424
+  },
+  "payload_bytes": {
+    "state_gzip": 18990,
+    "initial_sse": 310351
+  },
+  "errors": []
+}
