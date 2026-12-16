@@ -1,0 +1,34 @@
+name: test authenticity
+
+on:
+  pull_request:
+    paths:
+      - 'tests/**'
+      - '.github/workflows/test-authenticity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: authenticity-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  full-suite:
+    name: full pytest (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Chromium
+        run: uv run --python 3.11 --with pydantic --with pytest --with pytest-xdist --with playwright --with pip --with pyyaml python -m playwright install --with-deps chromium
+      - name: All non-browser tests
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with playwright --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile -q -p no:cacheprovider
+      - name: All browser tests
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with playwright --with pip --with pyyaml python -m pytest tests/browser -n auto --dist loadfile -v -p no:cacheprovider

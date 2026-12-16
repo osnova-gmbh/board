@@ -2,10 +2,12 @@
 import http.client
 import json
 import os
+import queue
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,7 +15,7 @@ SERVER = r'''
 import json, sys, threading
 from http.server import ThreadingHTTPServer
 sys.path.insert(0, sys.argv[1])
-from board import config, store, web
+from board import config, quiet, runs, store, web
 store.state.clear()
 store.state.update(json.loads(sys.stdin.readline()))
 store.flush()
@@ -37,6 +39,10 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
     finally:
         server.shutdown()
         worker.join(timeout=5)
+        quiet.RESTARTING.set()
+        for proc in list(store.procs.values()):
+            runs.kill_tree(proc)
+            proc.wait(timeout=5)
         store.flush()
 '''
 CALLER = r'''
@@ -60,6 +66,7 @@ class HTTPBoard(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
         self.env.update(BOARD_DATA=str(self.data), BOARD_SETTINGS=str(self.data / "settings.json"),
                         BOARD_AUTHORITY=str(self.data / "authority.md"), BOARD_POLICY="strict", BOARD_PORT="0")
+        self.prepare_environment(self.env)
         self.log = self.enterContext((self.data / "server.log").open("w+", encoding="utf-8"))
         self.proc = self.process(SERVER, str(ROOT))
         seed = {"threads": {tid: {"id": tid, "title": title, "goal": "g", "status": "need", "run": "idle",
@@ -69,10 +76,13 @@ class HTTPBoard(unittest.TestCase):
         self.prepare_seed(seed)
         self.proc.stdin.write(json.dumps(seed) + "\n")
         self.proc.stdin.flush()
-        self.port = json.loads(self.proc.stdout.readline())["port"]
+        self.port = json.loads(self.line(self.proc))["port"]
         self.origin = f"http://127.0.0.1:{self.port}"
         headers, _ = self.request("/login", expected=303, auth=False)
         self.cookie = headers["Set-Cookie"].split(";", 1)[0]
+
+    def prepare_environment(self, env):
+        """Configure only external executables before the production modules load."""
 
     def prepare_seed(self, seed):
         """Subclasses provide initial persisted scenario state before the server starts."""
@@ -80,6 +90,17 @@ class HTTPBoard(unittest.TestCase):
     def process(self, code, *args):
         proc = subprocess.Popen([sys.executable, "-B", "-I", "-u", "-c", code, *args], env=self.env,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8")
+
+        lines = queue.Queue()
+        proc._http_lines = lines
+
+        def read():
+            for line in proc.stdout:
+                lines.put(line)
+            lines.put("")
+
+        reader = threading.Thread(target=read)
+        reader.start()
 
         def close():
             proc.stdin.close()
@@ -90,21 +111,31 @@ class HTTPBoard(unittest.TestCase):
                 proc.wait(timeout=5)
                 self.fail("HTTP fixture process failed to stop")
             finally:
+                reader.join(timeout=5)
                 proc.stdout.close()
+                self.assertFalse(reader.is_alive(), "process output reader leaked")
             self.log.flush()
             self.log.seek(0)
             self.assertEqual(proc.returncode, 0, self.log.read())
         self.addCleanup(close)
         return proc
 
+    def line(self, proc):
+        try:
+            line = proc._http_lines.get(timeout=15)
+        except queue.Empty:
+            self.fail("timed out waiting for fixture process output")
+        self.assertTrue(line, "fixture process exited before responding")
+        return line
+
     def command(self, **body):
         self.proc.stdin.write(json.dumps(body) + "\n")
         self.proc.stdin.flush()
-        self.assertEqual(json.loads(self.proc.stdout.readline()), {"ok": True})
+        self.assertEqual(json.loads(self.line(self.proc)), {"ok": True})
 
     def caller(self, tid=None):
         proc = self.process(CALLER)
-        self.assertEqual(proc.stdout.readline().strip(), "ready")
+        self.assertEqual(self.line(proc).strip(), "ready")
         if tid:
             self.command(op="register", thread=tid, pid=proc.pid)
         return proc
@@ -115,7 +146,7 @@ class HTTPBoard(unittest.TestCase):
             headers["Cookie"] = self.cookie
         proc.stdin.write(json.dumps({"port": self.port, "path": path, "body": body, "headers": headers}) + "\n")
         proc.stdin.flush()
-        code, result = json.loads(proc.stdout.readline())
+        code, result = json.loads(self.line(proc))
         self.assertEqual(code, expected, result)
         return result
 
