@@ -684,6 +684,7 @@ def health_info() -> dict[str, Any]:
         branch = br_out if rc_br == 0 else ("HEAD" if folder else "")
         rc_st, dirty_out = _git_safe("status", "--porcelain", "--untracked-files=no")
         dirty = bool(rc_st == 0 and dirty_out)
+    from . import storage
     effective_mode = mode()
     return {
         "ok": True,
@@ -698,6 +699,7 @@ def health_info() -> dict[str, Any]:
         "saveProblem": bool(store.save_problem()),
         "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
         "canary": bool(store.CANARY),
+        "storage": storage.health_summary(),
     }
 
 
