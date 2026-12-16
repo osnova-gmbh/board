@@ -1,4 +1,6 @@
 """Independent exact-head experiments; only loopback HTTP and temporary Board state."""
+import copy
+import http.client
 import importlib.util
 import json
 import os
@@ -72,6 +74,28 @@ class Independent(boundary.ReadableToolBoundary):
             self.assertEqual(len(seen), 1)
             self.assertEqual(card['by'], 'orchestrator' if size == 16000 else 'input limit')
             print('BOUNDARY:', size, card['by'], 'hook denied')
+
+    def test_http_retry_requires_complete_identity(self):
+        proc, card = self.start_gate({'nested': {'tail': 'RESTRICTED'}, 'message': 'read-only'})
+        port = self.server.server_port
+        def post(body):
+            conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+            conn.request('POST', '/api/perm/ask', json.dumps(body),
+                         {'Content-Type': 'application/json', 'Origin': f'http://127.0.0.1:{port}'})
+            response = conn.getresponse()
+            code = response.status
+            response.read()
+            conn.close()
+            return code
+        self.assertEqual(post(card), 200)
+        for field, value in [('input', {'nested': {'tail': 'CHANGED'}, 'message': 'read-only'}),
+                             ('cwd', str(self.data / 'other')), ('tool', 'Other tool'),
+                             ('proof_sha256', '0' * 64)]:
+            changed = copy.deepcopy(card)
+            changed[field] = value
+            self.assertEqual(post(changed), 400, field)
+        self.assertEqual(json.loads(self.answer(proc, card, False))['hookSpecificOutput']['permissionDecision'], 'deny')
+        print('HTTP RETRY: same request accepted; changed nested input, cwd, tool or proof rejected.')
 
     def test_malformed_wire_fails_closed(self):
         for wire in ('{bad', '[]', '{"tool_name":"synthetic", "tool_input":' + '[' * 1200):

@@ -19,3 +19,21 @@ the board: http://127.0.0.1:34651
 FAILED
 tests/browser/test_ui_e2e.py::test_board made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:50319
+[] 
+FAILED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[readable] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:55657
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[torn] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:38373
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[empty] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:54271
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:45955
+FAILED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:55257
