@@ -1,236 +1,131 @@
 {
   "screenshots": [
     {
-      "path": "accept-orchestrator-1440.png",
+      "path": "01_desktop_1440_main.png",
       "viewport": {
         "width": 1440,
         "height": 900
       },
-      "view": "orchestrator accept"
+      "view": "main"
     },
     {
-      "path": "accept-orchestrator-390.png",
+      "path": "02_desktop_1440_screens.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "screens"
+    },
+    {
+      "path": "03_desktop_1440_done_chat.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "done chat"
+    },
+    {
+      "path": "04_desktop_1440_quota.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "quota comparison"
+    },
+    {
+      "path": "04_desktop_1440_stats.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats"
+    },
+    {
+      "path": "04_mobile_390_stats.png",
       "viewport": {
         "width": 390,
         "height": 844
       },
-      "view": "orchestrator accept"
+      "view": "stats evidence"
     },
     {
-      "path": "accept-orchestrator-970-wide-fonts.png",
+      "path": "05_desktop_1440_new_thread.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "new thread"
+    },
+    {
+      "path": "06_narrow_970_main.png",
       "viewport": {
         "width": 970,
-        "height": 900
+        "height": 800
       },
-      "view": "orchestrator accept"
+      "view": "main"
     },
     {
-      "path": "accept-orchestrator-970.png",
+      "path": "07_mobile_390_main.png",
       "viewport": {
-        "width": 970,
-        "height": 900
+        "width": 390,
+        "height": 844
       },
-      "view": "orchestrator accept"
+      "view": "main"
     },
     {
-      "path": "accept-row-1440.png",
+      "path": "08_desktop_1440_grouped.png",
       "viewport": {
         "width": 1440,
         "height": 900
       },
-      "view": "row accept"
+      "view": "grouped"
     },
     {
-      "path": "accept-row-390.png",
+      "path": "09_desktop_1280_main.png",
       "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "view": "row accept"
-    },
-    {
-      "path": "accept-row-970-wide-fonts.png",
-      "viewport": {
-        "width": 970,
+        "width": 1280,
         "height": 900
       },
-      "view": "row accept"
+      "view": "main"
     },
     {
-      "path": "accept-row-970.png",
+      "path": "10_accept_disabled.png",
       "viewport": {
-        "width": 970,
+        "width": 1440,
         "height": 900
       },
-      "view": "row accept"
+      "view": "accepted"
     },
     {
-      "path": "decisions-presets-1440-approve.png",
+      "path": "11_desktop_1440_waiting.png",
       "viewport": {
         "width": 1440,
-        "height": 1000
+        "height": 900
       },
-      "view": "Decisions presets: Approve for me"
+      "view": "waiting"
     },
     {
-      "path": "decisions-presets-1440-yolo.png",
-      "viewport": {
-        "width": 1440,
-        "height": 1000
-      },
-      "view": "Decisions presets: YOLO / Turbo"
-    },
-    {
-      "path": "decisions-presets-390-approve.png",
+      "path": "12_mobile_390_waiting.png",
       "viewport": {
         "width": 390,
         "height": 844
       },
-      "view": "Decisions presets: Approve for me"
-    },
-    {
-      "path": "decisions-presets-390-yolo.png",
-      "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "view": "Decisions presets: YOLO / Turbo"
-    },
-    {
-      "path": "settings-1440-decisions.png",
-      "viewport": {
-        "width": 1440,
-        "height": 1000
-      },
-      "view": "Settings: Decisions"
-    },
-    {
-      "path": "settings-1440-limits.png",
-      "viewport": {
-        "width": 1440,
-        "height": 1000
-      },
-      "view": "Settings: Limits & Safety"
-    },
-    {
-      "path": "settings-1440-paths.png",
-      "viewport": {
-        "width": 1440,
-        "height": 1000
-      },
-      "view": "Settings: Never Touch Paths"
-    },
-    {
-      "path": "settings-1440-repository-error.png",
-      "viewport": {
-        "width": 1440,
-        "height": 1000
-      },
-      "view": "Settings: visible repository error"
-    },
-    {
-      "path": "settings-1440-repository.png",
-      "viewport": {
-        "width": 1440,
-        "height": 1000
-      },
-      "view": "Settings: repository controls"
-    },
-    {
-      "path": "settings-1440-reviews.png",
-      "viewport": {
-        "width": 1440,
-        "height": 1000
-      },
-      "view": "Settings: Reviews"
-    },
-    {
-      "path": "settings-1440-runs.png",
-      "viewport": {
-        "width": 1440,
-        "height": 1000
-      },
-      "view": "Settings: Runs"
-    },
-    {
-      "path": "settings-390-decisions.png",
-      "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "view": "Settings: Decisions"
-    },
-    {
-      "path": "settings-390-limits.png",
-      "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "view": "Settings: Limits & Safety"
-    },
-    {
-      "path": "settings-390-paths.png",
-      "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "view": "Settings: Never Touch Paths"
-    },
-    {
-      "path": "settings-390-repository-error.png",
-      "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "view": "Settings: visible repository error"
-    },
-    {
-      "path": "settings-390-repository.png",
-      "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "view": "Settings: repository controls"
-    },
-    {
-      "path": "settings-390-reviews.png",
-      "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "view": "Settings: Reviews"
-    },
-    {
-      "path": "settings-390-runs.png",
-      "viewport": {
-        "width": 390,
-        "height": 844
-      },
-      "view": "Settings: Runs"
+      "view": "waiting mobile"
     }
   ],
-  "videos": [
-    "settings-videos/page@2694c75765ef2104f0e08ff9be8ca45a.webm",
-    "settings-videos/page@fddae78627519d0bb0a138168d3d9e70.webm"
-  ],
-  "settings_verification": {
-    "1440": {
-      "revision": "5dd072c36f8b318bc4210dd58cb0b27be5ae914b",
-      "url": "http://127.0.0.1:49101",
-      "settings_file": "/tmp/pytest-of-agent/pytest-7/test_settings_four_tabs_persis0/settings.json",
-      "policy_file": "/tmp/pytest-of-agent/pytest-7/test_settings_four_tabs_persis0/policy.json",
-      "browser_errors": [],
-      "video": "settings-videos/page@fddae78627519d0bb0a138168d3d9e70.webm",
-      "restart_persistence": "pass"
-    },
-    "390": {
-      "revision": "5dd072c36f8b318bc4210dd58cb0b27be5ae914b",
-      "url": "http://127.0.0.1:37209",
-      "settings_file": "/tmp/pytest-of-agent/pytest-7/test_settings_four_tabs_persis1/settings.json",
-      "policy_file": "/tmp/pytest-of-agent/pytest-7/test_settings_four_tabs_persis1/policy.json",
-      "browser_errors": [],
-      "video": "settings-videos/page@2694c75765ef2104f0e08ff9be8ca45a.webm",
-      "restart_persistence": "pass"
-    }
-  }
+  "videos": [],
+  "timings_ms": {
+    "cold_load_samples": [
+      2745.4727089998414,
+      877.1119699999872,
+      1840.5050100000153
+    ],
+    "cold_load_median": 1840.5050100000153,
+    "stats_warm": 31.91618000005292
+  },
+  "payload_bytes": {
+    "state_gzip": 19021,
+    "initial_sse": 310351
+  },
+  "errors": []
 }

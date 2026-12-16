@@ -1,0 +1,4 @@
+.                                                                        [100%]
+============================= slowest 1 durations ==============================
+0.67s call     tests/test_guard_reads_prohibitions.py::Speed::test_a_long_instruction_reads_fast
+1 passed in 0.81s

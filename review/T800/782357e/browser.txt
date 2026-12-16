@@ -132,3 +132,33 @@ the board: http://127.0.0.1:50397
 PASSED
 tests/browser/test_ui_e2e.py::test_snoozed_screens[390] made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:53079
+the board: http://127.0.0.1:59461
+PASSED
+
+=================================== FAILURES ===================================
+__________________________________ test_board __________________________________
+tests/browser/test_ui_e2e.py:458: in test_board
+    page.screenshot(path=OUT / f"failure-{sample}.png", full_page=True)
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:20506: in screenshot
+    self._sync(
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/page.py:1058: in screenshot
+    result = await self._channel.screenshot(
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: in run_async
+    return await func()
+           ^^^^^^^^^^^^
+E   playwright._impl._errors.TimeoutError: Page.screenshot: Timeout 6000ms exceeded.
+E   Call log:
+E     - taking page screenshot
+E     - waiting for fonts to load...
+E     - fonts loaded
+=========================== short test summary info ============================
+FAILED tests/browser/test_ui_e2e.py::test_board - playwright._impl._errors.Ti...
+=================== 1 failed, 35 passed in 622.55s (0:10:22) ===================
