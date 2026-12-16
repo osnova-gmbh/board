@@ -4,6 +4,10 @@
 
 PR721 is confirmed OPEN/unmerged at this head (assessment/pr-state.json; final-pr-state.json). Original e56047e0d7abfb197c472d9841deacc997dad070 and intervening782357e/2ce73e8/3d7d345/1ed93835 verdicts remain preserved as superseded revisions. Review-only branch/worktree, no shared history rewrite or implementation edits.
 
+## Reconciliation update — decision llwjdqjm
+
+See [skip identities, source reasons, historical classification and native results](skip-reconciliation/assessment.md). Nine CI skips are2Windows ACL/sharing tests plus7Windows browser-lifecycle cases from main in test merge5f004128, not nine skipped approval cases at standalone head. Full PR CI covers that integration tree; changed approval sources are identical to the head, independently tested locally. Fresh exact-head native workflow49741269655 passed49affected-path tests (9boundary/35receipt/5metadata), no failures/skips. This supersedes any implication below that native changed-path behavior remains untested. Full native backend/browser coverage and historical causal explanations remain documented limitations, not current findings or pending T800 work. Detailed original evidence remains preserved.
+
 ## Scope and source assessment
 
 Read the cumulative review history and actual seven-file delta from last fully assessed1ed93835 (delta.diff): board/permissions.py, board/steps.py, board/web.py, docs/readable-review-boundary.md, tests/readable_tool_fixture.py, tests/test_readable_tool_boundary.py and tests/test_approval_metadata_boundary.py. Tests share the extracted real HTTP/gate fixture; they do not replace the flow with mocks. No prompts/ file changes; generated prompt code does change. The new documentation correctly distinguishes T822's metadata/admission findings from the earlier representation fix.

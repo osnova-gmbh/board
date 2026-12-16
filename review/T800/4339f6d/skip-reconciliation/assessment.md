@@ -38,3 +38,16 @@ Already retained exact-head real trials:9boundary+5metadata+35receipt pass;6addi
 To close relevant native approval-path uncertainty, a temporary review-only harness windows-focused.yml checks out immutable4339f6d and executes those9boundary,35receipt,5metadata tests on windows-latest. The orchestration commit37cbffbd differs from the tested code; log verification requires T800_TESTED_SOURCE exact4339f6d. Workflow restored immediately in3f7916fc; implementation/tests unchanged. Native outcome/metadata retained alongside this report once completed. This does not retry/fix T803's unrelated seven lifecycle tests or establish full native browser coverage.
 
 Original opaque upstream input is not restored; controlled engine output proves enforcement not live-model judgment. External models are prohibited, so that scope limitation is not pending work. Existing documented /api/send failure remains: `URLError <urlopen error [Errno 111] Connection refused>` at127.0.0.1:7820 before session/POST (../delivery.txt); no alternate route or delivery retry.
+
+## Completed native result and verdict
+
+**Native workflow49741269655/job153230321855 SUCCESS**. Actual logged `T800_TESTED_SOURCE=4339f6d91260e1d5fd89b79c25765c06ec3bffb2`: **9boundary tests passed11.544s;35gate/receipt tests passed57.142s;5metadata/admission/persistence/prompt tests passed2.851s**. Full native job log and final metadata retained. No failures/skips in these49tests. Fresh runner tests use real gate subprocesses/HTTP/tempSQLite; engine-only fixtures do not establish live-model judgment. Orchestration SHA37cbffbd is not misrepresented as implementation SHA.
+
+**Final CONCERNS at4339f6d; no remaining actionable MUST FIX/SHOULD FIX.** Nine CI platform skips do not leave required changed approval-input/decision-prompt behavior unverified: exact-head Linux trials and now exact-head native49tests exercise it. Remaining limits are absence of a full native Windows backend/browser run at4339f6d and lack of causal diagnosis for historical failures, not an incomplete required behavior check or pending prohibited model test. Separate skipped Windows ACL/reader/browser lifecycle functions are not newly added approval logic. Preserve T798/T799/T803 ownership; ORCH/landing owner can assess those independent concerns, not a new task for T800.
+
+The original head is superseded; current review completion remains valid at the confirmed target. No new delivery attempt: existing ../delivery.txt exact connection-refused failure remains retained and reported to ORCH, satisfying fallback with no alternate route. No implementation/live-state changes, merge or publication. Review-only native workflow override restored; final diff against target workflow empty.
+
+DONE: Nine skips identified and reasons reproduced; historical limitations reconciled; exact-head native affected-path verification passed.
+LEFT: nothing
+NEEDS YOU: nothing
+GOAL REACHED: yes
