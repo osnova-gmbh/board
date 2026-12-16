@@ -235,7 +235,7 @@ def test_normal_saves_write_zero_bytes_to_state_json_and_existing_v1_db_gains_ru
         cloudturns.claim({"thread": "T1", "message": "m1", "run": "r1", "request_guard": str(cloudturns.guard("T1"))})
         assert cloudturns.has_guard("T1")
         with sqlite3.connect(config.DATA / "board.db") as con:
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 1
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 2
             assert con.execute("SELECT COUNT(*) FROM runs WHERE kind='guard' AND state='active'").fetchone()[0] == 1
     """)
 

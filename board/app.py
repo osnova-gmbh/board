@@ -197,6 +197,7 @@ def main() -> None:
             canary.serve_forever()
         return
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
+    store.board_store().recover_reservations()
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
     from .engines import codex_cloud
     codex_cloud.check_login()

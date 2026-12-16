@@ -40,6 +40,13 @@ class IdempotencyConflict(Exception):
     code = "idempotency_conflict"
 
 
+class CapacityError(Exception):
+    def __init__(self, sender: bool):
+        self.status = 429 if sender else 503
+        self.code = "backend_overloaded" if sender else "capacity_unavailable"
+        super().__init__(self.code)
+
+
 class FinishedMessageConflict(ValueError):
     """A snapshot tried to replace content already committed as finished history."""
 
@@ -80,6 +87,14 @@ class BoardStore(Protocol):
     def write_state(self, state: dict[str, Any]) -> None: ...
     def get_thread(self, thread_id: str) -> tuple[dict[str, Any], int] | None: ...
     def put_thread(self, thread_id: str, body: dict[str, Any], expected_rev: int) -> int: ...
+    def reserve(self, scope: str, principal_id: str, op: str, key: str, envelope: dict[str, Any],
+                sender_limit: int, global_limit: int) -> int | dict[str, Any]: ...
+    def enqueue(self, seq: int, entry: dict[str, Any], receipt: dict[str, Any]) -> None: ...
+    def finish(self, seq: int, receipt: dict[str, Any] | None) -> None: ...
+    def recover_queue(self) -> list[dict[str, Any]]: ...
+    def recover_reservations(self) -> None: ...
+    def event(self, thread: str, principal: str, kind: str, correlation: str, cause: str,
+              ext: dict[str, Any], effective: str | None = None) -> dict[str, Any]: ...
     def accept(self, scope: str, principal_id: str, op: str, key: str,
                envelope: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -197,11 +212,12 @@ class SqliteBoardStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as con:
             version = con.execute("PRAGMA user_version").fetchone()[0]
-            if version > 1:
+            if version > 2:
                 raise ValueError(f"Unsupported Board database schema {version}")
             if version == 0:
-                con.executescript('''
-                    BEGIN IMMEDIATE;
+                con.execute("BEGIN IMMEDIATE")
+                if con.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    schema = '''
                     CREATE TABLE IF NOT EXISTS threads (
                         id TEXT PRIMARY KEY, rev INTEGER NOT NULL, status TEXT, updated_at TEXT,
                         owner_principal_id TEXT, body_json TEXT NOT NULL);
@@ -240,8 +256,27 @@ class SqliteBoardStore:
                         effective_principal_id TEXT, correlation_id TEXT, causation_id TEXT, kind TEXT,
                         payload_json TEXT, record_hash TEXT, created_at TEXT);
                     PRAGMA user_version=1;
-                    COMMIT;
-                ''')
+                    '''
+                    for statement in schema.split(";"):
+                        if statement.strip():
+                            con.execute(statement)
+                con.commit()
+
+            if version < 2:
+                con.execute("BEGIN IMMEDIATE")
+                # A concurrent opener may already have upgraded the database.
+                if con.execute("PRAGMA user_version").fetchone()[0] == 1:
+                    con.execute("ALTER TABLE inbox ADD COLUMN recovery_json TEXT")
+                    con.execute("ALTER TABLE inbox ADD COLUMN message_id TEXT")
+                    con.execute("CREATE INDEX inbox_pending ON inbox(state, principal_id)")
+                    for table, guard in (("audit_events", ""), ("inbox", "WHEN OLD.state='settled'")):
+                        for action in ("UPDATE", "DELETE"):
+                            con.execute(f"""CREATE TRIGGER {table}_{action} BEFORE {action} ON {table}
+                                {guard}
+                                BEGIN SELECT RAISE(ABORT, 'immutable'); END""")
+                    con.execute("PRAGMA user_version=2")
+                con.commit()
+
             if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone() is None:
                 con.execute("BEGIN IMMEDIATE")
                 try:
@@ -255,13 +290,18 @@ class SqliteBoardStore:
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
-        con = sqlite3.connect(self.path, timeout=5)
+        try:
+            con = sqlite3.connect(self.path, timeout=5)
+        except sqlite3.OperationalError as exc:
+            raise OSError(str(exc)) from exc
         try:
             con.execute("PRAGMA journal_mode=WAL")
             con.execute("PRAGMA synchronous=NORMAL")
             con.execute("PRAGMA busy_timeout=5000")
             con.execute("PRAGMA foreign_keys=ON")
             yield con
+        except sqlite3.OperationalError as exc:
+            raise OSError(str(exc)) from exc
         finally:
             con.close()
 
@@ -402,6 +442,19 @@ class SqliteBoardStore:
                 con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (tid,))
                 con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (tid,))
                 con.execute("DELETE FROM threads WHERE id=?", (tid,))
+            # A snapshot taken before admission must leave newer journal entries intact.
+            pending = con.execute(
+                    "SELECT seq,message_id,recovery_json,state FROM inbox WHERE state IN ('receiving','pending') AND message_id IS NOT NULL"
+            ).fetchall()
+            if pending:
+                states = {str(m.get("id")): m.get("state") for m in state.get("messages", [])}
+            for seq, mid, journal, phase in pending:
+                if journal and mid not in states:
+                    continue
+                if phase == "pending" and states.get(mid) not in ("queued", "running", "pending", "steering", "steered", "intake", "held"):
+                    con.execute("UPDATE inbox SET state='settled', recovery_json=NULL WHERE seq=?", (seq,))
+                elif journal:
+                    con.execute("UPDATE inbox SET recovery_json=NULL WHERE seq=?", (seq,))
             for key, value in values.items():
                 con.execute("INSERT INTO kv (key, rev, updated_at, value_json) VALUES (?, 1, ?, ?) "
                             "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json "
@@ -461,7 +514,15 @@ class SqliteBoardStore:
 
     def accept(self, scope: str, principal_id: str, op: str, key: str,
                envelope: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
-        """Durable receipt contract only; dispatch/mutation integration belongs to Phase 2."""
+        result = self._insert(scope, principal_id, op, key, envelope, receipt, 0, 0)
+        return receipt if isinstance(result, int) else result
+
+    def reserve(self, scope: str, principal_id: str, op: str, key: str, envelope: dict[str, Any],
+                sender_limit: int, global_limit: int) -> int | dict[str, Any]:
+        return self._insert(scope, principal_id, op, key, envelope, None, sender_limit, global_limit)
+
+    def _insert(self, scope: str, principal_id: str, op: str, key: str, envelope: dict[str, Any],
+                receipt: dict[str, Any] | None, sender_limit: int, global_limit: int) -> int | dict[str, Any]:
         encoded = canonical(envelope)
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         with self._transaction() as con:
@@ -470,13 +531,61 @@ class SqliteBoardStore:
             if row:
                 if row[0] != digest:
                     raise IdempotencyConflict(key)
+                if row[1] == "null":
+                    raise CapacityError(False)  # admission still in flight
                 return json.loads(row[1])
+            if receipt is None:
+                pending = "SELECT COUNT(*) FROM inbox WHERE state IN ('receiving','pending') AND op<>'deliver'"
+                if con.execute(pending + " AND principal_id=?", (principal_id,)).fetchone()[0] >= sender_limit:
+                    raise CapacityError(True)
+                if con.execute(pending).fetchone()[0] >= global_limit:
+                    raise CapacityError(False)
             seq = con.execute("SELECT COALESCE(MAX(seq), 0)+1 FROM inbox").fetchone()[0]
             con.execute("INSERT INTO inbox (seq, scope, principal_id, op, idempotency_key, request_hash, state, "
                         "envelope_json, receipt_json, created_at, retain_until, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (seq, scope, principal_id, op, key, digest, "settled", encoded, canonical(receipt), utc_stamp(),
-                         (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z"), envelope.get("expires_at")))
-            return receipt
+                        (seq, scope, principal_id, op, key, digest, "receiving" if receipt is None else "settled",
+                         encoded, canonical(receipt), utc_stamp(),
+                         (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z"), envelope.get("expires_at") if isinstance(envelope.get("expires_at"), str) else None))
+            return seq
+
+    def enqueue(self, seq: int, entry: dict[str, Any], receipt: dict[str, Any]) -> None:
+        with self._transaction() as con:
+            if not con.execute("UPDATE inbox SET recovery_json=?, message_id=?, receipt_json=? WHERE seq=? AND state='receiving'",
+                               (canonical(entry), entry["message"]["id"], canonical(receipt), seq)).rowcount:
+                raise RevisionConflict(seq)
+
+    def finish(self, seq: int, receipt: dict[str, Any] | None) -> None:
+        with self._transaction() as con:
+            if receipt is None:
+                con.execute("DELETE FROM inbox WHERE seq=? AND state='receiving' AND message_id IS NULL", (seq,))
+            else:
+                con.execute("UPDATE inbox SET receipt_json=?, state=CASE WHEN message_id IS NULL THEN 'settled' ELSE 'pending' END "
+                            "WHERE seq=? AND state='receiving'", (canonical(receipt), seq))
+
+    def recover_reservations(self) -> None:
+        """Only after claiming the server lock. Never redispatch an uncertain command."""
+        with self._transaction() as con:
+            con.execute("UPDATE inbox SET state='pending' WHERE state='receiving' AND message_id IS NOT NULL")
+            con.execute("UPDATE inbox SET state='settled', receipt_json=? WHERE state='receiving'",
+                        (canonical({"error": "outcome_unknown"}),))
+
+    def recover_queue(self) -> list[dict[str, Any]]:
+        with self._connection() as con:
+            return [json.loads(r[0]) for r in con.execute(
+                "SELECT recovery_json FROM inbox WHERE state IN ('receiving','pending') AND recovery_json IS NOT NULL ORDER BY seq")]
+
+    def event(self, thread: str, principal: str, kind: str, correlation: str, cause: str,
+              ext: dict[str, Any], effective: str | None = None) -> dict[str, Any]:
+        event = dict(event_id=str(uuid.uuid4()), actor_principal_id=principal, effective_principal_id=effective or principal,
+                     correlation_id=correlation, causation_id=cause, kind=kind, created_at=utc_stamp(), ext=ext)
+        event["record_hash"] = hashlib.sha256(canonical(event).encode()).hexdigest()
+        with self._transaction() as con:
+            seq = con.execute("SELECT COALESCE(MAX(seq), 0)+1 FROM audit_events").fetchone()[0]
+            con.execute("INSERT INTO audit_events (seq,event_id,thread_id,actor_principal_id,effective_principal_id,"
+                        "correlation_id,causation_id,kind,payload_json,record_hash,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                        (seq, event["event_id"], thread, principal, effective or principal, correlation, cause, kind,
+                         canonical({"ext": ext}), event["record_hash"], event["created_at"]))
+        return event
 
     @staticmethod
     @contextmanager

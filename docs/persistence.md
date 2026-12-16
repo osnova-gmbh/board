@@ -1,4 +1,4 @@
-# Phase 1 persistence
+# Board persistence
 
 Board uses a local `BOARD_DATA/board.db` through `BoardStore` in `board/db.py`.
 The adapter owns every SQL statement and all SQLite configuration. WAL,
@@ -7,7 +7,7 @@ on each connection. Connections close after each operation, including exceptions
 The schema version is transactional; newer unsupported versions fail closed.
 The twelve core tables (including `runs` for atomic cloud-request guards, receipts,
 replay tombstones and abandonment audits) have portable column types, explicit sequence allocation,
-application UUIDs and no triggers. Existing thread IDs are retained for compatibility;
+application UUIDs and four SQLite immutability guards. Existing thread IDs are retained for compatibility;
 message and permission rows use internal UUIDs while preserving legacy IDs in bodies.
 
 On the first save, Board preserves the complete recovered state as
@@ -41,8 +41,8 @@ into a fresh database rather than overwriting finished content in place.
 
 After the first successful database commit, **the database is authoritative**.
 Editing `state.json` no longer changes persisted Board state, and external file-lock
-holders on `state.json` cannot block or delay saves. The existing durable send journal is replayed over
-the database on restart and removed only after checkpointing. Before migration,
+holders on `state.json` cannot block or delay saves. The inbox journals new sends.
+Legacy Phase 1 files are replayed first and removed only after checkpointing. Before migration,
 legacy JSON recovery still selects the newest valid pending/tmp/state file. A legacy compact
 cache without its database fails loudly rather than starting with empty history.
 `state.pre-sqlite.json` is a migration backup, not a continuously updated mirror.
@@ -72,6 +72,63 @@ unsafe. Retain the migration backup until the observation period is complete.
 `accept` provides hash-matched durable receipt replay and a 409 idempotency conflict
 contract; it does not dispatch remote operations. Hashes use deterministic Python
 JSON for JSON-only envelopes, not a claim of RFC 8785 support for arbitrary numbers.
-Principal resolution, expiry/retention policy, transactional remote mutations,
+Expiry/retention policy, transactional remote mutations,
 outbox delivery, feed coalescing and HTTP envelope endpoints remain Phase 2/3 work.
 No AgentDB governance, RLS or counter triggers are installed.
+
+## Phase 2 admission and recovery
+
+Schema 2 upgrades version 1 in place, retaining its receipts. Only the SQLite
+adapter installs triggers. UPDATE and DELETE abort with `immutable` on
+`audit_events` and on inbox rows whose old state is settled. These guards
+do not authorize operations, maintain counts or compute hashes.
+
+The local HTTP inbox covers send (including ORCH, thread-to-thread notes and
+commands in words), continue, status, threads/new and threads/from-text.
+The key is the target thread (BOARD for creation), verified principal,
+operation and request_id, requestId or Idempotency-Key. Without a caller key
+each submission has its own UUID. SHA-256 covers sorted compact JSON without
+the key aliases. A changed request returns 409. Identical retries replay the
+receipt even after message archival. A retry while admission has no receipt
+yet gets a retryable 503. Default limits are 64 active requests per principal
+and 512 overall across targets. The former returns 429 backend_overloaded
+and the latter 503 capacity_unavailable, both with Retry-After of one second.
+
+Authentication and route authorization remain separate. The OS peer check
+can disqualify a cookie and an indeterminate peer cannot relay. Browser,
+relay, peer and verified driver identities occupy separate issuer namespaces.
+Driver key rotation retains the driver subject. Driver signatures do not
+enable remote HTTP access. Unidentified local callers share limited buckets.
+
+A short write transaction checks duplicates and limits before reserving a
+receiving row. Queue admission commits the message, thread delta and receipt
+together before launch. The snapshot writer clears the recovery patch only
+when it has the message. Pending rows consume capacity until the message
+leaves the open states. Startup replays patches in sequence and skips known
+message IDs. A command interrupted before any receipt or journal was written
+returns outcome_unknown on retry, avoiding a second external side effect.
+There is no distributed transaction with agent launch. The single Board
+writer owns startup reconciliation. A PostgreSQL adapter must serialize
+admission counts and key reservation together, for example by locking one
+admission row, and allocate sequence numbers safely under concurrent writes.
+
+## Event envelope and future convergence
+
+A finished run uses its run ID for correlation and its message ID for
+causation (run ID when absent). Python hashes canonical JSON of the core
+fields and ext before adding record_hash. The local sequence and thread
+index are outside that envelope. The payload stores ext, including reported
+engine, model, reasoning effort, cloud flag, own input including cache
+writes, output, cached reads, USD spend and elapsed milliseconds. Missing
+measurements are null. A cumulative Claude conversation bill cannot stand
+in for a run's spend. Like the usage ledger, telemetry is best effort.
+
+Prefer typed tables along the lines of factory.db's events, sprints and
+queue. Board needs different uniqueness, retention and update rules for
+thread revisions, mutable queued work and immutable audit history. An
+objects table would ease adding kinds but move those constraints into
+application dispatch or database-specific JSON indexes. Keep common
+identity and correlation fields portable and extend event JSON for new
+engine measurements. Promote fields to typed columns when a query or
+constraint needs them. PostgreSQL support here is a store contract, with
+no PostgreSQL server or adapter required for local Board.
