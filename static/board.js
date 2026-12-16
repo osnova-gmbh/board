@@ -1040,20 +1040,55 @@
     const attrs=`data-setting="${esc(it.key)}" id="setting-${esc(it.key)}"`;
     let input;
     if(it.type==="choice") input=`<select ${attrs}>${it.options.map(v=>`<option value="${esc(v)}"${v===it.value?" selected":""}>${esc(v==="local"?"this pc":v==="auto"&&it.key==="self_update.mode"?"auto with canary":v==="manual"?"manual — Update & Restart":v)}</option>`).join("")}</select>`;
+    else if(it.type==="bool") input=`<input ${attrs} type="checkbox"${it.value?" checked":""}>`;
     else if(it.type==="routes") input=`<div ${attrs}>${Object.entries(it.value).map(([f,t])=>routeRow(f,t)).join("")}<button class="button" type="button" data-add-route>Add route</button></div>`;
     else if(it.type==="mapping") input=`<textarea ${attrs} rows="3" placeholder='{"owner/repo":"trunk"}'>${esc(JSON.stringify(it.value,null,2))}</textarea>`;
     else input=`<input ${attrs} type="${["int","number"].includes(it.type)?"number":"text"}" ${it.min!==undefined?`min="${it.min}"`:""} ${it.max!==undefined?`max="${it.max}"`:""} value="${esc(it.type==="order"?it.value.join(" → "):it.value)}">`;
     return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}</div>`;
   }
 
+  function renderDecisionSettings(){
+    if(!settingsData) return;
+    const presets=settingsData.decision_presets||[], active=settingsData.decision_preset||"";
+    const box=$("decisions-presets");
+    if(box){
+      box.innerHTML=presets.map(p=>`<button type="button" class="decisions-preset" data-decision-preset="${esc(p.id)}" aria-pressed="${p.id===active}"><b>${esc(p.title)}</b><span>${esc(p.about)}</span></button>`).join("");
+      box.querySelectorAll("[data-decision-preset]").forEach(btn=>btn.onclick=async()=>{
+        const pid=btn.dataset.decisionPreset;
+        box.querySelectorAll("button").forEach(b=>{b.disabled=true;});
+        $("settings-status").textContent="Applying preset…";
+        try{
+          const d=await post("/api/decision-preset",{preset:pid});
+          if(d.settings) settingsData=d.settings;
+          if(d.policy&&Array.isArray(d.policy.groups)){ whoPol=d.policy; whoAsk=null; whoDraw(); }
+          renderDecisionSettings();
+          const chosen=(settingsData.decision_presets||[]).find(x=>x.id===pid);
+          $("settings-status").textContent=`Applied "${chosen?chosen.title:pid}" preset`;
+        }catch(e){
+          $("settings-status").textContent="Preset failed: "+e.message;
+        }finally{
+          box.querySelectorAll("button").forEach(b=>{b.disabled=false;});
+        }
+      });
+    }
+    const fields=settingsData.groups.filter(g=>g.name==="Decisions").flatMap(g=>g.items).map(settingField).join("");
+    $("settings-events").innerHTML=fields;
+    const autoEl=$("setting-auto_accept_complete"), minsEl=$("setting-auto_accept_complete_after_minutes");
+    if(autoEl&&minsEl){
+      minsEl.addEventListener("input",()=>{ if(Number(minsEl.value)>0) autoEl.checked=true; });
+      autoEl.addEventListener("change",()=>{ if(!autoEl.checked&&Number(minsEl.value)>0) minsEl.value="0"; });
+    }
+  }
+
   async function settingsOpen(){
     const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000); if(!r.ok) throw new Error("Could not load Settings");
     settingsData=await r.json();
     for(const [name,id] of Object.entries(settingsPanels)){
+      if(name==="Decisions") continue;
       const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).map(settingField).join("");
-      if(name==="Decisions") $("settings-events").innerHTML=fields;
-      else $(id).innerHTML=fields;
+      $(id).innerHTML=fields;
     }
+    renderDecisionSettings();
     $("settings-runs").insertAdjacentHTML("afterbegin",`<p id="settings-local-count">${settingsData.local_running} active local runs on this PC</p><p class="who-note">Size routing applies across all engines. Explicit thread models take priority.</p>`);
     $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
     $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
@@ -1088,14 +1123,18 @@
   $("settings-save").addEventListener("click",async()=>{
     const button=$("settings-save");button.disabled=true;
     try{
+      let latest=settingsData;
       for(const it of settingsData.groups.flatMap(g=>g.items)){
-        const el=document.querySelector(`[data-setting="${it.key}"]`); let value=el.value;
-        if(it.type==="routes"){value={};for(const row of el.querySelectorAll(".settings-route")){const [f,t]=row.querySelectorAll("select");if(value[f.value])throw new Error("Each From engine may appear only once");value[f.value]=t.value;}}
+        const el=document.querySelector(`[data-setting="${it.key}"]`); if(!el) continue;
+        let value=el.value;
+        if(it.type==="bool") value=Boolean(el.checked);
+        else if(it.type==="routes"){value={};for(const row of el.querySelectorAll(".settings-route")){const [f,t]=row.querySelectorAll("select");if(value[f.value])throw new Error("Each From engine may appear only once");value[f.value]=t.value;}}
         else if(it.type==="mapping")value=JSON.parse(value);
         else if(it.type==="order")value=value.split(/\s*(?:→|,)\s*/).filter(Boolean);
         else if(["int","number"].includes(it.type))value=Number(value);
-        if(JSON.stringify(value)!==JSON.stringify(it.value)){ await post("/api/run-settings",{key:it.key,value}); it.value=value; }
+        if(JSON.stringify(value)!==JSON.stringify(it.value)){ latest=await post("/api/run-settings",{key:it.key,value}); it.value=value; }
       }
+      if(latest&&latest.groups){ settingsData=latest; renderDecisionSettings(); }
       const d=await post("/api/policy",{never_touch:settingsRules}); if(d.policy)whoPol=d.policy;
       $("settings-status").textContent="Settings saved";
     }catch(e){$("settings-status").textContent="Save stopped: "+e.message+". Earlier changes may be saved.";}finally{button.disabled=false;}
