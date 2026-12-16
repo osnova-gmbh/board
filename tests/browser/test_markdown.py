@@ -99,7 +99,8 @@ def test_live_markdown(tmp_path, width):
             # The preview is intentionally bounded; inspect its complete DOM separately.
             expect(card.locator('.scr-body .md-h1')).to_have_text('Compact heading')
             assert card.locator('.scr-body').evaluate('(el)=>el.clientHeight <= parseFloat(getComputedStyle(el).fontSize)*17+1')
-            card.locator('.scr-full > summary').click()
+            if card.locator('.scr-full').get_attribute('open') is None:
+                card.locator('.scr-full > summary').click()
             expect(card.locator('.scr-fulltext')).to_be_visible()
             assert_markdown(card.locator('.scr-fulltext'))
             capture(page, [], f'markdown-screens-{width}-{dark}.png', 'Markdown Screens')
