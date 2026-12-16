@@ -210,3 +210,12 @@ deadline and the ten-second termination timeout followed by forced cleanup.
 Evidence: `/tmp/t733-t845-delayed-g20on3uz`. This is Linux fault injection of the
 reported conditions, not native Windows timing evidence. Normal production
 completion behavior and all earlier merged-source receipts remain preserved.
+
+Required full non-browser validation passed: 3869 passed, 12 skipped, 6 xfailed,
+4751 subtests passed in 425.53s (`/tmp/t733-t845-nonbrowser.log`). Strict telemetry
+passed 9 tests. The full browser run was not green: 37 passed and 1 failed in
+686.87s (`/tmp/t733-t845-browser.log`). The existing phone-theme case failed at
+`test_ui_e2e.py:1185` because `.batch-topic` detached during
+`scroll_into_view_if_needed`. No browser or application source was changed.
+A single exact-case recheck is used to assess reproducibility; the original
+failure remains evidence and is not converted into a full-suite pass.
