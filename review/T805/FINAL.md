@@ -27,3 +27,32 @@ A second scan found zero matching profile-prefix candidates in the current revie
 ## Closing status
 
 Review complete; fixture PASS; E1 closed. Privacy P1 handed off through ORCH-reported accepted Board routing; recipient acknowledgement and remediation unverified. Broader suite claims remain separately unverified. Implementation, prompt sources and live settings unchanged. Existing owner T799 retains remediation and landing; no replacement tasks created.
+
+## Checklist reconciliation — decision krmn5umi
+
+The original commissioned checklist is accounted for below; historical INCOMPLETE reports are superseded by the focused native assessment, not erased.
+
+| Requirement | Evidence or explicit limitation |
+| --- | --- |
+| Dedicated exact-head worktree/branch; preserve unrelated work | `REVIEW.md` records worktree creation directly at the requested SHA; all later commits contain review artifacts only. Parent checkout and T799 implementation worktree were not used for testing the changed file. |
+| Actual diff; only test-code changes | `REVIEW.md` records actual PR diff; `handoff/pr-files.txt` contains only `tests/test_settings.py`. Application and prompt sources unchanged. |
+| Head and CI status | Initial exact-head OPEN/unmerged API result and exact-head run 49718553100 retained in `followup/`; later MERGED status explicitly recorded in `privacy/inspection.json`. Checks watched in foreground. Windows job skipped; no green-CI/native-case equivalence claimed. |
+| Real argument-builder, runtime files, full prompt | `trial.py` and outputs exercise real files and builder, compare all six runtime copies to source, compare generated prompt to complete real rules plus prompt, and verify copied orchestrator source bytes. |
+| Short 12000 cap and no inline prompt | Source quotes in this report and `REVIEW.md`; original assertions preserved. Both standalone and shared-root independent negative controls reject inline mutation. |
+| Six hooks and complete argv; no silent trimming | `trial.py` checks six named matchers and full hook flags, copies full source files, round-trips entire 25-element argv through POSIX child. Exact-head test and inspected native probe leave corrected args intact. |
+| Long fixture with spaces; Windows quoting/UTF-16/NUL | `native-evidence/ASSESSMENT.md` records exact source formula, native shared values 12307/16214 including NUL, long path and actual Windows child equality through hash-matched test. No actual inner-hook-shell or Claude execution is claimed. |
+| Shared run_tmp nesting | Own `trial-shared.txt` plus native source import order and actual nested native paths in sanitized `native-evidence/pr.json`. |
+| Independent meaningful temp files and child; negative mutation | Own `trial.py`, standalone/shared outputs, 14 settings tests and 2 subtests. Own runtime was Linux; native transcript inspected separately, never presented as my own native run. |
+| Actual Windows CI command/results and retained native measurements | Workflow/smoke selection inspected in `REVIEW.md`; Windows CI skipped and smoke omits test_settings. Native transcript/harness/hash verification retained separately; reviewed as author-run evidence. |
+| Reported 214 tests/132 subtests/36 browser tests and broad failures | Native targeted transcript establishes reported 214/132 with platform skips. Broad native totals and 36-browser claim lack independently inspected raw proof and remain explicitly unverified. These do not negate separately evidenced required fixture cases. T798/T803 retain unrelated failures. |
+| Explicit verdict, sources, commands, results, limitations | This FINAL and linked original, native, privacy and handoff records provide them. Focused fixture PASS/E1 closed; privacy P1 separate; no overall privacy-clean or broad-suite-pass claim. |
+| Deliver every MUST FIX/SHOULD FIX; unavailable route fallback | Findings inventory has only E1 and P1, no MUST FIX. See delivery reconciliation below. |
+| No nested reviewer, implementation/live changes, merge or replacement tasks | No subagents, implementation/prompt/live-state edits or merge performed. Only review records and authorized findings relay attempted; existing owners preserved. |
+| Preserve evidence without unnecessary identifying copies | Current authored artifacts sanitized with disclosures; original bytes/hashes private, numeric measurements unchanged. Historical Git retention explicitly disclosed, no purge claimed. |
+
+### Findings delivery reconciliation and ownership
+
+- **E1 (SHOULD FIX, now CLOSED):** initial and follow-up `/api/send` attempts to T799 failed with connection refused; ORCH notification attempts also failed, with exact errors retained in `delivery.txt`, `followup/delivery.txt`, and thread reports addressed to ORCH. This satisfies the commissioned unavailable-delivery fallback. There is no accepted API receipt for E1 in T805's records, so literal successful API delivery cannot be asserted. The Board subsequently reported T799 answered with newly supplied exact-head native proof; T805 inspected that proof and closed E1. There is no remaining evidence request or delivery action for this closed finding.
+- **P1 (SHOULD FIX, handed off):** ORCH explicitly confirms normal Board `/api/send` accepted quoted P1 to T799 as **f84b60ae59** and reopened its row. T805 relies on that supplied routing receipt; it does not invent a direct local success. The required findings handoff is complete. Recipient acknowledgement and public-body remediation belong to **T799**, not an outstanding T805 review requirement.
+
+**What remains for T805: nothing under the commissioned independent assessment.** Every required assessment has evidence or a declared limitation, both findings have a recorded disposition, and the required P1 handoff has an accepted receipt. Closed E1 does not need another relay; privacy follow-through is T799's work. No extra runtime run, localhost retry, duplicate order, new review or remediation verification is pending for T805. If separately commissioned later, a targeted remediation readback would be new follow-up work, not a condition for completing this assessment.
