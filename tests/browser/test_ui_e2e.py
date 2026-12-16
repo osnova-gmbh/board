@@ -1151,7 +1151,10 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
         assert accepted.value.status == 200
         assert page.request.get("/api/state").json()["threads"]["T1"]["status"] == "done"
         expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
-        assert page.request.post("/api/snooze", data={"thread": "T2", "hours": 1}).ok
+        page.locator('#rows [data-snooze-open="T2"]').click()
+        with page.expect_response("**/api/snooze") as snoozed:
+            page.locator('#rows [data-thread="T2"][data-snooze="1"]').click()
+        assert snoozed.value.status == 200
         expect(feed.locator('[data-scr-open="T2"]')).to_have_count(0)
         page.reload()
         expect(feed.locator(".scr")).to_have_count(1)
