@@ -133,6 +133,15 @@ def queue(repo, cwd, p, tid):
     number, head = p["number"], p["headRefOid"]
     with store.lock:
         t = dict(store.state["threads"].get(tid) or {})
+    if not tid and reviewgate.setting_on():
+        # No thread report exists. Measure this PR directly before deciding whether it needs review.
+        diff = reviewgate.pr_diff(cwd, str(number))
+        if (diff.get("head") != head or str(diff.get("repo")).lower() != repo or not diff.get("diffHash")
+                or not diff.get("files") or diff.get("ci") != "green"):
+            return False
+        if reviewgate.judge(diff, "")["reviews"]:
+            repair(repo, cwd, p, "independent review required before landing", f"{repo}#{number}", "")
+            return False
     if tid and pr_recovery.review_required(repo, number, tid, head):
         if t.get("adoptedPr") and t.get("sweepReview") != head:
             msg = threads.enqueue(tid, f"Independently review https://github.com/{repo}/pull/{number} at {head}.",
@@ -142,7 +151,11 @@ def queue(repo, cwd, p, tid):
                     store.state["threads"][tid]["sweepReview"] = head
         return False
     gate = reviewgate.gate(tid, t) if tid else {}
-    if gate.keys() & {"review", "stop", "checks_required"}:
+    if gate.get("review"):
+        threads.enqueue(tid, f"Review https://github.com/{repo}/pull/{number} at {head}.",
+                        auto=True, review=gate["review"], recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
+        return False
+    if gate.keys() & {"stop", "checks_required"}:
         return False
     info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
         "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup"])
@@ -198,8 +211,10 @@ def sweep(repo, w, prs, now):
                 hanging.pop(key, None)
                 continue
             sig = pr["head"] + reason
-            previous = hanging.get(key, {}).get("sig")
-            hanging[key] = {"line": f"{key} {reason}, inactive {int(age/60)} min", "sig": sig, "owner": tid, "sweep": True}
+            notified = hanging.get(key, {}).get("notified")
+            hanging[key] = {"line": f"{key} {reason}, inactive {int(age/60)} min", "sig": sig, "owner": tid, "sweep": True, "notified": notified}
+            if reason == "Trunk ejection":
+                sent.pop(key, None)
             if not budget or not idle(tid):
                 continue
             if reason != "green and unqueued" and tid and store.state["threads"][tid].get("adoptedHead") == pr["head"]:
@@ -223,10 +238,9 @@ def sweep(repo, w, prs, now):
             owner = repair(repo, w["cwd"], p, reason, key, tid)
             with store.lock:
                 hanging[key]["owner"] = owner
-                if reason == "Trunk ejection":
-                    sent.pop(key, None)
-                if tid and previous != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
+                if tid and notified != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"], "now")
+                    hanging[key]["notified"] = sig
     with store.lock:
         for items in (hanging, sent):
             for key in list(items):

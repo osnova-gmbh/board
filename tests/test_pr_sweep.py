@@ -21,6 +21,7 @@ def pull(n, **fields):
     return {"number": n, "state": "OPEN", "headRefOid": str(n)*40, "headRefName": f"feature/{n}", "baseRefName": "main",
             "isDraft": False, "isCrossRepository": False, "mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE",
             "updatedAt": "2025-01-01T00:00:00Z", "url": f"https://github.com/{REPO}/pull/{n}", "comments": [],
+            "files": [{"path": "README.md", "additions": 1, "deletions": 0}], "additions": 1, "deletions": 0,
             "statusCheckRollup": [{"__typename": "CheckRun", "name": "tests", "conclusion": "SUCCESS"}], **fields}
 
 
@@ -28,7 +29,7 @@ def test_standing_sweep(tmp_path):
     calls = []
     pulls = [pull(1, statusCheckRollup=[{"__typename": "CheckRun", "name": "lint", "conclusion": "FAILURE",
                                         "detailsUrl": f"https://github.com/{REPO}/actions/runs/99/job/7"}]),
-             pull(2, mergeStateStatus="DIRTY"), pull(3), pull(4, isDraft=True), pull(5, headRefName="exp/test"),
+             pull(2, mergeStateStatus="DIRTY"), pull(3, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"), pull(4, isDraft=True), pull(5, headRefName="exp/test"),
              pull(6, isCrossRepository=True), pull(7, statusCheckRollup=[]), pull(8, reviewDecision="CHANGES_REQUESTED"),
              pull(9, statusCheckRollup=[{"name": "trunk-merge", "conclusion": "FAILURE"}])]
 
@@ -41,6 +42,8 @@ def test_standing_sweep(tmp_path):
                 data = pulls
             elif args[:2] == ["pr", "view"]:
                 data = pulls[int(args[2])-1]
+            elif args[:2] == ["pr", "diff"]:
+                data = "diff --git a/README.md b/README.md\n+++ b/README.md\n@@ -1 +1 @@\n+docs"
             elif args[:2] == ["pr", "comment"]:
                 data = f"https://github.com/{REPO}/pull/3#issuecomment-42"
             elif args[0] == "run":

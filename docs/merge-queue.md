@@ -113,3 +113,11 @@ Set `cloud_runs_max` in board-settings.json to a map such as
 `{"codex": 4, "antigravity": 2, "claude": 4}`. Positive integers cap simultaneous Board launches for each
 subscription provider, including reservations in progress. Omitted providers have no cap. Account cooldowns
 and subscription failover continue to use Board's continuity settings.
+
+## Standing PR recovery
+
+With `ci_watch` enabled, Board checks open PRs in known GitHub checkouts whose owner appears in policy `own_orgs`. A finished thread still supplies a checkout. An ORCH hold pauses the sweep. Individual holds keep the PR visible without starting work. The watch rotates repositories and processes up to 16 actionable PRs per repository per turn.
+
+Set `pr_unqueued_minutes` (default 10) and `pr_stale_hours` (default 24) in board-settings.json. Configure client exclusions with `excluded_client_repos` (a list of names or owner/name values) or the comma-separated environment variable `EXCLUDED_CLIENT_REPOS`. Opera is always excluded.
+
+The sweep skips drafts, exp/ and Trunk test branches, forks, protected source names and non-default targets. It reuses one Codex Cloud thread for an unowned repair. Conflict reports list exact paths when both commits are available locally and GitHub's changed paths as candidates otherwise. Green PRs pass through review and base checks. The sweep uses Trunk direct for osnova-gmbh/board with its admin-merge rule, and head-pinned direct landing elsewhere. A rejected queue operation stays visible in the review round.
