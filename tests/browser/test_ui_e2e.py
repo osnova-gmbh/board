@@ -800,7 +800,10 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
     thread = {"id": tid, "title": "isolated paid admission", "goal": "verify cap", "engine": "pi", "cwd": str(tmp_path),
               "status": "working", "run": "idle", "hold": {"by": "user", "why": "wait for test", "at": stamp}}
     message = {"id": "cap-message", "thread": tid, "text": "do not launch a paid model", "state": "queued", "at": stamp}
-    (tmp_path / "state.json").write_text(json.dumps({"threads": {tid: thread}, "messages": [message], "permissions": [], "alwaysAllowed": {}}))
+    orch = {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
+            "hold": {"by": "user", "why": "isolated paid-cap trial", "stop": True, "at": stamp}}
+    (tmp_path / "state.json").write_text(json.dumps({"threads": {tid: thread, "ORCH": orch}, "messages": [message],
+                                                    "permissions": [], "alwaysAllowed": {}, "orchRounds": {"on": False}}))
     (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False,
         "cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
     (tmp_path / "usage.jsonl").write_text(json.dumps({"ev": "start", "run": "past-paid-run", "thread": tid if cap_kind == "per_thread" else "Tother",
@@ -833,7 +836,8 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
         assert saved["state"] == "failed" and cap_kind.replace("_", " ") in saved["answer"]
         assert disk["threads"][tid]["run"] == "idle"
         assert not disk["threads"][tid].get("pid")
-        assert not (tmp_path / "runs").exists()
+        run_folders = tmp_path / "runs"
+        assert not run_folders.exists(), sorted(p.name for p in run_folders.iterdir())
         observed = page.request.get(url + "/api/state").json()["threads"][tid]
         assert "cost cap" in observed["needs"]
         browser.close()
