@@ -16,7 +16,6 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = r'''
 import importlib, json, os, pathlib, sys, threading, time, traceback
-from http.server import ThreadingHTTPServer
 sys.path.insert(0, sys.argv[1])
 security = None
 if os.environ.get("BOARD_HTTP_DISABLE_DEBUG") == "1":
@@ -34,19 +33,19 @@ def dump_threads():
             traceback.print_stack(frame, file=sys.stderr)
 watchdog = threading.Thread(target=dump_threads, daemon=True)
 watchdog.start()
-from board import config, quiet, runs, store, web
+from board import app, config, quiet, runs, store, web
 store.state.clear()
 control = pathlib.Path(sys.argv[2])
 store.state.update(json.loads((control / "seed.json").read_text(encoding="utf-8")))
 store.flush()
-with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
+with app.Server(("127.0.0.1", 0), web.H) as server:
     port = server.server_port
     config.PORT = port
     os.environ["BOARD_PORT"] = str(port)
     server.RequestHandlerClass = importlib.reload(web).H
     worker = threading.Thread(target=server.serve_forever, args=(0.02,))
     worker.start()
-    print(json.dumps({"port": port}), file=protocol, flush=True)
+    print(json.dumps({"port": port, "pid": os.getpid()}), file=protocol, flush=True)
     try:
         while not (control / "stop").exists():
             for path in sorted(control.glob("command-*.json")):
@@ -144,7 +143,9 @@ class HTTPBoard(unittest.TestCase):
         self.control.mkdir()
         (self.control / "seed.json").write_text(json.dumps(seed), encoding="utf-8")
         self.proc = self.process(SERVER, str(ROOT), str(self.control), control=self.control)
-        self.port = json.loads(self.line(self.proc))["port"]
+        server = json.loads(self.line(self.proc))
+        self.port = server["port"]
+        self.server_pid = server["pid"]
         self.env["BOARD_PORT"] = str(self.port)
         self.origin = f"http://127.0.0.1:{self.port}"
         headers, _ = self.request("/login", expected=303, auth=False)

@@ -1,0 +1,27 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ SendCapacity.test_replay_precedes_actual_sender_capacity_and_conflicting_reuse_is_refused _
+
+self = <test_send_capacity_http.SendCapacity testMethod=test_replay_precedes_actual_sender_capacity_and_conflicting_reuse_is_refused>
+
+    def test_replay_precedes_actual_sender_capacity_and_conflicting_reuse_is_refused(self):
+        _, receipt = self.send('accepted only once', 'stable')
+        before = self.snapshot()
+        seqs = self.fill()
+        try:
+            self.assertEqual(self.send('accepted only once', 'stable')[1], receipt)
+            self.assertEqual(self.send('changed', 'stable', expected=409)[1],
+                             {'error': 'idempotency_conflict'})
+>           headers, result = self.send('new', 'new', expected=429)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.scratch/t673/capacity-mutation/tests/test_send_capacity_http.py:52: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.scratch/t673/capacity-mutation/tests/test_send_capacity_http.py:40: in send
+    headers, raw = self.request('/api/send', {'thread': 'T5', 'text': text, 'by': 'you',
+.scratch/t673/capacity-mutation/tests/http_board.py:288: in request
+    self.assertEqual(response.status, expected, raw)
+E   AssertionError: 200 != 429 : b'{"ok":true,"queued":true,"id":"b140875a2e"}'
+=========================== short test summary info ============================
+FAILED .scratch/t673/capacity-mutation/tests/test_send_capacity_http.py::SendCapacity::test_replay_precedes_actual_sender_capacity_and_conflicting_reuse_is_refused
+1 failed in 4.79s

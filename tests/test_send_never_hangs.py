@@ -228,20 +228,6 @@ class PageNeverStuck(unittest.TestCase):
                      " console.log(JSON.stringify({a,b})); })();")
         self.assertEqual(got, {"a": {"ok": True, "queued": True}, "b": True})
 
-    def test_send_button_and_box_never_depend_on_a_running_thread(self):
-        got = ui.page_run("""
-          t.run="running"; renderPanel(); $("msg").value="next";
-          const snapshot=()=>[$("msg").disabled,$("orb").disabled,$("msg").value];
-          let release,request;
-          post=(path,body)=>new Promise((resolve,reject)=>{request=[path,body]; release=reject});
-          const before=snapshot(), pending=send("next",true), during=snapshot();
-          release(new Error("timeout")); await pending; const failed=snapshot();
-          post=async()=>({queued:true}); await send("next",true);
-          console.log(JSON.stringify([request,before,during,failed,snapshot()]));
-        """)
-        self.assertRegex(got[0][1].pop("request_id"), r"^\d+(-\d+){3}$")
-        self.assertEqual(got, [["/api/send", {"thread": "T1", "text": "next", "by": "you", "via": "typed"}],
-                               [False, False, "next"], [False, True, "next"], [False, False, "next"], [False, False, ""]])
 
 
 @unittest.skipUnless(ui.NODE, "node is not installed")

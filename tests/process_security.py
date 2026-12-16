@@ -1,5 +1,7 @@
 """Native security context for a disposable Board's process-inspection fault test."""
+import os
 import sys
+from contextlib import contextmanager
 
 
 def disable_debug_privilege():
@@ -68,3 +70,44 @@ def disable_debug_privilege():
                 'debug_was_enabled': bool((before or 0) & 2), 'debug_enabled': False}
     finally:
         kernel.CloseHandle(token)
+
+
+@contextmanager
+def suspended_process(pid):
+    """Suspend one owned disposable server, always resuming it before cleanup."""
+    if pid <= 0 or pid == os.getpid():
+        raise ValueError('only a disposable child may be suspended')
+    if sys.platform != 'win32':
+        import signal
+        os.kill(pid, signal.SIGSTOP)
+        try:
+            yield
+        finally:
+            os.kill(pid, signal.SIGCONT)
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    native = ctypes.WinDLL('ntdll')
+    kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    native.NtSuspendProcess.argtypes = [wintypes.HANDLE]
+    native.NtSuspendProcess.restype = wintypes.LONG
+    native.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    native.NtResumeProcess.restype = wintypes.LONG
+    handle = kernel.OpenProcess(0x800, False, pid)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        status = native.NtSuspendProcess(handle)
+        if status < 0:
+            raise OSError('NtSuspendProcess failed', status)
+        try:
+            yield
+        finally:
+            status = native.NtResumeProcess(handle)
+            if status < 0:
+                raise OSError('NtResumeProcess failed', status)
+    finally:
+        kernel.CloseHandle(handle)

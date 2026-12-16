@@ -2103,3 +2103,58 @@ def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_p
         expect(page.locator('#rows tr[data-t="T1"]')).to_be_visible()
         browser.close()
 
+
+
+# Performance and timeout behavior stays in this browser module. The helper uses
+# production HTTP/store/processes, doubling only the external paid provider CLI.
+sys.path.insert(0, str(ROOT / "tests"))
+from test_relay_live import RelayBoard
+from process_security import suspended_process
+
+
+class SendTimeout(RelayBoard):
+    def test_unresponsive_board_preserves_input_and_replays_once_after_recovery(self):
+        initial = 'Keep the actual run busy. FAKE-SLOW 120'
+        code, output = self.call('send', 'T5', initial)
+        self.assertEqual(code, 0, output)
+        self.addCleanup(self.request, '/api/threads/hold', {'thread': 'T5', 'why': 'test cleanup', 'stop': True})
+        text = 'Retain this follow-up through an actual HTTP timeout'
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                expect(page.locator('#msg')).to_be_enabled()
+                # Verify the real interpreter PID is this fixture's process (a
+                # Windows venv launcher may itself have a different PID).
+                self.assertTrue(self.evaluate('from board import peers; '
+                                             'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                             self.proc.pid, self.server_pid))
+                page.locator('#msg').fill(text)
+                with suspended_process(self.server_pid):
+                    with page.expect_request('**/api/send') as sent:
+                        page.locator('#msg').press('Enter')
+                    body = sent.value.post_data_json
+                    request_id = body['request_id']
+                    page.wait_for_function("""() => {
+                        const out = JSON.parse(localStorage.getItem('board.outbox') || '[]');
+                        return out.length === 1;
+                    }""", timeout=25000)
+                    outbox = page.evaluate("JSON.parse(localStorage.getItem('board.outbox'))")
+                    self.assertEqual((outbox[0]['text'], outbox[0]['request_id']), (text, request_id))
+                    expect(page.locator('#msg')).to_be_enabled()
+                    expect(page.locator('#orb')).to_be_enabled()
+                page.reload(wait_until='domcontentloaded')
+                page.wait_for_function("JSON.parse(localStorage.getItem('board.outbox') || '[]').length === 0",
+                                       timeout=25000)
+                saved = self.snapshot()
+                followups = [m for m in saved['messages'] if m.get('text') == text]
+                self.assertEqual(len(followups), 1)
+                _, raw = self.request('/api/send', body)
+                self.assertEqual(json.loads(raw)['id'], followups[0]['id'])
+                self.assertEqual(len([m for m in self.snapshot()['messages'] if m.get('text') == text]), 1)
+                self.assertEqual(len([m for m in saved['messages'] if m.get('text') == initial]), 1)
+            finally:
+                browser.close()
