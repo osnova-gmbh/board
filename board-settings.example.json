@@ -101,5 +101,20 @@
   "timeout_s": 300,
   "max_tests": 12
  },
- "_windows_staging_verify": "Optional bounded local Windows staging verification helper for Linux cloud branches touching Windows-specific paths/code. Set staging_dir (or env BOARD_STAGING_DIR) to an isolated staging checkout (never Main); Board fetches the branch into a clean detached worktree, runs targeted/smoke pytest, removes the worktree, and hands back a structured PASS/FAIL receipt."
+ "_windows_staging_verify": "Optional bounded local Windows staging verification helper for Linux cloud branches touching Windows-specific paths/code. Set staging_dir (or env BOARD_STAGING_DIR) to an isolated staging checkout (never Main); Board fetches the branch into a clean detached worktree, runs targeted/smoke pytest, removes the worktree, and hands back a structured PASS/FAIL receipt.",
+ "storage": {
+  "enabled": true,
+  "warn_free_gb": 15,
+  "critical_free_gb": 5,
+  "warn_free_pct": 15,
+  "critical_free_pct": 5,
+  "temp_min_age_hours": 24,
+  "worktree_min_age_hours": 24,
+  "artifacts_min_age_hours": 72,
+  "cache_min_age_hours": 168,
+  "pressure_min_age_hours": 2,
+  "max_items_per_run": 50,
+  "max_delete_gb": 5
+ },
+ "_storage": "Bounded storage telemetry and safe cleanup for merged/clean .worktrees, stale board-* temp dirs, old uat-artifacts/scratch runs, and aged tool caches (uv, pnpm, .pytest_cache, ruff, mypy). Optional repo_roots, scratch_dirs, and cache_paths extend discovered paths; never prunes active, dirty, or unmerged worktrees."
 }

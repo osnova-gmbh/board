@@ -61,14 +61,29 @@ def _git(cwd: str, *args: str) -> str:
 
 
 def ensure_hooks(cwd: str) -> bool:
-    """Configure local `core.hooksPath = .githooks` when `cwd` is in a git repo with `.githooks/`. Non-fatal."""
+    """Configure local `core.hooksPath = .githooks` when `cwd` is in a git repo with `.githooks/` and no existing hooks config. Non-fatal."""
     if not cwd:
         return False
     root = _git(cwd, "rev-parse", "--show-toplevel")
     if not root or not (pathlib.Path(root) / ".githooks").is_dir():
         return False
-    if _git(root, "config", "--local", "--get", "core.hooksPath") == ".githooks":
-        return True
+    for scope in ("--worktree", "--local"):
+        existing = _git(root, "config", scope, "--get", "core.hooksPath")
+        if existing:
+            return existing == ".githooks"
+    git_common = _git(root, "rev-parse", "--git-common-dir")
+    if git_common:
+        common_dir = pathlib.Path(git_common)
+        if not common_dir.is_absolute():
+            common_dir = pathlib.Path(root) / common_dir
+        hooks_dir = common_dir / "hooks"
+        try:
+            if hooks_dir.is_dir() and any(
+                entry.is_file() and not entry.name.endswith(".sample") for entry in hooks_dir.iterdir()
+            ):
+                return False
+        except OSError:
+            return False
     try:
         p = subprocess.run(
             ["git", *config.GIT_SAFE, "-C", root, "config", "--local", "core.hooksPath", ".githooks"],

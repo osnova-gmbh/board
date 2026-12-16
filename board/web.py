@@ -753,6 +753,24 @@ class H(BaseHTTPRequestHandler):
             self._json(200, selfupdate.view())
         elif url.path == "/api/health":
             self._json(200, selfupdate.health_info())
+        elif url.path == "/api/storage":
+            from . import storage
+            pq = parse_qs(url.query)
+            raw_cats: list[str] = []
+            for key in ("category", "categories"):
+                for item in pq.get(key) or []:
+                    raw_cats.extend(part.strip() for part in item.split(",") if part.strip())
+            invalid = [c for c in raw_cats if c not in storage.CATEGORIES]
+            if invalid:
+                return self._json(400, {"error": "unknown storage category: " + ", ".join(invalid)})
+            pressure_q = (pq.get("pressure") or [""])[0].strip().lower() or None
+            if pressure_q is not None and pressure_q not in ("ok", "warn", "critical"):
+                return self._json(400, {"error": "pressure must be ok, warn, or critical"})
+            try:
+                report = storage.inventory(categories=raw_cats or None, pressure_override=pressure_q)
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't inspect storage: {type(e).__name__}"})
+            self._json(200, report)
         elif url.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
             lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
@@ -938,7 +956,7 @@ class H(BaseHTTPRequestHandler):
                              "your goal and report.")
         if dismiss_guard is not None:
             from . import delivery
-            delivery.release_dismissed_guard(*dismiss_guard)
+            delivery.release_dismissed_guard(*dismiss_guard, require_done=True)
         store.save_and_push()
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
@@ -1318,6 +1336,31 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/run-settings":
             why = runsettings.save(body.get("key"), body.get("value"), body.get("reset") is True)
             return self._json(400 if why else 200, {"error": why} if why else runsettings.describe())
+        if self.path == "/api/storage/cleanup":
+            from . import storage
+            raw_dry = body.get("dry_run", True)
+            if not isinstance(raw_dry, bool):
+                return self._json(400, {"error": "dry_run must be a boolean"})
+            raw_cats = body.get("categories")
+            cats: list[str] | None = None
+            if raw_cats is not None:
+                if not isinstance(raw_cats, list) or not all(isinstance(c, str) for c in raw_cats):
+                    return self._json(400, {"error": "categories must be a list of category names"})
+                cats = [c.strip() for c in raw_cats if c.strip()]
+                invalid = [c for c in cats if c not in storage.CATEGORIES]
+                if invalid:
+                    return self._json(400, {"error": "unknown storage category: " + ", ".join(invalid)})
+            raw_pressure = body.get("pressure")
+            pressure_arg: str | None = None
+            if raw_pressure is not None and raw_pressure != "":
+                if not isinstance(raw_pressure, str) or raw_pressure.strip().lower() not in ("ok", "warn", "critical"):
+                    return self._json(400, {"error": "pressure must be ok, warn, or critical"})
+                pressure_arg = raw_pressure.strip().lower()
+            try:
+                report = storage.prune(dry_run=raw_dry, categories=cats, pressure_override=pressure_arg)
+            except Exception as e:
+                return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
+            return self._json(200, report)
         if self.path == "/api/decision-preset":
             before = policy.signature()
             why = runsettings.apply_decision_preset(body.get("preset"))

@@ -698,6 +698,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         page.get_by_label("Pi per-thread cap (USD)", exact=True).fill("6")
         page.get_by_label("Pi per-day cap (USD)", exact=True).fill("21")
+        page.get_by_label("Low-disk warning threshold (GB)", exact=True).fill("20")
+        page.get_by_label("Merged worktree cleanup age (hours)", exact=True).fill("36")
         page.locator('[data-preset=".env*"]').click()
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
         expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
@@ -744,6 +746,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert saved["continuity"]["order"]["work"][0] == "antigravity"
         assert saved["local_runs_max"] == 7
         assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
+        assert saved["storage"]["warn_free_gb"] == 20
+        assert saved["storage"]["worktree_min_age_hours"] == 36
         assert saved["review_routing"]["matrix"]["claude"] == "codex"
         policy = json.loads((tmp_path / "policy.json").read_text())
         assert "t669-production" in policy["production_names"]
@@ -788,6 +792,12 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
         expect(page.locator("#settings-path-result")).to_have_text("No matching rule")
         assert page.request.get(url + "/api/usage").json() == page.request.get(url + "/api/stats").json()["usage"]
+        storage_resp = page.request.get(url + "/api/storage?categories=temp_dirs")
+        assert storage_resp.ok
+        storage_body = storage_resp.json()
+        assert storage_body["dryRun"] is True
+        assert storage_body["policy"]["warnFreeGb"] == 20
+        assert storage_body["policy"]["worktreeMinAgeHours"] == 36
         assert not errors, errors
         video = page.video.path()
         context.close()
