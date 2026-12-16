@@ -43,6 +43,12 @@ Always prefer a configured remote Board before falling back to localhost:
 
 ## 3. Dispatch a cloud thread (`POST /api/threads/new`)
 
+Dispatch directly with `POST <base_url>/api/threads/new` — this bypasses slow
+synchronous ORCH routing and creates the worker thread immediately.
+
+Default to **`cloud: true`** (using an available cloud-capable engine: `claude`,
+`codex`, or `antigravity`) unless the task explicitly requires local PC access.
+
 Send `POST <base_url>/api/threads/new` with:
 
 - Headers:
@@ -50,12 +56,18 @@ Send `POST <base_url>/api/threads/new` with:
   - `Content-Type: application/json`
   - Session cookie `board_session_<port>` (sent automatically by the cookie jar)
 - JSON payload:
-  - `first_message` (required): complete, self-contained task prompt.
+  - `first_message` (required): complete, self-contained task prompt. Require
+    real live verification (observable HTTP, disk, CLI, or browser checks rather
+    than mock-only sign-off). For code-change tasks, instruct the worker to run
+    required checks, push its branch, open a PR, wait for CI checks to pass
+    green, and end with `MERGE REQUEST: <owner>/<repo>#<pr> <40-char-sha>` on
+    its own line.
   - `title` (optional): short thread title (inferred from `first_message` if omitted).
   - `goal` (optional): concise success summary (inferred if omitted).
   - `cwd` (optional with user session cookie; defaults to Board's default folder):
     existing folder path on the Board host when targeting a specific repo.
-  - `cloud`: `true` (run in the cloud; supported on `claude`, `codex`, `antigravity`).
+  - `cloud`: `true` by default (run in the cloud; supported on `claude`, `codex`,
+    `antigravity`); set `false` only when the task explicitly requires local PC access.
   - `engine`: `"claude"`, `"codex"`, or `"antigravity"` (select an installed
     cloud-capable engine rather than blindly forwarding `pi` or a missing default).
   - `model`: optional model identifier for that engine (or `cloud_model` for a
@@ -220,14 +232,18 @@ if __name__ == "__main__":
     engine = pick_cloud_engine(engines)
     print("Board:", base_url, "cookie:", bool(cookie), "engine:", engine, "update:", update.get("running"))
 
-    # Dispatch a cloud thread
+    # Dispatch a cloud thread directly (bypassing synchronous ORCH)
     created = api_post(
         opener,
         base_url,
         "/api/threads/new",
         {
             "title": "Example cloud task",
-            "first_message": "Inspect the failing test, fix it, run pytest, and open a PR.",
+            "first_message": (
+                "Inspect the failing test, fix it, run real live verification and pytest, "
+                "open a PR, wait for green CI, and end with "
+                "MERGE REQUEST: <owner>/<repo>#<pr> <40-char-sha>."
+            ),
             "cloud": True,
             "engine": engine,
             # "model": "gpt-6.1-sol",            # optional: engine-specific model
@@ -249,6 +265,15 @@ if __name__ == "__main__":
     # Send a follow-up message
     # api_post(opener, base_url, "/api/send", {"thread": tid, "text": "Also add a regression test."}, extra)
 ```
+
+## 6. Global availability across repositories
+
+To make `dispatch-from-board` available to coding agents across all repositories
+on a machine, install the marketplace package globally (for example with `-g`
+via the universal Skills CLI, a host plugin marketplace, or `update-skills`) and
+start a new agent session so the host reloads skills. See
+[board-skills/README.md](../../../../README.md) for host-specific installation
+and reload steps.
 
 For multi-wave recovery execution, coordinate with
 [execute-board-recovery](../execute-board-recovery/SKILL.md).
