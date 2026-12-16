@@ -2437,9 +2437,13 @@ def test_late_send_receipt_preserves_streamed_message(tmp_path):
         receipt = response.value.json()["message"]
         assert receipt["state"] == "queued"
         question = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="q"]')
-        expect(question).to_be_attached(timeout=10000)
+        expect(page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="a"]')).to_be_attached(timeout=12000)
+        expect(question).to_be_attached()
         page.evaluate("window.releaseReceipt()")
         expect(page.locator("#msg")).to_have_value("")
+        # Sending from Needs You may return the panel to the orchestrator.
+        page.locator('.tab[data-f="all"]').click()
+        page.locator('#rows [data-t="T10"] .row-name').click()
         expect(question).to_be_attached()
         expect(page.locator("#conv .queued")).to_have_count(0)
         browser.close()
