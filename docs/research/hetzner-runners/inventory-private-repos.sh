@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Read-only inventory helper for osnova-gmbh private repos, org plan, runner groups, and billing.
 # Run from an owner workstation or session whose gh CLI has org & private-repo read access.
-# Prints zero credentials, redacts private file bodies to safe structural summaries, and fails closed
-# (non-zero exit) if ANY required org, billing, repo, Trunk, or workflow read is denied.
+# Prints zero credentials, redacts private file bodies and credential-shaped labels to safe structural
+# summaries, and fails closed (non-zero exit) if ANY required org, billing, repo, root-contents,
+# Trunk, or workflow read is denied or ambiguous.
 
 ORG="${1:-osnova-gmbh}"
 REPOS=(agent-db cogit-library cogit-saas-migrate cogit-core cogit-app)
@@ -23,8 +24,8 @@ done
 # Execute a read-only gh api call.
 # Returns:
 #   0  on success (stdout written to ${TMPDIR_INV}/out.json)
-#   44 on genuine HTTP 404 when allow_404=1
-#   1  on any denied/errored read (increments ACCESS_ERRORS)
+#   44 ONLY on an unambiguous HTTP 404 when allow_404=1 (rejects ambiguous 403/401/5xx text mentioning "Not Found")
+#   1  on any denied, ambiguous, or errored read (increments ACCESS_ERRORS)
 gh_api_checked() {
   local endpoint="$1"
   local allow_404="${2:-0}"
@@ -35,17 +36,38 @@ gh_api_checked() {
     return 0
   fi
 
-  local err_txt
-  err_txt="$(cat "${err_file}" "${out_file}" 2>/dev/null || true)"
-  if [[ "${allow_404}" -eq 1 ]] && grep -qE 'HTTP 404|"status":[[:space:]]*"?404"?|Not Found' <<< "${err_txt}"; then
-    return 44
+  local err_txt combined_txt
+  err_txt="$(cat "${err_file}" 2>/dev/null || true)"
+  combined_txt="$(cat "${err_file}" "${out_file}" 2>/dev/null || true)"
+
+  # Fail closed immediately on any non-404 status or denial indicator, even if text mentions "Not Found".
+  local has_denial_or_other_status=0
+  if grep -qiE 'HTTP (40[0-35-9]|4[1-9][0-9]|5[0-9]{2})|"status"[[:space:]]*:[[:space:]]*"?(40[0-35-9]|4[1-9][0-9]|5[0-9]{2})"?|Resource not accessible|Forbidden|Unauthorized|Bad credentials' <<< "${combined_txt}"; then
+    has_denial_or_other_status=1
   fi
 
-  local status_hint="denied/error"
-  if grep -qE 'HTTP 403|"status":[[:space:]]*"?403"?' <<< "${err_txt}"; then
+  if [[ "${allow_404}" -eq 1 && "${has_denial_or_other_status}" -eq 0 ]]; then
+    local err_is_404=0
+    local body_is_404=0
+    if grep -qE 'HTTP 404\b' <<< "${err_txt}"; then
+      err_is_404=1
+    fi
+    if jq -e 'type == "object" and ((.status | tostring) == "404") and (.message == "Not Found")' "${out_file}" >/dev/null 2>&1; then
+      body_is_404=1
+    fi
+    # Require unambiguous 404 from stderr and (when body is non-empty) a consistent 404 JSON body.
+    if [[ "${err_is_404}" -eq 1 && ( ! -s "${out_file}" || "${body_is_404}" -eq 1 ) ]]; then
+      return 44
+    fi
+  fi
+
+  local status_hint="denied/ambiguous"
+  if grep -qE 'HTTP 403|"status"[[:space:]]*:[[:space:]]*"?403"?' <<< "${combined_txt}"; then
     status_hint="HTTP 403"
-  elif grep -qE 'HTTP 401|"status":[[:space:]]*"?401"?' <<< "${err_txt}"; then
+  elif grep -qE 'HTTP 401|"status"[[:space:]]*:[[:space:]]*"?401"?' <<< "${combined_txt}"; then
     status_hint="HTTP 401"
+  elif grep -qE 'HTTP 404|"status"[[:space:]]*:[[:space:]]*"?404"?' <<< "${combined_txt}"; then
+    status_hint="HTTP 404 (unverified/ambiguous)"
   fi
   echo "ACCESS_ERROR: ${endpoint} (${status_hint})" >&2
   ACCESS_ERRORS=$((ACCESS_ERRORS + 1))
@@ -60,10 +82,22 @@ import sys
 
 raw = sys.stdin.read()
 
+CRED_PATTERNS = [
+    (re.compile(r"(?:https?|ssh)://\S+", re.IGNORECASE), "<redacted-url>"),
+    (re.compile(r"\bgit@[^\s:/]+:[^\s]+", re.IGNORECASE), "<redacted-url>"),
+    (re.compile(r"\b[^\s:@/]+:[^\s@/]+@[^\s/]+"), "<redacted-cred>"),
+    (re.compile(r"(?i)\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"), "<redacted-auth>"),
+    (re.compile(r"(?i)\b([a-z0-9_-]*(?:token|secret|key|password|passwd|pwd|auth|credential))\s*[:=]\s*\S+"), r"\1=<redacted>"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,})\b"), "<redacted-token>"),
+    (re.compile(r"\b(?:sk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,})\b"), "<redacted-token>"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "<redacted-jwt>"),
+    (re.compile(r"(?<![A-Za-z0-9_+/=])(?=[A-Za-z0-9_+/=]{32,}(?![A-Za-z0-9_+/=]))(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_+/=]{32,}"), "<redacted-secret>"),
+]
+
 def sanitize_label(value: object) -> str:
     text = str(value).strip()
-    text = re.sub(r"https?://\S+", "<redacted-url>", text)
-    text = re.sub(r"(?i)(token|secret|key|password)\s*[:=]\s*\S+", r"\1=<redacted>", text)
+    for pat, repl in CRED_PATTERNS:
+        text = pat.sub(repl, text)
     return text[:120]
 
 version = None
@@ -122,6 +156,24 @@ import sys
 wf_name = sys.argv[1]
 raw = sys.stdin.read()
 
+CRED_PATTERNS = [
+    (re.compile(r"(?:https?|ssh)://\S+", re.IGNORECASE), "<redacted-url>"),
+    (re.compile(r"\bgit@[^\s:/]+:[^\s]+", re.IGNORECASE), "<redacted-url>"),
+    (re.compile(r"\b[^\s:@/]+:[^\s@/]+@[^\s/]+"), "<redacted-cred>"),
+    (re.compile(r"(?i)\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"), "<redacted-auth>"),
+    (re.compile(r"(?i)\b([a-z0-9_-]*(?:token|secret|key|password|passwd|pwd|auth|credential))\s*[:=]\s*\S+"), r"\1=<redacted>"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,})\b"), "<redacted-token>"),
+    (re.compile(r"\b(?:sk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,})\b"), "<redacted-token>"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "<redacted-jwt>"),
+    (re.compile(r"(?<![A-Za-z0-9_+/=])(?=[A-Za-z0-9_+/=]{32,}(?![A-Za-z0-9_+/=]))(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_+/=]{32,}"), "<redacted-secret>"),
+]
+
+def sanitize_text(text: str, limit: int = 80) -> str:
+    s = text.strip()
+    for pat, repl in CRED_PATTERNS:
+        s = pat.sub(repl, s)
+    return s[:limit]
+
 def sanitize_runs_on(val: object) -> list[str]:
     if isinstance(val, str):
         items = [val]
@@ -140,13 +192,7 @@ def sanitize_runs_on(val: object) -> list[str]:
         items = parts
     else:
         items = []
-    cleaned: list[str] = []
-    for item in items:
-        s = re.sub(r"https?://\S+", "<redacted-url>", item.strip())
-        if re.search(r"(?i)(secret|token|password|key|ghp_|ghs_|github_pat_)", s):
-            s = "<redacted>"
-        cleaned.append(s[:80])
-    return cleaned
+    return [sanitize_text(item, 80) for item in items]
 
 def scan_flags(text: str) -> dict[str, bool]:
     return {
@@ -169,11 +215,11 @@ try:
     if isinstance(data, dict):
         on_cfg = data.get("on", data.get(True))
         if isinstance(on_cfg, str):
-            triggers = [on_cfg]
+            triggers = [sanitize_text(on_cfg, 40)]
         elif isinstance(on_cfg, list):
-            triggers = [str(x) for x in on_cfg]
+            triggers = [sanitize_text(str(x), 40) for x in on_cfg]
         elif isinstance(on_cfg, dict):
-            triggers = sorted(str(k) for k in on_cfg.keys())
+            triggers = sorted(sanitize_text(str(k), 40) for k in on_cfg.keys())
             push_cfg = on_cfg.get("push")
             if isinstance(push_cfg, dict):
                 branches = push_cfg.get("branches") or []
@@ -189,7 +235,7 @@ try:
                 strategy = job_cfg.get("strategy")
                 has_matrix = isinstance(strategy, dict) and bool(strategy.get("matrix"))
                 jobs_summary.append({
-                    "id": str(job_id)[:80],
+                    "id": sanitize_text(str(job_id), 80),
                     "runs_on": sanitize_runs_on(job_cfg.get("runs-on")),
                     "has_matrix": has_matrix,
                     "has_services": bool(job_cfg.get("services")),
@@ -220,7 +266,7 @@ except Exception:
 
 wf_flags = scan_flags(raw)
 print(json.dumps({
-    "file": wf_name,
+    "file": sanitize_text(wf_name, 80),
     "triggers": triggers,
     "push_includes_trunk_merge": push_includes_trunk_merge,
     "has_cancel_in_progress": wf_flags["has_cancel_in_progress"],
@@ -254,6 +300,17 @@ for repo in "${REPOS[@]}"; do
     continue
   fi
   jq '{full_name, private, default_branch}' "${TMPDIR_INV}/out.json"
+
+  # Verify Contents: Read permission on the repository root BEFORE treating any subpath HTTP 404 as absent.
+  # GitHub can return HTTP 404 on private repo contents when a token has Metadata: Read without Contents: Read.
+  if ! gh_api_checked "repos/${ORG}/${repo}/contents" 0; then
+    continue
+  fi
+  if ! jq -e 'type == "array"' "${TMPDIR_INV}/out.json" >/dev/null 2>&1; then
+    echo "ACCESS_ERROR: repos/${ORG}/${repo}/contents returned unexpected non-array payload" >&2
+    ACCESS_ERRORS=$((ACCESS_ERRORS + 1))
+    continue
+  fi
 
   echo "--- .trunk/trunk.yaml (redacted summary) ---"
   rc=0
