@@ -28,6 +28,30 @@ def pending(tid):
     return False
 
 
+def dismiss(tid):
+    """User moved tid to done: dismiss pending/undelivered owner instructions and clear any non-running guard."""
+    for m in store.state["messages"]:
+        if m.get("thread") != tid or m.get("dropped") or not owner(m):
+            continue
+        if m.get("state") in ("queued", "running", "steering", "steered", "pending", "intake", "failed"):
+            m["dropped"] = True
+            for field in ("remoteWait", "blockingTurn", "alerted"):
+                m.pop(field, None)
+            if m.get("state") in ("queued", "pending", "intake"):
+                m["state"] = "stopped"
+    t = store.state["threads"].get(tid) or {}
+    t.pop("undelivered", None)
+    if str(t.get("needs") or "").startswith(("Undelivered instruction", WAIT, cloudturns.WAIT)):
+        t["needs"] = ""
+    path = cloudturns.guard(tid)
+    if path.exists() and tid not in store.procs:
+        archive = cloudturns.abandoned_run(path, str(t.get("runId") or "done"))
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        dest = archive if not archive.exists() else archive.with_name(f"{archive.name}-{time.time_ns()}")
+        cloudturns._write_json(path / "released.json", {"reason": "user-done", "at": store.now()})
+        path.rename(dest)
+
+
 def backfill():
     answered = set()
     lost: dict[str, list[str]] = {}

@@ -133,3 +133,14 @@ deadlines did not resolve that failure. The fixture now uses atomic files for
 setup/control traffic and starts the server with `stdin=DEVNULL`, matching a
 headless Board launch and keeping the control pipe out of Git descendants.
 Production HTTP, Git, permission logic and persistence remain unchanged.
+
+## Main reconciliation during implementation
+
+Main advanced to `b8be5ea8fd620dc1df35a7feeffe3dba350edc0b` while CI ran,
+including incremental SQLite persistence and additional PR/recovery coverage.
+The branch includes those upstream changes. The cloud-merge test conflict was
+resolved by retaining the replacement integrations and expressing main's new
+30-second GH memo guarantee through the actual transport timeout argument.
+The merged replacement/isolation checks passed: `75 passed, 79 subtests passed
+in 40.58s`. Upstream production changes are retained without task-authored
+application edits. Earlier receipts retain their original revision labels.

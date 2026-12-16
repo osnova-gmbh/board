@@ -1009,6 +1009,23 @@ def _size(path):
         return 0
 
 
+SANDBOX_HELP = ("Codex cannot start commands because the Windows app runtime provisioning service is unavailable. "
+                "Restart or repair the local Codex app and its sandbox service, then continue, or switch to cloud after pushing your changes.")
+
+
+def sandbox_failure(ev):
+    kind = ev.get("type")
+    error = ev.get("error")
+    if kind in ("item.completed", "item/completed"):
+        item = ev.get("item") or {}
+        if item.get("type") not in ("command_execution", "commandExecution") or item.get("status") != "failed":
+            return False
+        error = item.get("aggregated_output") or item.get("aggregatedOutput")
+    elif kind not in ("error", "turn.failed", "turn.completed"):
+        return False
+    return "app runtime provisioning service is unavailable" in str(error or ev.get("message")).lower()
+
+
 def _read_run(
     tid: str,
     msg: dict[str, Any],
@@ -1025,6 +1042,8 @@ def _read_run(
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     cloud_run = bool(store.state["threads"][tid].get("cloud"))
+    local_codex = not cloud_run and engines.engine_of(store.state["threads"][tid]) == engines.CODEX
+    sandbox_down = False
     cloud_driver = engines.get(engines.CLOUD)
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     expected = skills_check.claude_plugins(str(msg.get("text") or "")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
@@ -1090,6 +1109,8 @@ def _read_run(
         except ValueError:
             continue
         if isinstance(ev, dict):
+            if local_codex and sandbox_failure(ev):
+                sandbox_down = True
             if expected:
                 turn.see(ev)
             act.see(ev)
@@ -1338,6 +1359,9 @@ def _read_run(
             note = ("remote turn stopped." if msg.get("remoteCancelConfirmed") else
                     "stopped watching; the remote task may still be running.") if cloud_run else "stopped by you."
             msg["answer"] = msg.get("answer") or note
+        elif sandbox_down:
+            msg.update(state="failed", answer=SANDBOX_HELP)
+            t.pop("autoContinue", None)
         elif msg.get("ungated"):
             msg["state"], msg["answer"] = "failed", UNGATED_NOTE + ": it was not continued by itself."
         elif msg.get("stalled"):
@@ -1436,6 +1460,7 @@ def _read_run(
             t["options"] = (go_on + keep)[:4]
             t["done"] = t.get("done") or ""
             t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else \
+                SANDBOX_HELP if sandbox_down else \
                 UNGATED_NOTE + ": say if it may go on" if msg.get("ungated") else \
                 f"the run went silent for {msg['stalled']} min and the board closed it: continue it, or ask where it stood" \
                 if msg.get("stalled") else "the run broke off: continue it, or ask where it stood"
@@ -1489,32 +1514,33 @@ def _read_run(
             t["complete"] = False
         t.pop("parked", None)                # every finished run is judged fresh
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
-        if current:
+        closed = t.get("status") == "done"
+        if current and not closed:
             if t.get("claimsDone") and delivery.pending(tid):
                 t.update(claimsDone=False, complete=False)
             status.show_need(tid, t, msg, check_latest=False)
-        moved = bool(not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
+        moved = bool(not closed and not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"))}, available_cloud=cloud_ready))
-        if not moved and t.get("kind") == "review" and not t.get("reviewDone"):
+        if not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review that ended without a verdict because its engine failed starts again on another engine (Claude
             # first), whether or not continuity is on; the engine is out for reviews until its reset
             moved = reviews.engine_fallback(tid, t, msg, account or ({"engine": eng, "kind": "limit",
                     "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
                     "until": limits.until(msg.get("limit"))} if msg.get("limit") else {}), eng,
                     available_cloud=cloud_ready)
-        if unresolved:
+        if unresolved and not closed:
             if not delivery.wait(tid, t, msg):
                 t["needs"] = cloudturns.WAIT
             t.pop("autoContinue", None)
             t.pop("limit", None)
         if msg.get("state") == "answered":
             continuity.clear(eng)            # the engine's account works: it is in again for every thread
-        if moved:
-            pass                             # it moved to the next engine of the user's order: the message starts there
+        if closed or moved:
+            pass                             # closed by the user while stopping, or moved to the next engine
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
-        elif (current and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
+        elif (current and not sandbox_down and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
               and not msg.get("skillReceipts") and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
             # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after
             # a short wait (a few times in a row; after that the thread waits as before). A run that crashed has its
@@ -1546,7 +1572,7 @@ def _read_run(
         if t.get("kind") == "review" and not t.get("reviewDone") and not moved:
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
-        route = (current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back
+        route = (not closed and current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back
                  and not t.get("waitingProbe")
                  and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
         # a review thread that already handed back and answers again (asked more, or run again): what it found goes
@@ -1561,8 +1587,8 @@ def _read_run(
             t["needs"] = status.DECIDING_NOTE
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
-        if unresolved or t.get("limit") or not current:
-            nxt = None                       # at the limit it would end there too; beside the current run, that one's end starts it
+        if closed or unresolved or t.get("limit") or not current:
+            nxt = None                       # closed, at the limit, or beside the current run: don't start next
         if stop_held(t):
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
         # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a

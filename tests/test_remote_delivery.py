@@ -100,7 +100,7 @@ def exercise(phase):
 
 
 def historical():
-    from board import cloudturns, config, delivery, store
+    from board import cloudturns, config, delivery, runs, store, web
     for tid, status in (("T623", "done"), ("T640", "working"), ("T722", "done")):
         store.state["threads"][tid] = dict(id=tid, status=status, complete=True)
         store.state["messages"].extend([
@@ -114,6 +114,42 @@ def historical():
     assert store.state["threads"]["T640"]["status"] == "working"
     assert delivery.pending("T623") and not delivery.pending("T722")
     assert store.state["threads"]["T722"]["status"] == "done"
+    # Manual user close ("by=you") takes precedence: dismisses historical undelivered instructions and closes.
+    with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        host = f"127.0.0.1:{config.PORT}"
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+        conn.request("POST", "/api/status", json.dumps({"thread": "T623", "status": "done", "by": "you"}),
+                     {"Host": host, "Origin": "http://" + host, "Cookie": f"{web.COOKIE}={config.SESSION}",
+                      "Content-Type": "application/json"})
+        resp = conn.getresponse()
+        assert resp.status == 200 and json.loads(resp.read()) == {"ok": True}
+        conn.close()
+        assert store.state["threads"]["T623"]["status"] == "done"
+        assert not delivery.pending("T623")
+        assert "undelivered" not in store.state["threads"]["T623"]
+        # Running thread: user Done stops the run, drops pending messages, and keeps status=done.
+        t_run = store.state["threads"]["T624"] = dict(id="T624", driver="board", status="working", run="running", runId="r9")
+        m_run = dict(thread="T624", id="m624", text="do work", state="running")
+        m_q = dict(thread="T624", id="m624q", text="queued work", state="queued")
+        store.state["messages"].extend([m_run, m_q])
+        stopped = []
+        orig_stop = runs.stop_run
+        runs.stop_run = lambda tid: stopped.append(tid)
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+            conn.request("POST", "/api/status", json.dumps({"thread": "T624", "status": "done", "by": "you"}),
+                         {"Host": host, "Origin": "http://" + host, "Cookie": f"{web.COOKIE}={config.SESSION}",
+                          "Content-Type": "application/json"})
+            resp = conn.getresponse()
+            assert resp.status == 200 and json.loads(resp.read()) == {"ok": True}
+            conn.close()
+        finally:
+            runs.stop_run = orig_stop
+        assert stopped == ["T624"]
+        assert t_run["status"] == "done" and not delivery.pending("T624")
+        assert m_q["state"] == "stopped" and m_q["dropped"] is True
+        server.shutdown()
     store.save_and_push()
     tid = "T723"
     t = store.state["threads"][tid] = dict(id=tid, cloud=True, cloudProvider="codex", engine="codex",

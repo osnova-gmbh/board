@@ -839,6 +839,9 @@ def process_event(
     if not repo or not isinstance(pr, int) or pr <= 0:
         return {"ok": False, "error": "missing repository or pull request number", "event": raw_event}
 
+    from . import pr_sweep
+    if pr_sweep.excluded(repo):
+        return {"ok": True, "ignored": True, "event": raw_event}
     head_sha = str(ev.get("head_sha") or "").strip().lower()
     branch = str(ev.get("branch") or "").strip()
     merge_commit = str(ev.get("merge_commit") or "").strip().lower()
@@ -1017,6 +1020,10 @@ def process_event(
                     tq["escalated"] = True
 
         from . import pr_recovery
+        if not pr_sweep.enabled() or (pr_sweep.own(repo) and (not owner or (t and t.get("adoptedPr")))):
+            # The standing sweep verifies the current head and owns adoption, including repeat deliveries.
+            store.save_and_push()
+            return {"ok": True, "action": "removed", "thread": owner, "scheduled": True, "woke": False, "escalated": False}
         if owner and pr_recovery.ejection(repo, pr, owner, head_sha):
             store.save_and_push()
             return {"ok": True, "action": "removed", "thread": owner, "scheduled": True, "woke": False, "escalated": False}

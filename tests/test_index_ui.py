@@ -1357,14 +1357,14 @@ class Screens(unittest.TestCase):
         self.assertEqual(got[0], "ORCH")
         self.assertTrue(set(got).isdisjoint({"Z1", "Z2", "Z3"}))
 
-    def test_snoozed_threads_are_excluded_even_from_seen_and_pin(self):
+    def test_snoozed_thread_only_returns_when_explicitly_pinned(self):
         got = self.ask(self.state() +
             "const seen=new Map(),done=new Map(); scrFeed(Object.values(S.threads),done,seen);"
             "S.threads.T1.snoozeUntil='2999-01-01T08:00:00Z';"
             "const feed=scrFeed(Object.values(S.threads),done,seen,null,S.threads.T1);"
             "console.log(JSON.stringify([scrNeeds(S.threads.T1),feed.map(s=>s.tid)]));")
         self.assertFalse(got[0])
-        self.assertNotIn("T1", got[1])
+        self.assertEqual(got[1].count("T1"), 1)
 
     def test_a_thread_you_just_snoozed_leaves_the_deck_at_once(self):
         # Persisted snoozes and optimistic snoozes both keep the thread out of Screens.
@@ -1420,10 +1420,9 @@ class Screens(unittest.TestCase):
                               "Nothing starts it until you write to it or press continue here.", ["continue here"]])
         self.assertEqual((tab1, tab2), ("waiting", "waiting"))              # the orchestrator's hold is not under "needs you"
 
-    def test_the_panel_opens_as_the_deck_and_the_orchestrators_row_opens_it(self):
+    def test_the_panel_defaults_to_screens_unless_chat_was_chosen(self):
         self.assertIn('let view="screens"', PAGE)
         self.assertIn('if(localStorage.getItem(VIEW_KEY)==="chat") view="chat";', PAGE)
-        self.assertIn('if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");', PAGE)
 
     def test_a_thread_opened_from_the_table_gets_its_card_after_the_orchestrators(self):
         got = self.ask(self.state() + f"const a={self.feed('S.threads.T4')}, b={self.feed('S.threads.T1')}, c={self.feed('S.threads.ORCH')};"
@@ -2030,3 +2029,20 @@ class BatchGroups(unittest.TestCase):
         self.assertIn("if(t.head) return batchHead(t.head);", PAGE)
         self.assertIn('const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }', PAGE)
         self.assertRegex(CSS, r"tr\.batch-head td\{")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class FollowupsAndOrchFolding(unittest.TestCase):
+    def test_no_blue_followups_card_in_chat(self):
+        self.assertNotIn("html.push(followBlock(t))", PAGE)
+        self.assertNotRegex(CSS, r"\.screen\.followups\{")
+        self.assertNotIn("#eef2f6", CSS)
+        self.assertNotIn("#17232c", CSS)
+
+    def test_orch_prompt_messages_fold_in_details(self):
+        self.assertIn('<div class="message orch"><details data-full="${esc(m.id)}:orch"', PAGE)
+
+    def test_followups_digest_appears_in_screens_card(self):
+        self.assertIn('lines.push(scrLine("Found: "+f.found))', PAGE)
+        self.assertIn('lines.push(scrLine("Recommends: "+f.recommends))', PAGE)
+        self.assertIn('lines.push(scrLine("Costs: "+f.costs))', PAGE)

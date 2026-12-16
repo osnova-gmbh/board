@@ -47,6 +47,7 @@ class CloudMerge(BoardCase):
         self.protection = True
         self.default = "main"
         self.mutations = []
+        self.remote_budgets = []
         self.remote_error = ""
         self.read_entered = self.read_release = None
         self.enterContext(patch.object(ghcalls, "RUNNER", self.github))
@@ -63,6 +64,7 @@ class CloudMerge(BoardCase):
         ] if admin else []}), encoding="utf-8")
 
     def github(self, args, cwd, timeout):
+        self.remote_budgets.append((args, timeout))
         # External GitHub response transport only. Production policy, Git discovery,
         # ownership, head/check evaluation and all persistence remain real.
         if self.read_entered and args[:2] == ["pr", "view"]:
@@ -101,6 +103,12 @@ class CloudMerge(BoardCase):
         self.assertEqual(saved["threads"]["T9"]["cwd"], str(self.repo))
         self.assertTrue(any(e["decision"] == "cloud-merge" and e["head"] == self.sha
                             for e in self.store.recent_decisions("T9")))
+
+    def test_request_passes_extended_budget_to_real_github_transport_boundary(self):
+        self.assertTrue(self.request_merge()["ok"])
+        budgets = [timeout for args, timeout in self.remote_budgets if args[:2] == ["pr", "view"]]
+        self.assertTrue(budgets)
+        self.assertGreater(budgets[0], 20)
 
     def test_ordinary_merge_requires_verified_unprotected_base(self):
         self.write_policy(admin=False)

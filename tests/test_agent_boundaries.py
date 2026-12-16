@@ -265,7 +265,9 @@ class FileHookApprovals(Base):
             self.assertEqual(card["input"], {key: payload["input"][key]})
             saved = config.STATE_FILE.read_text(encoding="utf-8")
             self.assertNotIn(private, saved)
-            disk_card = json.loads(saved)["permissions"][-1]
+            persisted = store.board_store().read_state()
+            self.assertNotIn(private, json.dumps(persisted))
+            disk_card = persisted["permissions"][-1]
             self.assertEqual(disk_card["input"], card["input"])
 
     def test_real_peek_sanitizes_input_even_when_called_without_the_hook(self):
