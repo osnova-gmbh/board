@@ -8,6 +8,7 @@ import threading
 import unittest
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -136,7 +137,7 @@ class Persistence(BoardCase):
         message = self.store.state["messages"][0]
         message.update(answer="https://github.com/o/r/pull/1\nMERGE REQUEST: o/r#1 " + "a" * 40, notifyOrch=True)
         self.store.flush()
-        with sqlite3.connect(self.data / "board.db") as connection:
+        with closing(sqlite3.connect(self.data / "board.db")) as connection:
             before = connection.execute("SELECT id, body_json FROM messages ORDER BY id").fetchall()
         # Only external GitHub ownership/merge workers are replaced. Flag
         # publication, the snapshot and SQLite writes remain real.
@@ -144,7 +145,7 @@ class Persistence(BoardCase):
             self.assertTrue(cloudmerge.handle("T", message))
         message.pop("notifyOrch")
         self.store.flush()
-        with sqlite3.connect(self.data / "board.db") as connection:
+        with closing(sqlite3.connect(self.data / "board.db")) as connection:
             self.assertEqual(connection.execute("SELECT id, body_json FROM messages ORDER BY id").fetchall(), before)
         self.assertTrue(self.store.load()["messages"][0]["ownershipChecked"])
         self.assertTrue(self.store.load()["messages"][0]["mergeAsked"])
@@ -201,7 +202,7 @@ class Persistence(BoardCase):
         seed = {"threads": {"T05": {"id": "T05", "title": "isolated persistence trial", "driver": "board",
                                      "status": "done", "run": "idle", "cwd": str(self.data), "ccid": "old"}},
                 "messages": [{"id": "finished", "thread": "T05", "state": "answered", "text": "request",
-                              "answer": "retained report é🙂"}], "permissions": []}
+                              "answer": "retained report é🙂", "subtitle": "Existing finished summary"}], "permissions": []}
         self.path.write_text(json.dumps(seed), encoding="utf-8")
         (self.data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
         with running(self.data) as (url, _):
