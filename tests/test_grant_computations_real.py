@@ -16,6 +16,7 @@ class GrantCase(StateCase):
         self.grants = importlib.import_module('board.grants')
         self.policy = importlib.import_module('board.policy')
         self.useronly = importlib.import_module('board.useronly')
+        self.steps = importlib.import_module('board.steps')
         self.policy_file = self.data / 'case-policy.json'
         self.policy_file.write_text(json.dumps({'preset': 'hands-off', 'production_names': ['invoice processor']}), encoding='utf-8')
         os.environ['BOARD_POLICY'] = str(self.policy_file)
@@ -267,3 +268,12 @@ class PolicyCommands(GrantCase):
         self.assertIn('production', self.useronly.affirmed('Merge PR #405 in shop-saas-migrate once the checks are green.'))
         self.assertEqual(list(self.useronly.affirmed('Merge PR #12 into main once the checks are green.')), ['merge-pr'])
         self.assertEqual(list(self.useronly.affirmed('Push main of shop_org to origin.')), ['production'])
+
+    def test_step_reply_parse(self):
+        d = self.steps.parse_step("**STEP:** Allow.\n- REASON: ok then\nSAY: nothing")
+        self.assertEqual((d["step"], d["reason"]), ("allow", "ok then"))
+        self.assertEqual(self.steps.parse_step("STEP: maybe")["step"], "")
+        d = self.steps.parse_step("STEP: allow - the task asks for exactly this server")
+        self.assertEqual((d["step"], d["reason"]), ("allow", "the task asks for exactly this server"))
+        self.assertEqual(self.steps.parse_step(None)["step"], "")
+

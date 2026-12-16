@@ -355,3 +355,24 @@ remain until validated replacements are complete.
 
 CI also caught an unused useronly import after relocating its last users. That
 stale import is removed and local Ruff passes. No lint failure is being skipped.
+
+
+## Completed permission/step replacement slice
+
+All 15 real HTTP permission cases passed in 30.20s. The 24 matching scenarios
+from PermissionPath, PermissionPathStrict and StepDecisions were retired only
+after their routing, standing-grant, user-only, per-run production consent,
+compound-command, secret-file, retry, explicit denial, raised-user-class,
+malformed-response, provider-crash and step-budget contracts were exercised.
+The step budget now makes all actual model calls up to the real cap, instead of
+pre-filling an internal counter. Actual policy second-look behavior stays enabled.
+The genuine step parser assertions moved to the isolated computation module.
+The combined selection passed 126 tests and six subtests in 44.41s; Ruff passed.
+The legacy policy-flow module retains 90 scenarios and is still incomplete.
+
+An isolated file_request_ok-always-true mutation made the new replay/injection
+test fail: a forged new file request was admitted as `orchestrator` instead of
+being refused. See proof-mutations/new-file-request-admission.log. The genuine
+baseline rejected/deleted that file, persisted only one retried HTTP request and
+refused the wrong answer secret. The production mutation was restored, its diff
+verified empty and the worktree removed before this evidence commit.
