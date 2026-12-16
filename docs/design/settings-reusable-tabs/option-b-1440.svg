@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" width="1440" height="900">
+  <defs>
+    <style>
+      .sans{font-family:"DM Sans",system-ui,sans-serif;fill:#292d27}
+      .muted{font-family:"DM Sans",system-ui,sans-serif;fill:#595c53}
+      .mono{font-family:"JetBrains Mono",monospace;fill:#595c53}
+    </style>
+  </defs>
+  <rect width="1440" height="900" fill="#f4f2eb"/>
+  <rect width="1440" height="900" fill="#292d27" opacity="0.4"/>
+  <!-- Settings dialog -->
+  <rect x="250" y="54" width="940" height="792" rx="9" fill="#fbfaf5" stroke="#565c4b" stroke-width="1.8"/>
+  <rect x="253" y="57" width="934" height="786" rx="7" fill="none" stroke="#565c4b" stroke-opacity="0.22"/>
+  <text x="276" y="96" class="mono" font-size="22" font-weight="700" fill="#292d27">Settings</text>
+  <text x="1152" y="94" class="sans" font-size="16" fill="#595c53" text-anchor="middle">✕</text>
+  <line x1="276" y1="116" x2="1164" y2="116" stroke="#939d84"/>
+  <!-- Left vertical rail .tabs -->
+  <line x1="474" y1="116" x2="474" y2="770" stroke="#d9d9cd"/>
+  <path d="M276 132 L458 132 L458 172 L276 172 Z" fill="#3b5948"/>
+  <rect x="458" y="132" width="3" height="40" fill="#ad5c3a"/>
+  <text x="292" y="158" font-family="DM Sans,sans-serif" font-size="16" font-weight="600" fill="#fbfaf5">runs</text>
+  <text x="292" y="206" class="muted" font-size="13">reviews</text>
+  <text x="292" y="246" class="muted" font-size="13">limits &amp; safety</text>
+  <text x="292" y="286" class="muted" font-size="13">decisions</text>
+  <!-- Right panel content -->
+  <text x="500" y="150" class="sans" font-size="13">0 active local runs on this PC</text>
+  <text x="500" y="172" class="muted" font-size="11">Default work location: cloud · Failover syncs with Primary engine.</text>
+  <line x1="500" y1="190" x2="1164" y2="190" stroke="#e0e3d6"/>
+  <text x="500" y="220" class="sans" font-size="13">primary engine</text>
+  <rect x="810" y="198" width="354" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="824" y="220" class="sans" font-size="13">antigravity</text>
+  <line x1="500" y1="244" x2="1164" y2="244" stroke="#e0e3d6"/>
+  <text x="500" y="274" class="sans" font-size="13">work threads location</text>
+  <rect x="810" y="252" width="354" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="824" y="274" class="sans" font-size="13">cloud (default)</text>
+  <line x1="500" y1="298" x2="1164" y2="298" stroke="#e0e3d6"/>
+  <text x="500" y="328" class="sans" font-size="13">orchestrator (orch) location</text>
+  <rect x="810" y="306" width="354" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="824" y="328" class="sans" font-size="13">this pc</text>
+  <line x1="500" y1="352" x2="1164" y2="352" stroke="#e0e3d6"/>
+  <text x="500" y="382" class="sans" font-size="13">work failover order</text>
+  <rect x="810" y="360" width="354" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="824" y="382" class="mono" font-size="12" fill="#292d27">antigravity → claude → codex → pi</text>
+  <line x1="500" y1="406" x2="1164" y2="406" stroke="#e0e3d6"/>
+  <text x="500" y="436" class="sans" font-size="13">local concurrency cap</text>
+  <rect x="810" y="414" width="354" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="824" y="436" class="mono" font-size="12" fill="#292d27">16</text>
+  <!-- Footer -->
+  <line x1="276" y1="772" x2="1164" y2="772" stroke="#d9d9cd"/>
+  <text x="276" y="810" class="muted" font-size="12">Changes apply to the next run.</text>
+  <rect x="1040" y="786" width="124" height="36" rx="5" fill="#3b5948" stroke="#2f493a"/>
+  <text x="1102" y="809" font-family="DM Sans,sans-serif" font-size="13" font-weight="500" fill="#fbfaf5" text-anchor="middle">save settings</text>
+  <text x="24" y="886" class="mono" font-size="11">Option B · Desktop 1440×900 · Left vertical .tabs rail + 1fr content pane</text>
+</svg>

@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" width="1440" height="900">
+  <defs>
+    <style>
+      .sans{font-family:"DM Sans",system-ui,sans-serif;fill:#292d27}
+      .muted{font-family:"DM Sans",system-ui,sans-serif;fill:#595c53}
+      .mono{font-family:"JetBrains Mono",monospace;fill:#595c53}
+      .head{font-family:"Newsreader",serif;fill:#292d27}
+    </style>
+  </defs>
+  <!-- Background dimmed workspace -->
+  <rect width="1440" height="900" fill="#f4f2eb"/>
+  <rect x="24" y="24" width="340" height="852" fill="#fbfaf5" stroke="#565c4b" stroke-width="1.7" rx="8"/>
+  <rect x="386" y="24" width="1030" height="852" fill="#fbfaf5" opacity="0.6"/>
+  <!-- Modal backdrop -->
+  <rect width="1440" height="900" fill="#292d27" opacity="0.4"/>
+  <!-- Settings dialog (#who.marked) -->
+  <rect x="270" y="54" width="900" height="792" rx="9" fill="#fbfaf5" stroke="#565c4b" stroke-width="1.8"/>
+  <rect x="273" y="57" width="894" height="786" rx="7" fill="none" stroke="#565c4b" stroke-opacity="0.22" stroke-width="1"/>
+  <!-- Header -->
+  <text x="296" y="96" class="mono" font-size="22" font-weight="700" fill="#292d27">Settings</text>
+  <text x="1132" y="94" class="sans" font-size="16" fill="#595c53" text-anchor="middle">✕</text>
+  <!-- Reusable .tabs / .tab bar (identical to toolbar "needs you", "working", ...) -->
+  <line x1="296" y1="164" x2="1144" y2="164" stroke="#939d84" stroke-width="1"/>
+  <!-- Active .tab: runs -->
+  <path d="M296 125 Q296 118 303 118 L368 117 Q376 117 376 125 L376 161 L296 161 Z" fill="#3b5948"/>
+  <text x="336" y="145" font-family="DM Sans,sans-serif" font-size="17" font-weight="600" fill="#fbfaf5" text-anchor="middle">runs</text>
+  <rect x="296" y="161" width="80" height="3" rx="1" fill="#ad5c3a"/>
+  <!-- Inactive .tab items -->
+  <text x="412" y="145" class="muted" font-size="13" text-anchor="middle">reviews</text>
+  <text x="506" y="145" class="muted" font-size="13" text-anchor="middle">limits &amp; safety</text>
+  <text x="614" y="145" class="muted" font-size="13" text-anchor="middle">decisions</text>
+  <!-- Content body -->
+  <text x="296" y="196" class="sans" font-size="13">0 active local runs on this PC</text>
+  <text x="296" y="218" class="muted" font-size="11">Size routing applies across all engines. New work threads default to subscription cloud unless the folder needs this PC.</text>
+  <!-- Fields -->
+  <line x1="296" y1="234" x2="1144" y2="234" stroke="#e0e3d6"/>
+  <text x="296" y="266" class="sans" font-size="13">primary engine</text>
+  <rect x="688" y="244" width="456" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="702" y="266" class="sans" font-size="13">antigravity</text>
+
+  <line x1="296" y1="288" x2="1144" y2="288" stroke="#e0e3d6"/>
+  <text x="296" y="320" class="sans" font-size="13">work threads location</text>
+  <rect x="688" y="298" width="456" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="702" y="320" class="sans" font-size="13">cloud (default)</text>
+
+  <line x1="296" y1="342" x2="1144" y2="342" stroke="#e0e3d6"/>
+  <text x="296" y="374" class="sans" font-size="13">orchestrator (orch) location</text>
+  <rect x="688" y="352" width="456" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="702" y="374" class="sans" font-size="13">this pc</text>
+
+  <line x1="296" y1="396" x2="1144" y2="396" stroke="#e0e3d6"/>
+  <text x="296" y="428" class="sans" font-size="13">work failover order</text>
+  <rect x="688" y="406" width="456" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="702" y="428" class="mono" font-size="12" fill="#292d27">antigravity → claude → codex → pi</text>
+
+  <line x1="296" y1="450" x2="1144" y2="450" stroke="#e0e3d6"/>
+  <text x="296" y="482" class="sans" font-size="13">local concurrency cap</text>
+  <rect x="688" y="460" width="456" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="702" y="482" class="mono" font-size="12" fill="#292d27">16</text>
+
+  <line x1="296" y1="504" x2="1144" y2="504" stroke="#e0e3d6"/>
+  <text x="296" y="536" class="sans" font-size="13">antigravity cloud project</text>
+  <rect x="688" y="514" width="456" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="702" y="536" class="mono" font-size="12" fill="#292d27">board</text>
+
+  <line x1="296" y1="558" x2="1144" y2="558" stroke="#e0e3d6"/>
+  <text x="296" y="590" class="sans" font-size="13">board self-update</text>
+  <rect x="688" y="568" width="456" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="702" y="590" class="sans" font-size="13">manual — update &amp; restart</text>
+
+  <line x1="296" y1="612" x2="1144" y2="612" stroke="#e0e3d6"/>
+  <text x="296" y="644" class="sans" font-size="13">merge queue</text>
+  <rect x="688" y="622" width="456" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="702" y="644" class="sans" font-size="13">direct</text>
+
+  <line x1="296" y1="666" x2="1144" y2="666" stroke="#e0e3d6"/>
+  <text x="296" y="698" class="sans" font-size="13">claude · small / normal (sonnet)</text>
+  <rect x="688" y="676" width="456" height="34" rx="4" fill="#f4f3ed" stroke="#879277"/>
+  <text x="702" y="698" class="mono" font-size="12" fill="#292d27">claude-sonnet-4-6</text>
+
+  <!-- Footer -->
+  <line x1="296" y1="772" x2="1144" y2="772" stroke="#d9d9cd"/>
+  <text x="296" y="810" class="muted" font-size="12">Changes apply to the next run. Failover order syncs when saving Primary engine.</text>
+  <rect x="1020" y="786" width="124" height="36" rx="5" fill="#3b5948" stroke="#2f493a"/>
+  <text x="1082" y="809" font-family="DM Sans,sans-serif" font-size="13" font-weight="500" fill="#fbfaf5" text-anchor="middle">save settings</text>
+  <!-- Caption -->
+  <text x="24" y="886" class="mono" font-size="11">Option A (Recommended) · Desktop 1440×900 · Reuses toolbar .tabs/.tab component + var(--*) palette</text>
+</svg>

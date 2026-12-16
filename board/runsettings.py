@@ -74,6 +74,8 @@ def catalog() -> list[dict[str, Any]]:
         _s("agents", "Runs", "Primary engine", "choice", engines.CODEX, options=ENGINES),
         _s("default_where", "Runs", "Work threads location", "choice", "cloud", options=["cloud", "local"]),
         _s("orch_where", "Runs", "Orchestrator (ORCH) location", "choice", "local", options=["local", "cloud"]),
+        _s("continuity.order.work", "Runs", "Work failover order", "order",
+           [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI], options=ENGINES),
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
@@ -195,13 +197,16 @@ def _active_decision_preset(raw: dict[str, Any]) -> str:
 def describe() -> dict[str, Any]:
     raw, why = _read()
     cat = catalog()
+    primary = agents.agents_setting()
     items = []
     for s in cat:
         v, own = current(raw, s)
         if s["key"] == "agents":
-            v = agents.agents_setting()
+            v = primary
         elif s["key"] == "self_update.mode":
             v = selfupdate.mode()
+        elif s["key"] == "continuity.order.work" and not own:
+            v = [primary, *[e for e in ENGINES if e != primary]]
         items.append({**s, "value": v, "set": own})
     groups: list[dict[str, Any]] = []
     for it in items:
@@ -320,6 +325,32 @@ def _apply_key(raw: dict[str, Any], s: dict[str, Any], value: Any, reset: bool =
         d[path[-1]] = value
 
 
+def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
+    """Keep continuity.order aligned with Primary engine so failover never routes away from it."""
+    if primary not in ENGINES:
+        return
+    cont = raw.get("continuity")
+    if not isinstance(cont, dict):
+        cont = {}
+        raw["continuity"] = cont
+    order = cont.get("order")
+    if not isinstance(order, dict):
+        order = {}
+        cont["order"] = order
+    raw_work = order.get("work")
+    cur_work = raw_work if isinstance(raw_work, list) else ENGINES
+    base_work = [e for e in cur_work if isinstance(e, str) and e in ENGINES and e != primary]
+    if not base_work:
+        base_work = [e for e in ENGINES if e != primary]
+    order["work"] = [primary, *base_work]
+    if engines.caps(primary).own_runs:
+        for kind in ("orch", "decider", "review", "probe"):
+            cur = order.get(kind)
+            if isinstance(cur, list):
+                rest = [e for e in cur if isinstance(e, str) and e in ENGINES and e != primary]
+                order[kind] = [primary, *rest]
+
+
 def save(key: Any, value: Any = None, reset: bool = False) -> str:
     """Change one setting (reset: back to its default). '' or why not."""
     s = by_key(str(key or ""))
@@ -348,6 +379,8 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         if why:
             return why
         _apply_key(raw, s, value, reset=reset)
+        if s["key"] == "agents":
+            _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)
     return ""
 

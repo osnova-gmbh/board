@@ -495,7 +495,7 @@
     threads.filter(t=>!isOrch(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
     $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-waiting").textContent=c.waiting||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
     const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`accept (${readyN})`:"accept"; accBtn.disabled=!readyN; }
-    document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
+    document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
@@ -1161,18 +1161,16 @@
     btn.addEventListener("click",()=>{ if(!menu.hidden) loadUpdate(); });
   }
 
-  // keeping the board current (board/selfupdate.py): the commit it runs, quietly in the menu; an update that waits
-  // for the user to leave the page (or for their go) is a small grey note beside the menu button, never a reload
+  // keeping the board current (board/selfupdate.py): only show pending/held/disabled update state (never running commit SHA)
   function updateText(u){ if(!u) return "";
-    const run=u.running?`running ${u.running}`+(u.folder&&u.folder!==u.running?` · page ${u.folder}`:""):"";
-    const next=u.state==="ready"?`update ${u.target||""} ready: ${u.why}`:u.state==="held"?`update ${u.target||""} held: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:"";
-    return [run,next].filter(Boolean).join(" · "); }
+    return u.state==="ready"?`update ready: ${u.why}`:u.state==="held"?`update held: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:""; }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
     const notice=$("notice");
     notice.textContent=u.saveProblem||"";
     notice.hidden=!u.saveProblem;
-    v.textContent=updateText(u);
+    const txt=updateText(u);
+    v.textContent=txt; v.hidden=!txt;
     const pend=u.state==="ready"||u.state==="held";
     n.hidden=!pend; n.textContent=u.state==="held"?"update held":"update ready"; n.title=pend?u.why:"";
     b.hidden=!pend; }
@@ -1242,7 +1240,24 @@
       $(id).innerHTML=fields;
     }
     renderDecisionSettings();
-    $("settings-runs").insertAdjacentHTML("afterbegin",`<p id="settings-local-count">${settingsData.local_running} active local runs on this PC</p><p class="who-note">Size routing applies across all engines. Explicit thread models take priority.</p>`);
+    $("settings-runs").insertAdjacentHTML("afterbegin",`<p id="settings-local-count">${settingsData.local_running} active local runs on this PC</p><p class="who-note" id="settings-runs-note"></p>`);
+    const syncRunsSummary=()=>{
+      const eng=$("setting-agents")?.value||"codex", where=$("setting-default_where")?.value||"cloud";
+      const note=$("settings-runs-note"); if(!note) return;
+      const base=where==="cloud"?"New work threads default to subscription cloud unless the folder needs this PC.":"New work threads default to this PC (local concurrency cap applies).";
+      const piNote=eng==="pi"&&where==="cloud"?" Note: Pi has no subscription cloud runner and always runs on this PC.":"";
+      note.textContent=`${base}${piNote} Size routing applies across all engines; explicit thread models take priority.`;
+    };
+    syncRunsSummary();
+    $("setting-agents")?.addEventListener("change",()=>{
+      const eng=$("setting-agents").value, ordEl=$("setting-continuity.order.work");
+      if(ordEl){
+        const cur=ordEl.value.split(/\s*(?:→|,)\s*/).filter(Boolean);
+        ordEl.value=[eng,...cur.filter(x=>x!==eng)].join(" → ");
+      }
+      syncRunsSummary();
+    });
+    $("setting-default_where")?.addEventListener("change",syncRunsSummary);
     $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
     $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
     $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Subscription engines have no enforced USD tracking.</p>`);
@@ -1291,7 +1306,17 @@
         else if(["int","number"].includes(it.type))value=Number(value);
         if(JSON.stringify(value)!==JSON.stringify(it.value)){ latest=await post("/api/run-settings",{key:it.key,value}); it.value=value; }
       }
-      if(latest&&latest.groups){ settingsData=latest; renderDecisionSettings(); }
+      if(latest&&latest.groups){
+        settingsData=latest;
+        for(const it of latest.groups.flatMap(g=>g.items)){
+          const el=document.querySelector(`[data-setting="${it.key}"]`); if(!el) continue;
+          if(it.type==="bool") el.checked=Boolean(it.value);
+          else if(it.type==="order") el.value=Array.isArray(it.value)?it.value.join(" → "):String(it.value||"");
+          else if(it.type==="mapping") el.value=JSON.stringify(it.value,null,2);
+          else if(it.type!=="routes") el.value=String(it.value??"");
+        }
+        renderDecisionSettings();
+      }
       const d=await post("/api/policy",{never_touch:settingsRules}); if(d.policy)whoPol=d.policy;
       $("settings-status").textContent="Settings saved";
     }catch(e){$("settings-status").textContent="Save stopped: "+e.message+". Earlier changes may be saved.";}finally{button.disabled=false;}
@@ -1784,7 +1809,7 @@
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
-    const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; scrPin=null; scrFresh=true; render(); return; }
+    const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; scrPin=null; scrFresh=true; render(); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ status(""); selectThread(row.dataset.t);
       if(view==="chat"&&!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
@@ -2518,7 +2543,7 @@ ${note}${d.scorecard?"</details>":""}`; }
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
       dashShow(true); }
-    const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
+    const tabs=document.querySelector(".toolbar .tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
     if(s){ s.addEventListener("toggle",e=>{
         const id=e.target.dataset.evidence; if(!id||!e.target.isConnected) return;
         dashQ.open[id]=e.target.open; dashKeep(); if(id==="runs"&&e.target.open) cmpLoad();
