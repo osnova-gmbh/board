@@ -589,3 +589,36 @@ digest, new-thread and ORCH-provenance cases are currently under validation;
 no passing outcome is claimed yet. Matched synthetic `test_relay.py` cases
 remain until this expanded replacement validation completes. The RPC client
 accepts explicit HTTP headers; no production identity/verdict is replaced.
+
+### Relay pruning and live DOM provenance
+
+The expanded relay HTTP suite passed 18 tests and 43 subtests in 57.28 seconds.
+A separate actual signed-user controls scenario passed in 5.14 seconds, checking
+all eight formerly synthetic program routes with durable hold/release, wait
+cancellation, cloud selection, rename, batch, waiting-thread discard and stop
+artifacts. Cloud selection is changed without launching a remote session; no
+native cloud behavior is claimed. The inspection-failure case restricts its own
+actual child process with Linux dumpability or a native Windows process DACL,
+then verifies inaccessible process attribution and refusal of its valid relay
+signature. Linux execution passed; Windows execution remains a CI requirement.
+The real card-clear and ORCH grant cases also passed. After porting the remaining
+cryptographic cases to per-case temporary state, nine primitive cases plus the
+inspection case passed: 10 tests, 21 subtests in 6.23 seconds.
+
+The 26 fragile cases, FakeRequest, launch/save/log substitutes and source-text
+UI assertion are now removed from `test_relay.py`; its nine real cryptographic
+boundaries remain. Actual Playwright replaces the source check with two real
+HTTP/provider cases: the phone labels running relay words as the user through
+their assistant, while an agent's forged user wording keeps the agent label on
+desktop, also after reload. Both passed in 23.71 seconds. Both saved screenshots
+were directly inspected with the image viewer; labels are readable and
+unclipped. Evidence and hashes are in `screens/relay-provenance.json`. This
+covers running chat provenance; queued rendering is not claimed. No application
+UI or other production function was edited by this task.
+
+The full local suites pinned to `2c077a9b` completed successfully: 4,033 core
+passes, 4,898 subtests, 21 existing platform/optional skips and six expected
+failures in 697.63 seconds; all 53 browser cases passed in 661.13 seconds. Those
+receipts precede the subsequent SQLite-main integration and relay changes.
+Full suites on the newer integrated head are running separately and are not
+reported as passed yet. The broader T672 inventory is still incomplete.
