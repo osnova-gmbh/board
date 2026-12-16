@@ -1,0 +1,15 @@
+{
+  "scenario_count": 16,
+  "exact_edit_records": 15,
+  "counts_match_raw_selections": true,
+  "all_list_exit_codes_zero": true,
+  "all_linked_logs_exist": true,
+  "before_hashes_match_pinned_git_revision": true,
+  "new_file_after_hashes_match_content": true,
+  "completion_pending": [
+    "payload_docstring",
+    "private_helper",
+    "static_comment",
+    "route_comment"
+  ]
+}
