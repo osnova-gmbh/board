@@ -1,0 +1,3 @@
+Published probe LF bytes match transcript SHA256: 77b6268e75bcae07668c15b315e2a3dd32811b279933bad0f72da036bbde074d
+Exact-head test with Windows CRLF bytes matches transcript SHA256: 3e358fab18f219ed1999d5d82ca0d93dd119f32895fa4825fdc4d9a483a38863
+These are local content/provenance checks, not a local native Windows execution.
