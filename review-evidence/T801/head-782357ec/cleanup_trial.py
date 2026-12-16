@@ -14,6 +14,21 @@ sys.path.insert(0, str(ROOT / 'tests'))
 boundary = importlib.import_module('test_readable_tool_boundary')
 
 
+def data_descriptors(data, fd_root=pathlib.Path('/proc/self/fd')):
+    """Linux-only supplemental evidence; other platforms still exercise SQLite and file cleanup."""
+    if not fd_root.is_dir():
+        return None
+    targets = []
+    for descriptor in fd_root.iterdir():
+        try:
+            target = descriptor.resolve(strict=True)
+        except FileNotFoundError:
+            continue  # A descriptor may close while the OS inventory is read.
+        if data == target or data in target.parents:
+            targets.append(str(target))
+    return targets
+
+
 def run_case(remove_join):
     entered, release, completed = threading.Event(), threading.Event(), threading.Event()
     observations = {}
@@ -56,9 +71,17 @@ def run_case(remove_join):
                     'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("PRAGMA integrity_check").fetchone()[0]); c.close()',
                     str(db_path)], capture_output=True, text=True, timeout=5)
                 self.assertEqual((probe.returncode, probe.stdout.strip()), (0, 'ok'), probe.stderr)
-                self.assertFalse(any(str(self.data) in str(p.resolve())
-                                     for p in pathlib.Path('/proc/self/fd').iterdir() if p.exists()),
-                                 'database descriptors remain after join')
+                self.assertIsNone(data_descriptors(self.data, self.data / 'absent-proc-fd'),
+                                  'unsupported descriptor inventory must be explicit')
+                descriptors = data_descriptors(self.data)
+                if descriptors is None:
+                    print('LIMITATION: /proc/self/fd unavailable; descriptor inventory unverified', flush=True)
+                else:
+                    self.assertEqual(descriptors, [], 'database descriptors remain after join')
+                renamed = db_path.with_suffix('.closed-check')
+                db_path.rename(renamed)
+                renamed.rename(db_path)
+                observations['descriptors_checked'] = descriptors is not None
                 observations['database_verified'] = True
             self.addCleanup(verify_after_join)
 
@@ -86,7 +109,8 @@ def run_case(remove_join):
     else:
         unittest.TestCase().assertTrue(result.wasSuccessful(), (result.failures, result.errors))
         unittest.TestCase().assertTrue(observations['database_verified'])
-        print('POSITIVE CONTROL: real hook returned before delayed write; cleanup joined worker; SQLite persisted denied request; subprocess integrity ok; no open data descriptors; temp data removed')
+        print('POSITIVE CONTROL: real hook returned before delayed write; cleanup joined worker; SQLite persisted denied request; subprocess integrity ok; closed-file rename ok; temp data removed')
+        print('DESCRIPTOR INVENTORY:', 'passed' if observations['descriptors_checked'] else 'unavailable')
 
 
 if __name__ == '__main__':
