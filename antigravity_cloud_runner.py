@@ -93,6 +93,9 @@ def bootstrap(cfg: dict[str, Any], env: dict[str, str]) -> tuple[str, str]:
     prompt = f"Reply exactly {marker}. Do not use tools, inspect files, or change anything."
     args = [cfg[CLI], "--remote-agent", "--prompt-interactive=" + prompt, "--mode", "plan",
             "--log-file", str(log)]
+    if cfg.get("cwd"):
+        # Scope session-only trust strictly to the thread's folder without altering user settings or accepting TUI prompts.
+        args += ["--settings", json.dumps({"trustedWorkspaces": [cfg["cwd"]]})]
     if cfg.get("environment"):
         args += ["--project", cfg["environment"]]
     terminal = Terminal(args, cfg["cwd"], {**env, "AGY_CLI_GRAPHICS": "off"})

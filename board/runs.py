@@ -100,6 +100,8 @@ def fail_start(tid, msg, why):
     with store.lock:
         t = store.state["threads"][tid]
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
+        if tid == "ORCH":
+            intake.settle_merged(msg)
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
         if not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
@@ -1209,7 +1211,10 @@ def _read_run(
                 if e.kind == "say":
                     live.append(e.text)
                     if e.data["final"]:
-                        final = e.text                           # Codex: the last message is the answer
+                        if final and e.text and SUMMARY_LINE.search(final) and not SUMMARY_LINE.search(e.text):
+                            final = e.text + "\n\n" + final
+                        else:
+                            final = e.text                   # Codex/Pi/Antigravity: the last message is the answer
                         watch.spoke()
                     if e.data["main"]:
                         replies += watch.text(e.text)
@@ -2088,6 +2093,17 @@ def stop_held(t) -> bool:
 def stranded(now_s=None) -> list[tuple[str, dict]]:
     """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
     now_s = time.time() if now_s is None else now_s
+    # Recover any ORCH messages left in "merged" when their lead failed or stopped without settling them.
+    by_id = {m.get("id"): m for m in store.state["messages"]}
+    intake_cur = intake.running() or {}
+    intake_ids = set(intake_cur.get("msgs") or ())
+    for m in store.state["messages"]:
+        if m.get("thread") == "ORCH" and m.get("state") == "merged" and m.get("id") not in intake_ids:
+            lead = by_id.get(m.get("mergedInto"))
+            if not lead or lead.get("state") in ("failed", "stopped", "deleted"):
+                m.update(state="queued")
+                m.pop("mergedInto", None)
+                m.pop("lane", None)
     out = []
     for tid, t in store.state["threads"].items():
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending")                 or t.get("driver") not in ("board", None) or stop_held(t):

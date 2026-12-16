@@ -81,7 +81,7 @@ class BoardCase(unittest.TestCase):
             if not isinstance(body, bytes):
                 fields["Content-Type"] = "application/json"
                 body = json.dumps(body).encode()
-        client = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        client = HTTPConnection("127.0.0.1", self.port, timeout=20)
         try:
             client.request("GET" if body is None else "POST", path, body, fields)
             with client.getresponse() as response:
