@@ -165,8 +165,8 @@ def model_of(t: dict[str, Any]) -> str:
 
 def effort_of(t: dict[str, Any]) -> str:
     """The effort a run is started with: every local engine gets the thread's (Claude as --effort takes it). A cloud
-    session runs on its own setting: the board can't set one there, nor read it (CLOUD_EFFORT)."""
-    if t.get("cloud"):
+    session receives the requested effort too; legacy/unsupported cloud engines stay unknown."""
+    if t.get("cloud") and engine_of(t) not in (engines.CLAUDE, engines.CODEX):
         return CLOUD_EFFORT
     if engine_of(t) == engines.CLAUDE:
         from . import agents
@@ -179,7 +179,7 @@ def effort_of(t: dict[str, Any]) -> str:
 # from the arguments it really got, never from the thread's settings; the engine's own report (Claude's first line,
 # Codex's session file, Pi's state) is added when it comes (see seen()).
 UNSET = ("", "default", "(default)", "unknown", "(unknown)")
-# A cloud session's effort: the board can't set it there (no --effort reaches the session) and nothing reports it. The
+# Legacy cloud configurations did not set effort. Preserve that fact on historical runs. The
 # one value missing() accepts that names no effort, so a cloud run says so plainly instead of leaving it open.
 CLOUD_EFFORT = "unknown (cloud)"
 
@@ -252,6 +252,8 @@ def record_start(tid: str, run_id: str, t: dict[str, Any], msg: dict[str, Any] |
                "effort": effort if effort is not None else effort_of(t),
                "where": "cloud" if t.get("cloud") else "local", "cwd": cwd, "repo": repo_of(cwd),
                "kind": kind or kind_of(tid, t)}
+        if t.get("reviewOf"):
+            row["budget_thread"] = t["reviewOf"]
         if msg and msg.get("id"):
             row["msg"] = msg["id"]
         if gen := _safe(generations.record):
@@ -276,6 +278,8 @@ def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "
                 row[k] = str(rep[k])
         if [k for k in ("model", "effort") if rep.get(k)]:
             row["reported"] = [k for k in ("model", "effort") if rep.get(k)]
+        if isinstance(facts.get("cost_usd"), (int, float)):
+            row["cost"] = facts["cost_usd"]
         if thread:
             row["thread"] = thread
         gone = missing(row)
@@ -283,6 +287,21 @@ def record_call(kind: str, facts: dict[str, Any], cwd: str = "", thread: str = "
             row["missing"] = gone
         _append([row])
     _safe(go)
+
+
+def paid_calls() -> list[dict[str, Any]]:
+    """Measured one-shot spend, kept separate from full thread run counts."""
+    if not LEDGER.exists():
+        return []
+    out = []
+    for line in LEDGER.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("ev") == "call" and isinstance(row.get("cost"), (int, float)):
+            out.append(row)
+    return out
 
 
 def unrecorded(path: pathlib.Path | None = None, since: float = 0.0) -> list[tuple[str, list[str]]]:
@@ -835,13 +854,16 @@ def summary() -> dict[str, Any]:
     ledger, _ = load()
     from . import stats
     measured = stats.gather(state={}, runs=ledger, decisions=[])["runs"]
+    calls = paid_calls()
     rows = []
     for engine in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI):
         mine = [r for r in measured if r.get("engine", engines.CLAUDE) == engine]
+        helpers = [r for r in calls if r.get("engine") == engine]
         rows.append({"engine": engine, "runs": len(mine),
                      "tokens": sum(r.get("own", 0) or 0 for r in mine),
                      "measured_runs": sum(isinstance(r.get("tokens"), (int, float)) for r in mine),
-                     "estimated_spend": round(sum(r.get("spend", r.get("cost", 0) if engine == engines.PI else 0) or 0 for r in mine), 6),
+                     "measured_calls": len(helpers),
+                     "estimated_spend": round(sum(r["cost"] for r in helpers) + sum(r.get("spend", r.get("cost", 0) if engine == engines.PI else 0) or 0 for r in mine), 6),
                      "spend_runs": sum(isinstance(r.get("spend", r.get("cost") if engine == engines.PI else None), (int, float)) for r in mine),
                      "tracking": "enforced paid usage" if engine == engines.PI else "subscription · no enforced USD tracking"})
     return {"engines": rows, "note": "API list-price estimates; missing measurements are unknown, not zero spend. Subscription fees are separate."}

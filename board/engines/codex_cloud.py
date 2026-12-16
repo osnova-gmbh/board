@@ -80,7 +80,7 @@ def plan_run(ctx: RunContext) -> RunPlan:
     folder.mkdir(parents=True, exist_ok=True)
     exe = executable()
     cfg = {"codex": exe, "standalone": standalone(exe), "cwd": thread["cwd"], "session": session, "model": model(thread),
-           "environment": environment(thread), "text": text, "stop_file": str(folder / "stop")}
+           "effort": str(thread.get("effort") or "high"), "environment": environment(thread), "text": text, "stop_file": str(folder / "stop")}
     (folder / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
     # Native cloud uses the saved ChatGPT login and server-managed permissions. Never pass local gate/sandbox flags.
     return RunPlan([sys.executable, "-I", str(config.HERE / "codex_cloud_runner.py"), str(folder / "run.json")],
