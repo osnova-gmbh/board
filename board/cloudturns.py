@@ -70,6 +70,8 @@ def launch_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
 
 def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
     record = launch_receipt(tid, thread)
+    if record and thread.get("observedRun") == record["run"]:
+        return None
     if not record or retired(guard(tid), record["run"]):
         return None
     complete, failed = False, False

@@ -229,8 +229,9 @@ def main() -> None:
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import pr_recovery
+    from . import cloudobserve, pr_recovery
     orch.WATCHES.append(pr_recovery.tick)
+    orch.WATCHES.append(cloudobserve.tick)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()
