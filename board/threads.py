@@ -430,7 +430,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
                start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
-               **extra: Any) -> str:
+               admission: tuple[store.BoardStore, int] | None = None, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -477,6 +477,14 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             measurements.emit("created", thread=tid, episodeId=tid)
         if on_created:
             on_created(tid)
+        if admission:
+            repository, seq = admission
+            try:
+                store.record_send(repository, seq, msg, {}, th, {"ok": True, "thread": tid})
+            except OSError:
+                store.state["messages"].remove(msg)
+                del store.state["threads"][tid]
+                raise
     if start_when:
         store.log_decision({"thread": tid, "decision": "start-when-set", "source": start_by, "conditions": start_when,
                             "reason": "waits to start: " + startwhen.plain(store.state["threads"][tid]["startWhen"])})

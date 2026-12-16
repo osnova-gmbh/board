@@ -38,33 +38,23 @@ def _journal():
 
 
 _checkpoint_threads: set[str] = set()
-_last_entry = 0
 
 
-def record_send(msg, before, thread):
-    """One durable file per admission. Keep just the thread changes needed to replay it."""
-    global _last_entry
-    folder = _journal()
-    folder.mkdir(exist_ok=True)
-    _last_entry = max(time.time_ns(), _last_entry + 1)
-    path = folder / f"{_last_entry:020}-{msg['id']}.json"
-    tmp = path.with_suffix(".tmp")
+def record_send(repository: BoardStore, seq: int, msg, before, thread, receipt):
+    """Commit the admission receipt and restart patch in one transaction."""
     data = {"message": msg, "set": {k: v for k, v in thread.items() if k not in before or v != before[k]},
             "remove": list(before.keys() - thread.keys())}
     if msg["thread"] not in _checkpoint_threads:
         # A newly created thread may itself still be waiting for its first snapshot.
         data["newThread"] = thread
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f)
-        f.flush()
-        os.fsync(f.fileno())
-    tmp.replace(path)
+    repository.enqueue(seq, data, receipt)
 
 
 def _recover(got):
     seen = {m.get("id") for m in got["messages"] if isinstance(m, dict)}
-    for path in sorted(_journal().glob("*.json")):
-        entry = json.loads(path.read_text(encoding="utf-8"))
+    # Phase 1 journals precede every inbox admission.
+    entries = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(_journal().glob("*.json"))]
+    for entry in entries + board_store().recover_queue():
         msg = entry["message"]
         if msg["id"] in seen:
             continue
@@ -129,10 +119,12 @@ def is_committed_finished(msg: dict[str, Any]) -> bool:
 
 
 def load() -> dict[str, Any]:
-    """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
-    open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
-    A copy that doesn't parse (cut off mid-write) is passed over."""
-    saved = board_store().read_state()
+    """Load persisted state from board.db, falling back to legacy state.json/state.pending.json only before migration."""
+    repository = board_store()
+    if isinstance(repository, SqliteBoardStore):
+        from . import cloudturns
+        cloudturns.migrate_legacy(repository.path.parent)
+    saved = repository.read_state()
     if saved is not None:
         _record_committed_finished(saved)
         return _recover(saved)
@@ -680,7 +672,8 @@ def flush(*, cache=True, isolate_conflicts=False):
 
 
 def _write_snapshot(snap, cache=True, repository=None):
-    global _committed, _database, _cache_at
+    global _committed, _database
+    del cache  # board.db owns persistence; state.json is legacy migration input / explicit export only.
     repository = repository or board_store()
     backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
     if not backup.exists() and repository.read_state() is None:
@@ -702,21 +695,7 @@ def _write_snapshot(snap, cache=True, repository=None):
     _record_committed_finished(snap)
     if os.environ.get("BOARD_STORE_SHADOW") == "1":
         verify_parity(repository, snap)
-    if not cache and not save_trouble and config.STATE_FILE.exists() and time.monotonic() - _cache_at < CACHE_INTERVAL:
-        return True
-    # The database commits first and is authoritative on restart, including when
-    # replacing the compatibility cache fails or the process dies before placement.
-    snap = {k: v for k, v in snap.items() if k != "messages"}
-    snap["boardStore"] = "sqlite-v1"
-    tmp = config.STATE_FILE.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        f.write(json.dumps(snap))
-        f.flush()
-        os.fsync(f.fileno())
-    placed = _place(tmp)
-    if placed:
-        _cache_at = time.monotonic()
-    return placed
+    return True
 
 
 def _writer():

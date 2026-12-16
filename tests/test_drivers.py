@@ -35,6 +35,7 @@ class Signing(unittest.TestCase):
         kid, secret = drivers.add("laptop-claude", "owner", "desktop session")
         p, why = drivers.verify(self.sig(kid, secret), "POST", "/api/send", BODY)
         self.assertEqual(why, "")
+        self.assertEqual(p.identity.id, "driver:laptop-claude")
         self.assertEqual((p.driver, p.role, p.authority), ("laptop-claude", "owner", "user"))
         header = self.sig(kid, secret)
         self.assertIsNotNone(drivers.verify(header, "POST", "/api/send", BODY)[0])

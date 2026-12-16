@@ -60,7 +60,8 @@ def exercise(phase):
             msg["state"] = "running"
             pathlib.Path(t["log"]).write_text(json.dumps({"type": "result", "is_error": True,
                                                          "result": delivery.REFUSAL}) + "\n")
-            runs.read_run(tid, msg, json.loads((path / "request.json").read_text())["watcher_pid"], t["log"])
+            runs.read_run(tid, msg, cloudturns.get_guard(tid)["watcher_pid"], t["log"])
+            assert not (path / "request.json").exists()
             assert msg["state"] == "queued" and "answer" not in msg, msg
             assert t["needs"] == delivery.WAIT
             assert post(server, "/api/continue")[0] == 200
@@ -76,7 +77,9 @@ def exercise(phase):
             assert decisions.auto_accept_guard_violation(tid, t, "")[0] == "user_pending"
             with sqlite3.connect(config.DATA / "board.db") as db:
                 assert db.execute("SELECT outcome FROM outbox").fetchall() == [("waiting for remote turn",)]
-                assert db.execute("SELECT idempotency_key FROM inbox").fetchall() == [(msg["id"],)]
+                assert db.execute("SELECT idempotency_key FROM inbox WHERE op='deliver'").fetchall() == [(msg["id"],)]
+                assert db.execute("SELECT idempotency_key FROM inbox WHERE op='send' ORDER BY seq").fetchall() == [("first",), ("second",)]
+                assert db.execute("SELECT count(*) FROM inbox WHERE op='continue'").fetchone() == (1,)
             info = cloudturns.request_info(tid)
             assert info["can_abandon"], info
             record = delivery.rejected(tid, t, msg)
@@ -84,9 +87,9 @@ def exercise(phase):
             with store.lock:
                 delivery.resolve(tid, info, record, {"session": "native", "history": [{"turn": turn}]}, None)
             if phase == "observe":
-                assert path.exists() and msg["blockingTurn"] == "other" and not runs.stranded()
+                assert cloudturns.has_guard(tid) and msg["blockingTurn"] == "other" and not runs.stranded()
             else:
-                assert not path.exists() and not cloudturns.reason(tid, t, msg["id"])
+                assert not cloudturns.has_guard(tid) and not cloudturns.reason(tid, t, msg["id"])
                 assert TEXT in runs.opening(tid, msg)
                 cfg = dict(thread=tid, message=msg["id"], request_guard=str(path), session="native")
                 cloudturns.completed(cloudturns.claim(dict(cfg, run="r2")))
@@ -164,9 +167,9 @@ def historical():
     config.SETTINGS_FILE.write_text(json.dumps({"continuity": {"enabled": True, "order": {"work": ["codex", "pi", "claude"]}}}))
     with store.lock:
         delivery.resolve(tid, {"run": "r3"}, record, {}, {"pi"})
-        assert path.exists() and msg["alerted"] and t["cloudProvider"] == "codex"
+        assert cloudturns.has_guard(tid) and msg["alerted"] and t["cloudProvider"] == "codex"
         delivery.resolve(tid, {"run": "r3"}, record, {}, {"pi", "claude"})
-        assert not path.exists() and t["cloud"] and t["cloudProvider"] == "claude"
+        assert not cloudturns.has_guard(tid) and t["cloud"] and t["cloudProvider"] == "claude"
         assert msg["text"] == TEXT and msg["state"] == "queued"
 
 

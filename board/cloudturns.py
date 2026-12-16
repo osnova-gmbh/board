@@ -1,29 +1,375 @@
 """Fail closed when native cloud exec cannot safely attach to an earlier submission.
 
 The CLI resume command submits a NEW turn. A watcher exit is never a remote receipt.
-The per-thread directory is also an interprocess admission guard, claimed before native exec.
+Guards, receipts, replay tombstones and abandonment audits live atomically in board.db's
+runs table. Legacy data/cloud-requests/ files are migrated cleanly on load/access.
 """
+from datetime import UTC, datetime
 import hashlib
 import json
 import os
 import pathlib
 import re
+import sys
 import time
 from typing import Any
+import uuid
 
-from . import config, db as board_db, store
+from . import config, db as board_db
 
 CHECK = re.compile(r"Check Cloud thread ([A-Za-z0-9-]+) \(message ([A-Za-z0-9-]+)\)")
 WAIT = ("Cloud request unresolved: the remote turn may still be running. "
         "Submission is blocked until a supported observer verifies a matching remote result.")
 
+FULL_RECEIPT_KEEP_S = 30 * 86400
+COMPACT_BATCH = 500
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+
+
+def _hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
 
 def guard(tid: str) -> pathlib.Path:
-    return config.DATA / "cloud-requests" / hashlib.sha256(tid.encode()).hexdigest()
+    """Logical per-thread guard identity (and legacy disk path for migration only)."""
+    return config.DATA / "cloud-requests" / _hash(tid)
 
 
 def collected(path: pathlib.Path, message: str) -> pathlib.Path:
-    return path.parent / "collected" / (path.name + "-" + hashlib.sha256(message.encode()).hexdigest() + ".json")
+    """Legacy disk collected-receipt path (used for migration and key derivation)."""
+    return path.parent / "collected" / (path.name + "-" + _hash(message) + ".json")
+
+
+def abandoned_run(path: pathlib.Path, run: str) -> pathlib.Path:
+    """Legacy disk abandoned-run archive path (used for migration and key derivation)."""
+    return path.parent / "abandoned" / (path.name + "-" + _hash(run))
+
+
+def _data_dir_for(path: pathlib.Path | None = None) -> pathlib.Path:
+    if path is None:
+        return config.STATE_FILE.parent
+    if path.parent.name == "cloud-requests":
+        data_dir = path.parent.parent
+    elif path.name == "cloud-requests":
+        data_dir = path.parent
+    else:
+        data_dir = path
+    if data_dir == config.DATA:
+        return config.STATE_FILE.parent
+    return data_dir
+
+
+def _store_for(path: pathlib.Path | None = None) -> board_db.SqliteBoardStore:
+    store_mod = sys.modules.get("board.store")
+    if path is None:
+        if store_mod is not None and hasattr(store_mod, "board_store"):
+            repo = store_mod.board_store()
+            if isinstance(repo, board_db.SqliteBoardStore):
+                return repo
+        return board_db.SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
+    data_dir = _data_dir_for(path)
+    if data_dir == config.STATE_FILE.parent and store_mod is not None and hasattr(store_mod, "board_store"):
+        repo = store_mod.board_store()
+        if isinstance(repo, board_db.SqliteBoardStore):
+            return repo
+    return board_db.SqliteBoardStore(data_dir / "board.db")
+
+
+def _index_file(data_dir: pathlib.Path | None = None) -> pathlib.Path:
+    base = data_dir if data_dir is not None else config.DATA
+    return base / "cloud-requests" / "history.sqlite3"
+
+
+def _linked(path: pathlib.Path) -> bool:
+    try:
+        return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)()) or bool(
+            getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return True
+
+
+def _mtime_iso(path: pathlib.Path) -> str:
+    try:
+        return datetime.fromtimestamp(path.stat().st_mtime, tz=UTC).isoformat().replace("+00:00", "Z")
+    except OSError:
+        return board_db.utc_stamp()
+
+
+def _legacy_index_broken(data_dir: pathlib.Path) -> bool:
+    db = _index_file(data_dir)
+    fence = db.with_suffix(".required")
+    if not fence.exists():
+        return False
+    if _linked(fence) or _linked(db.parent):
+        return True
+    if not db.exists() or _linked(db):
+        return True
+    try:
+        board_db.SqliteBoardStore.read_legacy_cloud_receipt_index(db, fence)
+        return False
+    except Exception:
+        return True
+
+
+def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_index: bool = False) -> int:
+    """Migrate legacy data/cloud-requests/* files and history.sqlite3 into board.db's runs table.
+
+    Legacy files are unlinked only after the SQLite transaction commits. Symlinks, unsafe
+    directories, and corrupted replay fences fail closed and are never silently discarded.
+    """
+    base = data_dir if data_dir is not None else config.STATE_FILE.parent
+    root = base / "cloud-requests"
+    if not root.exists() or _linked(root):
+        return 0
+    repository = board_db.SqliteBoardStore(base / "board.db")
+    migrated = 0
+
+    # 1. Legacy compacted replay index (history.sqlite3 + history.sqlite3.required).
+    index_db = root / "history.sqlite3"
+    fence = index_db.with_suffix(".required")
+    if (index_db.exists() or fence.exists()) and not (index_db.exists() and _linked(index_db)) and not (fence.exists() and _linked(fence)):
+        try:
+            index_rows = board_db.SqliteBoardStore.read_legacy_cloud_receipt_index(index_db, fence)
+        except Exception:
+            if raise_on_corrupt_index:
+                raise
+            index_rows = None
+        if index_rows is not None:
+            batch: list[dict[str, Any]] = []
+            for kind, key, payload in index_rows:
+                th = key.split("-", 1)[0]
+                try:
+                    parsed = json.loads(payload)
+                except ValueError:
+                    parsed = {}
+                rec = parsed if isinstance(parsed, dict) else {}
+                stamp = str(rec.get("at") or _mtime_iso(index_db))
+                if kind == "message":
+                    batch.append({
+                        "id": f"msg:{key}", "thread_id": str(rec.get("thread") or ""), "thread_hash": th,
+                        "run_id": str(rec.get("run") or ""), "message_id": str(rec.get("message") or ""),
+                        "kind": "message", "state": str(rec.get("status") or "completed"),
+                        "provider": str(rec.get("provider") or "codex"),
+                        "created_at": stamp, "updated_at": stamp, "released_at": stamp, "payload_json": payload,
+                    })
+                elif kind == "run":
+                    batch.append({
+                        "id": f"run:{key}", "thread_id": str(rec.get("thread") or ""), "thread_hash": th,
+                        "run_id": str(rec.get("run") or ""), "message_id": str(rec.get("message") or ""),
+                        "kind": "run", "state": str(rec.get("status") or "abandoned"),
+                        "provider": str(rec.get("provider") or "codex"),
+                        "created_at": stamp, "updated_at": stamp, "released_at": stamp, "payload_json": payload,
+                    })
+            if batch:
+                repository.import_legacy_cloud_runs(batch)
+                migrated += len(batch)
+            for sidecar in (index_db, fence, index_db.with_name("history.sqlite3-wal"),
+                            index_db.with_name("history.sqlite3-shm"), index_db.with_name("history.sqlite3-journal")):
+                sidecar.unlink(missing_ok=True)
+
+    # 2. Legacy collected/*.json permanent message replay receipts.
+    collected_dir = root / "collected"
+    if collected_dir.is_dir() and not _linked(collected_dir):
+        col_files: list[pathlib.Path] = []
+        col_rows: list[dict[str, Any]] = []
+        for entry in sorted(collected_dir.glob("*.json")):
+            if _linked(entry):
+                continue
+            try:
+                rec = json.loads(entry.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(rec, dict):
+                continue
+            stamp = _mtime_iso(entry)
+            th = entry.stem.split("-", 1)[0]
+            col_files.append(entry)
+            col_rows.append({
+                "id": f"msg:{entry.stem}", "thread_id": str(rec.get("thread") or ""), "thread_hash": th,
+                "run_id": str(rec.get("run") or ""), "message_id": str(rec.get("message") or ""),
+                "kind": "message", "state": str(rec.get("status") or "completed"),
+                "provider": str(rec.get("provider") or "codex"),
+                "created_at": stamp, "updated_at": stamp,
+                "released_at": str(rec.get("at") or stamp), "payload_json": board_db.canonical(rec),
+            })
+        if col_rows:
+            safe = repository.import_legacy_cloud_runs(col_rows)
+            for entry, ok in zip(col_files, safe, strict=True):
+                if ok:
+                    entry.unlink(missing_ok=True)
+                    migrated += 1
+
+    # 3. Legacy abandoned/* archives (both released and in-progress abandoning).
+    abandoned_dir = root / "abandoned"
+    if abandoned_dir.is_dir() and not _linked(abandoned_dir):
+        for archive in sorted(abandoned_dir.iterdir()):
+            if not archive.is_dir() or _linked(archive):
+                continue
+            audit_file = archive / "request.json"
+            released_file = archive / "released.json"
+            archive_rec: dict[str, Any] = {}
+            rel: dict[str, Any] = {}
+            try:
+                if audit_file.is_file() and not _linked(audit_file):
+                    parsed = json.loads(audit_file.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        archive_rec = parsed
+                if released_file.is_file() and not _linked(released_file):
+                    parsed_rel = json.loads(released_file.read_text(encoding="utf-8"))
+                    if isinstance(parsed_rel, dict):
+                        rel = parsed_rel
+            except (OSError, ValueError):
+                continue
+            if not archive_rec and not rel:
+                continue
+            th = archive.name.split("-", 1)[0]
+            stamp = _mtime_iso(released_file if released_file.is_file() else audit_file)
+            released_at = str(rel.get("at") or stamp) if rel else None
+            state = str(archive_rec.get("status") or ("abandoned" if released_at else "abandoning"))
+            if released_at and state == "abandoning":
+                state = "abandoned"
+            merged = {**rel, **archive_rec} if archive_rec else dict(rel)
+            run_id = str(merged.get("run") or "")
+            tid = str(merged.get("thread") or "")
+            rows_to_add: list[dict[str, Any]] = [{
+                "id": f"run:{archive.name}", "thread_id": tid, "thread_hash": th,
+                "run_id": run_id, "message_id": str(merged.get("message") or ""),
+                "kind": "run", "state": state, "provider": str(merged.get("provider") or "codex"),
+                "created_at": stamp, "updated_at": stamp, "released_at": released_at,
+                "payload_json": board_db.canonical(merged),
+            }]
+            for mid in merged.get("blocked_messages") or []:
+                mid_s = str(mid)
+                rows_to_add.append({
+                    "id": f"msg:{th}-{_hash(mid_s)}", "thread_id": tid, "thread_hash": th,
+                    "run_id": run_id, "message_id": mid_s, "kind": "message", "state": "abandoned",
+                    "provider": str(merged.get("provider") or "codex"),
+                    "created_at": stamp, "updated_at": stamp, "released_at": released_at or stamp,
+                    "payload_json": board_db.canonical({"thread": tid, "message": mid_s, "run": run_id,
+                                                        "provider": "codex", "status": "abandoned",
+                                                        "at": merged.get("at") or stamp}),
+                })
+            safe = repository.import_legacy_cloud_runs(rows_to_add)
+            if not safe or not safe[0]:
+                continue
+            migrated += 1
+            payloads: list[pathlib.Path] = []
+            can_clean = True
+            for entry in archive.iterdir():
+                if _linked(entry):
+                    can_clean = False
+                    break
+                if entry.is_dir():
+                    if entry.name != "guard":
+                        can_clean = False
+                        break
+                    for child in entry.iterdir():
+                        if _linked(child) or not child.is_file() or child.name not in ("request.json", "request.tmp"):
+                            can_clean = False
+                            break
+                        payloads.append(child)
+                elif entry.is_file() and (entry.name in ("request.json", "released.json")
+                                          or re.fullmatch(r"damaged-[0-9]+\.json", entry.name)):
+                    payloads.append(entry)
+                else:
+                    can_clean = False
+                    break
+            if can_clean:
+                for p in payloads:
+                    p.unlink(missing_ok=True)
+                try:
+                    if (archive / "guard").exists():
+                        (archive / "guard").rmdir()
+                    archive.rmdir()
+                except OSError:
+                    pass
+
+    # 4. Legacy active guard directories: data/cloud-requests/<64-hex>/.
+    for entry in sorted(root.iterdir()):
+        if not _HEX64.fullmatch(entry.name) or not entry.is_dir() or _linked(entry):
+            continue
+        children = list(entry.iterdir())
+        if any(_linked(c) or c.is_dir() for c in children):
+            continue  # unsafe guard contents: leave in place so guard_version fails closed
+        req_file = entry / "request.json"
+        stamp = _mtime_iso(req_file if req_file.is_file() else entry)
+        tid = ""
+        run_id = ""
+        message_id = ""
+        provider = "codex"
+        if req_file.is_file():
+            try:
+                raw = req_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict) and parsed:
+                tid = str(parsed.get("thread") or "")
+                run_id = str(parsed.get("run") or "")
+                message_id = str(parsed.get("message") or "")
+                provider = str(parsed.get("provider") or "codex")
+                payload_json = board_db.canonical(parsed)
+            else:
+                payload_json = raw
+        else:
+            payload_json = ""
+        row = {
+            "id": f"guard:{entry.name}:{uuid.uuid4().hex}", "thread_id": tid, "thread_hash": entry.name,
+            "run_id": run_id, "message_id": message_id, "kind": "guard", "state": "active",
+            "provider": provider, "created_at": stamp, "updated_at": stamp, "released_at": None,
+            "payload_json": payload_json,
+        }
+        safe = repository.import_legacy_cloud_runs([row])
+        if safe and safe[0]:
+            migrated += 1
+            if all(c.is_file() and c.name in ("request.json", "request.tmp") for c in children):
+                for c in children:
+                    c.unlink(missing_ok=True)
+                try:
+                    entry.rmdir()
+                except OSError:
+                    pass
+
+    # 5. Clean up empty legacy folders.
+    for folder in (collected_dir, abandoned_dir, root):
+        try:
+            if folder.is_dir() and not _linked(folder):
+                folder.rmdir()
+        except OSError:
+            pass
+    return migrated
+
+
+def _ensure_migrated(path: pathlib.Path | None = None) -> None:
+    data_dir = _data_dir_for(path)
+    if (data_dir / "cloud-requests").exists():
+        migrate_legacy(data_dir)
+
+
+def has_guard(tid_or_path: str | pathlib.Path) -> bool:
+    """True when the thread currently holds an active cloud-request guard in board.db."""
+    path = tid_or_path if isinstance(tid_or_path, pathlib.Path) else guard(tid_or_path)
+    _ensure_migrated(path)
+    if path.exists():
+        return True  # unsafe/unmigrated legacy guard fails closed
+    return _store_for(path).has_active_cloud_guard(path.name)
+
+
+def get_guard(tid_or_path: str | pathlib.Path) -> dict[str, Any] | None:
+    """Return the parsed active cloud-request guard record from board.db, or None if absent/damaged."""
+    path = tid_or_path if isinstance(tid_or_path, pathlib.Path) else guard(tid_or_path)
+    _ensure_migrated(path)
+    row = _store_for(path).get_active_cloud_guard(path.name)
+    if not row:
+        return None
+    try:
+        record = json.loads(row["payload_json"])
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) and record else None
 
 
 def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
@@ -31,15 +377,12 @@ def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
     from . import cloud
     if not thread.get("cloud") or cloud.provider(thread) != "codex":
         return ""
-    if guard(tid).exists():
+    path = guard(tid)
+    if has_guard(path):
         return WAIT
-    if message and seen(guard(tid), message):
+    if message and seen(path, message):
         return "Cloud request already collected/retired or replay history unavailable: submission of this Board message is blocked."
     return WAIT if legacy_receipt(tid, thread) else ""
-
-
-def abandoned_run(path: pathlib.Path, run: str) -> pathlib.Path:
-    return path.parent / "abandoned" / (path.name + "-" + hashlib.sha256(run.encode()).hexdigest())
 
 
 def launch_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
@@ -92,20 +435,18 @@ def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def guard_version(path: pathlib.Path) -> str:
-    """Snapshot of this exact guard, including a torn/missing request file; no request text is authority."""
-    digest = hashlib.sha256()
+    """Snapshot of this exact guard, including a torn/missing payload; no request text is authority."""
+    _ensure_migrated(path)
     if path.exists():
         if _linked(path) or _linked(path.parent):
             raise ValueError("unsafe guard location")
-        info = path.stat()
-        digest.update(str((info.st_ino, info.st_mtime_ns, info.st_ctime_ns)).encode())
         for entry in sorted(path.iterdir()):
             if entry.is_symlink() or entry.is_dir():
                 raise ValueError("unsafe guard contents")
-            info = entry.stat()
-            digest.update(str((entry.name, info.st_ino, info.st_mtime_ns, info.st_size)).encode())
-            if entry.name == "request.json":
-                digest.update(entry.read_bytes())
+    row = _store_for(path).get_active_cloud_guard(path.name)
+    digest = hashlib.sha256()
+    if row is not None:
+        digest.update(board_db.canonical([row["id"], row["rev"], row["state"], row["payload_json"]]).encode())
     return digest.hexdigest()
 
 
@@ -145,7 +486,7 @@ def _watcher_alive(pid: Any, started: int | None) -> bool:
 
 def request_info(tid: str) -> dict[str, Any]:
     """Read-only page description; its version is required to recover a damaged guard."""
-    from . import cloud
+    from . import cloud, store
     t = store.state["threads"].get(tid) or {}
     path = guard(tid)
     out: dict[str, Any] = {"available": False, "can_abandon": False, "remote_status": "unknown"}
@@ -153,11 +494,13 @@ def request_info(tid: str) -> dict[str, Any]:
         return out
     damaged = False
     try:
-        if path.exists():
-            out.update(available=True, version=guard_version(path))
+        version = guard_version(path)
+        row = _store_for(path).get_active_cloud_guard(path.name)
+        if row is not None:
+            out.update(available=True, version=version)
             try:
-                record = json.loads((path / "request.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+                record = json.loads(row["payload_json"])
+            except ValueError:
                 record, damaged = None, True
             if not isinstance(record, dict) or not record:
                 record, damaged = None, True
@@ -168,7 +511,7 @@ def request_info(tid: str) -> dict[str, Any]:
         else:
             record = legacy_receipt(tid, t)
             if record:
-                out.update(available=True, version=guard_version(path))
+                out.update(available=True, version=version)
     except (OSError, ValueError):
         out.update(available=True, error="guard contents cannot be safely inspected")
         return out
@@ -191,7 +534,7 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
 
     Permanent message tombstones prevent replay. The archived receipt records unknown remote status.
     """
-    from . import cloud, holds
+    from . import cloud, holds, store
     t = store.state["threads"].get(tid)
     if not t or not t.get("cloud") or cloud.provider(t) != "codex":
         return "no native Codex cloud thread"
@@ -204,8 +547,9 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
     if (expected_version and expected_version != info.get("version")) or (info.get("damaged") and not expected_version):
         return "the guard changed or needs a fresh page confirmation"
     try:
+        row = _store_for(path).get_active_cloud_guard(path.name)
         record = (launch_receipt(tid, t) if info.get("damaged") else
-                  json.loads((path / "request.json").read_text(encoding="utf-8")) if path.exists() else legacy_receipt(tid, t))
+                  json.loads(row["payload_json"]) if row is not None else legacy_receipt(tid, t))
     except (OSError, ValueError):
         return "the request changed while it was inspected"
     if info.get("damaged") and isinstance(record, dict):
@@ -220,29 +564,15 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
         return "the local watcher must be verifiably gone before local abandonment"
     if not why.strip() or len(why) > 500:
         return "provide a reason of 1 to 500 characters"
-    archive = abandoned_run(path, expected_run)
     messages = [m for m in store.state["messages"] if m.get("thread") == tid]
     mids = {str(m["id"]) for m in messages if m.get("id")}
     if record.get("message"):
         mids.add(str(record["message"]))
-    record.update(status="abandoned", remote_status="unknown", by="user", at=store.now(), reason=why, previous_hold=t.get("hold"),
-                  blocked_messages=sorted(mids))
-    if not path.exists():
-        path.mkdir(parents=True)
-        _write_json(path / "request.json", record)
-    archive.mkdir(parents=True, exist_ok=True)
-    if info.get("damaged"):
-        original = path / "request.json"
-        if original.exists():
-            original.rename(archive / ("damaged-" + str(time.time_ns()) + ".json"))
-        _write_json(original, record)
-    # The audit and tombstones are durable BEFORE removing admission protection.
-    _write_json(archive / "request.json", record)
-    for mid in mids:
-        destination = collected(path, mid)
-        if not destination.exists():
-            _write_json(destination, {"thread": tid, "message": mid, "run": expected_run,
-                                      "provider": "codex", "status": "abandoned", "at": record["at"]})
+    record.update(status="abandoned", remote_status="unknown", by="user", at=store.now(), reason=why,
+                  previous_hold=t.get("hold"), blocked_messages=sorted(mids))
+    # The audit and tombstones are durable in board.db BEFORE releasing admission protection.
+    _store_for(path).stage_abandon_cloud_guard(
+        tid, path.name, expected_run, _hash(expected_run), record, sorted(mids), damaged=bool(info.get("damaged")))
     store.log_decision({"thread": tid, "decision": "cloud-request-abandoned", "source": "user",
                         "run": expected_run, "session": record.get("session"), "remote_status": "unknown", "reason": why})
     if not t.get("hold") or t["hold"].get("by") != "user":
@@ -261,241 +591,115 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
 
 def finish_abandon(tid: str, expected_run: str) -> str:
     """After Board has persisted the stop hold, release admission while retaining every receipt."""
+    from . import store
     t = store.state["threads"].get(tid) or {}
-    path, archive = guard(tid), abandoned_run(guard(tid), expected_run)
+    path = guard(tid)
     if not (t.get("hold") or {}).get("stop") or tid in store.procs or t.get("run") == "running":
         return "the thread changed while abandonment was saved; admission remains blocked"
+    _ensure_migrated(path)
     try:
-        record = json.loads((path / "request.json").read_text(encoding="utf-8"))
-        audit = json.loads((archive / "request.json").read_text(encoding="utf-8"))
-        if (not isinstance(record, dict) or not isinstance(audit, dict) or record.get("run") != expected_run
-                or audit.get("run") != expected_run or audit.get("by") != "user"):
-            return "the request changed while abandonment was saved; admission remains blocked"
-        _write_json(archive / "released.json", {"run": expected_run, "at": store.now()})
-        path.rename(archive / "guard")
+        return _store_for(path).finish_abandon_cloud_guard(path.name, expected_run, _hash(expected_run))
     except (OSError, ValueError):
         return "abandonment could not finish; admission remains blocked"
-    return ""
+
+
+def release_guard(
+    tid: str,
+    run_id: str,
+    *,
+    state: str,
+    reason: str,
+    audit_extra: dict[str, Any] | None = None,
+) -> bool:
+    """Atomically release an active cloud guard in board.db and record its retired run receipt."""
+    path = guard(tid)
+    _ensure_migrated(path)
+    return _store_for(path).release_cloud_guard(
+        tid, path.name, run_id, _hash(run_id), state=state, reason=reason, audit_extra=audit_extra)
 
 
 def reconcile_pre_receipt(tid: str, expected_run: str, turn_id: str = "") -> bool:
     """Retire a pre-receipt guard after --board-observe confirmed every remote turn is completed (not inProgress),
     without forcing the thread into hold."""
     path = guard(tid)
-    if not path.exists():
-        return True
+    _ensure_migrated(path)
+    audit_extra: dict[str, Any] = {"remote_status": "completed", "by": "observer"}
+    if turn_id:
+        audit_extra["turn"] = turn_id
     try:
-        record = json.loads((path / "request.json").read_text(encoding="utf-8"))
-        if (not isinstance(record, dict) or record.get("run") != expected_run
-                or record.get("turn") or record.get("client_message")):
-            return False
-        archive = abandoned_run(path, expected_run)
-        if archive.exists():
-            archive = archive.with_name(f"{archive.name}-{time.time_ns()}")
-        archive.mkdir(parents=True, exist_ok=True)
-        now = store.now()
-        audit = {**record, "status": "reconciled", "remote_status": "completed", "by": "observer",
-                 "at": now, **({"turn": turn_id} if turn_id else {})}
-        _write_json(archive / "request.json", audit)
-        _write_json(archive / "released.json", {"run": expected_run, "reason": "pre-receipt-completed", "at": now})
-        path.rename(archive / "guard")
+        return _store_for(path).release_cloud_guard(
+            tid, path.name, expected_run, _hash(expected_run),
+            state="reconciled", reason="pre-receipt-completed",
+            audit_extra=audit_extra, require_pre_receipt=True, expected_run=expected_run)
     except (OSError, ValueError):
         return False
-    return True
-
-
-def _write_json(path: pathlib.Path, record: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    with temporary.open("w", encoding="utf-8") as out:
-        json.dump(record, out)
-        out.flush()
-        os.fsync(out.fileno())
-    temporary.replace(path)
 
 
 def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
-    """Atomic across relay processes. An empty/torn record still blocks, including after a crash."""
+    """Atomic across relay processes in board.db. A damaged or active record still blocks after a crash."""
     from . import peers
     if not cfg.get("request_guard"):
         return None  # older run configs and standalone relay callers
     path = pathlib.Path(cfg["request_guard"])
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if retired(path, str(cfg.get("run") or "")) or seen(path, str(cfg.get("message") or "")):
+    data_dir = _data_dir_for(path)
+    _ensure_migrated(path)
+    tid = str(cfg.get("thread") or "")
+    run_id = str(cfg.get("run") or "")
+    message_id = str(cfg.get("message") or "")
+    if path.exists():
+        raise FileExistsError("unsafe legacy guard blocks submission")
+    if _legacy_index_broken(data_dir) or collected(path, message_id).exists():
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
-    path.mkdir()  # FileExistsError: another run owns this thread, even if its watcher died
-    # Completion can race the first archive check and release the guard just before mkdir.
-    if retired(path, str(cfg.get("run") or "")) or seen(path, str(cfg.get("message") or "")):
-        path.rmdir()
-        raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
-    record = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
+    record: dict[str, Any] = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
     watcher_started = peers.started(os.getpid())
     record.update(provider="codex", status="unknown", watcher_pid=os.getpid())
     if watcher_started is not None:
         record["watcher_started"] = watcher_started
-    with (path / "request.json").open("w", encoding="utf-8") as out:
-        json.dump(record, out)
-        out.flush()
-        os.fsync(out.fileno())
+    _store_for(path).claim_cloud_guard(tid, path.name, run_id, _hash(run_id), message_id, _hash(message_id), record)
     return path
 
 
 def receipt(path: pathlib.Path | None, **facts: Any) -> None:
     if path is None:
         return
-    record_file = path / "request.json"
-    record = json.loads(record_file.read_text(encoding="utf-8"))
-    if "watcher_pid" in facts and "watcher_started" not in facts and facts["watcher_pid"] != record.get("watcher_pid"):
-        record.pop("watcher_started", None)
-    record.update(facts)
-    temporary = path / "request.tmp"
-    with temporary.open("w", encoding="utf-8") as out:
-        json.dump(record, out)
-        out.flush()
-        os.fsync(out.fileno())
-    temporary.replace(record_file)
+    _ensure_migrated(path)
+    _store_for(path).update_cloud_guard(path.name, facts)
 
 
 def completed(path: pathlib.Path | None) -> None:
-    if path is not None:
-        # Called only by the owning relay after its matching native exec completed and exited.
-        record = json.loads((path / "request.json").read_text(encoding="utf-8"))
-        archive = collected(path, str(record["message"]))
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        receipt(path, status="completed")
-        (path / "request.json").replace(archive)
-        path.rmdir()
-
-
-FULL_RECEIPT_KEEP_S = 30 * 86400
-COMPACT_BATCH = 500
-
-
-def _index_file() -> pathlib.Path:
-    return config.DATA / "cloud-requests" / "history.sqlite3"
-
-
-def _linked(path: pathlib.Path) -> bool:
-    try:
-        return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)()) or bool(
-            getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
-    except OSError:
-        return True
-
-
-def _indexed(kind: str, key: str, *, uncertain: bool) -> bool:
-    db = _index_file()
-    fence = db.with_suffix(".required")
-    if not db.exists():
-        return uncertain if fence.exists() else False
-    if _linked(db) or _linked(db.parent):
-        return uncertain
-    return board_db.SqliteBoardStore.cloud_receipt_exists(db, fence, kind, key, uncertain=uncertain)
+    if path is None:
+        return
+    # Called only by the owning relay after its matching native exec completed and exited.
+    _ensure_migrated(path)
+    _store_for(path).complete_cloud_guard(path.name)
 
 
 def seen(path: pathlib.Path, message: str) -> bool:
+    data_dir = _data_dir_for(path)
+    _ensure_migrated(path)
+    if _store_for(path).cloud_message_seen(path.name, _hash(message)):
+        return True
     marker = collected(path, message)
-    return marker.exists() or _indexed("message", marker.stem, uncertain=True)
+    return marker.exists() or _legacy_index_broken(data_dir)
 
 
 def retired(path: pathlib.Path, run: str) -> bool:
+    _ensure_migrated(path)
+    if _store_for(path).cloud_run_retired(path.name, _hash(run)):
+        return True
     archive = abandoned_run(path, run)
-    return (archive / "released.json").exists() or _indexed("run", archive.name, uncertain=False)
+    return (archive / "released.json").exists()
 
 
 def compact(now: float | None = None) -> int:
-    """Hourly bounded retention: old full receipts become durable compact replay/audit records.
+    """Hourly bounded retention: migrate any legacy disk receipts and compact old full payloads in board.db.
 
     Minimal identity records do not expire: expiring them would authorize an old request twice.
     Active, unreleased, malformed or linked artifacts are never removed.
     """
-    root = config.DATA / "cloud-requests"
-    if not root.exists() or _linked(root):
-        return 0
+    data_dir = _data_dir_for()
+    migrated = migrate_legacy(data_dir, raise_on_corrupt_index=True)
     cutoff = (time.time() if now is None else now) - FULL_RECEIPT_KEEP_S
-    db = _index_file()
-    if db.exists() and _linked(db):
-        return 0
-    fence = db.with_suffix(".required")
-    if fence.exists() and _linked(fence):
-        return 0
-    connection = board_db.SqliteBoardStore.open_cloud_receipt_index(db, fence, _write_json)
-    count = 0
-    try:
-        folder = root / "collected"
-        if folder.is_dir() and not _linked(folder):
-            for path in folder.glob("*.json"):
-                if count >= COMPACT_BATCH:
-                    break
-                try:
-                    if _linked(path) or path.stat().st_mtime > cutoff:
-                        continue
-                    record = json.loads(path.read_text(encoding="utf-8"))
-                    if (not isinstance(record, dict) or not record.get("thread") or not record.get("message")
-                            or record.get("status") not in ("completed", "abandoned")
-                            or collected(guard(str(record["thread"])), str(record["message"])) != path):
-                        continue
-                    minimal = {k: record[k] for k in ("thread", "message", "run", "status", "at") if k in record}
-                    board_db.SqliteBoardStore.put_cloud_receipts(
-                        connection, [("message", path.stem, json.dumps(minimal))])
-                    path.unlink()  # only after the index transaction committed
-                    count += 1
-                except (OSError, ValueError):
-                    continue
-        folder = root / "abandoned"
-        if folder.is_dir() and not _linked(folder):
-            for archive in folder.iterdir():
-                if count >= COMPACT_BATCH:
-                    break
-                try:
-                    audit, released = archive / "request.json", archive / "released.json"
-                    if (not archive.is_dir() or _linked(archive) or not released.is_file() or _linked(released)
-                            or not audit.is_file() or _linked(audit) or max(audit.stat().st_mtime, released.stat().st_mtime) > cutoff):
-                        continue
-                    record = json.loads(audit.read_text(encoding="utf-8"))
-                    if (not isinstance(record, dict) or record.get("by") != "user" or record.get("status") != "abandoned"
-                            or not record.get("thread") or not record.get("run")
-                            or abandoned_run(guard(str(record["thread"])), str(record["run"])) != archive
-                            or guard(str(record["thread"])).exists()):
-                        continue
-                    release = json.loads(released.read_text(encoding="utf-8"))
-                    if not isinstance(release, dict) or release.get("run") != record["run"] or not release.get("at"):
-                        continue
-                    payloads = []
-                    safe = True
-                    for entry in archive.iterdir():
-                        if _linked(entry):
-                            safe = False
-                            break
-                        if entry.is_dir():
-                            if entry.name != "guard":
-                                safe = False
-                                break
-                            for child in entry.iterdir():
-                                if _linked(child) or not child.is_file() or child.name not in ("request.json", "request.tmp"):
-                                    safe = False
-                                    break
-                                payloads.append(child)
-                        elif entry.is_file() and (entry.name in ("request.json", "released.json") or re.fullmatch(r"damaged-[0-9]+\.json", entry.name)):
-                            payloads.append(entry)
-                        else:
-                            safe = False
-                            break
-                    if not safe:
-                        continue
-                    minimal = {k: record[k] for k in ("thread", "run", "session", "provider", "by", "reason", "at", "remote_status", "status") if k in record}
-                    rows = [("message", collected(guard(str(record["thread"])), str(mid)).stem, '{"status":"abandoned"}')
-                            for mid in record.get("blocked_messages") or []]
-                    rows.append(("run", archive.name, json.dumps(minimal)))
-                    board_db.SqliteBoardStore.put_cloud_receipts(connection, rows)
-                    for entry in payloads:
-                        entry.unlink()
-                    if (archive / "guard").exists():
-                        (archive / "guard").rmdir()
-                    archive.rmdir()
-                    count += 1
-                except (OSError, ValueError):
-                    continue
-    finally:
-        connection.close()
-    return count
+    cutoff_iso = datetime.fromtimestamp(cutoff, tz=UTC).isoformat().replace("+00:00", "Z")
+    compacted = _store_for().compact_cloud_runs(cutoff_iso, batch=COMPACT_BATCH)
+    return migrated + compacted

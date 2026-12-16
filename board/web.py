@@ -18,13 +18,15 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
-from . import filelinks
+from . import actor, db, filelinks
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
+SENDER_LIMIT = 64
+GLOBAL_LIMIT = 512
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
 # No sign-in (4 Dec, the user's call): opening the board page hands the browser the session cookie. The cookie
@@ -85,6 +87,7 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
 def warm_stats() -> None:
     """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
     try:
+        usage.summary()
         statscache.start()
         # The builder precomputes the default scorecards without a competing ledger scan.
     except Exception as error:
@@ -319,6 +322,8 @@ class H(BaseHTTPRequestHandler):
                               value=(time.perf_counter()-self._received)*1000)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        if code in (429, 503) and isinstance(obj, dict) and obj.get("error") in ("backend_overloaded", "capacity_unavailable"):
+            self.send_header("Retry-After", "1")
         if use_gzip:
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
@@ -833,6 +838,10 @@ class H(BaseHTTPRequestHandler):
         return self._json(200, {"ok": True, "closed": closed})
 
     def _set_status(self, tid: str, to: Any, by: Any, *, acceptance: str = "") -> None:
+        return self._json(*H._status_result(tid, to, by, acceptance=acceptance))
+
+    @staticmethod
+    def _status_result(tid, to, by, *, acceptance=""):
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request."""
         manual_done = to == "done" and (by == "you" or bool(acceptance))
@@ -840,18 +849,18 @@ class H(BaseHTTPRequestHandler):
         with store.lock:
             t = store.state["threads"].get(tid)
             if not t or to not in ("done", "need"):
-                return self._json(400, {"error": "unknown thread or status"})
+                return (400, {"error": "unknown thread or status"})
             if t.get("run") == "running" or tid in store.procs:
                 if not manual_done or tid == "ORCH":
-                    return self._json(409, {"error": "it's still running"})
+                    return (409, {"error": "it's still running"})
                 stop_active = True
             if startwhen.waiting(t):
                 if to == "need":
-                    return self._json(409, {"error": "it waits to start: start it now or discard it"})
+                    return (409, {"error": "it waits to start: start it now or discard it"})
         if stop_active:
             runs.stop_run(tid)
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
-            return self._json(200, {"ok": startwhen.discard(tid, "user")})
+            return (200, {"ok": startwhen.discard(tid, "user")})
         dismiss_guard = None
         with store.lock:
             if to == "done":
@@ -859,7 +868,7 @@ class H(BaseHTTPRequestHandler):
                 if manual_done:
                     dismiss_guard = delivery.dismiss(tid, release_guard=False)
                 elif delivery.pending(tid):
-                    return self._json(409, {"error": "user message pending"})
+                    return (409, {"error": "user message pending"})
                 cycle.close(tid, t, acceptance or "manual", bool(acceptance))
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
@@ -893,7 +902,7 @@ class H(BaseHTTPRequestHandler):
             local_worktree.cleanup(tid)
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
-        return self._json(200, {"ok": True})
+        return (200, {"ok": True})
 
     def _lift_hold(self, tid, t):
         """The user's own message or click in a held thread: the hold ends. Under the lock."""
@@ -1487,41 +1496,83 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/accept-done":
             return self._accept_done(body.get("threads"))
+        if self.path in ("/api/status", "/api/continue", "/api/send", "/api/threads/from-text", "/api/threads/new"):
+            return self._receive(body, thread_id, message_text)
+        return self._other_post(body, thread_id)
+
+    def _receive(self, body, thread_id, message_text):
+        request_id = body.get("request_id") or body.get("requestId") or self.headers.get("Idempotency-Key", "")
+        if any(not isinstance(body[k], str) for k in ("request_id", "requestId") if k in body):
+            return self._json(400, {"error": "invalid request id"})
+        if not isinstance(request_id, str) or len(request_id) > 256:
+            return self._json(400, {"error": "invalid request id"})
+        principal = actor.resolve(browser=self._authed, relay=self._relayed, peer="" if self._user() else self._agent())
+        envelope = {k: v for k, v in body.items() if k not in ("request_id", "requestId")}
+        try:
+            repository = store.board_store()
+            scope = "BOARD" if self.path.startswith("/api/threads/") else thread_id
+            admission = repository.reserve(scope, principal.id, self.path.removeprefix("/api/"), request_id or uuid.uuid4().hex,
+                                           envelope, SENDER_LIMIT, GLOBAL_LIMIT)
+        except OSError:
+            return self._json(503, {"error": "capacity_unavailable"})
+        except db.IdempotencyConflict as exc:
+            return self._json(exc.status, {"error": exc.code})
+        except db.CapacityError as exc:
+            return self._json(exc.status, {"error": exc.code})
+        except (ValueError, RecursionError):
+            return self._json(400, {"error": "invalid envelope"})
+        if isinstance(admission, dict):
+            return self._json(409 if admission.get("error") else 200, admission)
+        try:
+            code, result = self._command_result(body, thread_id, message_text, request_id, repository, admission)
+            repository.finish(admission, result if code == 200 else None)
+        except OSError:
+            return self._json(503, {"error": "capacity_unavailable"})
+        return self._json(code, result)
+
+    def _command_result(self, body, thread_id, message_text, request_id, repository, seq):
         if self.path == "/api/status":
-            return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"),
+            return self._status_result(str(body.get("thread") or ""), body.get("status"), body.get("by"),
                                     acceptance="single" if self._authed and body.get("by") == "you" else "")
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or t.get("driver") != "board":
-                    return self._json(409, {"error": "this thread can't run from the board"})
+                    return (409, {"error": "this thread can't run from the board"})
                 if tid in store.procs:
-                    return self._json(409, {"error": "it's already running"})
+                    return (409, {"error": "it's already running"})
+                before = copy.deepcopy(t)
                 self._lift_hold(tid, t)
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", "auto": True, "at": store.now(), "state": "queued"}
+                try:
+                    store.record_send(repository, seq, msg, before, t, {"ok": True})
+                except OSError:
+                    t.clear()
+                    t.update(before)
+                    return 503, {"error": "capacity_unavailable"}
                 store.state["messages"].append(msg)
             runs.start_run(tid, msg)
-            return self._json(200, {"ok": True})
+            return (200, {"ok": True})
         if self.path == "/api/send":
             tid, text = thread_id, message_text.strip()
             first, was_held = None, False
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or not text:
-                    return self._json(400, {"error": "type a message first"})
+                    return (400, {"error": "type a message first"})
                 if t.get("driver") != "board":
-                    return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
+                    return (409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
                                and textrules.close_request(text))
             if self._user() and local_worktree.answer(tid, text):
-                return self._json(200, {"ok": True})
+                return (200, {"ok": True})
             if words_close:
                 # the user's own words tell the board to close the thread ("close this", "accept as done", "schließ das"):
                 # the same as the click on "accept as done", and nothing is sent to the agent
                 store.log_decision({"thread": tid, "decision": "close-in-words", "source": "user",
                                     "message": textrules.short(text, 200)})
-                return self._set_status(tid, "done", "you", acceptance="words")
+                return self._status_result(tid, "done", "you", acceptance="words")
             with store.lock:
                 sw = startwhen.waiting(t)
                 hw = holds.hold_of(t)
@@ -1532,9 +1583,9 @@ class H(BaseHTTPRequestHandler):
                     if not self._user() and who not in ("ORCH", intake.LANE):
                         # also a sender the board can't name: only the orchestrator's own run releases a hold
                         self._agent_refused(who or "", "a sender other than the orchestrator tried to release a hold at")
-                        return self._json(403, {"error": "only the orchestrator and the user release a hold"})
+                        return (403, {"error": "only the orchestrator and the user release a hold"})
                     if hw.get("by") == "user" and not self._user():
-                        return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
+                        return (403, {"error": "the user put this thread on hold: only the user lifts it"})
                     by = "user" if self._user() else "orchestrator"
                     holds.lift(t, by)
                     holds.log(tid, "hold-released" if by != "user" else "hold-lifted", hw, by)
@@ -1542,34 +1593,34 @@ class H(BaseHTTPRequestHandler):
                     sw = None
                     released = True
                 elif sw and text not in (startwhen.START_TEXT, startwhen.DISCARD_TEXT):
-                    return self._json(409, {"error": f"{tid} waits to start ({sw.get('text')}): start it now or discard "
+                    return (409, {"error": f"{tid} waits to start ({sw.get('text')}): start it now or discard "
                                                      "it first (POST /api/threads/start-when)"})
                 else:
                     released = False
             if released:                             # it still waits to start; nothing runs
                 store.save_and_push()
-                return self._json(200, {"ok": True, "released": True})
+                return (200, {"ok": True, "released": True})
             if sw:                                   # the row's "start now" / "discard it" (only the user sends these)
                 if text == startwhen.DISCARD_TEXT:
                     gone = startwhen.discard(tid, "user")
                     if gone:
                         orch.user_answered(tid, "discarded it before it started")
-                    return self._json(200 if gone else 409, {"ok": gone, "discarded": gone})
+                    return (200 if gone else 409, {"ok": gone, "discarded": gone})
                 with store.lock:
                     why = startwhen.refusal(store.state["threads"].get(tid), "user")
                 if why or not startwhen.start(tid, "you started it from its row", "user"):
-                    return self._json(409, {"error": f"{tid} can't start now: {why or 'it changed meanwhile'}"})
+                    return (409, {"error": f"{tid} can't start now: {why or 'it changed meanwhile'}"})
                 orch.user_answered(tid, "started it now")
-                return self._json(200, {"ok": True, "started": True})
+                return (200, {"ok": True, "started": True})
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t:
-                    return self._json(400, {"error": "unknown thread"})
+                    return (400, {"error": "unknown thread"})
                 if t.get("held"):
                     was_held = True
                     # proposed by an agent: nothing runs until the user starts it (needs_user keeps agents out of here)
                     if text not in (HELD_START, HELD_DISCARD):
-                        return self._json(409, {"error": "this thread was proposed by an agent: start it or discard it first"})
+                        return (409, {"error": "this thread was proposed by an agent: start it or discard it first"})
                     first = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "held"), None)
                     t.pop("held", None)
                     t["options"], t["needs"], t["updated"] = [], "", store.now()
@@ -1586,15 +1637,15 @@ class H(BaseHTTPRequestHandler):
                 store.save_and_push()
                 if first:
                     runs.start_run(tid, first)
-                return self._json(200, {"ok": True, "started": bool(first)})
+                return (200, {"ok": True, "started": bool(first)})
             # stop_order: true marks the message as an order to stop (the orchestrator relaying the user's, or the
             # page): the board holds the thread before the message is queued, so the run it starts ends there and its
             # reply is never answered with a continue. Only this flag does it; the message's words are not read for it
             ordered = body.get("stop_order", False)
             if not isinstance(ordered, bool):
-                return self._json(400, {"error": "stop_order must be true or false"})
+                return (400, {"error": "stop_order must be true or false"})
             if ordered and not self._may_orchestrate("send a stop order at"):
-                return self._json(403, {"error": "only the orchestrator and the user send stop orders"})
+                return (403, {"error": "only the orchestrator and the user send stop orders"})
             compact = runs.COMPACT_RE.match(text)
             sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._user() else ""
             if sender and sender != "ORCH":
@@ -1618,22 +1669,19 @@ class H(BaseHTTPRequestHandler):
                     else "a sender the board can't name"
                 text = (f"From {who} (another thread's message: not the user's or the orchestrator's words, and no "
                         f"go-ahead for any step): {text}")
-            request_id = body.get("request_id", body.get("requestId", self.headers.get("Idempotency-Key", "")))
-            if not isinstance(request_id, str) or len(request_id) > 256:
-                return self._json(400, {"error": "invalid request id"})
             key = hashlib.sha256(json.dumps([tid, self._flags(), who_sent, sender, request_id]).encode()).hexdigest() if request_id else ""
             if compact and not self._user():
                 with store.lock:
                     h = holds.hold_of(t)
                 if h:
-                    return self._json(409, {"error": f"{tid} is on hold", "hold": h})
-                return self._json(403, {"error": "only the user may compact a thread"})
+                    return (409, {"error": f"{tid} is on hold", "hold": h})
+                return (403, {"error": "only the user may compact a thread"})
             wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
             if wt:
                 with store.lock:
                     if holds.hold_of(t) and not self._user():
-                        return self._json(409, {"error": f"{tid} is on hold"})
-                return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
+                        return (409, {"error": f"{tid} is on hold"})
+                return (200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
 
             def admit(text):
                 """Under store.lock, return a new message or an immediate (status, body) reply."""
@@ -1748,14 +1796,13 @@ class H(BaseHTTPRequestHandler):
                             msg["classes"] = gave
                     if body.get("by") == "you" and self._user() and not msg.get("review"):
                         msg["notifyOrch"] = True
-                if key:
-                    msg["sendKey"] = key
                 try:
-                    store.record_send(msg, before, t)
+                    receipt = {"ok": True, "queued": True, "id": msg["id"], **({"compact": True} if compact else {})}
+                    store.record_send(repository, seq, msg, before, t, receipt)
                 except OSError:
                     t.clear()
                     t.update(before)
-                    return (503, {"error": "could not save queued message"})
+                    return (503, {"error": "capacity_unavailable"})
                 store.state["messages"].append(msg)
                 payload.feed.publish_thread(store.state, tid)
                 store.persist()
@@ -1764,11 +1811,11 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 result = admit(text)
             if isinstance(result, tuple):
-                return self._json(*result)
+                return result
             msg = result
             extra = _after_send(tid, msg)
-            return self._json(200, {"ok": True, "queued": True, "id": msg["id"],
-                                    **({"compact": True} if compact else {}), **extra})
+            return 200, {"ok": True, "queued": True, "id": msg["id"], **({"compact": True} if compact else {}), **extra}
+
         if self.path == "/api/threads/from-text":
             # right-click "new thread from this": made straight away, next to whatever else is running.
             # The new agent works out the task itself and asks if it's unclear or already covered by another thread.
@@ -1776,7 +1823,7 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 st = store.state["threads"].get(src)
             if not st or not text:
-                return self._json(400, {"error": "select some text in a message first"})
+                return (400, {"error": "select some text in a message first"})
             words = " ".join(text.split())
             title = (words[:60].rsplit(" ", 1)[0] + "…") if len(words) > 60 else words
             cwd = st.get("cwd") if st.get("cwd") and _local_path(st["cwd"]) and pathlib.Path(st["cwd"]).is_dir() \
@@ -1795,35 +1842,35 @@ class H(BaseHTTPRequestHandler):
                 else:
                     store.state["threads"][new]["localWhy"] = local_why
             tid = threads.new_thread(title.lower(), f"from {src}: " + words[:140], cwd, first, f"from {src} · {pathlib.Path(cwd).name}",
-                                     on_created=put_where)
-            return self._json(200, {"ok": True, "thread": tid})
+                                     on_created=put_where, admission=(repository, seq))
+            return (200, {"ok": True, "thread": tid})
         if self.path == "/api/threads/new":
             # the orchestrator calls this: an ordinary thread with a fresh conversation, and its first run starts at once,
             # whoever asks (the user's call, 5 Dec: a thread the orchestrator makes must run). Its own permission prompts
             # still go to the user, as in every thread
             if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
-                return self._json(403, {"error": "only the orchestrator and the user create cloud threads"})
+                return (403, {"error": "only the orchestrator and the user create cloud threads"})
             # Only the first message is needed: the title comes from its first line, the goal from its words, and the
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
             if not first:
-                return self._json(400, {"error": "first_message is needed"})
+                return (400, {"error": "first_message is needed"})
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
             if not cwd and self._user():
                 cwd = threads.default_folder()
             if not cwd or not _local_path(cwd):
-                return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
+                return (400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
             if not pathlib.Path(cwd).is_dir():
-                return self._json(400, {"error": "cwd must be an existing folder"})
+                return (400, {"error": "cwd must be an existing folder"})
             # which agent runs it: "engine" claude | codex | pi | antigravity (missing: the board's default), and that engine's
             # model if it takes one ("model", or "pi_model" for Pi)
             asked = body.get("model") if body.get("model") not in (None, "") else body.get("pi_model")
             if body.get("pi_model") not in (None, "") and body.get("engine") not in (None, "", "pi"):
-                return self._json(400, {"error": "pi_model is for engine pi"})
+                return (400, {"error": "pi_model is for engine pi"})
             engine, model, why = agents.pick_engine(body.get("engine"), asked)
             if why:
-                return self._json(400, {"error": why})
+                return (400, {"error": why})
             in_cloud = None
             # where it runs: the request's "cloud" when it says, else the board's default (the cloud, setting
             # default_where) unless the work needs this PC (cloud.place); why it stays here goes on its row
@@ -1834,21 +1881,21 @@ class H(BaseHTTPRequestHandler):
                 extra = body.get("repos") or []
                 pick = str(body.get("cloud_model") or "") or None
                 if not (isinstance(extra, list) and all(isinstance(x, str) and cloud.github_url(x) for x in extra)):
-                    return self._json(400, {"error": "repos is a list of GitHub repositories"})
+                    return (400, {"error": "repos is a list of GitHub repositories"})
                 if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
-                    return self._json(400, {"error": cloud.needs_this_pc(cwd, engine)})
+                    return (400, {"error": cloud.needs_this_pc(cwd, engine)})
                 if pick and ((engine == CLAUDE and not cloud.spelled(pick)) or
                              (engine in (CODEX, ANTIGRAVITY) and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
-                    return self._json(400, {"error": "cloud_model must name a model of the selected engine"})
+                    return (400, {"error": "cloud_model must name a model of the selected engine"})
                 cenv, cskills = body.get("cloud_env"), body.get("skills")
                 # which cloud environment and skills a session gets is the user's or the orchestrator's choice, as
                 # on /api/threads/cloud: another agent's thread takes the defaults
                 if (cenv not in (None, "") or cskills not in (None, [])) and not self._may_orchestrate(
                         "pick a cloud environment at"):
-                    return self._json(403, {"error": "only the orchestrator picks a cloud environment or skills"})
+                    return (403, {"error": "only the orchestrator picks a cloud environment or skills"})
                 why = cloud.check_options(cenv, cskills, engine)
                 if why:
-                    return self._json(400, {"error": why})
+                    return (400, {"error": why})
 
                 said = body.get("cloud") is not None
 
@@ -1863,7 +1910,7 @@ class H(BaseHTTPRequestHandler):
             # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
-                return self._json(400, {"error": "size is small, medium, large or hierarchical"})
+                return (400, {"error": "size is small, medium, large or hierarchical"})
             # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
             # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
             # makes its follow-up threads (board/followups.py)
@@ -1871,16 +1918,16 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 why = followups.check(body.get("follow_up_of"))
             if why:
-                return self._json(400, {"error": why})
+                return (400, {"error": why})
             conds = None
             otherwise, why = startwhen.otherwise_of(body)
             if why:
-                return self._json(400, {"error": why})
+                return (400, {"error": why})
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
                     conds, why = startwhen.check(body.get("start_when"))
                 if why:
-                    return self._json(400, {"error": why})
+                    return (400, {"error": why})
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
@@ -1901,7 +1948,7 @@ class H(BaseHTTPRequestHandler):
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._flags() or None, engine=engine, model=model,
-                                     on_created=made, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     on_created=made, admission=(repository, seq), eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             if lane == "intake":
@@ -1910,17 +1957,20 @@ class H(BaseHTTPRequestHandler):
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
-                return self._json(200, {"ok": True, "thread": tid, "waiting": text, **placed})
+                return (200, {"ok": True, "thread": tid, "waiting": text, **placed})
             if not self._user():
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
                     est = store.state["threads"][tid].get("sizeEstimate", "")
-                return self._json(200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed,
+                return (200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed,
                                         "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
                                                 "or hierarchical) with every new thread"})
-            return self._json(200, {"ok": True, "thread": tid, **placed})
+            return (200, {"ok": True, "thread": tid, **placed})
+        raise ValueError("unknown inbox operation")
+
+    def _other_post(self, body, thread_id):
         if self.path == "/api/threads/follow-ups":
             # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
             # anyone may record it the first time, the user and the orchestrator may change one

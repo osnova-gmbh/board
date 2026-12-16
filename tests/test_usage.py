@@ -29,6 +29,19 @@ class Ledger(unittest.TestCase):
         usage.LEDGER = TMP / f"usage-{self._testMethodName}.jsonl"
         usage._repo_cache.clear()
 
+    def test_finished_run_ext_uses_reported_facts_and_own_tokens(self):
+        import sqlite3
+        with mock.patch.object(usage, "now_s", side_effect=[100, 102.5]):
+            usage.record_start("T5", "telemetry", {"cloud": True}, engine="codex", model="initial", effort="high")
+            usage.seen("telemetry", {"type": "board.engine", "model": "actual"})
+            counts = usage.TokenCount()
+            counts.add("actual", 10, 2, 5, 6, 0.25)
+            usage.record_end("telemetry", {"id": "m1", "state": "answered"}, counts)
+        with sqlite3.connect(TMP / "board.db") as con:
+            row = con.execute("SELECT payload_json FROM audit_events WHERE correlation_id='telemetry' AND causation_id='m1'").fetchone()
+        self.assertEqual(json.loads(row[0])["ext"], dict(engine="codex", model="actual", reasoning_effort="high", cloud=True,
+                         input_tokens=12, output_tokens=5, cached_tokens=6, cost_usd=0.25, duration_ms=2500))
+
     def test_start_update_end_merge_into_one_run(self):
         t = {"id": "T5", "engine": "codex", "effort": "medium", "cwd": str(TMP), "model": "gpt-x"}
         with mock.patch.object(usage, "repo_of", return_value="osnova-gmbh/board"):

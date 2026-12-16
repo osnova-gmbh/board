@@ -23,9 +23,24 @@ def detach_board():
     return {k: sys.modules.pop(k) for k in list(sys.modules) if k == "board" or k.startswith("board.")}
 
 
+def cleanup_board(directory):
+    # Windows can briefly retain board.lock after the server process exits.
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            directory.cleanup()
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 32 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 class BoardCase(unittest.TestCase):
     def setUp(self):
-        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(cleanup_board, directory)
+        self.data = Path(directory.name)
         self.enterContext(patch.dict(os.environ, BOARD_DATA=str(self.data), BOARD_POLICY="strict",
                                      BOARD_SELF_UPDATE="0", BOARD_SESSION="", BOARD_PORT="0",
                                      BOARD_SETTINGS=str(self.data / "settings.json"), BOARD_AUTHORITY=str(self.data / "authority.md")))

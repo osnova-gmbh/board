@@ -545,3 +545,29 @@ benign lookalikes, gate exclusions and actual settings-file disablement. No
 decision and new computation suites passed before the five added risk/report
 replacements; expanded assessment results are retained in the local run log.
 Workflow dispatch/review lifecycle scenarios in the old module remain pending.
+
+### Expanded review verification and subsequent main integration
+
+The complete twenty-case actual-worktree assessment suite passed with 56
+subtests in 11.47 seconds. The remaining review and decision-engine suites plus
+the new guard and initial assessment cases passed: 230 tests, 83 subtests in
+53.18 seconds. Ruff and mypy passed.
+
+At `2c077a9b`, making production `reviewgate.diff_of` return no measured change
+caused the replacement medium-change case to fail: actual `[]` versus required
+`[('quality', 'deep')]`. Receipt: `review-mutations/measured-diff.log`. The mutation
+was restored, the detached worktree diff verified empty, and that worktree
+removed. No production mutation is retained.
+
+Main then advanced to `9aab1f1e`, including SQLite inbox/principal resolution,
+cloud-run persistence and removal of routine `state.json` writes. This caused
+a merge conflict with the task's real held-file tests and prevented PR checks
+from starting on `2c077a9b`; it was not a CI pass. Integration is performed in
+a separate checkout so the already-running full local suites remain pinned to
+`2c077a9b`. The held-reader test follows the new production contract: an actual
+separate reader (Windows share-delete disabled, ordinary open on Linux) holds
+legacy `state.json` while real HTTP updates commit to SQLite. Legacy content
+must stay unchanged, no pending JSON copy may appear, and update/notes must
+report no save fault. The legacy newest-valid-copy and truncated-copy migration
+checks remain. No former 30-second cache-write warning is claimed after main
+removed that write path.

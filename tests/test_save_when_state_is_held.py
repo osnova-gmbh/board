@@ -1,4 +1,4 @@
-"""Real legacy recovery, authoritative SQLite and Windows file-sharing/retry behavior."""
+"""Real legacy recovery and SQLite saves while a separate process holds the legacy file."""
 import json
 import os
 from pathlib import Path
@@ -80,51 +80,40 @@ finally:
 '''
 
 
-@unittest.skipUnless(sys.platform == 'win32', 'Windows share-delete semantics; portable recovery cases run on every OS')
 class Held(HTTPBoard):
     def prepare_environment(self, env):
         env['BOARD_SELF_UPDATE'] = '0'
 
-    def until(self, read, condition):
-        deadline = time.monotonic() + 55
-        while time.monotonic() < deadline:
-            value = read()
-            if condition(value):
-                return value
-            time.sleep(0.1)
-        self.fail(f'save recovery did not reach expected state: {value}')
-
     def update(self):
         return json.loads(self.request('/api/update')[1])
 
-    def test_real_reader_preserves_saves_warns_and_recovers_automatically(self):
+    def test_legacy_reader_cannot_delay_or_redirect_authoritative_sqlite_saves(self):
         state_file = self.data / 'state.json'
-        reader = self.process(WINDOWS_READER, str(state_file))
+        sentinel = json.dumps({'threads': {'T5': {'title': 'legacy sentinel'}}})
+        state_file.write_text(sentinel, encoding='utf-8')
+        code = WINDOWS_READER if sys.platform == 'win32' else """
+import json,os,sys
+with open(sys.argv[1], 'rb'):
+    print(json.dumps({'holding': True, 'pid': os.getpid()}), flush=True)
+    sys.stdin.read()
+"""
+        reader = self.process(code, str(state_file))
         identity = json.loads(self.line(reader))
         self.assertTrue(identity['holding'])
         chain = self.evaluate('from board import peers; print(json.dumps(peers.ancestry(int(sys.argv[2]))))', identity['pid'])
         self.assertIn(reader.pid, chain)
-        self.request('/api/threads/rename', {'thread': 'T5', 'title': 'first save while held'})
-        self.command(op='flush')
-        self.assertEqual(json.loads(state_file.read_text(encoding='utf-8'))['threads']['T5']['title'], 'the work')
-        pending = self.data / 'state.pending.json'
-        self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['threads']['T5']['title'], 'first save while held')
-        self.assertEqual(self.update()['saveProblem'], '')
-        # A second real HTTP save replaces the recovery copy, without a fake sleep
-        # counter or overriding the filesystem, persistence, clock or holder lookup.
-        self.request('/api/threads/rename', {'thread': 'T5', 'title': 'newest save while held'})
-        self.assertEqual(json.loads(pending.read_text(encoding='utf-8'))['threads']['T5']['title'], 'newest save while held')
-        self.assertEqual(self.snapshot()['threads']['T5']['title'], 'newest save while held')
-        reloaded = self.evaluate('from board import store; print(json.dumps(store.load()))')
-        self.assertEqual(reloaded['threads']['T5']['title'], 'newest save while held')
-        problem = self.until(self.update, lambda status: bool(status['saveProblem']))['saveProblem']
-        self.assertIn(str(identity['pid']), problem)
-        self.assertIn('not saved since', problem)
-        self.assertIn(problem, self.command(op='notes')['notes'])
-        self.assertEqual(sum(event.get('decision') == 'state-not-saved' for event in self.decisions()), 1)
+        for title in ('first save while held', 'newest save while held'):
+            self.request('/api/threads/rename', {'thread': 'T5', 'title': title})
+            self.command(op='flush')
+            self.assertEqual(self.snapshot()['threads']['T5']['title'], title)
+            reloaded = self.evaluate('from board import store; print(json.dumps(store.load()))')
+            self.assertEqual(reloaded['threads']['T5']['title'], title)
+            self.assertEqual(state_file.read_text(encoding='utf-8'), sentinel)
+            self.assertFalse((self.data / 'state.pending.json').exists())
+            self.assertEqual(self.update()['saveProblem'], '')
+            self.assertNotIn('not saved since', self.command(op='notes')['notes'])
+        self.assertFalse([event for event in self.decisions() if event.get('decision') == 'state-not-saved'])
         reader.stdin.close()
         self.assertEqual(reader.wait(timeout=10), 0)
-        self.until(self.update, lambda status: not status['saveProblem'])
-        self.assertFalse(pending.exists())
-        self.assertEqual(json.loads(state_file.read_text(encoding='utf-8'))['threads']['T5']['title'], 'newest save while held')
-        self.assertEqual(sum(event.get('decision') == 'state-saved-again' for event in self.decisions()), 1)
+        self.assertEqual(state_file.read_text(encoding='utf-8'), sentinel)
+        self.assertFalse((self.data / 'state.pending.json').exists())

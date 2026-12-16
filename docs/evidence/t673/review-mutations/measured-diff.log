@@ -1,0 +1,23 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__________ Assessment.test_medium_change_requires_deep_quality_review __________
+
+self = <test_review_assessment_real.Assessment testMethod=test_medium_change_requires_deep_quality_review>
+
+    def test_medium_change_requires_deep_quality_review(self):
+        self.report()
+        self.change({f'a{i}.py': 50 for i in range(6)})
+>       self.assertEqual(self.assess()['reviews'], [('quality', 'deep')])
+E       AssertionError: Lists differ: [] != [('quality', 'deep')]
+E       
+E       Second list contains 1 additional elements.
+E       First extra element 0:
+E       ('quality', 'deep')
+E       
+E       - []
+E       + [('quality', 'deep')]
+
+.scratch/t673/review-mutation/tests/test_review_assessment_real.py:67: AssertionError
+=========================== short test summary info ============================
+FAILED .scratch/t673/review-mutation/tests/test_review_assessment_real.py::Assessment::test_medium_change_requires_deep_quality_review
+1 failed in 3.00s
