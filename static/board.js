@@ -405,8 +405,9 @@
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
   const tabOf=t=>waitingPerms(t.id).length?(onHold(t)||snoozed(t)?"waiting":"need"):busy(t)?"working":t.status==="done"?"done":snoozed(t)?"waiting":!onHold(t)&&waitStart(t)&&t.startWhen.blocked?"need":(onHold(t)||t.held||t.startWhen||t.waitFor||t.handoff||t.parked||t.limit||t.waitingReview||t.waitingProbe)?"waiting":"need";
-  // Reuse the same user actions as each held row, including scheduled starts and legacy proposals.
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held));
+  // Bulk resume is for the user's holds; orchestrator holds keep their own owner.
+  // Reuse each row's user action so scheduled start conditions remain in force.
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
   let resumingHeld=false;
   $("resume-held").onclick=async()=>{
     if(resumingHeld) return;
@@ -1556,7 +1557,7 @@
   // ...but not one you just snoozed here (T298): that thread leaves the deck at once, as you asked. a snooze that ends or
   // is lifted ("wake now") takes it off this list again
   const scrSnoozedAway=new Set();
-  const scrSnoozedWait=t=>snoozed(t)&&!scrSnoozedAway.has(t.id)&&(waitingPerms(t.id).length>0||(t.status==="need"&&!busy(t)));
+  const scrSnoozedWait=t=>snoozed(t)&&!scrSnoozedAway.has(t.id)&&tabOf({...t,snoozeUntil:null})==="need";
   const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&(tabOf(t)==="need"||scrSnoozedWait(t));
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;

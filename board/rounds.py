@@ -348,13 +348,15 @@ def relist(entry: Any, sig: str) -> bool:
     return not isinstance(entry, dict) or entry.get("sig") != sig
 
 
-def reconcile_handoffs(now_s: float) -> None:
+def reconcile_handoffs(now_s: float) -> bool:
     """Retire completed round references. Three ignored rounds return a handoff to the user.
 
     Queued/running rounds never count. Failed/timed-out rounds count once too, so
-    repeated ORCH failures cannot hide an unresolved handoff forever. Under lock.
+    repeated ORCH failures cannot hide an unresolved handoff forever. Return whether
+    recovery state changed so it can be saved before a later busy return. Under lock.
     """
     seen = box()["seen"]
+    before = dict(seen)
     messages = {m.get("id"): m for m in store.state["messages"]}
     for tid, entry in list(seen.items()):
         t = store.state["threads"].get(tid) or {}
@@ -393,6 +395,7 @@ def reconcile_handoffs(now_s: float) -> None:
         else:
             # Keep the bounded count, but remove the old signature/message suppression.
             seen[tid] = {"misses": misses, "handoff": dict(t["handoff"])}
+    return seen != before
 
 
 def due(now_s: float | None = None) -> bool:
@@ -423,7 +426,9 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
         if orch_busy():
             return None                              # it runs once ORCH's run is over: lastAt stays, so it is still due
     with store.lock:
-        reconcile_handoffs(now_s)
+        recovered = reconcile_handoffs(now_s)
+    if recovered:
+        store.save_and_push()
     waits: list[str] = []
     items = attention(now_s, waits)
     with store.lock:

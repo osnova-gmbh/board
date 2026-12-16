@@ -112,7 +112,14 @@ def check_waiting_tabs(page, screenshots):
         expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
         if key == "waiting":
             expect(resume).to_be_visible()
-            capture(page, screenshots, "09_desktop_1440_waiting.png", "waiting")
+            capture(page, screenshots, "11_desktop_1440_waiting.png", "waiting")
+            desktop_viewport = page.viewport_size
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(page.locator('[data-f="waiting"]')).to_have_attribute("aria-selected", "true")
+            assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
+            expect(resume).to_be_visible()
+            capture(page, screenshots, "12_mobile_390_waiting.png", "waiting mobile")
+            page.set_viewport_size(desktop_viewport)
         else:
             expect(resume).to_be_hidden()
     total = sum(len(tids) for tids in expected.values())
@@ -138,6 +145,7 @@ def check_waiting_tabs(page, screenshots):
         assert sent == [{"thread": "T512", "text": "The hold is lifted: continue where you stopped."}]
         state = page.request.get("/api/state").json()
         assert "hold" not in state["threads"]["T512"]
+        assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
     finally:
         page.unroute("**/api/send", resume_boundary)
     page.locator('[data-f="need"]').click()
@@ -299,6 +307,7 @@ def test_board(tmp_path):
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
     threads = state["threads"]
     threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
+    threads["T513"]["hold"] = {"by": "orchestrator", "why": "keep this cloud thread held", "stop": True}
     for tid in ("T509", "T507"):
         threads[tid]["batch"] = "b1"
     threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
