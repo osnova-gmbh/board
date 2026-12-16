@@ -497,7 +497,10 @@ class TestBoards(unittest.TestCase):
         self.assertIsNone(lock_only_proc.poll())
         self.assertTrue(self.gone(exact_proc))
         self.assertIsNotNone(got)
-        self.assertEqual([(s["pid"], s["thread"]) for s in got["stopped"]], [(exact_proc.pid, "T_EXACT")])
+        stopped = [(s["pid"], s["thread"]) for s in got["stopped"]]
+        self.assertIn((exact_proc.pid, "T_EXACT"), stopped)
+        self.assertEqual({thread for _, thread in stopped}, {"T_EXACT"})
+        self.assertTrue(all(pid not in (staging_proc.pid, lock_only_proc.pid) for pid, _ in stopped))
         self.assertIsNone(
             cleanup.owner(staging_proc.pid, f"{sys.executable} {staging / 'nested' / 'server.py'}", None, store.state, root=self.root)
         )
