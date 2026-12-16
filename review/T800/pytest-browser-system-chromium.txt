@@ -122,3 +122,9 @@ tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[vie
 the board: http://127.0.0.1:48387
 PASSED
 tests/browser/test_ui_e2e.py::test_snoozed_screens[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:36473
+the board: http://127.0.0.1:51435
+PASSED
+tests/browser/test_ui_e2e.py::test_snoozed_screens[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:53515
+the board: http://127.0.0.1:57191
