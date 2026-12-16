@@ -1824,6 +1824,44 @@ def branches_made(command: str) -> list[str]:
     return out
 
 
+def branches_pushed(command: str) -> list[str]:
+    """The destination branches one shell command attempts to push (`git push ... <remote> <branch|src:dst>`).
+    Excludes local branch creation (`checkout -b`, `switch -c`, `branch`), deletions (`--delete`, `-d`, `:<dst>`),
+    and `--mirror`."""
+    out: list[str] = []
+    for seg in segments(command or ""):
+        words = _words(_bare(seg))
+        if _prog(words) != "git":
+            continue
+        sub = _git_sub(words)
+        if sub != "push":
+            continue
+        i = 1
+        while i < len(words) and words[i].lower() != sub:
+            i += 2 if words[i] in GIT_OPT_VALUE else 1
+        args = words[i + 1:]
+        if any(re.fullmatch(r"--delete|-d|--mirror", a) for a in args):
+            continue
+        pos: list[str] = []
+        skip = False
+        for a in args:
+            if skip:
+                skip = False
+            elif a in PUSH_OPT_VALUE:
+                skip = True
+            elif not a.startswith("-"):
+                pos.append(a)
+        for spec in pos[1:]:
+            src, sep, dst = spec.partition(":")
+            if sep and not src:
+                continue                                 # `:branch` deletes remote branch
+            target = dst if sep else src
+            b = _plain_branch(target)
+            if b and b not in out:
+                out.append(b)
+    return out
+
+
 def _own_branch_delete(seg: str) -> bool:
     """`git branch -d/-D <b>...` of branches that are all the thread's own: its clean-up, harmless beside a step."""
     own = OWN_BRANCHES.get()

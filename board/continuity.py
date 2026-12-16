@@ -556,13 +556,10 @@ def _pr_branch(item: Any) -> str:
 
 
 def _cloud_branch(tid: str, t: Thread) -> str:
-    allowed = {b for b in ownbranches.of(tid) if not PROTECTED.match(b)}
-    if allowed:
-        for b in ownbranches.newest(tid, n=ownbranches.MAX):
-            if b in allowed:
-                return b
-        return sorted(allowed)[-1]
-    # Fallback when ownbranches.of(tid) is empty: check verified PR head ref / branch fields recorded on the thread.
+    pushed = [b for b in ownbranches.pushed_newest(tid, n=ownbranches.MAX) if not PROTECTED.match(b)]
+    if pushed:
+        return pushed[0]
+    # Fallback when no successful push was recorded on disk: check verified PR head ref / branch fields on the thread.
     candidates: list[str] = [
         _valid_branch(t.get("branch")),
         _valid_branch(t.get("prHeadRef")),
@@ -580,7 +577,15 @@ def _cloud_branch(tid: str, t: Thread) -> str:
     for f in reversed(t.get("failovers") or []):
         if isinstance(f, dict):
             candidates.append(_valid_branch(f.get("branch")))
-    return next((b for b in candidates if b), "")
+    picked = next((b for b in candidates if b), "")
+    if picked:
+        return picked
+    # When no disk record exists for this thread (e.g. unit tests stubbing ownbranches.of directly), honor ownbranches.of.
+    if not ownbranches.has_record(tid):
+        own = sorted(b for b in ownbranches.of(tid) if not PROTECTED.match(b))
+        if own:
+            return own[-1]
+    return ""
 
 
 # ---- the move ------------------------------------------------------------------------------------------------------
