@@ -72,7 +72,24 @@ class WaitingRoundHTTP(unittest.TestCase):
                     msg.update(state="answered", answer="I have not acted on the deployment.", answeredAt=store.now(), summary={})
                 store.save_and_push()
                 store.flush()
-            self.assertIsNone(rounds.run_round(time.time() + 3600, force=True))
+            original_attention = rounds.attention
+
+            def orch_starts_during_attention(*args, **kwargs):
+                with store.lock:
+                    store.state["threads"]["ORCH"]["run"] = "running"
+                return original_attention(*args, **kwargs)
+
+            rounds.attention = orch_starts_during_attention
+            try:
+                self.assertIsNone(rounds.run_round(time.time() + 3600, force=True))
+            finally:
+                rounds.attention = original_attention
+            # Read disk directly: flushing here would itself save and hide a missed persist.
+            saved = store.load()["threads"]["H"]
+            self.assertEqual(saved["lastDecision"]["kind"], "ask-user")
+            self.assertNotIn("handoff", saved)
+            with store.lock:
+                store.state["threads"]["ORCH"]["run"] = "idle"
             view = get_state()["threads"]["H"]
             self.assertEqual(view["tab"], "need")
             self.assertNotIn("handoff", view)

@@ -6,7 +6,8 @@ import tempfile
 
 import pytest
 
-DATA = pathlib.Path(tempfile.mkdtemp(prefix="board-quoted-grants-"))
+_directory = tempfile.TemporaryDirectory(prefix="board-quoted-grants-")
+DATA = pathlib.Path(_directory.name)
 os.environ["BOARD_DATA"] = str(DATA)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in list(sys.modules):

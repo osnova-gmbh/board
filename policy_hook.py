@@ -21,6 +21,7 @@ is killed) is blocked by Claude Code itself: the board registers it with "onFail
 A board that does not answer the look at what it approves (board_approves) changes nothing: the step goes to it as a question.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
 that has stopped checking does not go unnoticed."""
+import logging
 import hashlib
 import http.client
 import importlib.util
@@ -77,7 +78,7 @@ def load_policy(source: bytes | None = None) -> ModuleType:
         spec.loader.exec_module(mod)
     else:
         exec(compile(source, str(POLICY_PY), "exec"), mod.__dict__)  # noqa: S102 -- the bytes just checked
-    mod.GHCALLS_SHA = EXPECT_GHCALLS
+    mod.__dict__["GHCALLS_SHA"] = EXPECT_GHCALLS
     return mod
 
 
@@ -90,7 +91,7 @@ def board_approves(event: dict, command: str) -> str:
     if not (thread and run and port.isdigit()):
         return ""
     tool = event.get("tool_name")
-    inp = {"command": command}
+    inp: dict[str, object] = {"command": command}
     context = {"cwd": str(event.get("cwd") or "")}
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
@@ -358,8 +359,9 @@ def decide(event: dict, expect: str = "") -> dict | None:
     if file_tool:
         verdict = policy.file_verdict(event["tool_name"], event.get("tool_input"), cwd)
     else:
-        verdict = policy.command_verdict(command, cwd)
-        if verdict.action in SILENT and sensitive_cli(policy, command) and not cli_understood(policy, command, cwd):
+        cmd = str(command or "")
+        verdict = policy.command_verdict(cmd, cwd)
+        if verdict.action in SILENT and sensitive_cli(policy, cmd) and not cli_understood(policy, cmd, cwd):
             return failed("the rule parser cannot fully classify this network or CLI command")
     if verdict.action == "allow":
         answer, why = "allow", verdict.why
@@ -416,8 +418,9 @@ def log_error(error: BaseException) -> None:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with open(log, "a", encoding="utf-8", newline="\n") as f:
             f.write(f"{stamp} {type(error).__name__}: {what}{where}\n")
-    except Exception:
-        pass                                   # a log that can't be written is no reason to be in the way either
+    except Exception as error:
+        logging.getLogger(__name__).warning("log_error failed (%s)", type(error).__name__)
+        # a log that can't be written is no reason to be in the way either
 
 
 def failed(error: str) -> dict:
@@ -456,6 +459,8 @@ class Answer:
             except BaseException as e:                     # no answer at all must still block
                 log_error(e)
                 try:
+                    if sys.__stderr__ is None:
+                        raise OSError("stderr unavailable")
                     sys.__stderr__.write(f"the board's command check could not answer ({type(e).__name__}): blocked\n")
                     sys.__stderr__.flush()
                 finally:

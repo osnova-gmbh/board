@@ -266,9 +266,31 @@ def model(t: dict[str, Any]) -> str:
     return spelled(t.get("cloudPick")) or spelled(t.get("model")) or MODEL
 
 
+PROVIDERS = (CLAUDE, CODEX, ANTIGRAVITY)
+
+
 def provider(t: dict[str, Any]) -> str:
     """The native subscription a remote session belongs to. Older cloud sessions are Claude's."""
     return str(t.get("cloudProvider") or engine_of(t))
+
+
+def missing(provider_name: str) -> str:
+    """Why this subscription cloud provider can't run from this PC, or '' when it can."""
+    if provider_name == CODEX:
+        from .engines import codex_cloud
+        return codex_cloud.missing()
+    if provider_name == ANTIGRAVITY:
+        from .engines import antigravity_cloud
+        return antigravity_cloud.missing()
+    if provider_name == CLAUDE:
+        from . import agents
+        return agents.engine_missing(CLAUDE)
+    return f"the board has no subscription cloud runner for {provider_name}"
+
+
+def available(provider_name: str) -> bool:
+    """True when `provider_name` is a supported subscription cloud provider available on this PC."""
+    return provider_name in PROVIDERS and not missing(provider_name)
 
 
 def env_id(t: dict[str, Any]) -> str:

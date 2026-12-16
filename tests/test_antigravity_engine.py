@@ -406,7 +406,22 @@ class TheRunner(unittest.TestCase):
         cfg = {"engine": "antigravity", "argv": argv, "cwd": str(rdir),
                "text": "GO", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        out = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(rdir / "run.json")],
+        runner = [sys.executable, "-I", str(HERE / "steer_runner.py")]
+        if mode == "tamper":
+            # Force reader EOF before the watcher's notice; both still run as real subprocess/thread flows.
+            bootstrap = f"import sys; sys.path.insert(0, {str(HERE)!r})\n" + """
+import json, time, steer_runner
+original = steer_runner.AgyAdapter._said
+def delayed_notice(self, text):
+    if text == steer_runner.HOOK_CHANGED:
+        time.sleep(1)
+    original(self, text)
+steer_runner.AgyAdapter._said = delayed_notice
+with open(sys.argv[1], encoding="utf-8") as cfg:
+    raise SystemExit(steer_runner.run(json.load(cfg)))
+"""
+            runner = [sys.executable, "-I", "-c", bootstrap]
+        out = subprocess.run([*runner, str(rdir / "run.json")],
                              capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
         return [json.loads(x) for x in out.splitlines() if x.strip().startswith("{")]
 

@@ -22,7 +22,7 @@ OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
 @contextmanager
-def server(data, reset=True, *, settings=None, overrides=None):
+def server(data, reset=True, *, settings=None, overrides=None, claude=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -31,6 +31,8 @@ def server(data, reset=True, *, settings=None, overrides=None):
     env.update(BOARD_PORT=str(port), BOARD_DATA=str(data), BOARD_SETTINGS=str(data / "settings.json"),
                BOARD_AUTHORITY=str(data / "authority.md"), BOARD_SELF_UPDATE="0", BOARD_CLEANUP="0",
                BOARD_NO_BROWSER="1", BOARD_PAGE_FROM_DISK="1", BOARD_POLICY=str(data / "policy.json"))
+    if claude is not None:
+        env["BOARD_CLAUDE"] = str(claude)
     env.update(overrides or {})
     if reset or not (data / "settings.json").exists():
         (data / "settings.json").write_text(json.dumps({"ci_watch": False, **(settings or {})}), encoding="utf-8")
@@ -87,7 +89,7 @@ def check_payload(page):
 
 
 def capture(page, screenshots, filename, view):
-    if view == "main":
+    if view in {"main", "waiting", "waiting mobile"}:
         page.locator(".toolbar").evaluate("el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
     page.screenshot(path=OUT / filename, animations="disabled")
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
@@ -112,7 +114,14 @@ def check_waiting_tabs(page, screenshots):
         expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
         if key == "waiting":
             expect(resume).to_be_visible()
-            capture(page, screenshots, "09_desktop_1440_waiting.png", "waiting")
+            capture(page, screenshots, "11_desktop_1440_waiting.png", "waiting")
+            desktop_viewport = page.viewport_size
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(page.locator('[data-f="waiting"]')).to_have_attribute("aria-selected", "true")
+            assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
+            expect(resume).to_be_visible()
+            capture(page, screenshots, "12_mobile_390_waiting.png", "waiting mobile")
+            page.set_viewport_size(desktop_viewport)
         else:
             expect(resume).to_be_hidden()
     total = sum(len(tids) for tids in expected.values())
@@ -138,6 +147,7 @@ def check_waiting_tabs(page, screenshots):
         assert sent == [{"thread": "T512", "text": "The hold is lifted: continue where you stopped."}]
         state = page.request.get("/api/state").json()
         assert "hold" not in state["threads"]["T512"]
+        assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
     finally:
         page.unroute("**/api/send", resume_boundary)
     page.locator('[data-f="need"]').click()
@@ -299,6 +309,7 @@ def test_board(tmp_path):
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
     threads = state["threads"]
     threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
+    threads["T513"]["hold"] = {"by": "orchestrator", "why": "keep this cloud thread held", "stop": True}
     for tid in ("T509", "T507"):
         threads[tid]["batch"] = "b1"
     threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
@@ -579,8 +590,8 @@ def assert_accept_text_fits(button):
     assert button.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
 
 
-@pytest.mark.parametrize("width", [390, 1440, 970])
-def test_accept_row_and_orchestrator_fit(tmp_path, width):
+@pytest.mark.parametrize("width,font_mode", [(390, "configured"), (1440, "configured"), (970, "configured"), (970, "wide")])
+def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
     OUT.mkdir(parents=True, exist_ok=True)
     build(tmp_path)
     path = tmp_path / "state.json"
@@ -590,14 +601,24 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width):
     latest.update(answer="T505 is complete and ready to accept.", summary="T505 is ready.", title="Accept the finished work")
     path.write_text(json.dumps(state), encoding="utf-8")
     screenshots = []
+    capture_width = str(width) if font_mode == "configured" else f"{width}-wide-fonts"
+    env = os.environ.copy()
+    if sys.platform == "linux":
+        if font_mode == "configured":
+            env.setdefault("FONTCONFIG_FILE", str(Path(__file__).with_name("fonts.conf")))
+        else:
+            env.pop("FONTCONFIG_FILE", None)
     with server(tmp_path) as (url, _), sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        browser = pw.chromium.launch(env=env, executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(viewport={"width": width, "height": 900 if width > 390 else 844})
         page.goto(url)
+        if font_mode == "wide":
+            # Exercise a common wide fallback instead of depending on the VM's default.
+            page.add_style_tag(content=':root{--sans:"DejaVu Sans",sans-serif}')
         row = page.locator('#rows [data-t="T510"]')
         button = row.locator(".accept-button")
         button.scroll_into_view_if_needed()
-        capture(page, screenshots, f"accept-row-{width}.png", "row accept")
+        capture(page, screenshots, f"accept-row-{capture_width}.png", "row accept")
         assert_accept_text_fits(button)
         expect(button).to_have_text("accept")
         with page.expect_response("**/api/status") as response:
@@ -614,7 +635,11 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width):
         expect(button).to_have_count(1)
         expect(button).to_contain_text("ReconcileInvoiceTotalsAfterRefunds")
         button.scroll_into_view_if_needed()
-        capture(page, screenshots, f"accept-orchestrator-{width}.png", "orchestrator accept")
+        capture(page, screenshots, f"accept-orchestrator-{capture_width}.png", "orchestrator accept")
+        if width == 970:
+            bulk = page.locator("#accept-done")
+            expect(bulk).to_have_text("accept (7)")
+            assert bulk.evaluate("el => el.getBoundingClientRect().right <= el.parentElement.getBoundingClientRect().right + 1"), "bulk count is clipped by the tabs"
         assert_accept_text_fits(button)
         with page.expect_response("**/api/status") as response:
             button.click()
@@ -626,3 +651,33 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width):
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def test_orch_lost_receipt(tmp_path):
+    """Drop the reply after real admission, then replay after a terminal launch failure."""
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
+    with server(tmp_path, reset=False, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page()
+        receipts = []
+
+        def lose_reply(route):
+            response = route.fetch()
+            receipts.append(response.json())
+            route.abort()
+
+        page.route("**/api/send", lose_reply, times=1)
+        page.goto(url + "/#ORCH")
+        page.locator("#msg").fill("Check this invoice once")
+        page.locator("#orb").click()
+        page.wait_for_function("JSON.parse(localStorage.getItem('board.outbox') || '[]').length === 1")
+        expect(page.locator("#rows")).to_contain_text("without an answer", timeout=20000)
+        with page.expect_response("**/api/send") as replay:
+            page.reload()
+        retry = replay.value.json()
+        assert retry["id"] == receipts[0]["id"]
+        page.wait_for_function("localStorage.getItem('board.outbox') === '[]'")
+        expect(page.locator("#rows")).to_contain_text("without an answer", timeout=20000)
+        messages = page.request.get(url + "/api/state").json()["messages"]
+        assert [(m["thread"], m["id"], m["state"]) for m in messages] == [("ORCH", retry["id"], "failed")]
+        browser.close()

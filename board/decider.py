@@ -145,12 +145,12 @@ def superseded_by_user(tid: str, msg: Message, req_at: str) -> bool:
     with store.lock:
         # Append order survives persistence and distinguishes turns stamped in the same second.
         mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
-        if tid in store.procs or any(m.get("state") == "queued" for m in mine):
+        if tid in store.procs or any(m.get("state") == "queued" and not m.get("review") for m in mine):
             return True
         for index, m in enumerate(mine):
             if m is msg or (msg.get("id") and msg["id"] == m.get("id")):
                 return any(not later.get("review") for later in mine[index + 1:])
-        return any(m["at"] >= req_at and not m.get("by_orch") for m in mine)
+        return any(m["at"] >= req_at and not m.get("by_orch") and not m.get("review") for m in mine)
 
 
 def wait_unless_superseded(tid: str, msg: Message, req_at: str, secs: float) -> bool:
