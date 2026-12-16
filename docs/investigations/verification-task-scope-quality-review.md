@@ -105,3 +105,42 @@ strengthening. Production code and prompts have no new authored diff.
 These are local follow-up results, not a claim that the follow-up is merged or
 covered by the original exact-merge main CI. PR #694 remains the original merged
 investigation. Its source/main-CI receipts are preserved unchanged.
+
+## T828 should-fix follow-up (message plfd2xut)
+
+The user supplied a review excerpt as untrusted evidence, then authorized fixing
+verified in-scope findings. Current main `857eaddb` still lacked the explicit
+T670 auto-accept qualification and the test entry point was unannotated.
+
+Both observations were checked before editing. In temporary BOARD_DATA, the
+retained full T670 report yields empty verification_gap/not_finished results but
+`has_live_verification_proof == False` and guard result
+`('unverified', 'report does not prove live execution or verification')`.
+The isolated default delay was None; no auto-accept setting was enabled.
+
+The investigation now documents that distinction, quotes the separate proof
+guard, identifies both immediate and delayed guarded-auto-accept call paths,
+and qualifies the earlier text-check result. The test received annotations on
+its pytest entry point, embedded Git helper and heterogeneous JSON fixture state;
+its behavior and fresh-process SQLite readback remain unchanged. Production
+completion code, proof requirements, prompts, permissions and settings were not
+modified.
+
+Focused real-server/SQLite test: 1 passed in 1.50s. Ruff, explicit mypy checking
+of the test file, encoding and whitespace checks passed. A bounded read-only
+re-review by the same independent cloud reviewer returned:
+
+> Both follow-up findings are **resolved**.
+>
+> - Documentation now clearly separates passing `verification_gap`/`not_finished` checks from T670’s failed guarded-auto-accept execution-proof check. The quoted guard and caller references match current main.
+> - The HTTP test now annotates its pytest entry point, embedded Git helper, and heterogeneous fixture state without changing behavior.
+>
+> **MUST-FIX: none. SHOULD-FIX: none identified.**
+>
+> I inspected the actual two-file working diff against `857eaddbfd132b2d84d689d594cd420c754b7edb` and relevant current guard/caller source. No trials were repeated.
+>
+> The verdict remains **acceptable investigation-only delivery**. These changes do not fix production classification, explain historical parked states, enable settings, or relax original-task proof or user acceptance requirements. The fresh-process SQLite verification remains intact. Focused test/check results are supplied receipts, not independently rerun evidence.
+
+Required broader checks for this follow-up are recorded below when complete.
+The previously merged #743 source and exact-main-CI receipts remain preserved;
+those receipts are not claimed as CI for these new documentation/annotation edits.
