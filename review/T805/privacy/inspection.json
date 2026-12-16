@@ -1,0 +1,9 @@
+{
+  "observed_utc": "2026-12-16T04:52:21.158903+00:00",
+  "head": "8648b55e9f0f6d21e169110f0edd00c2127112dd",
+  "state": "MERGED",
+  "updated_at": "2026-12-16T04:50:16Z",
+  "literal_local_profile_roots": 14,
+  "sanitization_disclosure": false,
+  "original_snapshot": "retained privately outside Git; no identifying values or original hashes copied to report"
+}
