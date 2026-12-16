@@ -18,6 +18,11 @@ SERVER = r'''
 import importlib, json, os, pathlib, sys, threading, time, traceback
 from http.server import ThreadingHTTPServer
 sys.path.insert(0, sys.argv[1])
+security = None
+if os.environ.get("BOARD_HTTP_DISABLE_DEBUG") == "1":
+    sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / "tests"))
+    from process_security import disable_debug_privilege
+    security = disable_debug_privilege()
 protocol = sys.stdout
 sys.stdout = sys.stderr
 diagnostics = threading.Event()
@@ -63,6 +68,11 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
                     result = decisions.decide_next(command["thread"], msg, textrules.parse_summary(msg["answer"]))
                     path.unlink()
                     print(json.dumps({"ok": True, "decision": result}), file=protocol, flush=True)
+                    continue
+                elif command["op"] == "inspect_process":
+                    from board import peers
+                    path.unlink()
+                    print(json.dumps({"ok": True, "marked": peers.marked(command["pid"]), "security": security}), file=protocol, flush=True)
                     continue
                 elif command["op"] == "notes":
                     from board import orch
@@ -242,7 +252,7 @@ class HTTPBoard(unittest.TestCase):
         temporary.write_text(json.dumps(body), encoding="utf-8")
         temporary.replace(path)
         result = json.loads(self.line(self.proc))
-        if body["op"] in ("notes", "decide"):
+        if body["op"] in ("notes", "decide", "inspect_process"):
             self.assertTrue(result["ok"])
         else:
             self.assertEqual(result, {"ok": True})

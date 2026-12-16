@@ -1,0 +1,16 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________________ Routing.test_generic_continue_refused _____________________
+
+self = <test_decision_routing_real.Routing testMethod=test_generic_continue_refused>
+
+    def test_generic_continue_refused(self):
+        self.reply = 'DECISION: continue\nREASON: fine\nMESSAGE: Keep going toward the goal.'
+        self.assertEqual(self.run_decide(self.answered()), 'continue')
+>       self.assertEqual(len(self.started), 1)
+E       AssertionError: 0 != 1
+
+.scratch/t673/routing-mutation/tests/test_decision_routing_real.py:24: AssertionError
+=========================== short test summary info ============================
+FAILED .scratch/t673/routing-mutation/tests/test_decision_routing_real.py::Routing::test_generic_continue_refused
+1 failed in 2.02s

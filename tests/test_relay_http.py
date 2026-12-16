@@ -18,6 +18,8 @@ class RelayHTTP(RelayBoard):
 
     def prepare_environment(self, env):
         super().prepare_environment(env)
+        if self._testMethodName == 'test_actual_process_inspection_failure_refuses_a_valid_relay_signature':
+            env['BOARD_HTTP_DISABLE_DEBUG'] = '1'
         if self._testMethodName == 'test_orchestrators_own_words_grant_only_orchestrator_authority':
             path = self.data / 'case-policy.json'
             path.write_text(json.dumps({'preset': 'hands-off'}), encoding='utf-8')
@@ -230,7 +232,9 @@ else:
         actual = json.loads(self.line(agent))['pid']
         self.assertEqual(self.line(agent).strip(), 'ready')
         # Windows venv launchers can have a different PID from the Python child.
-        self.assertIsNone(self.evaluate('from board import peers; print(json.dumps(peers.marked(int(sys.argv[2]))))', actual))
+        inspected = self.command(op='inspect_process', pid=actual)
+        self.assertIsNone(inspected['marked'], inspected)
+        print(json.dumps({'native_inspector': inspected['security']}), flush=True)
         before = self.snapshot()
         result = self.relayed('/api/threads/rename', {'thread': 'T5', 'title': 'uninspectable'}, agent=agent, expected=403)
         self.assertIn('agent run the board started', result['error'])

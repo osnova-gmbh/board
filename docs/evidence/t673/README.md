@@ -665,3 +665,30 @@ before non-mutating refusal checks. Initial validation caught those cleanup and
 baseline mistakes (12 pass/3 fail); after correction all 15 passed in 60.57
 seconds. Matched synthetic cases are removed only after those passes. Remaining
 retries, probes, review lifecycle and other decision cases are still pending.
+
+### Complete Linux checkpoint and native inspector context
+
+Full local validation at `3d64f2e0` passed: 4,053 core tests, 4,980 subtests,
+20 existing platform/optional skips and six expected failures in 823.40 seconds;
+all 55 browser cases passed in 787.20 seconds. Ruff, mypy (119 application files),
+JavaScript syntax, encoding and strict-policy signal checks passed. Ordinary PR
+checks also passed, including all Ubuntu shards, lint, the three Pydantic
+versions and the complete browser gate. The full Windows job is not green.
+
+Windows' replacement step passed 208 tests and 205 subtests; its sole remaining
+failure was the process-inspection fault precondition. Even the explicit target
+DACL did not make the process inaccessible to that inspector. The fixture now
+runs its disposable Board inspector without SeDebugPrivilege, which can bypass
+process DACLs, and records actual before/after token observations. The query
+precondition is executed in that same real Board process through fixture RPC;
+no peers, token or HTTP function is replaced. Only this test's server token is
+changed, never the pytest parent or user account. Its actual inaccessible-process
+precondition and required signed-request 403 remain. A short native fault step
+runs before the complete replacement step, with non-secret token observations
+visible in CI. Linux fault validation passed in 2.88 seconds; Windows must rerun.
+
+At `3d64f2e0`, the new routing baseline passed in 18.04 seconds. Making the real
+`runs._start_run` a no-op then failed the same case in 2.02 seconds with `0 != 1`
+actual started messages. Receipts are in `routing-mutations/`. The mutation was
+restored, detached-worktree diff verified empty, and that worktree removed before
+this evidence commit. No production mutation is retained.

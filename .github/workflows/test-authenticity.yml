@@ -26,6 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      - name: Native process attribution fault
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright --with pip --with pyyaml python -m pytest tests/test_relay_http.py::RelayHTTP::test_actual_process_inspection_failure_refuses_a_valid_relay_signature -q -rP -p no:cacheprovider
       - name: Replacement integration tests
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright --with pip --with pyyaml python -m pytest tests/test_decision_routing_real.py tests/test_relay_live.py tests/test_relay_http.py tests/test_review_assessment_real.py tests/test_guard_computations_real.py tests/test_policy_decisions_real.py tests/test_security_http.py tests/test_button_grants.py tests/test_permission_policy_http.py tests/test_grant_computations_real.py tests/test_brakes_behavior.py tests/test_decision_admission_real.py tests/test_save_when_state_is_held.py tests/test_real_http_lifecycle.py tests/test_caller_check.py tests/test_thread_rename.py tests/test_unnamed_callers.py tests/test_cards_answer.py tests/test_one_run_per_thread.py tests/test_cloud_merge.py -q -p no:cacheprovider
       - name: Install Chromium
