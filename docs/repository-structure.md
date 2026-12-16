@@ -45,7 +45,7 @@ flowchart TB
     run[runner programs: steer_runner, codex_runner, cloud_runner, hook and gate programs]
   end
   subgraph core[core: state and shapes]
-    store[store, shapes, config, events, threads, usage, stats, decision log]
+    store[db, store, shapes, config, events, threads, usage, stats, decision log]
   end
   surface --> orchestration
   orchestration --> authority

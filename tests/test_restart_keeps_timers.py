@@ -190,8 +190,15 @@ class SecondBoard(unittest.TestCase):
             self.proc.wait(10)
 
     def state(self):
+        from board.db import SqliteBoardStore
+
         for _ in range(20):
             try:
+                database = self.data / "board.db"
+                if database.exists():
+                    saved = SqliteBoardStore(database).read_state()
+                    if saved is not None:
+                        return saved
                 return json.loads((self.data / "state.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 time.sleep(0.1)
