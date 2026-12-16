@@ -198,6 +198,8 @@ def impossible(c: dict[str, Any]) -> str:
         return f"{ref} no longer exists"
     if o.get("discarded"):
         return f"{ref} was discarded"
+    if c.get("thread") and c.get("is") == "answered" and _thread_done(o):
+        return f"{ref} is already done without a new answer since the wait began"
     if c.get("thread") and c.get("outcome") and _thread_done(o) and not _outcome_matches(c):
         return f"{ref} finished with a different outcome"
     up = waiting(o)
@@ -459,7 +461,8 @@ def mark(key: str, now_s: float) -> bool:
             if not sw:
                 continue
             for c in sw.get("conds") or []:
-                if c.get("prState") == "MERGED" and c.get("pr") and c.get("is", "merged") == "merged":
+                if (c.get("prState") == "MERGED" and c.get("pr")
+                        and pr_holds(c, {"state": "MERGED", "checks": c.get("checks") or "pending"})):
                     if not c.get("met"):
                         c["met"] = store.now()
                         changed = True

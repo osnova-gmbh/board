@@ -85,6 +85,7 @@ def test_restart_and_wait_sweep(tmp_path):
             assert waits.due(3) == ["T4"]
             assert "parked" in ts["T5"]
             assert waits.due(4) == app.continue_cut_off() == []
+            assert startwhen.impossible({"thread": "T2", "is": "answered"})
             assert all(ts[k]["slotWait"] for k in ("T1", "T3", "T4"))
             store.flush()
     """)
@@ -110,4 +111,34 @@ def test_completion_is_a_claim_for_verification(tmp_path):
         for extra in ("LEFT: run tests", "GOAL REACHED: no", "NEEDS YOU: approve this"):
             assert evaluate(paired + "\\n" + extra)[0] is False
         assert not evaluate("STATUS: COMPLETE")[0]
+    """)
+
+
+def test_matching_cloud_result_resolves_crash_without_resubmitting(tmp_path):
+    board(tmp_path, """
+        import json
+        from board import cloudobserve
+        t = dict(id="T", runId="r", cloud=True, cloudProvider="codex", run="idle", status="need")
+        msg = dict(id="m", thread="T", state="stopped", answeredAt=store.now(), answer=store.CUT_OFF_ANSWER)
+        store.state.update(threads={"T": t}, messages=[msg])
+        store.flush()
+        guard = cloudturns.guard("T")
+        guard.mkdir(parents=True)
+        record = dict(thread="T", message="m", run="r", provider="codex", watcher_pid=1073741831, session="s", turn="a")
+        (guard / "request.json").write_text(json.dumps(record))
+        info = cloudturns.request_info("T")
+        assert info["can_abandon"]
+        page = dict(turn=dict(id="a", status="completed"), items=[
+            dict(turnId="a", item=dict(type="agentMessage", phase="final_answer", text="Verified"))])
+        history = dict(session="s", history=[page])
+        cloudobserve._apply_history("T", info, record, history)
+        assert guard.exists()  # No restart marker. Never override an explicit stop.
+        t["cutOff"] = "m"
+        store.state["messages"].append(dict(id="next", thread="T", text="follow up", state="queued"))
+        cloudobserve._apply_history("T", info, record, dict(history, session="other"))
+        assert guard.exists() and app.continue_cut_off() == []
+        cloudobserve._apply_history("T", info, record, history)
+        assert not guard.exists() and "cutOff" not in t and app.continue_cut_off() == []
+        assert [m["answer"] for m in store.load()["messages"] if "answer" in m] == [store.CUT_OFF_ANSWER, "Verified"]
+        assert store.load()["messages"][-1]["state"] == "queued"
     """)

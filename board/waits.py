@@ -153,15 +153,22 @@ def _available(tid, t):
                 or cloudturns.reason(tid, t))
 
 
+def _external_parks():
+    """Under store.lock. Check queued work once for the whole sweep."""
+    busy = {m["thread"] for m in store.state["messages"] if m.get("state") in ("queued", "running", "steering", "pending", "intake")}
+    for tid, t in store.state["threads"].items():
+        park = t.get("parked")
+        if (isinstance(park, dict) and park.get("on") in (None, "outside", "board") and not wait_of(t)
+                and not t.get("trunkQueue") and not t.get("handoff") and not t.get("startWhen") and not t.get("cutOff")
+                and tid not in busy and _available(tid, t)):
+            yield tid, t, park
+
+
 def _parked_prs(now_s):
     """Use the throttled PR checker for explicit external parks. Never turn
     a user deferral or an unrelated PR in history into a wake condition."""
     with store.lock:
-        for tid, t in store.state["threads"].items():
-            park = t.get("parked")
-            if (not isinstance(park, dict) or park.get("on") not in (None, "outside") or wait_of(t)
-                    or t.get("trunkQueue") or t.get("handoff") or not _available(tid, t)):
-                continue
+        for tid, t, park in _external_parks():
             if not park.get("conds"):
                 note = f"{park.get('note', '')} {park.get('why', '')}"
                 ref = pr_ref(str(park.get("pr") or note))
@@ -176,11 +183,7 @@ def _parked_prs(now_s):
                     park["conds"] = [{"pr": ref}]
     startwhen.mark("parked", now_s)
     with store.lock:
-        for tid, t in store.state["threads"].items():
-            park = t.get("parked")
-            if (not isinstance(park, dict) or park.get("on") not in (None, "outside") or wait_of(t)
-                    or t.get("trunkQueue") or t.get("handoff") or not _available(tid, t)):
-                continue
+        for tid, t, park in _external_parks():
             conds = park.get("conds") or []
             if len(conds) == 1 and conds[0].get("pr") and conds[0].get("prState") == "MERGED":
                 put(tid, t, conds, "Check the result and continue any remaining original work.", "board")

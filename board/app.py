@@ -76,14 +76,17 @@ def _resume_ready(tid, t, cut):
     """Called under the admission lock, including after any competing user action."""
     if store.state["threads"].get(tid) is not t or t.get("cutOff") != cut:
         return False
+    # The observer needs the marker to distinguish a dead watcher from a
+    # user stop, even if a newer instruction has queued behind the guard.
+    if cloudturns.reason(tid, t):
+        return False
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
     if (not last or last.get("id") != cut or last.get("state") != "stopped" or last.get("answer") != store.CUT_OFF_ANSWER
             or t.get("status") == "done" or t.get("kind") == "probe" or t.get("driver") not in ("board", None)):
         t.pop("cutOff", None)
         return False
     return not (tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("held")
-                or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid)
-                or cloudturns.reason(tid, t))
+                or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid))
 
 
 def continue_cut_off() -> list[str]:
