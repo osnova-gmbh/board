@@ -1,0 +1,22 @@
+>       assert samples, selector
+2026-12-16T06:14:44.7040501Z E       AssertionError: .sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label
+2026-12-16T06:14:44.7041270Z E       assert []
+2026-12-16T06:14:44.7041466Z 
+2026-12-16T06:14:44.7041673Z tests/browser/test_ui_e2e.py:1019: AssertionError
+2026-12-16T06:14:44.7042328Z ----------------------------- Captured stdout call -----------------------------
+2026-12-16T06:14:44.7043121Z made authority.md from its example: edit it freely, it stays out of git
+2026-12-16T06:14:44.7043924Z the board: http://127.0.0.1:35603
+2026-12-16T06:14:44.7044522Z =========================== short test summary info ============================
+2026-12-16T06:14:44.7046040Z FAILED tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844] - AssertionError: .sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label
+2026-12-16T06:14:44.7047383Z assert []
+2026-12-16T06:14:44.7047886Z =================== 1 failed, 35 passed in 84.95s (0:01:24) ====================
+2026-12-16T06:14:44.7310157Z ##[error]Process completed with exit code 1.
+2026-12-16T06:14:44.7399853Z ##[group]Run actions/upload-artifact@v4
+2026-12-16T06:14:44.7400193Z with:
+2026-12-16T06:14:44.7400424Z   name: board-uat
+2026-12-16T06:14:44.7400664Z   path: uat-artifacts/
+2026-12-16T06:14:44.7400927Z   if-no-files-found: warn
+2026-12-16T06:14:44.7401177Z   compression-level: 6
+2026-12-16T06:14:44.7401411Z   overwrite: false
+2026-12-16T06:14:44.7401651Z   include-hidden-files: false
+202
