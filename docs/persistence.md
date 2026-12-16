@@ -5,23 +5,25 @@ The adapter owns every SQL statement and all SQLite configuration. WAL,
 NORMAL synchronization, foreign keys and a five-second busy timeout are enabled
 on each connection. Connections close after each operation, including exceptions.
 The schema version is transactional; newer unsupported versions fail closed.
-The eleven core tables have portable column types, explicit sequence allocation,
+The twelve core tables (including `runs` for atomic cloud-request guards, receipts,
+replay tombstones and abandonment audits) have portable column types, explicit sequence allocation,
 application UUIDs and four SQLite immutability guards. Existing thread IDs are retained for compatibility;
 message and permission rows use internal UUIDs while preserving legacy IDs in bodies.
 
 On the first save, Board preserves the complete recovered state as
 `state.pre-sqlite.json`, then commits threads, messages, permissions and all other
 state keys in one transaction. Unknown fields, list order and orphan legacy bodies
-survive import/export. Later writes update changed bodies only. Finished message
-history stays out of the compact `state.json` compatibility cache. Existing callers
+survive import/export. Later writes update changed bodies only. Existing callers
 still mutate the in-memory state under `store.lock`; the serialized snapshot writer
 passes those changes through `BoardStore` outside that lock. The writer compares nested values against
 the last committed snapshot under the lock because callers retain mutable aliases.
 It copies only changed rows. SQLite reuses row identities for edits and appends,
 rebuilding the index on structural changes. Cold starts, imports and alternate
-backends retain full snapshot writes. Live saves refresh the compatibility cache
-at most once a minute, plus explicit flushes and shutdown. Read the database for
-current data.
+backends retain full snapshot writes. Normal saves and flushes write zero bytes to
+`state.json` or `state.pending.json`; legacy `state.json` is read only when `board.db`
+does not yet contain a snapshot, and legacy `data/cloud-requests/` files are migrated
+atomically into `runs` on load. Read the database or run `python -m board.db export`
+for current data.
 
 Finished message content cannot be replaced by a later snapshot: `write_state`
 raises `FinishedMessageConflict` and rolls back the entire snapshot. Answered,
@@ -38,10 +40,10 @@ Import into an existing database applies the same guard; restore changed history
 into a fresh database rather than overwriting finished content in place.
 
 After the first successful database commit, **the database is authoritative**.
-Editing `state.json` no longer changes persisted Board state. A failed cache replace
-cannot lose a committed snapshot. The inbox journals new sends. Legacy Phase 1 files are replayed first
-and removed only after checkpointing. Before migration,
-legacy JSON recovery still selects the newest valid pending/tmp/state file. A compact
+Editing `state.json` no longer changes persisted Board state, and external file-lock
+holders on `state.json` cannot block or delay saves. The inbox journals new sends.
+Legacy Phase 1 files are replayed first and removed only after checkpointing. Before migration,
+legacy JSON recovery still selects the newest valid pending/tmp/state file. A legacy compact
 cache without its database fails loudly rather than starting with empty history.
 `state.pre-sqlite.json` is a migration backup, not a continuously updated mirror.
 

@@ -1,5 +1,6 @@
-"""Synthetic native events exercise admission, result collection and uncertain acknowledgement on disk."""
+"""Synthetic native events exercise admission, result collection and uncertain acknowledgement in board.db."""
 import concurrent.futures
+import hashlib
 import json
 import io
 import os
@@ -8,7 +9,6 @@ import shutil
 import sqlite3
 import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -18,6 +18,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import cloudobserve, cloudturns, config, limits, runs, store, web
+from board.db import SqliteBoardStore
 from board.engines import codex as local_codex, codex_cloud
 from board.engines.base import RunContext
 import codex_cloud_runner as relay
@@ -38,6 +39,26 @@ class Reconnect(unittest.TestCase):
                     "environment": "saved-env", "text": "work", "stop_file": str(self.folder / "stop"),
                     "request_guard": str(cloudturns.guard(self.tid)), "thread": self.tid, "message": "m1", "run": "r1"}
         self.addCleanup(lambda: shutil.rmtree(cloudturns.guard(self.tid), ignore_errors=True))
+
+    def _clear_active_guard(self):
+        th = hashlib.sha256(self.tid.encode()).hexdigest()
+        with sqlite3.connect(config.DATA / "board.db") as con:
+            con.execute("DELETE FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'", (th,))
+
+    def _corrupt_active_guard(self, payload: str):
+        th = hashlib.sha256(self.tid.encode()).hexdigest()
+        with sqlite3.connect(config.DATA / "board.db") as con:
+            con.execute(
+                "UPDATE runs SET payload_json=?, rev=rev+1 WHERE thread_hash=? AND kind='guard' AND state='active'",
+                (payload, th),
+            )
+
+    def _run_audit(self, run_id: str) -> dict:
+        th = hashlib.sha256(self.tid.encode()).hexdigest()
+        rh = hashlib.sha256(run_id.encode()).hexdigest()
+        row = SqliteBoardStore(config.DATA / "board.db").get_cloud_run_record(th, rh)
+        self.assertIsNotNone(row)
+        return json.loads(row["payload_json"])
 
     def child(self, body):
         script = self.folder / "provider.py"
@@ -63,6 +84,7 @@ class Reconnect(unittest.TestCase):
                                  json.dumps(self.cfg)], cwd=config.HERE, env={**os.environ, "BOARD_DATA": str(config.DATA)},
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((cloudturns.guard(self.tid) / "request.json").exists())
 
     def abandon_request(self, *, cookie=True, agent="", save_failure=False, **body):
         class Request(web.H):
@@ -98,16 +120,17 @@ class Reconnect(unittest.TestCase):
         result = {"session": "remote", "history": [page]}
         with mock.patch.object(cloudobserve, "read", side_effect=lambda *args: json.dumps(result)) as reader:
             cloudobserve.observe(self.tid, "client")
-            self.assertTrue(path.exists())
+            self.assertTrue(cloudturns.has_guard(self.tid))
             page["turn"].update(id="original", status="inProgress")
             cloudobserve.observe(self.tid, "client")
             self.assertTrue(self.thread["observingCloud"])
-            self.assertTrue(path.exists())
+            self.assertTrue(cloudturns.has_guard(self.tid))
             page["turn"]["status"] = "completed"
             cloudobserve.observe(self.tid, "client")
             reader.assert_called_with("client", self.thread["cwd"], "remote", "original")
         self.assertEqual(self.msg["answer"], "finished")
-        self.assertFalse(path.exists())
+        self.assertFalse(cloudturns.has_guard(self.tid))
+        self.assertFalse((path / "request.json").exists())
         self.assertTrue(cloudturns.reason(self.tid, self.thread, "m1"))
         self.assertFalse(cloudturns.reason(self.tid, self.thread, "next"))
 
@@ -122,7 +145,7 @@ class Reconnect(unittest.TestCase):
             {"turn": {"id": "original", "status": "completed"}, "items": [
                 {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "finished"}}]}]}
         # Only the external history response and guard-retirement fault are
-        # injected. Snapshot writes, reloads and receipt files remain real.
+        # injected. Snapshot writes, reloads and SQLite runs rows remain real.
         with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)):
             with mock.patch.object(cloudturns, "completed", side_effect=RuntimeError("retirement interrupted")):
                 with self.assertRaisesRegex(RuntimeError, "retirement interrupted"):
@@ -134,7 +157,7 @@ class Reconnect(unittest.TestCase):
             self.assertEqual(before["messages"][1]["answer"], "finished")
             cloudobserve.observe(self.tid, "client")
         self.assertEqual(store.load()["messages"], before["messages"])
-        self.assertFalse(path.exists())
+        self.assertFalse(cloudturns.has_guard(self.tid))
 
     def test_observe_never_claims_an_unrelated_active_turn(self):
         record = {"session": "remote", "client_message": "mine"}
@@ -182,7 +205,7 @@ class Reconnect(unittest.TestCase):
                            ({"acknowledge_remote_unknown": False}, 400)):
             with self.subTest(args=args):
                 self.assertEqual(self.abandon_request(**args)[0], code)
-                self.assertTrue(cloudturns.guard(self.tid).exists())
+                self.assertTrue(cloudturns.has_guard(self.tid))
         cloudturns.receipt(cloudturns.guard(self.tid), watcher_pid=os.getpid())
         self.assertEqual(self.abandon_request()[0], 409)
 
@@ -190,10 +213,10 @@ class Reconnect(unittest.TestCase):
         self.dead_claim()
         with self.assertRaises(OSError):
             self.abandon_request(save_failure=True)
-        self.assertTrue(cloudturns.guard(self.tid).exists())
+        self.assertTrue(cloudturns.has_guard(self.tid))
         self.assertTrue(self.thread["hold"]["stop"])
         self.assertEqual(self.abandon_request()[0], 200)
-        self.assertFalse(cloudturns.guard(self.tid).exists())
+        self.assertFalse(cloudturns.has_guard(self.tid))
 
     def test_abandonment_preserves_user_hold_and_refuses_closed_or_proposed_work(self):
         self.dead_claim()
@@ -210,27 +233,22 @@ class Reconnect(unittest.TestCase):
 
     def damaged_request(self, *, empty=False):
         self.dead_claim()
-        path = cloudturns.guard(self.tid)
-        record = json.loads((path / "request.json").read_text())
+        record = cloudturns.get_guard(self.tid)
         self.legacy()
         self.thread["pid"] = record["watcher_pid"]
-        if empty:
-            (path / "request.json").unlink()
-        else:
-            (path / "request.json").write_text("{")
-        return path
+        self._corrupt_active_guard("" if empty else "{")
+        return cloudturns.guard(self.tid)
 
     def recover_damage(self, *, empty=False):
-        path = self.damaged_request(empty=empty)
+        self.damaged_request(empty=empty)
         info = cloudturns.request_info(self.tid)
         self.assertTrue(info["damaged"])
         self.assertTrue(info["can_abandon"])
         self.assertEqual(self.abandon_request()[0], 409)  # a damaged guard needs its exact page snapshot
-        self.assertTrue(path.exists())
+        self.assertTrue(cloudturns.has_guard(self.tid))
         self.assertEqual(self.abandon_request(version=info["version"])[0], 200)
-        self.assertFalse(path.exists())
-        archive = cloudturns.abandoned_run(path, "r1")
-        record = json.loads((archive / "request.json").read_text())
+        self.assertFalse(cloudturns.has_guard(self.tid))
+        record = self._run_audit("r1")
         self.assertEqual(record["receipt_state"], "damaged-reconstructed-from-native-launch")
         self.assertEqual(record["remote_status"], "unknown")
         self.assertTrue(self.thread["hold"]["stop"])
@@ -244,24 +262,23 @@ class Reconnect(unittest.TestCase):
         self.recover_damage(empty=True)
 
     def test_damaged_guard_recovery_rejects_stale_snapshot_and_missing_provenance(self):
-        path = self.damaged_request()
+        self.damaged_request()
         info = cloudturns.request_info(self.tid)
-        (path / "request.json").write_text("{changed")
+        self._corrupt_active_guard("{changed")
         self.assertEqual(self.abandon_request(version=info["version"])[0], 409)
         self.thread.pop("runId")
         info = cloudturns.request_info(self.tid)
         self.assertFalse(info["can_abandon"])
         self.assertEqual(self.abandon_request(version=info["version"])[0], 409)
-        self.assertTrue(path.exists())
+        self.assertTrue(cloudturns.has_guard(self.tid))
 
     def test_retention_compacts_old_messages_without_losing_replay_protection(self):
         path = cloudturns.claim(self.cfg)
         cloudturns.completed(path)
-        marker = cloudturns.collected(path, "m1")
-        old = time.time() - cloudturns.FULL_RECEIPT_KEEP_S - 10
-        os.utime(marker, (old, old))
+        th = hashlib.sha256(self.tid.encode()).hexdigest()
+        with sqlite3.connect(config.DATA / "board.db") as con:
+            con.execute("UPDATE runs SET updated_at='2020-01-01T00:00:00Z' WHERE thread_hash=?", (th,))
         self.assertGreaterEqual(cloudturns.compact(), 1)
-        self.assertFalse(marker.exists())
         self.assertTrue(cloudturns.seen(path, "m1"))
         with self.assertRaises(FileExistsError):
             cloudturns.claim(self.cfg)
@@ -270,33 +287,35 @@ class Reconnect(unittest.TestCase):
         self.dead_claim()
         self.assertEqual(self.abandon_request()[0], 200)
         path = cloudturns.guard(self.tid)
-        archive = cloudturns.abandoned_run(path, "r1")
-        old = time.time() - cloudturns.FULL_RECEIPT_KEEP_S - 10
-        for entry in (archive / "request.json", archive / "released.json", cloudturns.collected(path, "m1")):
-            os.utime(entry, (old, old))
-        cloudturns.compact()
-        self.assertFalse(archive.exists())
+        th = hashlib.sha256(self.tid.encode()).hexdigest()
+        with sqlite3.connect(config.DATA / "board.db") as con:
+            con.execute("UPDATE runs SET updated_at='2020-01-01T00:00:00Z' WHERE thread_hash=?", (th,))
+        self.assertGreaterEqual(cloudturns.compact(), 1)
         self.assertTrue(cloudturns.retired(path, "r1"))
         self.assertTrue(cloudturns.seen(path, "m1"))
         self.legacy()
         self.assertEqual(cloudturns.reason(self.tid, self.thread), "")
         self.assertIn("blocked", cloudturns.reason(self.tid, self.thread, "m1"))
-        connection = sqlite3.connect(cloudturns._index_file())
-        try:
-            row = connection.execute("SELECT payload FROM receipts WHERE kind='run' AND key=?", (archive.name,)).fetchone()
-            self.assertEqual(json.loads(row[0])["by"], "user")
-            self.assertEqual(json.loads(row[0])["remote_status"], "unknown")
-        finally:
-            connection.close()
+        audit = self._run_audit("r1")
+        self.assertEqual(audit["by"], "user")
+        self.assertEqual(audit["remote_status"], "unknown")
+        self.assertTrue(audit["_compact"])
 
     def test_missing_or_replaced_compact_index_cannot_authorize_replay(self):
-        path = cloudturns.claim(self.cfg)
-        cloudturns.completed(path)
-        marker = cloudturns.collected(path, "m1")
-        old = time.time() - cloudturns.FULL_RECEIPT_KEEP_S - 10
-        os.utime(marker, (old, old))
-        cloudturns.compact()
+        path = cloudturns.guard(self.tid)
         db = cloudturns._index_file()
+        fence = db.with_suffix(".required")
+        db.parent.mkdir(parents=True, exist_ok=True)
+        marker = cloudturns.collected(path, "m1")
+
+        def write_fence(target, data):
+            target.write_text(json.dumps(data), encoding="utf-8")
+
+        con = SqliteBoardStore.open_cloud_receipt_index(db, fence, write_fence)
+        try:
+            SqliteBoardStore.put_cloud_receipts(con, [("message", marker.stem, '{"status":"completed"}')])
+        finally:
+            con.close()
         backup = db.with_suffix(".backup")
         db.rename(backup)
         try:
@@ -311,26 +330,40 @@ class Reconnect(unittest.TestCase):
         finally:
             db.unlink(missing_ok=True)
             backup.rename(db)
+        cloudturns.compact()
+        self.assertFalse(db.exists())
+        self.assertFalse(fence.exists())
         self.assertTrue(cloudturns.seen(path, "m1"))
         self.assertFalse(cloudturns.seen(path, "fresh-message"))
 
     def test_retention_leaves_active_recent_malformed_and_unreleased_artifacts(self):
         path = cloudturns.claim(self.cfg)
-        before = (path / "request.json").read_bytes()
-        recent = cloudturns.collected(path, "recent")
-        cloudturns._write_json(recent, {"thread": self.tid, "message": "recent", "run": "recent", "status": "completed"})
+        before = cloudturns.get_guard(self.tid)
         malformed = cloudturns.collected(path, "malformed")
-        malformed.write_text("{")
-        old = time.time() - cloudturns.FULL_RECEIPT_KEEP_S - 10
-        os.utime(malformed, (old, old))
-        archive = cloudturns.abandoned_run(path, "r1")
-        cloudturns._write_json(archive / "request.json", {"thread": self.tid, "run": "r1", "by": "user", "status": "abandoned"})
-        os.utime(archive / "request.json", (old, old))
+        malformed.parent.mkdir(parents=True, exist_ok=True)
+        malformed.write_text("{", encoding="utf-8")
+        self.addCleanup(lambda: malformed.unlink(missing_ok=True))
+        th = hashlib.sha256(self.tid.encode()).hexdigest()
+        rh = hashlib.sha256(b"r-unreleased").hexdigest()
+        with sqlite3.connect(config.DATA / "board.db") as con:
+            con.execute(
+                "INSERT INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
+                "rev, created_at, updated_at, released_at, payload_json) "
+                "VALUES (?, ?, ?, 'r-unreleased', '', 'run', 'abandoning', 'codex', 1, "
+                "'2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', NULL, ?)",
+                (f"run:{th}-{rh}", self.tid, th, json.dumps({"thread": self.tid, "run": "r-unreleased", "extra": "keep"})),
+            )
+            con.execute(
+                "UPDATE runs SET updated_at='2020-01-01T00:00:00Z' WHERE thread_hash=? AND kind='guard' AND state='active'",
+                (th,),
+            )
         cloudturns.compact()
-        self.assertEqual((path / "request.json").read_bytes(), before)
-        self.assertTrue(recent.exists())
+        self.assertEqual(cloudturns.get_guard(self.tid), before)
         self.assertTrue(malformed.exists())
-        self.assertTrue(archive.exists())
+        self.assertTrue(cloudturns.seen(path, "malformed"))
+        unreleased = self._run_audit("r-unreleased")
+        self.assertEqual(unreleased["extra"], "keep")
+        self.assertNotIn("_compact", unreleased)
 
     def test_explicit_abandonment_archives_unknown_request_and_never_replays_it(self):
         self.dead_claim()
@@ -341,12 +374,10 @@ class Reconnect(unittest.TestCase):
         self.assertFalse(result["submitted"])
         self.assertTrue(self.thread["hold"]["stop"])
         self.assertEqual(self.msg["state"], "stopped")
-        path = cloudturns.guard(self.tid)
-        self.assertFalse(path.exists())
-        archive = cloudturns.abandoned_run(path, "r1")
-        audit = json.loads((archive / "request.json").read_text())
+        self.assertFalse(cloudturns.has_guard(self.tid))
+        self.assertFalse((cloudturns.guard(self.tid) / "request.json").exists())
+        audit = self._run_audit("r1")
         self.assertEqual((audit["by"], audit["remote_status"], audit["message"]), ("user", "unknown", "m1"))
-        self.assertTrue((archive / "guard" / "request.json").exists())
         with self.assertRaises(FileExistsError):
             cloudturns.claim(self.cfg)
         self.assertIn("retired", cloudturns.reason(self.tid, self.thread, "m1"))
@@ -388,16 +419,17 @@ class Reconnect(unittest.TestCase):
         code, _ = self.child("print('Error: remote thread already has an active turn', file=sys.stderr)\nraise SystemExit(1)\n")
         self.assertEqual(code, 1)
         self.assertIn("unresolved", cloudturns.reason(self.tid, self.thread))
-        self.assertEqual(json.loads((cloudturns.guard(self.tid) / "request.json").read_text())["status"], "refused-active")
+        self.assertEqual(cloudturns.get_guard(self.tid)["status"], "refused-active")
+        self.assertFalse((cloudturns.guard(self.tid) / "request.json").exists())
         with mock.patch.object(relay.subprocess, "Popen", side_effect=AssertionError("duplicate submission")), \
                 mock.patch.object(relay, "emit"):
             self.assertEqual(relay.run({**self.cfg, "run": "r2", "message": "m2"}), 1)
-        self.assertEqual(json.loads((cloudturns.guard(self.tid) / "request.json").read_text())["message"], "m1")
+        self.assertEqual(cloudturns.get_guard(self.tid)["message"], "m1")
 
     def test_uncertain_acknowledgement_keeps_exact_remote_receipt(self):
         reason = "Check Cloud thread remote-123 (message message-456) before retrying submission"
         self.child(f"print(json.dumps({{'type':'error','message':{reason!r}}}))\nraise SystemExit(1)\n")
-        receipt = json.loads((cloudturns.guard(self.tid) / "request.json").read_text())
+        receipt = cloudturns.get_guard(self.tid)
         self.assertEqual((receipt["session"], receipt["client_message"], receipt["run"]), ("remote-123", "message-456", "r1"))
         self.assertEqual((receipt["model"], receipt["environment"]), ("saved-model", "saved-env"))
         self.assertFalse(limits.retry_run(self.tid, self.thread, self.msg, reason))
@@ -414,21 +446,22 @@ class Reconnect(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual([e['item']['text'] for e in events if 'item' in e], ['one final result'])
         self.assertFalse(any(e.get("is_error") for e in events))
-        self.assertFalse(cloudturns.guard(self.tid).exists())
+        self.assertFalse(cloudturns.has_guard(self.tid))
         self.assertEqual(sum(e['type'] == 'board.finished' for e in events), 1)
         with self.assertRaises(FileExistsError):
             cloudturns.claim({**self.cfg, "run": "duplicate"})
         self.assertIn("already collected", cloudturns.reason(self.tid, self.thread, "m1"))
         path = cloudturns.claim({**self.cfg, "run": "r2", "message": "m2"})
-        self.assertEqual(json.loads((path / "request.json").read_text())["message"], "m2")
+        self.assertEqual(cloudturns.get_guard(path)["message"], "m2")
+        self.assertFalse((path / "request.json").exists())
 
     def test_another_thread_cannot_supply_a_result_or_release_admission(self):
         code, events = self.child("print(json.dumps({'type':'thread.started','thread_id':'another-thread'}))\n"
                              "print(json.dumps({'type':'turn.completed','usage':{}}))\n")
         self.assertEqual(code, 1)
         self.assertFalse(any(e["type"] == "turn.completed" for e in events))
-        self.assertTrue(cloudturns.guard(self.tid).exists())
-        record = json.loads((cloudturns.guard(self.tid) / "request.json").read_text())
+        self.assertTrue(cloudturns.has_guard(self.tid))
+        record = cloudturns.get_guard(self.tid)
         self.assertEqual(record["session"], "remote")
 
     def test_watcher_death_with_partial_output_is_failed_and_never_retried(self):
@@ -464,13 +497,10 @@ class Reconnect(unittest.TestCase):
     def test_eof_and_unknown_errors_never_release_admission(self):
         for body in ("", "print(json.dumps({'type':'error','message':'unknown status'}))\n"):
             with self.subTest(body=body):
-                path = cloudturns.guard(self.tid)
-                if path.exists():
-                    (path / "request.json").unlink()
-                    path.rmdir()
+                self._clear_active_guard()
                 code, events = self.child(body)
                 self.assertEqual(code, 1)
-                self.assertTrue(path.exists())
+                self.assertTrue(cloudturns.has_guard(self.tid))
                 self.assertFalse(any(e['type'] == 'board.finished' for e in events))
 
     def test_crash_before_ack_and_competing_relays_admit_only_once(self):
@@ -490,16 +520,11 @@ class Reconnect(unittest.TestCase):
 
     def test_completion_between_archive_check_and_claim_cannot_reexecute_a_message(self):
         path = cloudturns.claim(self.cfg)
-        mkdir = pathlib.Path.mkdir
-        def completing_mkdir(directory, *args, **kwargs):
-            if directory == path:
-                cloudturns.completed(path)
-            return mkdir(directory, *args, **kwargs)
-        with mock.patch.object(pathlib.Path, "mkdir", completing_mkdir):
-            with self.assertRaises(FileExistsError):
-                cloudturns.claim({**self.cfg, "run": "duplicate"})
-        self.assertFalse(path.exists())
-        self.assertTrue(cloudturns.collected(path, "m1").exists())
+        cloudturns.completed(path)
+        with self.assertRaises(FileExistsError):
+            cloudturns.claim({**self.cfg, "run": "duplicate"})
+        self.assertFalse(cloudturns.has_guard(self.tid))
+        self.assertTrue(cloudturns.seen(path, "m1"))
 
     def test_block_survives_model_environment_changes_and_plan_retries(self):
         cloudturns.claim(self.cfg)
@@ -520,7 +545,7 @@ class Reconnect(unittest.TestCase):
     def test_stderr_uncertain_submit_diagnostic_is_retained(self):
         self.child("print('Check Cloud thread remote-123 (message message-456) before retrying submission', file=sys.stderr)\n"
                    "raise SystemExit(1)\n")
-        record = json.loads((cloudturns.guard(self.tid) / "request.json").read_text())
+        record = cloudturns.get_guard(self.tid)
         self.assertEqual((record["session"], record["client_message"]), ("remote-123", "message-456"))
 
     def test_stop_after_submission_keeps_remote_status_unknown(self):
@@ -528,7 +553,7 @@ class Reconnect(unittest.TestCase):
                                   f"open({self.cfg['stop_file']!r}, 'w').close()\n"
                                   "import time\ntime.sleep(10)\n")
         self.assertEqual(code, 0)
-        self.assertTrue(cloudturns.guard(self.tid).exists())
+        self.assertTrue(cloudturns.has_guard(self.tid))
         stopped = [e for e in events if e['type'] == 'board.cloud-stopped']
         self.assertEqual(len(stopped), 1)
         self.assertFalse(stopped[0]["remote_cancel_confirmed"])
@@ -538,7 +563,7 @@ class Reconnect(unittest.TestCase):
         pathlib.Path(self.cfg["stop_file"]).touch()
         with mock.patch.object(relay.subprocess, "Popen", side_effect=AssertionError("stopped")), mock.patch.object(relay, "emit"):
             self.assertEqual(relay.run(self.cfg), 0)
-        self.assertFalse(cloudturns.guard(self.tid).exists())
+        self.assertFalse(cloudturns.has_guard(self.tid))
 
     def test_legacy_errors_and_disconnected_watchers_block_without_live_queries(self):
         self.legacy()

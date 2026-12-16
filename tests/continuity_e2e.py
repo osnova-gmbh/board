@@ -137,9 +137,15 @@ class Board:
             return {"error": e.read().decode()[:300], "status": e.code}
 
     def state(self):
-        """The second board's own state.json (its own data folder; the page's view leaves out run details)."""
+        """The second board's own persisted state (board.db, falling back to legacy state.json)."""
+        from board.db import SqliteBoardStore
         for _ in range(5):
             try:
+                database = self.data / "board.db"
+                if database.exists():
+                    saved = SqliteBoardStore(database).read_state()
+                    if saved is not None:
+                        return saved
                 return json.loads((self.data / "state.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 time.sleep(0.3)
