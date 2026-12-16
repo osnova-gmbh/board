@@ -1088,6 +1088,20 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/run-settings":
             why = runsettings.save(body.get("key"), body.get("value"), body.get("reset") is True)
             return self._json(400 if why else 200, {"error": why} if why else runsettings.describe())
+        if self.path == "/api/decision-preset":
+            before = policy.signature()
+            why = runsettings.apply_decision_preset(body.get("preset"))
+            if why:
+                return self._json(409, {"error": why})
+            pol = policy.describe()
+            cfg = runsettings.describe()
+            store.log_decision({"thread": "BOARD", "decision": "policy", "source": "user",
+                                "preset": pol["preset"], "decision_preset": cfg.get("decision_preset"),
+                                "signature": pol["signature"]})
+            with store.lock:
+                store.state["policySignature"] = pol["signature"]
+            again = decisions.redecide_waiting("the decision preset changed") if pol["signature"] != before else []
+            return self._json(200, {"ok": True, "settings": cfg, "policy": pol, "redeciding": again})
         if self.path == "/api/never-touch-test":
             listed = body.get("rules")
             if not isinstance(listed, list) or len(listed) > 50 or len(str(body.get("path") or "")) > 4096:
