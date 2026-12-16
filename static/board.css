@@ -717,3 +717,7 @@ dialog.fv::backdrop{background:#292d2766}
 .sum-body>:first-child,.scr-body>:first-child,.scr-fulltext>:first-child{margin-top:0}
 
 html.dark{color-scheme:dark;--table:#181a18;--paper:#242721;--ink:#eeeee7;--muted:#b3b8aa;--line:#454b40;--field:#2b3028;--green:#acc7ab;--head:#b7c8ac;--rule:#6e7866;--wash:#323e2f;--user:#c4cdb9}
+
+/* Thread-table phone column hiding must not hide Markdown table columns. */
+.md-t th:nth-child(n),.md-t td:nth-child(n){display:table-cell;width:auto}
+html.dark{--orange:#dfa480;--orange-dark:#dfa480;--warn-ink:#edb797;--warn-bg:#3c2d24;--warn-line:#79543d}

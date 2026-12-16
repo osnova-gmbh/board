@@ -49,6 +49,7 @@ def assert_markdown(scope):
     expect(scope.locator('pre code')).to_have_text('print("safe <script>")')
     expect(scope.locator('th.md-align-center')).to_have_text('Center')
     expect(scope.locator('td.md-align-right')).to_have_text('12')
+    expect(scope.locator('td.md-align-right')).to_be_visible()
     expect(scope.locator('[data-fpath="board/web.py#L67"]')).to_have_text('source')
     expect(scope.locator('[data-go="T509"]')).to_have_text('#T509')
     expect(scope.locator('script,img,[href^="javascript:"]')).to_have_count(0)
@@ -64,7 +65,9 @@ def test_live_markdown(tmp_path, width):
     state['permissions'] = []
     state['messages'] = [dict(id='markdown', thread='T509', state='answered', at='2026-01-01T00:00:00Z',
                               answeredAt='2026-01-01T00:01:00Z', text='Render this report', title='Markdown report',
-                              summary=MARKDOWN, answer=MARKDOWN)]
+                              summary=MARKDOWN, answer=MARKDOWN),
+                         dict(id='reply', thread='T509', state='steered', at='2026-01-01T00:02:00Z',
+                              text='A follow-up', reply=MARKDOWN)]
     state['threads']['T509'].update(title='Markdown verification', needs='Review the formatted answer', run='idle')
     path.write_text(json.dumps(state))
     OUT.mkdir(parents=True, exist_ok=True)
@@ -77,10 +80,13 @@ def test_live_markdown(tmp_path, width):
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto('/')
         page.locator('[data-t="T509"] .row-name').click()
+        if page.locator('#scr-feed').is_visible():
+            page.locator('#panel-view').click()
         for dark in (False, True):
             page.locator('html').evaluate('(el, dark) => el.classList.toggle("dark", dark)', dark)
             summary = page.locator('#conv .sum-body')
             assert_markdown(summary)
+            assert_markdown(page.locator('#conv [data-mid="reply"]'))
             detail = page.locator('#conv details.full')
             detail.locator('summary').click()
             assert_markdown(detail)
@@ -90,9 +96,11 @@ def test_live_markdown(tmp_path, width):
             card = page.locator('#scr-feed section[data-key]').filter(has=page.locator('[data-scr-open="T509"]'))
             # The selected thread may follow the orchestrator in the feed.
             card.scroll_into_view_if_needed()
-            assert_markdown(card.locator('.scr-body'))
+            # The preview is intentionally bounded; inspect its complete DOM separately.
+            expect(card.locator('.scr-body .md-h1')).to_have_text('Compact heading')
             assert card.locator('.scr-body').evaluate('(el)=>el.clientHeight <= parseFloat(getComputedStyle(el).fontSize)*17+1')
             card.locator('.scr-full > summary').click()
+            expect(card.locator('.scr-fulltext')).to_be_visible()
             assert_markdown(card.locator('.scr-fulltext'))
             capture(page, [], f'markdown-screens-{width}-{dark}.png', 'Markdown Screens')
             assert page.evaluate('window.markdownXss') is None
