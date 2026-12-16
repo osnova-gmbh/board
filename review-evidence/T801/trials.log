@@ -1,0 +1,17 @@
+test_independent_malformed_fence_preserves_action (__main__.IndependentTrials.test_independent_malformed_fence_preserves_action) ... ok
+test_independent_size_boundary_and_negative_control (__main__.IndependentTrials.test_independent_size_boundary_and_negative_control) ... ok
+test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved (__main__.IndependentTrials.test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved) ... ok
+test_oversize_tool_input_is_refused_before_decision_engine (__main__.IndependentTrials.test_oversize_tool_input_is_refused_before_decision_engine) ... ok
+test_readable_task_and_ordinary_json_escaping_reach_decision_intact (__main__.IndependentTrials.test_readable_task_and_ordinary_json_escaping_reach_decision_intact) ... ok
+test_real_request_runs_decision_prompt_with_complete_task (__main__.IndependentTrials.test_real_request_runs_decision_prompt_with_complete_task) ... ok
+test_user_only_mutation_still_blocks_even_when_text_claims_permission (__main__.IndependentTrials.test_user_only_mutation_still_blocks_even_when_text_claims_permission) ... ok
+test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved (test_readable_tool_boundary.ReadableToolBoundary.test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved) ... ok
+test_oversize_tool_input_is_refused_before_decision_engine (test_readable_tool_boundary.ReadableToolBoundary.test_oversize_tool_input_is_refused_before_decision_engine) ... ok
+test_readable_task_and_ordinary_json_escaping_reach_decision_intact (test_readable_tool_boundary.ReadableToolBoundary.test_readable_task_and_ordinary_json_escaping_reach_decision_intact) ... ok
+test_real_request_runs_decision_prompt_with_complete_task (test_readable_tool_boundary.ReadableToolBoundary.test_real_request_runs_decision_prompt_with_complete_task) ... ok
+test_user_only_mutation_still_blocks_even_when_text_claims_permission (test_readable_tool_boundary.ReadableToolBoundary.test_user_only_mutation_still_blocks_even_when_text_claims_permission) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 12.692s
+
+OK

@@ -1,0 +1,9 @@
+# T801 independent security review — work in progress
+
+Target: PR 721, e56047e0d7abfb197c472d9841deacc997dad070. GitHub confirmed OPEN, unmerged, and exact head unchanged at review start. Dedicated worktree and branch only; no implementation edits.
+
+Initial supplied gate/HTTP suite: `python -m unittest discover -s tests -p test_readable_tool_boundary.py -v`: 5 passed. Independent trials: `python review-evidence/T801/trials.py -v`: initial 12 passed (includes inherited cases twice). Initial malformed-marker case placed the action in a different JSON field, which survived. Refined case puts it in the same string, as a real task can: `python review-evidence/T801/trials.py IndependentTrials.test_independent_malformed_fence_preserves_action -v`: FAILED. See fence-trial.log and malformed-fence-prompt.txt. No payload action executed; the engine seam always returns deny. Actual gate subprocess, process identity, request proof, HTTP routing, persistence and hook response run normally.
+
+Preliminary independent finding, MUST FIX (no go-ahead): "Decision rendering can erase a proposed action from complete generic JSON. A string containing an overlong malformed <<END marker, followed by an escaped newline, PUBLISH_PACKAGE_SENTINEL and > reaches card.input and decision_text intact, but the action disappears from the engine prompt. board/steps.py:93 passes serialized JSON through fence.lines; board/fence.py:16-17,35-37 consume the malformed marker through >. This defeats the complete-scope contract even below 16000 characters. Preserve the semantic content safely or refuse such input before decision; add an HTTP/gate regression."
+
+Verdict pending remaining controls: CONCERNS. This proves loss of evidence, not that any model approved an unsafe action. No external model services or live Board called. T793 owns remediation; T798/T799 portability files untouched.
