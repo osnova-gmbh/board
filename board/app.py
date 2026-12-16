@@ -216,6 +216,8 @@ def main() -> None:
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
                                 "reason": "no waiting state any more: a thread the board can't take further is in needs you"})
+        rounds.reconcile_handoffs(time.time())
+        status.surface_stagnant_at_start()
     with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
         _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}
     for _tid, _gone in _back.items():
@@ -244,6 +246,7 @@ def main() -> None:
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
     orch.WATCHES.append(continue_cut_off)
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
+    orch.WATCHES.append(status.resurface_expired_snoozes)  # snoozed threads return to needs you promptly when snooze expires
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs

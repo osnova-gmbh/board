@@ -3,7 +3,7 @@ its fallback buttons."""
 import re
 import time
 from typing import Any, cast
-from . import store, textrules
+from . import brakes, holds, store, textrules
 from .shapes import Thread, Message, Option
 
 def read_only_probe(t: Thread) -> bool:
@@ -105,14 +105,47 @@ def park_ask(note: str) -> str:
     return f"Not finished: {what}. Start it with a button, or move it to done if that is enough."
 
 
+def recovery_options(note: str = "", existing: list[dict[str, Any]] | None = None, *, rec: bool = False) -> list[dict[str, Any]]:
+    """Action buttons for a blocked or exhausted thread surfaced in "needs you": continue, retry, plus non-close own steps."""
+    what = textrules.short(" ".join(str(note or "").split()), 200).rstrip(" .")
+    detail = f" ({what})" if what else ""
+    opts: list[dict[str, Any]] = [
+        {"label": "continue", "rec": bool(rec),
+         "text": f"Continue where this thread stopped{detail}. Finish what is left, verify it works, and report."},
+        {"label": "retry", "rec": False,
+         "text": f"Retry the blocked step{detail}, check the result end-to-end, and report."},
+    ]
+    seen = {"continue", "retry"}
+    for o in existing or []:
+        if not isinstance(o, dict) or _closes_only(o):
+            continue
+        label = str(o.get("label") or "").strip()
+        if label and label.lower() not in seen and o.get("text"):
+            seen.add(label.lower())
+            opts.append(dict(o, rec=False))
+    return opts[:4]
+
+
+def is_continue_brake(t: dict[str, Any]) -> bool:
+    """True when the thread is resting on the automatic continue-streak brake (e.g. 10 continues in a row)."""
+    lim = t.get("limit")
+    return isinstance(lim, dict) and lim.get("rest") == "brake" and brakes.is_continue_brake(lim.get("why"))
+
+
+def is_outside_limit(t: dict[str, Any]) -> bool:
+    """True when the thread is blocked on an external usage/quota limit rather than an internal board rest."""
+    lim = t.get("limit")
+    return isinstance(lim, dict) and not lim.get("rest")
+
+
 def park(tid: str, t: Thread, msg: Message, note: str = "", check_latest: bool = True,
          ground: dict[str, str] | None = None, ask: bool = True) -> bool:
     """Not finished, and the board cannot take it further on its own. Persist status=need and a parked
-    mark; the page classifies an idle parked thread as waiting. ask controls the explanatory text and buttons,
-    not its tab. No "accept as done"; its buttons stay, none recommended; the next run
-    takes the mark off. The ground says why it stopped: on whom ("you": their own words or their no on a card;
-    "outside": something outside the thread; "report": only its agent's report still lists something) and the reason
-    in plain words. Nothing changes when a newer turn has started. Called under the lock."""
+    mark; idle parked threads without a legitimate active wait surface in "needs you" unless snoozed.
+    ask controls the explanatory text and buttons. No "accept as done"; its buttons stay, none recommended;
+    the next run takes the mark off. The ground says why it stopped: on whom ("you": their own words or their no
+    on a card; "outside": something outside the thread; "report": only its agent's report still lists something)
+    and the reason in plain words. Nothing changes when a newer turn has started. Called under the lock."""
     if not show_need(tid, t, msg, check_latest):
         return False
     if ground and ground.get("on") == "outside":
@@ -128,6 +161,8 @@ def park(tid: str, t: Thread, msg: Message, note: str = "", check_latest: bool =
     if ask and not opts:
         opts = [{"label": "finish what's left", "text": f"Finish what is still open: {textrules.short(note, 220).rstrip(' .')}. "
                  "Do every step you can yourself, and ask me only for a step only I can decide."}]
+    elif not opts and ground and ground.get("on") == "outside":
+        opts = recovery_options(note or ground.get("why") or "", rec=False)
     for o in opts:
         o["rec"] = False
     t["options"] = opts
@@ -171,6 +206,60 @@ def parked_to_needs() -> list[str]:
     return moved
 
 
+def surface_stagnant_at_start() -> list[str]:
+    """At startup: ensure stagnant non-done hold, outside outage, continue-brake, and unwaited parked threads have
+    status=need and actionable recovery buttons so they surface cleanly in "needs you" (unless actively snoozed).
+    Under the lock."""
+    surfaced: list[str] = []
+    for tid, t in store.state["threads"].items():
+        if (tid == "ORCH" or t.get("status") == "done" or t.get("run") == "running" or tid in store.procs
+                or t.get("deciding") or t.get("kind") in ("review", "probe")):
+            continue
+        changed = False
+        hold = holds.hold_of(t)
+        if hold:
+            if t.get("status") != "need":
+                t["status"] = "need"
+                changed = True
+            if not t.get("options"):
+                t["options"] = [{"label": holds.RELEASE_LABEL, "text": holds.RELEASE_TEXT, "rec": False}]
+                changed = True
+        elif not any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe")):
+            lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
+            parked = t.get("parked") if isinstance(t.get("parked"), dict) else None
+            continue_brake = is_continue_brake(t)
+            outside_limit = is_outside_limit(t)
+            if continue_brake or outside_limit or (parked and not lim):
+                if t.get("status") != "need":
+                    t["status"] = "need"
+                    changed = True
+                if not t.get("options"):
+                    note = (str((lim or {}).get("why") or "")
+                            or str((parked or {}).get("note") or "")
+                            or str((parked or {}).get("why") or ""))
+                    t["options"] = recovery_options(note, rec=False)
+                    changed = True
+        if changed:
+            surfaced.append(tid)
+    return surfaced
+
+
+def resurface_expired_snoozes(now_s: float | None = None) -> list[str]:
+    """Periodic watcher: clear expired snoozeUntil timestamps and push state so threads return to "needs you"."""
+    if store.CANARY:
+        return []
+    cut = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() if now_s is None else now_s))
+    resurfaced: list[str] = []
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            if "snoozeUntil" in t and not (str(t.get("snoozeUntil") or "") > cut):
+                t.pop("snoozeUntil", None)
+                resurfaced.append(tid)
+    if resurfaced:
+        store.save_and_push()
+    return resurfaced
+
+
 def first_task(tid: str) -> str:
     """The thread's original task: its first message (what it was started to do), cut to a readable size."""
     # in a review thread the review request itself is the task; elsewhere a review run is never the task
@@ -201,15 +290,19 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
               now_s: float | None = None) -> str:
     """Exclusive page category, mirrored by tabOf in board.js for live clock changes.
 
-    Legacy held proposals never started. All holds, parked threads and automatic
-    retries are idle waits, including holds set by the user.
+    Genuinely running or runnable work stays in working. Legitimate active waits
+    (active snooze, unblocked startWhen, waitFor, active handoff within ORCH retry
+    budget, waitingReview, waitingProbe, legacy held proposals, and non-continue /
+    non-outage board rests) stay in waiting. Stagnant/blocked limbo threads
+    (non-done hold, outside outages/quota limits, continue-streak brakes, and
+    unwaited parked threads) surface in need unless actively snoozed.
     Stored status=working alone is not evidence that any work is running.
     """
     now_s = time.time() if now_s is None else now_s
     snoozed = store.ts(t.get("snoozeUntil")) > now_s
     tid = t.get("id")
     if any(p.get("thread") == tid and p.get("state") == "waiting" for p in permissions):
-        return "waiting" if snoozed or (t.get("hold") and t.get("status") != "done") else "need"
+        return "waiting" if snoozed else "need"
     hold = t.get("hold") if t.get("status") != "done" else None
     summary = False
     for m in reversed(messages):
@@ -227,8 +320,12 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
         return "done"
     if snoozed:
         return "waiting"
-    if not hold and (t.get("startWhen") or {}).get("blocked"):
+    if hold:
         return "need"
-    if hold or any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "parked", "limit", "waitingReview", "waitingProbe")):
+    if (t.get("startWhen") or {}).get("blocked"):
+        return "need"
+    if any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe")):
+        return "waiting"
+    if isinstance(t.get("limit"), dict) and not is_continue_brake(t) and not is_outside_limit(t):
         return "waiting"
     return "need"

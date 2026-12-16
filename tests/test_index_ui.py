@@ -150,12 +150,14 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T14", "status": "done", "run": "running"}), "working")
 
     def test_waiting_to_start_is_waiting_until_blocked(self):
-        # nothing is asked of the user while its condition can still happen; a blocked one asks (start or discard)
+        # nothing is asked of the user while its condition can still happen; a blocked one or held one surfaces in needs you
         self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"}}), "waiting")
         self.assertEqual(self.tab({"id": "T14", "status": "need",
                                    "startWhen": {"text": "T13 is done", "blocked": "T13 was discarded"}}), "need")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"},
-                                   "hold": {"by": "user", "why": "later"}}), "waiting")
+                                   "hold": {"by": "user", "why": "later"}}), "need")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"},
+                                   "hold": {"by": "user", "why": "later"}, "snoozeUntil": "2099-01-01T00:00:00Z"}), "waiting")
 
     def test_a_row_that_says_deciding_is_working(self):
         # 11 Dec: rows reading "the orchestrator is deciding this…" sat in "needs you"; they are working, whatever
@@ -171,17 +173,25 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T14", "status": "need", "handoff": ho, "parked": {"note": "x", "on": "orchestrator"}}),
                          "waiting")
 
-    def test_a_wait_on_something_outside_the_board_is_not_needs_you(self):
-        outside = {"note": "the customer's answers", "on": "outside", "why": "it waits for something outside the thread"}
-        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside}), "waiting")
+    def test_a_wait_on_something_outside_the_board_surfaces_in_needs_you_unless_waitfor_or_snoozed(self):
+        outside = {"note": "Azure quota outage", "on": "outside", "why": "it waits for something outside the thread"}
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside}), "need")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside,
+                                   "waitFor": {"text": "PR #1 merged"}}), "waiting")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": outside,
+                                   "snoozeUntil": "2099-01-01T00:00:00Z"}), "waiting")
         put_off = dict(outside, on="you")
-        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": put_off, "needs": "Not finished: x"}), "waiting")
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "parked": put_off, "needs": "Not finished: x"}), "need")
 
-    def test_a_resting_thread_is_waiting(self):
-        # a brake or a failing engine makes the thread rest; the board goes on by itself: not "needs you"
+    def test_a_resting_thread_is_waiting_except_continue_brake_and_quota_outage(self):
+        # hourly rate/budget rests stay waiting; 10-continue brake and quota limits surface in needs you
         rest = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake", "why": "brake: 40 decisions"}
         self.assertEqual(self.tab({"id": "T14", "status": "need", "limit": rest, "parked": {"note": "x", "on": "board"}}),
                          "waiting")
+        cont_brake = {"until": "2099-01-01T00:00:00Z", "what": "decision", "rest": "brake",
+                      "why": "brake: 10 automatic continues in a row (limit 10)"}
+        self.assertEqual(self.tab({"id": "T14", "status": "need", "limit": cont_brake, "parked": {"note": "x", "on": "board"}}),
+                         "need")
 
     def test_answer_without_summary_is_working(self):
         msgs = [{"thread": "T14", "state": "answered", "answer": "long raw report"}]
@@ -277,20 +287,23 @@ class ParkedTab(unittest.TestCase):
         return run(f"const t={json.dumps(thread)}, at=(t.parked||{{}}).at;"
                    "console.log(JSON.stringify([parkLine(t), at?esc(untilText(at)):'']));")
 
-    def test_a_parked_thread_is_waiting(self):
-        # Parked threads remain visible in waiting until they resume or close.
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"}}), "waiting")
+    def test_a_parked_thread_surfaces_in_needs_you_unless_snoozed(self):
+        # Unwaited parked threads surface in needs you unless snoozed.
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"}}), "need")
         self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "x"},
-                                   "needs": "Not finished: x. Start it with a button, or move it to done if that is enough."}), "waiting")
+                                   "needs": "Not finished: x. Start it with a button, or move it to done if that is enough."}), "need")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": {"note": "waits for the supplier"},
+                                   "snoozeUntil": "2099-01-01T00:00:00Z"}), "waiting")
 
     def test_running_complete_closed_and_limit_threads(self):
         mark = {"note": "waits for the supplier"}
         self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "run": "running"}), "working")
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "complete": True}), "waiting")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "complete": True}), "need")
         self.assertEqual(self.tab({"id": "T2", "status": "done", "parked": mark}), "done")
         self.assertEqual(self.tab({"id": "T2", "status": "need"}), "need")
-        # waiting for the usage limit to reset: the board resumes it by itself, so it is working
-        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x"}}), "waiting")
+        # quota/usage limit (no rest) surfaces in needs you; internal board retry/engine rest stays waiting
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x"}}), "need")
+        self.assertEqual(self.tab({"id": "T2", "status": "need", "parked": mark, "limit": {"until": "x", "rest": "engine"}}), "waiting")
         self.assertEqual(self.tab({"id": "T2", "status": "done", "limit": {"until": "x"}}), "done")
 
     def test_the_row_says_what_it_waits_for_once(self):
@@ -1318,10 +1331,10 @@ class Screens(unittest.TestCase):
             "snoozeUntil:'2999-01-01T00:00:00Z',hold:{why:'x',by:'board',at:'2026-01-01T19:00:00Z'},options:[{label:'continue here',text:'go'}]};"
             f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.tag,s.sub,s.acts.map(a=>a.label)])));")
         deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
-        self.assertNotIn("T6", deck)                                     # held, not snoozed: no card
+        self.assertIn("T6", deck)                                        # held, not snoozed: surfaces in Needs You
         self.assertIn("T7", deck)
         self.assertIn("T8", deck)
-        self.assertNotIn("T9", deck)                                     # held (snoozed as well): no card
+        self.assertNotIn("T9", deck)                                     # held and snoozed: stays hidden until snooze expires
 
     def test_snoozed_idle_waits_do_not_enter_the_needs_you_deck(self):
         waits = {"handoff": {"item": "route work"}, "waitFor": {"text": "CI finishes"},
@@ -1378,9 +1391,7 @@ class Screens(unittest.TestCase):
         self.assertEqual(got, [False, False, True, False])
 
     def test_the_board_stopped_threads_each_get_an_open_card_in_the_orchestrators_deck(self):
-        # as the board leaves them: the done check found the goal reached (complete, its own "Accept as done" option);
-        # a brake asked the user (ask-user "brake: ...", no options of its own). each: its own open card, its own
-        # buttons. a hold (board/holds.py) is no card: it waits for what its reason says
+        # as the board leaves them: complete, continue brake, and non-done hold each surface an open card in Needs You
         got = self.ask(self.state() +
             "Object.assign(S.threads,{"
             "D1:{id:'D1',title:'done by the check',status:'need',run:'idle',complete:true,driver:'board',updated:'2026-01-02T10:00:00Z',"
@@ -1399,7 +1410,8 @@ class Screens(unittest.TestCase):
                                [["accept", "/api/status", "D1"]]]])
         self.assertEqual(b1, [["open", False, "your call",
                                [["continue", "/api/continue", "B1"]]]])
-        self.assertEqual(h1, [])
+        self.assertEqual(h1, [["open", False, "orchestrator holds it",
+                               [["continue here", "/api/send", "H1"]]]])
 
     def test_a_held_thread_opened_from_the_table_says_who_holds_it_and_what_it_waits_for(self):
         got = self.ask(self.state() +
@@ -1411,14 +1423,14 @@ class Screens(unittest.TestCase):
             "hold:{why:'you stopped every agent',by:'user',at:'2026-01-02T12:00:00Z',stop:true},"
             "options:[{label:'continue here',text:'The hold is lifted.',rec:false}]}});"
             "console.log(JSON.stringify(['H1','H2'].map(k=>{ const f=" + self.feed("S.threads[k]") + ";"
-            "return [f.filter(s=>!s.head).some(s=>s.tid===k), f.filter(s=>s.head&&s.tid===k).map(s=>[s.tag,s.sub,s.lines[0],s.acts.map(a=>a.label)])[0], tabOf(S.threads[k])]; })));")
+            "return [f.filter(s=>!s.head).some(s=>s.tid===k), f.filter(s=>s.tid===k).map(s=>[s.tag,s.sub,s.lines[0],s.acts.map(a=>a.label)])[0], tabOf(S.threads[k])]; })));")
         (in1, c1, tab1), (in2, c2, tab2) = got
-        self.assertEqual((in1, in2), (False, False))                     # in the deck only as the opened thread
+        self.assertEqual((in1, in2), (True, True))                       # surfaced in Needs You deck
         self.assertEqual(c1, ["orchestrator holds it", "kept for the blind judge",
                               "Nothing is needed from you: the orchestrator lifts the hold.", ["continue here"]])
         self.assertEqual(c2, ["held by you", "you stopped every agent",
                               "Nothing starts it until you write to it or press continue here.", ["continue here"]])
-        self.assertEqual((tab1, tab2), ("waiting", "waiting"))              # the orchestrator's hold is not under "needs you"
+        self.assertEqual((tab1, tab2), ("need", "need"))                 # non-done holds surface under "needs you"
 
     def test_the_panel_defaults_to_screens_unless_chat_was_chosen(self):
         self.assertIn('let view="screens"', PAGE)

@@ -481,7 +481,7 @@
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
     const c={need:0,working:0,waiting:0,done:0};
-    $("waiting-actions").hidden=filter!=="waiting"||!resumableHeld().length;
+    $("waiting-actions").hidden=!(filter==="need"||filter==="waiting")||!tabResumableHeld().length;
     $("resume-held").disabled=resumingHeld;
     threads.filter(t=>!isOrch(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
     $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-waiting").textContent=c.waiting||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
@@ -507,7 +507,7 @@
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
       const dTitle = displayTitle(t);
-      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
+      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
       <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(tabOf(t))}">${esc(t.status!=="done"&&t.complete?"complete · accept":LABEL[tabOf(t)])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
@@ -622,16 +622,32 @@
   // A thread waiting to start belongs to waiting while its condition can still happen.
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
-  const tabOf=t=>waitingPerms(t.id).length?(onHold(t)||snoozed(t)?"waiting":"need"):busy(t)?"working":t.status==="done"?"done":snoozed(t)?"waiting":!onHold(t)&&waitStart(t)&&t.startWhen.blocked?"need":(onHold(t)||t.held||t.startWhen||t.waitFor||t.handoff||t.parked||t.limit||t.waitingReview||t.waitingProbe)?"waiting":"need";
+  const tabOf=t=>{
+    if(waitingPerms(t.id).length) return snoozed(t)?"waiting":"need";
+    if(busy(t)) return "working";
+    if(t.status==="done") return "done";
+    if(snoozed(t)) return "waiting";
+    if(onHold(t)) return "need";
+    if(t.startWhen&&t.startWhen.blocked) return "need";
+    if(t.held||t.startWhen||t.waitFor||t.handoff||t.waitingReview||t.waitingProbe) return "waiting";
+    const lim=t.limit&&typeof t.limit==="object"?t.limit:null;
+    if(lim&&lim.rest){
+      const w=String(lim.why||"").toLowerCase();
+      const contBrake=lim.rest==="brake"&&w.includes("continues")&&(w.includes("brake")||w.includes("in a row")||w.includes("without you"));
+      if(!contBrake) return "waiting";
+    }
+    return "need";
+  };
   // Bulk resume is for the user's holds; orchestrator holds keep their own owner.
   // Reuse each row's user action so scheduled start conditions remain in force.
   const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  const tabResumableHeld=()=>resumableHeld().filter(t=>tabOf(t)===filter);
   let resumingHeld=false;
   $("resume-held").onclick=async()=>{
     if(resumingHeld) return;
     resumingHeld=true; renderTable();
     const failures=[];
-    try{ for(const t of resumableHeld()){
+    try{ for(const t of tabResumableHeld()){
       try{ await post("/api/send",{thread:t.id,text:t.held?"Board: start this thread.":"The hold is lifted: continue where you stopped."},SLOW_WAIT); }
       catch(err){ failures.push(t.id+": "+err.message); }
     } } finally { resumingHeld=false; renderTable(); }
@@ -1850,12 +1866,11 @@
   const FIXED_NEED=/^the goal looks reached\b/i;
   // a message that deletes or removes something (the same list as DESTRUCTIVE in board/buttons.py)
   const DESTRUCTIVE=/\b(delet\w*|remov\w*|clean(?:s|ed|ing)?[\s-]*up|cleanup|purg\w*|drop(?:s|ped|ping)?|wip(?:e|es|ed|ing)|prun\w*|eras\w*|destroy\w*|discard\w*|truncat\w*|rm\s+\S+|rmdir|del\s+\/\w*|unlink\w*|uninstall\w*|overwrit\w*|revert\w*|roll(?:s|ed|ing)?[\s-]*back|rollback|reset\w*|git\s+clean|branch\s+-D|tag\s+-d|push\s+--delete|\s--force\w*|force[\s-]*push\w*|get(?:s|ting)?\s+rid\s+of|throw(?:s|ing|n)?\s+(?:away|out)|clear(?:s|ed|ing)?\s+(?:out|all|the|every)|empty(?:ing)?\s+the|tear(?:s|ing)?\s+down|teardown|deprovision\w*|decommission\w*|nuk(?:e|es|ed|ing)|trash\w*|kill\w*|archiv\w*|revok\w*|deactivat\w*|disabl\w*|unpublish\w*|close\s+(?:the\s+)?(?:pr|pull\s+requests?|issues?)|tags?|(?:branch(?:es)?|worktrees?|folders?|threads?|work)\s+of\s+other\s+threads)\b/i;
-  // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
-  // a thread on hold is no card: it waits for what its hold says, not for an answer of yours (heldByYou)
+  // a thread needs you: it is under the "needs you" tab (including non-done holds, outages, brakes and parked threads; not snoozed)
   // Optimistically hide a thread as soon as its snooze is requested.
   const scrSnoozedAway=new Set();
   const scrHidden=t=>snoozed(t)||scrSnoozedAway.has(t.id);
-  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&!scrHidden(t)&&tabOf(t)==="need";
+  const scrNeeds=t=>!!t&&!isOrch(t)&&!scrHidden(t)&&tabOf(t)==="need";
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
