@@ -316,17 +316,19 @@ def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
         except ValueError:
             continue
         if (not isinstance(row, dict) or row.get("ev") != "start" or row.get("thread") != tid
-                or str(row.get("repo") or "").lower() != repo.lower() or row.get("backfilled") or row.get("guessed")):
+                or row.get("backfilled") or row.get("guessed")):
             continue
         run = str(row.get("run") or "")
         if SAFE_ID.fullmatch(run) and not run.startswith("."):
             # Conflicting launch contexts fail closed, rather than choosing a row.
-            if run in launches and launches[run] != row:
+            identity = ("thread", "run", "repo", "cwd")
+            previous = launches.get(run)
+            if run in launches and (not previous or any(previous.get(key) != row.get(key) for key in identity)):
                 launches[run] = {}
             else:
                 launches[run] = row
     for run, launch in reversed(list(launches.items())):
-        if not launch:
+        if not launch or str(launch.get("repo") or "").lower() != repo.lower():
             continue
         log = config.LOGS / f"{tid}-{run}.jsonl"
         if log.is_symlink():

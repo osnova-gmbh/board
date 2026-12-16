@@ -211,3 +211,32 @@ def test_explicit_git_worktree_context_uses_the_same_repository(evidence):
     save()
     assert verify(evidence)
     assert own.pushed_of("TEVIDENCE") == {info["headRefName"]}
+
+
+@pytest.mark.parametrize("conflict", ["repo", "cwd", "same-context"])
+def test_launch_context_conflicts_fail_closed_but_duplicate_timestamps_do_not(evidence, conflict):
+    _, data, _, _, _, _, execute, _, save, _, info = evidence
+    execute("switch", "-c", info["headRefName"])
+    execute("push", "origin", info["headRefName"])
+    row = save()
+    second = {**row, "at": 1234}
+    if conflict == "repo":
+        second["repo"] = "other/repo"
+    elif conflict == "cwd":
+        second["cwd"] = str(data)
+    save(rows=[row, second])
+    assert verify(evidence) is (conflict == "same-context")
+
+
+def test_legacy_metadata_attribution_without_saved_receipt_is_not_evidence(evidence):
+    _, data, _, _, _, _, _, _, save, _, info = evidence
+    save(stream=[])
+    folder = data / "own-branches"
+    folder.mkdir()
+    record = folder / "TEVIDENCE.json"
+    old = {"branches": [info["headRefName"]], "pushed": [info["headRefName"]],
+           "attributions": [{"basis": "authenticated-author", "branch": info["headRefName"]}]}
+    record.write_text(json.dumps(old))
+    before = record.read_bytes()
+    assert not verify(evidence)
+    assert record.read_bytes() == before
