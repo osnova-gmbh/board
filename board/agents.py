@@ -195,27 +195,48 @@ def tier_of(t):
 
 
 _SID: list[str] = []
-_OWNER_ACCESS_CACHE: dict[tuple[str, str], tuple[float, bool]] = {}
+_ELEVATED: list[bool] = []
+_OWNER_ACCESS_CACHE: dict[tuple[str, str, bool], tuple[float, bool]] = {}
 _owner_access_lock = threading.Lock()
 OWNER_ACCESS_OK_TTL = 600.0
 OWNER_ACCESS_FAIL_TTL = 60.0
 _ACL_ACE = re.compile(r"([^\r\n:]+):((?:\([^()\r\n]+\))+)\s*$")
 _ACL_DENY = re.compile(r"\((?:N|DENY)\)", re.I)
 _ACL_MODIFY = re.compile(r"\((?:[^()]*,)?(?:F|M)(?:,[^()]*)?\)", re.I)
-_ACL_EFFECTIVE_GROUP = re.compile(
+_ACL_BROAD_GROUP = re.compile(
     r"(?:^|[\s\\])(?:"
     r"Authenticated Users|Authentifizierte Benutzer|S-1-5-11|"
-    r"Everyone|Jeder|S-1-1-0|"
+    r"Everyone|Jeder|S-1-1-0"
+    r")$",
+    re.I,
+)
+_ACL_ADMIN_GROUP = re.compile(
+    r"(?:^|[\s\\])(?:"
     r"Administrators|Administratoren|S-1-5-32-544"
     r")$",
     re.I,
 )
 
 
-def _acl_grants_access(acl: str, sid: str, username: str) -> bool:
-    """True when `icacls <folder>` output already grants this user effective modify/full access (directly or via
-    Authenticated Users, Everyone, or Administrators) without a matching deny ACE."""
+def _is_elevated_admin() -> bool:
+    """True when the current Windows process holds an enabled Administrators group (not UAC deny-only)."""
+    if sys.platform != "win32":
+        return False
+    if not _ELEVATED:
+        try:
+            import ctypes
+            _ELEVATED.append(bool(ctypes.windll.shell32.IsUserAnAdmin()))  # type: ignore[attr-defined]
+        except Exception:
+            _ELEVATED.append(False)
+    return _ELEVATED[0]
+
+
+def _acl_grants_access(acl: str, sid: str, username: str, *, admin_enabled: bool | None = None) -> bool:
+    """True when `icacls <folder>` output already grants this user effective modify/full access (directly, via
+    Authenticated Users / Everyone, or via Administrators when elevated) without a matching deny ACE."""
+    elevated = _is_elevated_admin() if admin_enabled is None else bool(admin_enabled)
     granted = False
+    sid_re = re.compile(rf"(?:^|[\s\\*]){re.escape(sid)}$", re.I) if sid else None
     user_re = re.compile(rf"(?:^|[\s\\]){re.escape(username)}$", re.I) if username else None
     for raw in (acl or "").splitlines():
         line = raw.strip()
@@ -225,15 +246,20 @@ def _acl_grants_access(acl: str, sid: str, username: str) -> bool:
         if not m:
             continue
         principal, rights = m.group(1).strip(), m.group(2)
-        is_user = bool((sid and sid in principal) or (user_re and user_re.search(principal)))
-        is_group = bool(_ACL_EFFECTIVE_GROUP.search(principal))
-        if not (is_user or is_group):
+        is_user = bool((sid_re and sid_re.search(principal)) or (user_re and user_re.search(principal)))
+        is_broad = bool(_ACL_BROAD_GROUP.search(principal))
+        is_admin = bool(_ACL_ADMIN_GROUP.search(principal))
+        if not (is_user or is_broad or is_admin):
             continue
         if _ACL_DENY.search(rights):
+            # Under UAC, even an unelevated admin token keeps Administrators as USE_FOR_DENY_ONLY.
             return False
         tokens = {part.strip().upper() for grp in re.findall(r"\(([^)]+)\)", rights) for part in grp.split(",")}
-        if (_ACL_MODIFY.search(rights) or "GA" in tokens
-                or {"W", "R"} <= tokens or {"WD", "RD"} <= tokens or {"GW", "GR"} <= tokens):
+        has_modify = bool(
+            _ACL_MODIFY.search(rights) or "GA" in tokens
+            or {"W", "R"} <= tokens or {"WD", "RD"} <= tokens or {"GW", "GR"} <= tokens
+        )
+        if (is_user or is_broad or (is_admin and elevated)) and has_modify:
             granted = True
     return granted
 
@@ -253,24 +279,25 @@ def user_sid() -> str:
     return _SID[0]
 
 
-def owner_access(folder: str, *, sid: str = "") -> bool:
+def owner_access(folder: str, *, sid: str = "", admin_enabled: bool | None = None) -> bool:
     """Codex runs its commands as a sandbox user (windows.sandbox = "elevated"): a file it makes belongs to that user,
     and in a folder whose access list names only OWNER RIGHTS (Python's temporary folders, 11 Dec) the board's own
     user can't even read it. Before a Codex run the folder gets this user's inheritable access only when the current
-    user does not already have effective modify/full access (directly or via Authenticated Users / Administrators), and
-    checked folders are cached per (resolved_folder, sid) so launches never block on repeated icacls walks.
-    True when the user has it now."""
+    user does not already have effective modify/full access (directly, via Authenticated Users / Everyone, or via
+    Administrators when elevated), and checked folders are cached per (resolved_folder, sid, elevated) so launches
+    never block on repeated icacls walks. True when the user has it now."""
     sid = sid or user_sid()
     if not sid or not folder:
         return True
     path = pathlib.Path(folder)
     if not path.is_dir():
         return True
+    elevated = _is_elevated_admin() if admin_enabled is None else bool(admin_enabled)
     try:
         resolved = os.path.normcase(str(path.resolve()))
     except OSError:
         resolved = os.path.normcase(os.path.abspath(folder))
-    key = (resolved, sid)
+    key = (resolved, sid, elevated)
     now = time.monotonic()
     with _owner_access_lock:
         cached = _OWNER_ACCESS_CACHE.get(key)
@@ -281,7 +308,7 @@ def owner_access(folder: str, *, sid: str = "") -> bool:
     try:
         acl = subprocess.run(["icacls", folder], capture_output=True, text=True, timeout=15, creationflags=flags).stdout
         name = os.environ.get("USERNAME", "")
-        if _acl_grants_access(acl, sid, name):
+        if _acl_grants_access(acl, sid, name, admin_enabled=elevated):
             ok = True
         else:
             r = subprocess.run(["icacls", folder, "/grant", f"*{sid}:(OI)(CI)(M)"], capture_output=True, text=True,
