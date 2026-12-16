@@ -1,8 +1,10 @@
+Sanitized excerpt: profile prefixes replaced with <USER_PROFILE>; original bytes/hashes retained privately. Recorded measurements remain those of the original capture.
+
 UTC 2026-12-16T04:38:20.425517+00:00
 BOARD_URL unset
 BOARD_REMOTE_CONFIG unset
-config /home/agent/.config/board/remote.json absent
-config /home/agent/.board/remote.json absent
+config <USER_PROFILE>/.config/board/remote.json absent
+config <USER_PROFILE>/.board/remote.json absent
 BOARD_PORT unset
 BOARD_DATA unset
 portfile /workspace/osnova-gmbh/board/runtime/port absent

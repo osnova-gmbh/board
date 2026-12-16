@@ -1,3 +1,5 @@
+Sanitized excerpt: profile prefixes replaced with <USER_PROFILE>; original bytes/hashes retained privately. Recorded measurements remain those of the original capture.
+
 # Decision fjyeqd5q: evidence and delivery follow-up
 
 Result: **INCOMPLETE**, exact reviewed implementation head `8648b55e9f0f6d21e169110f0edd00c2127112dd`. No new implementation defect or MUST FIX established. SHOULD FIX E1 remains open: native execution proof is not accessible through the configured cloud workspace/repository or the exact-head Actions run. Implementation and live Board settings remain untouched. This follow-up adds review records only.
@@ -29,7 +31,7 @@ This is source evidence of what the test would do on Windows, not proof it execu
 
 ## Search and CI commands/results
 
-- `rg --files -uuu /workspace /tmp ...` with evidence filename filtering, then targeted `rg --files -uuu /home/agent /workspace -g 'remote.json' -g '*windows*budget*' -g '*native*' -g '*measure*' -g '*T799*' -g '*t799*' ...`: no task-native measurement file found. Hits were this review's own files, unrelated `board/measurements.py`, and unrelated built-in presentation references. This search does not establish that logs never existed on the user's inaccessible PC.
+- `rg --files -uuu /workspace /tmp ...` with evidence filename filtering, then targeted `rg --files -uuu <USER_PROFILE> /workspace -g 'remote.json' -g '*windows*budget*' -g '*native*' -g '*measure*' -g '*T799*' -g '*t799*' ...`: no task-native measurement file found. Hits were this review's own files, unrelated `board/measurements.py`, and unrelated built-in presentation references. This search does not establish that logs never existed on the user's inaccessible PC.
 - `rg -n -uuu '83915|83,915|12307|12,307|15,301|windows-command-budget|T799' docs review .github`: no native measurement transcript found beyond the review's already recorded PR-body summary.
 - `gh api 'repos/osnova-gmbh/board/actions/runs?head_sha=8648b55e9f0f6d21e169110f0edd00c2127112dd&per_page=100'`: one run, 49718553100, `checks`, pull_request event, success. `runs.json` retains the result.
 - `gh api repos/osnova-gmbh/board/actions/runs/49718553100/artifacts`: `{"total_count":0,"artifacts":[]}`. Retained verbatim in `artifacts.json`.
@@ -41,7 +43,7 @@ No new native or Linux fixture trials were run in this follow-up. Earlier own tr
 
 ## Documented endpoint discovery and delivery retry
 
-Used the already-read dispatch-from-board skill's documented order: "Check the `BOARD_URL` environment variable"; otherwise remote JSON config, then BOARD_PORT/runtime port, then default `7820`. BOARD_URL, BOARD_REMOTE_CONFIG, BOARD_PORT and BOARD_DATA are unset. Both `/home/agent/.config/board/remote.json` and `/home/agent/.board/remote.json` are absent. `runtime/port` and `data/runtime/port` are absent in both the parent checkout and dedicated worktree. No configured remote endpoint was found; documented fallback is `http://127.0.0.1:7820`.
+Used the already-read dispatch-from-board skill's documented order: "Check the `BOARD_URL` environment variable"; otherwise remote JSON config, then BOARD_PORT/runtime port, then default `7820`. BOARD_URL, BOARD_REMOTE_CONFIG, BOARD_PORT and BOARD_DATA are unset. Both `<USER_PROFILE>/.config/board/remote.json` and `<USER_PROFILE>/.board/remote.json` are absent. `runtime/port` and `data/runtime/port` are absent in both the parent checkout and dedicated worktree. No configured remote endpoint was found; documented fallback is `http://127.0.0.1:7820`.
 
 Stdlib `urllib.request` with a CookieJar attempted GET `/`, `/api/update`, `/api/engines`; each returned `URLError <urlopen error [Errno 111] Connection refused>`. No session cookie was obtained. Explicit POST `/api/send` attempts still followed, with Origin, JSON content type and full labelled/quoted finding to T799; then an unavailable-delivery notification to ORCH. **Both POST attempts returned the same connection-refused error, with no HTTP response and no delivery acknowledgement.** Payloads, discovery results, UTC timestamp and exact errors are retained in `delivery.txt`. No alternate route, service startup, credential change or settings change was used.
 
