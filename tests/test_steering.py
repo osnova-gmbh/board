@@ -21,7 +21,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, decisions, orch, runs, steer, store, summaries, web
+from board import config, decisions, runs, steer, store, summaries, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 sys.path.insert(0, str(HERE))
 import steer_runner
@@ -57,15 +57,14 @@ class BoardSide(unittest.TestCase):
     def setUp(self):
         self._state, self._procs = store.state, dict(store.procs)
         self.killed, self.started = [], []
-        self._kill, self._start, self._ua = runs.kill_tree, runs.start_run, orch.user_answered
+        self._kill, self._start = runs.kill_tree, runs.start_run
         runs.kill_tree = lambda p: self.killed.append(p)
         runs.start_run = lambda tid, m: self.started.append(m["id"])
-        orch.user_answered = lambda tid, text: None
         store.state = {"threads": {}, "messages": []}
         store.procs.clear()
 
     def tearDown(self):
-        runs.kill_tree, runs.start_run, orch.user_answered = self._kill, self._start, self._ua
+        runs.kill_tree, runs.start_run = self._kill, self._start
         store.state = self._state
         store.procs.clear(); store.procs.update(self._procs)
 
