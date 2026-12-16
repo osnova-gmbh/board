@@ -16,7 +16,7 @@ from functools import wraps
 from typing import Any
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
-from . import local_worktree, quiet, skills_check
+from . import local_worktree, quiet, skills_check, winverify
 from . import classifier        # (apart: the line above is edited by every change)
 from .engines import events
 from .engines.base import RunContext
@@ -1532,8 +1532,6 @@ def _read_run(
         if msg.get("repairPr") and not t.get("cloud"):
             from . import pr_recovery
             pr_recovery.judgement(tid, msg)
-        if t.get("cloud") and msg.get("answer") and msg.get("state") == "answered" and not msg.get("review"):
-            cloudmerge.handle(tid, msg)          # "MERGE REQUEST: owner/repo#n sha": the board merges it from this PC
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
@@ -1655,6 +1653,10 @@ def _read_run(
         if current:
             t["run"], t["updated"] = "idle", store.now()
             drop_place(tid)
+        if (current and not closed and not unresolved and t.get("cloud") and msg.get("answer")
+                and msg.get("state") == "answered" and not msg.get("review")):
+            if not winverify.handle(tid, msg):
+                cloudmerge.handle(tid, msg)
         # every finished run goes to the decision engine (decide_next), never for ORCH: it waits for the user by design.
         # a stopped or failed run waits for the user; a queued message (the user's) always goes first.
         # a probe answers once: its RESULT / EVIDENCE / CONFIDENCE go to the parent, and the probe waits for "move to done"
@@ -1672,7 +1674,7 @@ def _read_run(
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
         route = (not closed and current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back
-                 and not t.get("waitingProbe")
+                 and not t.get("waitingProbe") and not t.get("waitingWinVerify")
                  and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
         # a review thread that already handed back and answers again (asked more, or run again): what it found goes
         # to the reviewed thread, and the review thread closes instead of waiting in "needs you"
@@ -1684,8 +1686,7 @@ def _read_run(
             t["deciding"] = True
             t["status"] = "working"   # not "needs you" while the engine decides: nothing for the user to click yet
             t["needs"] = status.DECIDING_NOTE
-        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        nxt = _next_queued(tid)
         if closed or unresolved or t.get("limit") or not current:
             nxt = None                       # closed, at the limit, or beside the current run: don't start next
         if stop_held(t):
@@ -1761,6 +1762,8 @@ def compact_prompt(tid, extra=""):
 
 def _next_queued(tid):
     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+    if (store.state["threads"].get(tid) or {}).get("waitingWinVerify"):
+        queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
     return next((m for m in queued if m.get("now")), queued[0] if queued else None)
 
 
@@ -2132,6 +2135,8 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
+        if t.get("waitingWinVerify"):        # only the verification receipt goes in while staging verification runs
+            queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
         if nxt and not any(m.get("remoteWait") for m in queued) and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
             out.append((tid, nxt))

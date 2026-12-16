@@ -131,7 +131,7 @@ def idle(tid, *, allow_parked=False):
         return True
     if not t or ciwatch.running(tid) or t.get("status") == "done" or status.asks_user(tid, t):
         return False
-    if any(t.get(k) for k in ("hold", "held", "waitingReview", "waitingProbe", "waitFor", "slotWait")):
+    if any(t.get(k) for k in ("hold", "held", "waitingReview", "waitingProbe", "waitingWinVerify", "waitFor", "slotWait")):
         return False
     parked = t.get("parked")
     if parked:
