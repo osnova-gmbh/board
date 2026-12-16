@@ -45,6 +45,26 @@ No capabilities were inferred from `--help` text or simulations. Real CLI protoc
 | Real Cloud providers (`claude.ai`, Codex Cloud, Antigravity Remote Agents) | **UNSUPPORTED / BLOCKED** | No live provider sessions/credentials in isolated VM; tested via real `board/engines/cloud.py` preflight & `intake.py`/`steer.py` capability checks. |
 | Windows `T708` P0–P7 Protocol Verification Transcripts | **UNVERIFIED / MISSING TRANSCRIPT IN SESSION** | Only the one-line wake summary (`P0–P6 verified; sanitized evidence retained and reported for T683.`) arrived via `board/waits.py:169`; raw sanitized transcripts, versions, timings, and P7 outcome are not accessible from this VM and were not fabricated or re-probed. |
 
+### 2.3 Exact Read-Only Access Routes Probed (Decision `6vexv4n5`)
+
+Before requesting any new tests or external relays, every documented read-only discovery route in [`dispatch-from-board/SKILL.md`](../../board-skills/plugins/board/skills/dispatch-from-board/SKILL.md#L12-L26), GitHub (`osnova-gmbh/board`), and this VM was probed on `2026-12-16`:
+
+| Route Probed | Exact Command / Endpoint | Verified Result |
+|---|---|---|
+| Remote Board env / config | `BOARD_URL`, `BOARD_REMOTE_CONFIG`, `~/.config/board/remote.json`, `~/.board/remote.json` | Unset (`NO_BOARD_ENV_VARS`) and `ENOENT` (`No such file or directory`). |
+| Local Board env / HTTP read-only routes | `BOARD_PORT`/`BOARD_DATA`/`BOARD_TOKEN`; `GET http://127.0.0.1:7820/api/state`, `/api/messages?thread=T708`, `/api/messages?thread=T683` | Unset; all three HTTP `GET` calls failed with **`curl` exit 7** (`Failed to connect to 127.0.0.1 port 7820: Couldn't connect to server`). |
+| Prior cloud session & upload paths | `/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/be874f94-77a5-48d5-aed3-198ca7babf12`, `/home/antigravity/upload` | `ENOENT` (`No such file or directory` — strict per-session VM isolation). |
+| GitHub refs, PRs, issues, code search, gists, releases | `git fetch --all --prune`, `git ls-remote origin`, `gh api search/issues` (`is:pr` & `is:issue`) + `search/code` for `T708`, `22eb78c5d1`, `p1_p7_results`, `k5xfeo2q`, `T683`; `gh gist list`; `gh api repos/osnova-gmbh/board/releases` | `0` matches across all searches/gists/releases; only `refs/heads/research/t683-orch-audit-report` (this report branch) exists. |
+
+**Exact Existing Source Required for Each Missing Artifact (No New Probes Requested):**
+
+1. **T708 genuine sanitized P0–P7 transcripts, actual `agy` / `codex-cli` versions, timings, and unsupported/blocked outcomes (including P7):**
+   - **Authoritative existing source:** Existing Windows research thread **`T708`** on the Windows Board host (`GET http://127.0.0.1:7820/api/messages?thread=T708`, Windows `BOARD_DATA/state.json`, and T708's retained sanitized `p1_p7_results.json`).
+2. **Run `T683-22eb78c5d1` `cloudSteps` tool receipt and exact sanitized Python script:**
+   - **Authoritative existing source:** Windows Board host **`BOARD_DATA`** (`GET http://127.0.0.1:7820/api/messages?thread=T683`, `BOARD_DATA/logs/T683-22eb78c5d1.jsonl`, `BOARD_DATA/runs/T683-22eb78c5d1/`, `BOARD_DATA/decisions*.jsonl`) **and/or** prior Antigravity cloud session **`be874f94-77a5-48d5-aed3-198ca7babf12`**'s retained transcript (`transcript.jsonl` / `transcript_full.jsonl`).
+
+*(Optional implementation threads for Slices 1–3 remain deferred because `T683` is a research thread.)*
+
 ---
 
 ## 3. Live Isolated Playwright & Video Verification Matrix
