@@ -62,5 +62,20 @@
     ],
     "exit_code": 0,
     "seconds": 23.64
+  },
+  {
+    "name": "pytest",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python",
+      "-m",
+      "pytest",
+      "tests",
+      "--ignore=tests/browser",
+      "-q",
+      "-p",
+      "no:cacheprovider"
+    ],
+    "exit_code": 0,
+    "seconds": 826.59
   }
 ]

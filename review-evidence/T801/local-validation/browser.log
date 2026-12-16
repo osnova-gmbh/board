@@ -1,0 +1,54 @@
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python', '-m', 'pytest', 'tests/browser/', '-vs']
+BOARD_POLICY=strict
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python
+cachedir: .pytest_cache
+rootdir: /workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 36 items
+
+tests/browser/test_file_reader.py::test_file_reader PASSED
+tests/browser/test_local_worktree.py::test_offline_buttons made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:45085
+PASSED
+tests/browser/test_markdown.py::test_live_markdown[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:43099
+FAILED
+tests/browser/test_markdown.py::test_live_markdown[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:34341
+FAILED
+tests/browser/test_ui_e2e.py::test_board made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:41177
+cold 2242.9 ms, SSE 310351 bytes
+cold 940.0 ms, SSE 310351 bytes
+cold 878.2 ms, SSE 310351 bytes
+cold median 940.0 ms
+state gzip 19043 bytes, warm stats 19.8 ms
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[readable] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:46949
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[torn] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:46547
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[empty] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:38909
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:46413
+FAILED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:51297
+FAILED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:39051
+FAILED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:36607
+FAILED
+tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_thread] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:47689
