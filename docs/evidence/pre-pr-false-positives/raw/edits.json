@@ -31,7 +31,7 @@
     "path": "board/web.py",
     "before_sha256": "c5c83dad42250ec604a6f7afbfa58ad69bdb4b2575822e704a6fc54bee18432d",
     "after_sha256": "68ab1a20f984e8f006caf8c6e57627680e51ceebe9d7c40e46742a8fce57934d",
-    "diff": "initial/web_comment.diff"
+    "diff": "recheck/web_comment.diff"
   },
   "payload_docstring": {
     "path": "board/payload.py",

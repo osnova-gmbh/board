@@ -56,7 +56,7 @@ The full selections, reasons, signals and status transitions are in [raw/matrix.
 | `docs_collision` | New `docs/cloud.py.md`: `# Latency notes` (negative control) | 0 / 0 | 0; no | [0.164 / 0](raw/initial/docs_collision.list.log) | [13.152 / 0](raw/initial/docs_collision.gate.log) | — |
 | `docs_skill` | New `docs/probe/SKILL.md`: `# Local documentation` | 6 / 6 | 0; no | [0.317 / 0](raw/recheck/docs_skill.list.log) | [32.870 / 0](raw/recheck/docs_skill.gate.log) | — |
 | `script_helper` | New standalone `scripts/probe_latency_helper.py` docstring | 0 / 0 | 0; no | [1.323 / 0](raw/initial/script_helper.list.log) | [15.496 / 0](raw/initial/script_helper.gate.log) | — |
-| `web_comment` | Append one comment to `board/web.py` | 63 / 60 | 9; no | [1.380 / 0](raw/initial/web_comment.list.log) | [173.533 / 1](raw/initial/web_comment.gate.log) | — |
+| `web_comment` | Append one comment to `board/web.py` | 63 / 60 | 9; yes | [1.436 / 0](raw/recheck/web_comment.list.log) | [573.137 / 1](raw/recheck/web_comment.gate.log) | — |
 | `payload_docstring` | Change Feed docstring: “The live updates” → “The current live updates” | 15 / 15 | 9; yes | [1.382 / 0](raw/initial/payload_docstring.list.log) | [180.011 / -9 (limit)](raw/initial/payload_docstring.gate.log) | — |
 | `private_helper` | `payload._dumps`: assign unchanged JSON expression to local `encoded`, then return it | 15 / 15 | 9; yes | [1.369 / 0](raw/initial/private_helper.list.log) | [180.007 / -9 (limit)](raw/initial/private_helper.gate.log) | — |
 | `static_comment` | Append one comment to `static/board.js` | 23 / 23 | 9; yes | [0.164 / 0](raw/initial/static_comment.list.log) | [180.002 / -9 (limit)](raw/initial/static_comment.gate.log) | — |

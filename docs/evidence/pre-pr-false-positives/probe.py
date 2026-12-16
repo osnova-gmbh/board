@@ -92,7 +92,8 @@ def main():
                 'xdist_workers': os.getenv('PYTEST_XDIST_AUTO_NUM_WORKERS'),
                 'chromium_available': gate.playwright_chromium_available(),
                 'method': 'Serial scenarios; shared warm tool caches; default 60-file cap; actual processes, no mocks.',
-                'browser_component_only': args.browser_component_only}
+                'browser_component_only': args.browser_component_only,
+                'timeout_seconds': args.timeout, 'scenarios': args.scenarios}
     rows = []
     for name in args.scenarios:
         git(clone, 'reset', '--hard', args.revision)

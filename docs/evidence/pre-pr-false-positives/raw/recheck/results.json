@@ -159,6 +159,328 @@
         "timeout": false,
         "log": "cache_manifest.cached.log"
       }
+    },
+    {
+      "scenario": "web_comment",
+      "discovery": {
+        "changed_files": [
+          "board/web.py"
+        ],
+        "test_files": [
+          "tests/test_agent_boundaries.py",
+          "tests/test_batches.py",
+          "tests/test_board_menu.py",
+          "tests/test_board_own_routes.py",
+          "tests/test_bridge_restart.py",
+          "tests/test_cards_say_something.py",
+          "tests/test_close_in_words.py",
+          "tests/test_cloud_default.py",
+          "tests/test_cloud_skills.py",
+          "tests/test_cloud_threads.py",
+          "tests/test_cloud_turn_reconnect.py",
+          "tests/test_codex_local_work.py",
+          "tests/test_decision_engine.py",
+          "tests/test_durability_wave3a.py",
+          "tests/test_engine_per_thread.py",
+          "tests/test_fewer_questions.py",
+          "tests/test_file_links.py",
+          "tests/test_followups.py",
+          "tests/test_fuzz_invariants.py",
+          "tests/test_gh_calls.py",
+          "tests/test_hold.py",
+          "tests/test_local_worktree.py",
+          "tests/test_message_via.py",
+          "tests/test_mobile_auth.py",
+          "tests/test_never_touch.py",
+          "tests/test_orch_discard.py",
+          "tests/test_orch_intake.py",
+          "tests/test_order_ids.py",
+          "tests/test_page_payload.py",
+          "tests/test_periods.py",
+          "tests/test_policy_flow.py",
+          "tests/test_queue_delivery.py",
+          "tests/test_queued_compact.py",
+          "tests/test_queued_message_and_card.py",
+          "tests/test_real_http_lifecycle.py",
+          "tests/test_remote_delivery.py",
+          "tests/test_repo_rules.py",
+          "tests/test_review_limit.py",
+          "tests/test_review_rounds.py",
+          "tests/test_scorecard.py",
+          "tests/test_security.py",
+          "tests/test_self_update.py",
+          "tests/test_signals_telemetry_review_wave5b.py",
+          "tests/test_stagnant_waiting_surface.py",
+          "tests/test_start_when.py",
+          "tests/test_stats.py",
+          "tests/test_status_and_routing.py",
+          "tests/test_steering.py",
+          "tests/test_t908_orch_autosteer_and_closing_format.py",
+          "tests/test_token_counts.py",
+          "tests/test_trunk_webhooks.py",
+          "tests/test_unanswered_cards.py",
+          "tests/test_usage.py",
+          "tests/test_waiting_cards_and_always.py",
+          "tests/test_waiting_rounds_http.py",
+          "tests/test_waits.py",
+          "tests/test_ci_watch.py",
+          "tests/test_cloud_reviews_t625.py",
+          "tests/test_dual_environment_workflow.py",
+          "tests/test_markdown_rendering.py",
+          "tests/test_pre_pr_check.py",
+          "tests/test_remembered_yes.py",
+          "tests/test_review_gate.py"
+        ],
+        "browser_tests": [
+          "tests/browser/test_answer_controls.py",
+          "tests/browser/test_concurrency_steering_ui.py",
+          "tests/browser/test_file_reader.py",
+          "tests/browser/test_local_worktree.py",
+          "tests/browser/test_markdown.py",
+          "tests/browser/test_relay_provenance.py",
+          "tests/browser/test_rename.py",
+          "tests/browser/test_senders.py",
+          "tests/browser/test_ui_e2e.py"
+        ],
+        "ui_changed": true,
+        "reasons": {
+          "tests/test_agent_boundaries.py": [
+            "imports board.web"
+          ],
+          "tests/test_batches.py": [
+            "imports board.web"
+          ],
+          "tests/test_board_menu.py": [
+            "imports board.web",
+            "file web.py"
+          ],
+          "tests/test_board_own_routes.py": [
+            "imports board.web",
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_bridge_restart.py": [
+            "imports board.web"
+          ],
+          "tests/test_cards_say_something.py": [
+            "imports board.web"
+          ],
+          "tests/test_ci_watch.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_close_in_words.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_default.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_reviews_t625.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_cloud_skills.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_threads.py": [
+            "imports board.web"
+          ],
+          "tests/test_cloud_turn_reconnect.py": [
+            "imports board.web"
+          ],
+          "tests/test_codex_local_work.py": [
+            "imports board.web"
+          ],
+          "tests/test_decision_engine.py": [
+            "imports board.web"
+          ],
+          "tests/test_dual_environment_workflow.py": [
+            "references board.web"
+          ],
+          "tests/test_durability_wave3a.py": [
+            "imports board.web"
+          ],
+          "tests/test_engine_per_thread.py": [
+            "imports board.web"
+          ],
+          "tests/test_fewer_questions.py": [
+            "imports board.web"
+          ],
+          "tests/test_file_links.py": [
+            "imports board.web"
+          ],
+          "tests/test_followups.py": [
+            "imports board.web"
+          ],
+          "tests/test_fuzz_invariants.py": [
+            "imports board.web"
+          ],
+          "tests/test_gh_calls.py": [
+            "imports board.web"
+          ],
+          "tests/test_hold.py": [
+            "imports board.web"
+          ],
+          "tests/test_local_worktree.py": [
+            "imports board.web"
+          ],
+          "tests/test_markdown_rendering.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_message_via.py": [
+            "imports board.web"
+          ],
+          "tests/test_mobile_auth.py": [
+            "imports board.web"
+          ],
+          "tests/test_never_touch.py": [
+            "imports board.web"
+          ],
+          "tests/test_orch_discard.py": [
+            "imports board.web"
+          ],
+          "tests/test_orch_intake.py": [
+            "imports board.web"
+          ],
+          "tests/test_order_ids.py": [
+            "imports board.web"
+          ],
+          "tests/test_page_payload.py": [
+            "imports board.web"
+          ],
+          "tests/test_periods.py": [
+            "imports board.web"
+          ],
+          "tests/test_policy_flow.py": [
+            "imports board.web"
+          ],
+          "tests/test_pre_pr_check.py": [
+            "path board/web.py",
+            "file web.py"
+          ],
+          "tests/test_queue_delivery.py": [
+            "imports board.web"
+          ],
+          "tests/test_queued_compact.py": [
+            "imports board.web"
+          ],
+          "tests/test_queued_message_and_card.py": [
+            "imports board.web"
+          ],
+          "tests/test_real_http_lifecycle.py": [
+            "imports board.web"
+          ],
+          "tests/test_remembered_yes.py": [
+            "file web.py"
+          ],
+          "tests/test_remote_delivery.py": [
+            "imports board.web"
+          ],
+          "tests/test_repo_rules.py": [
+            "imports board.web"
+          ],
+          "tests/test_review_gate.py": [
+            "file web.py"
+          ],
+          "tests/test_review_limit.py": [
+            "imports board.web"
+          ],
+          "tests/test_review_rounds.py": [
+            "imports board.web"
+          ],
+          "tests/test_scorecard.py": [
+            "imports board.web"
+          ],
+          "tests/test_security.py": [
+            "imports board.web"
+          ],
+          "tests/test_self_update.py": [
+            "imports board.web"
+          ],
+          "tests/test_signals_telemetry_review_wave5b.py": [
+            "imports board.web"
+          ],
+          "tests/test_stagnant_waiting_surface.py": [
+            "imports board.web"
+          ],
+          "tests/test_start_when.py": [
+            "imports board.web"
+          ],
+          "tests/test_stats.py": [
+            "imports board.web"
+          ],
+          "tests/test_status_and_routing.py": [
+            "imports board.web"
+          ],
+          "tests/test_steering.py": [
+            "imports board.web"
+          ],
+          "tests/test_t908_orch_autosteer_and_closing_format.py": [
+            "imports board.web"
+          ],
+          "tests/test_token_counts.py": [
+            "imports board.web"
+          ],
+          "tests/test_trunk_webhooks.py": [
+            "imports board.web"
+          ],
+          "tests/test_unanswered_cards.py": [
+            "imports board.web"
+          ],
+          "tests/test_usage.py": [
+            "imports board.web",
+            "file web.py"
+          ],
+          "tests/test_waiting_cards_and_always.py": [
+            "imports board.web"
+          ],
+          "tests/test_waiting_rounds_http.py": [
+            "imports board.web"
+          ],
+          "tests/test_waits.py": [
+            "imports board.web"
+          ]
+        },
+        "modules": [
+          "board.web"
+        ],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 1.426,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 1.436,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "web_comment.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 573.137,
+        "exit_code": 1,
+        "timeout": false,
+        "log": "web_comment.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_present": true,
+      "pass_cache_written": false,
+      "cached": null
     }
   ]
 }

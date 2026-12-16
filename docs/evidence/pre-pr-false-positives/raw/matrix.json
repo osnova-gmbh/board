@@ -620,7 +620,7 @@
         "routes": [],
         "symbols": []
       },
-      "discovery_seconds": 1.129,
+      "discovery_seconds": 1.426,
       "working_tree_clean_before": false,
       "list": {
         "command": [
@@ -631,10 +631,10 @@
           "origin/main",
           "--list"
         ],
-        "seconds": 1.38,
+        "seconds": 1.436,
         "exit_code": 0,
         "timeout": false,
-        "log": "initial/web_comment.list.log"
+        "log": "recheck/web_comment.list.log"
       },
       "gate": {
         "command": [
@@ -644,20 +644,20 @@
           "--base",
           "origin/main"
         ],
-        "seconds": 173.533,
+        "seconds": 573.137,
         "exit_code": 1,
         "timeout": false,
-        "log": "initial/web_comment.gate.log"
+        "log": "recheck/web_comment.gate.log"
       },
       "working_tree_clean_after": false,
+      "pass_cache_present": true,
       "pass_cache_written": false,
       "cached": null,
-      "pass_cache_present": true,
-      "source_run": "initial",
+      "source_run": "recheck",
       "unit_files_discovered": 63,
       "unit_files_selected_by_default": 60,
-      "browser_batch_started": false,
-      "browser_batch_completed": false,
+      "browser_batch_started": true,
+      "browser_batch_completed": true,
       "cached_hit": false
     },
     {
