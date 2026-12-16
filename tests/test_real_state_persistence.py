@@ -2,6 +2,7 @@
 import json
 import http.cookiejar
 import os
+import sqlite3
 import sys
 import threading
 import unittest
@@ -129,6 +130,39 @@ class Persistence(BoardCase):
             self.assertEqual(thread["goAheads"]["user"], approvals)
             self.assertEqual(thread["saidOnce"], said_once)
             self.store.flush()
+
+    def test_post_completion_delivery_flags_do_not_rewrite_finished_bodies(self):
+        from board import cloudmerge
+        message = self.store.state["messages"][0]
+        message.update(answer="https://github.com/o/r/pull/1\nMERGE REQUEST: o/r#1 " + "a" * 40, notifyOrch=True)
+        self.store.flush()
+        with sqlite3.connect(self.data / "board.db") as connection:
+            before = connection.execute("SELECT id, body_json FROM messages ORDER BY id").fetchall()
+        # Only external GitHub ownership/merge workers are replaced. Flag
+        # publication, the snapshot and SQLite writes remain real.
+        with patch.object(cloudmerge, "_attribute_references"), patch.object(cloudmerge, "_work"):
+            self.assertTrue(cloudmerge.handle("T", message))
+        message.pop("notifyOrch")
+        self.store.flush()
+        with sqlite3.connect(self.data / "board.db") as connection:
+            self.assertEqual(connection.execute("SELECT id, body_json FROM messages ORDER BY id").fetchall(), before)
+        self.assertTrue(self.store.load()["messages"][0]["ownershipChecked"])
+        self.assertTrue(self.store.load()["messages"][0]["mergeAsked"])
+        self.assertNotIn("notifyOrch", self.store.load()["messages"][0])
+
+    def test_reattachment_preserves_the_committed_cutoff_record(self):
+        from board import adopt
+        message = self.store.state["messages"][0]
+        message.update(state="stopped", answer=self.store.CUT_OFF_ANSWER, answeredAt="2026-01-01T00:00:00Z")
+        self.store.state["messages"] = [message]
+        self.store.flush()
+        original = json.loads(json.dumps(message))
+        self.assertIs(adopt._message_of("T"), message)
+        self.store.flush()
+        restarted = self.store.load()["messages"]
+        self.assertEqual(restarted[0], {**original, "retried": message["id"]})
+        self.assertEqual(restarted[1]["state"], "running")
+        self.assertEqual(restarted[1]["supersedes"], original["id"])
 
     def test_newest_valid_sibling(self):
         self.store.save_and_push()

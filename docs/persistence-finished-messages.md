@@ -42,6 +42,9 @@ authorization bindings; they do not grant classes, renew timestamps or restore
 spent user approvals. Review delivery and observation do not transfer authority.
 Continuation records are marked internal (`auto`), so their new identities cannot
 replay old user words as fresh consent or consume additional consent-history slots.
+Verified-run reattachment likewise retains a committed cutoff placeholder before
+restoring its live projection. Delivery notifications and merge/ownership markers
+are mutable bookkeeping in the separate projection, not report content.
 Collection replay reuses its already-persisted result if guard retirement was
 interrupted, rather than appending another result. No native submission operation
 is added, and native history matching/admission checks remain mandatory.
