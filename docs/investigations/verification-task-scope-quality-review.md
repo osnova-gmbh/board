@@ -144,3 +144,19 @@ re-review by the same independent cloud reviewer returned:
 Required broader checks for this follow-up are recorded below when complete.
 The previously merged #743 source and exact-main-CI receipts remain preserved;
 those receipts are not claimed as CI for these new documentation/annotation edits.
+
+T828 validation note: the first required full non-browser run completed with
+3867 passed, 1 failed, 9 skipped, 6 xfailed and 4751 subtests passed (279.99s).
+The failure was the existing
+`test_verify_and_install_key_rejects_additional_signing_keys` GPG dummy-key
+fixture: `gpg --quick-generate-key` returned 2 for its attacker key. It is not in
+the changed files; its root cause is not established by that generic traceback.
+The failure is retained in `/tmp/t733-t828-nonbrowser.log`, not counted as green.
+
+A single isolated rerun of that exact test, with an observational subprocess-error
+hook, passed (1 test in 0.52s; `/tmp/t733-t828-gpg-rerun.log`). No failure stderr
+was emitted on the passing rerun. No provisioning code, GPG setting or test skip
+was changed. The full browser suite passed: 36 tests in 333.32s, with separate
+artifacts/log `/tmp/t733-t828-browser.log`. A controlled full non-browser retry
+without concurrent browser load is being run to finish the required check; this
+is not proof of the initial GPG failure's cause.
