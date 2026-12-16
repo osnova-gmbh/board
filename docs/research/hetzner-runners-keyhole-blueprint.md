@@ -170,7 +170,7 @@ Option B (self-hosted OpenBao) and Option C (hybrid AKV + OpenBao) are rejected 
 |---|---:|---:|---:|
 | **A1. Target `CX33` (when in stock) + WireGuard** | €8.99 + \$0.03 ≈ **\$9.83/mo** | **\$63.50/mo (86.6%)** | **\$141.72/mo (93.5%)** |
 | **A2. Target `CX33` (when in stock) + Tailscale Std (1 seat)** | €8.99 + \$8.03 ≈ **\$17.83/mo** | **\$55.50/mo (75.7%)** | **\$133.72/mo (88.2%)** |
-| **B1. Target `CX43` (8–12 slots, when in stock) + Tailscale Std** | €16.49 + \$8.03 ≈ **\$26.03/mo** | **\$47.30/mo (64.5%)** | **\$125.52/mo (82.8%)** |
+| **B1. Target `CX43` (8–12 slots, when in stock) + Tailscale Std** | €16.49 + \$8.03 ≈ **\$26.00/mo** | **\$47.33/mo (64.5%)** | **\$125.55/mo (82.8%)** |
 | **C1. In-Stock Fallback `CPX22` (`HEL1`) + WireGuard** | €16.99 + \$0.03 ≈ **\$18.55/mo** | **\$54.78/mo (74.7%)** | **\$133.00/mo (87.8%)** |
 | **C2. In-Stock Fallback `CPX32` (`HEL1`, 4 vCPU/8 GB) + Tailscale Std** | €30.49 + \$8.03 ≈ **\$41.26/mo** | **\$32.07/mo (43.7%)** | **\$110.29/mo (72.8%)** |
 
