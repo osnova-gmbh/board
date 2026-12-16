@@ -616,5 +616,8 @@ button.act.accept-button{padding-inline:8px}
 /* Leave room for the full bulk count with wider fallback fonts in the narrow desktop toolbar. */
 @media (min-width:821px) and (max-width:1120px){
   #accept-done{padding-inline:10px}
-  .toolbar>.tabs{gap:3px}
+  .toolbar>.tabs{gap:2px}
+  .toolbar .tab{padding-inline:2px}
+  .toolbar .tab[aria-selected="true"]{padding-inline:4px}
+  .toolbar .tab .n{margin-left:2px}
 }

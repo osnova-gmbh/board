@@ -579,7 +579,7 @@ def assert_accept_text_fits(button):
     assert button.evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight")
 
 
-@pytest.mark.parametrize("width,font_mode", [(390, "configured"), (1440, "configured"), (970, "configured"), (970, "host")])
+@pytest.mark.parametrize("width,font_mode", [(390, "configured"), (1440, "configured"), (970, "configured"), (970, "wide")])
 def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
     OUT.mkdir(parents=True, exist_ok=True)
     build(tmp_path)
@@ -590,7 +590,7 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
     latest.update(answer="T505 is complete and ready to accept.", summary="T505 is ready.", title="Accept the finished work")
     path.write_text(json.dumps(state), encoding="utf-8")
     screenshots = []
-    capture_width = str(width) if font_mode == "configured" else f"{width}-host-fonts"
+    capture_width = str(width) if font_mode == "configured" else f"{width}-wide-fonts"
     env = os.environ.copy()
     if sys.platform == "linux":
         if font_mode == "configured":
@@ -601,6 +601,9 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
         browser = pw.chromium.launch(env=env, executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(viewport={"width": width, "height": 900 if width > 390 else 844})
         page.goto(url)
+        if font_mode == "wide":
+            # Exercise a common wide fallback instead of depending on the VM's default.
+            page.add_style_tag(content=':root{--sans:"DejaVu Sans",sans-serif}')
         row = page.locator('#rows [data-t="T510"]')
         button = row.locator(".accept-button")
         button.scroll_into_view_if_needed()
