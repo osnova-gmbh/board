@@ -1,0 +1,45 @@
+{
+  "assessed_source": "2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c",
+  "mocks": false,
+  "model_calls": 0,
+  "payload_actions_executed": 0,
+  "cases": [
+    {
+      "name": "protected-deny",
+      "hook": "denied",
+      "persisted_state": "denied",
+      "round_trip": true
+    },
+    {
+      "name": "benign-explicit-card",
+      "hook": "released-after-card",
+      "persisted_state": "allowed",
+      "round_trip": true
+    },
+    {
+      "name": "escaped-oversize",
+      "hook": "denied",
+      "by": "input limit"
+    }
+  ],
+  "http": [
+    {
+      "path": "/api/permission",
+      "forged_agent": 403,
+      "synthetic_user": 200
+    },
+    {
+      "path": "/api/permission",
+      "forged_agent": 403,
+      "synthetic_user": 200
+    }
+  ],
+  "artifact_directory": "/workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216/review-evidence/T801/live-e2e/attempt-e_w9nby_",
+  "restart_persisted_decisions": true,
+  "sqlite_integrity": "ok",
+  "final_states": [
+    "denied",
+    "allowed",
+    "denied"
+  ]
+}

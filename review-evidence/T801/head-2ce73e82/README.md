@@ -70,3 +70,8 @@ All assigned source review, actual isolated verification, required local check e
 ### Closing metadata check
 
 At the closing check PR 721 had advanced again, to **1ed93835d77a811d4c7ee021d47af67eb40bc138**, OPEN/unmerged. The earlier mid-review replacement was 3d7d34599ad4e707eea7b355d763ceac8ebbfedb. Neither replacement source was fetched or assessed. All new code/runtime conclusions in this report remain bound to dispatch head **2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c**. The report is complete for that assigned revision and stale for the current PR head; no remediation result or landing approval is inferred.
+
+
+### Fresh local end-to-end verification — wmz3gw2p / dm5o7fzg
+
+A subsequent requested no-mock multi-process trial completed on this same assessed source; see ../live-e2e/README.md, execution.log and the unique attempt result. Real HTTP server, real agent and integrity-checked gate/bridge, production caller/session authorization, real card POST decisions, read-only prompt observation, SQLite persistence across server restart, escaped-size refusal and database integrity all ran without a response mock or model call. The initial incomplete restart fixture and original failed log remain separately preserved; the experiment metadata was corrected without implementation edits. No further blocker remains to that trial. This additional evidence does not change the historical CONCERNS verdict, independently approve T793's later correction, or extend source review to newer heads.

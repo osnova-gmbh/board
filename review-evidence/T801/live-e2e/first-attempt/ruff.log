@@ -1,0 +1,100 @@
+E702 Multiple statements on one line (semicolon)
+  --> review-evidence/T801/live-e2e/run.py:39:63
+   |
+37 |                                         stderr=subprocess.PIPE, text=True,
+38 |                                         env=dict(os.environ, BOARD_PI_GATE=json.dumps(spec)))
+39 |                 proc.stdin.write(json.dumps(command['event'])); proc.stdin.close(); proc.stdin = None
+   |                                                               ^
+40 |                 processes[command['key']] = proc
+41 |                 say({'gate_started': proc.pid})
+   |
+
+E702 Multiple statements on one line (semicolon)
+  --> review-evidence/T801/live-e2e/run.py:39:83
+   |
+37 |                                         stderr=subprocess.PIPE, text=True,
+38 |                                         env=dict(os.environ, BOARD_PI_GATE=json.dumps(spec)))
+39 |                 proc.stdin.write(json.dumps(command['event'])); proc.stdin.close(); proc.stdin = None
+   |                                                                                   ^
+40 |                 processes[command['key']] = proc
+41 |                 say({'gate_started': proc.pid})
+   |
+
+E702 Multiple statements on one line (semicolon)
+   --> review-evidence/T801/live-e2e/run.py:133:56
+    |
+131 |         logs = []
+132 |         def send(command):
+133 |             actor.stdin.write(json.dumps(command)+'\n'); actor.stdin.flush()
+    |                                                        ^
+134 |             return json.loads(actor.stdout.readline())
+135 |         def state():
+    |
+
+E702 Multiple statements on one line (semicolon)
+   --> review-evidence/T801/live-e2e/run.py:148:44
+    |
+146 |         def boot(policy):
+147 |             with socket.socket() as sock:
+148 |                 sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+    |                                            ^
+149 |             require(port != 7820, 'reserved/default Board port selected')
+150 |             log = (out/f'server-{policy}.log').open('w'); logs.append(log)
+    |
+
+E702 Multiple statements on one line (semicolon)
+   --> review-evidence/T801/live-e2e/run.py:150:57
+    |
+148 |                 sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+149 |             require(port != 7820, 'reserved/default Board port selected')
+150 |             log = (out/f'server-{policy}.log').open('w'); logs.append(log)
+    |                                                         ^
+151 |             process = subprocess.Popen([sys.executable, '-I', str(__file__), '--serve', str(data), str(agent_pid), str(port)],
+152 |                 stdout=subprocess.PIPE, stderr=log, text=True,
+    |
+
+E702 Multiple statements on one line (semicolon)
+   --> review-evidence/T801/live-e2e/run.py:192:31
+    |
+190 |                 report['cases'].append({'name':name,'hook': 'released-after-card' if allow else 'denied',
+191 |                                         'persisted_state':state()['permissions'][-1]['state'], 'round_trip':True})
+192 |             server.terminate(); server.wait(timeout=10)
+    |                               ^
+193 |             persisted = state()
+194 |             require([p['state'] for p in persisted['permissions']] == ['denied','allowed'], 'SQLite lost decisions')
+    |
+
+E702 Multiple statements on one line (semicolon)
+   --> review-evidence/T801/live-e2e/run.py:208:31
+    |
+206 |             report['cases'].append({'name':'escaped-oversize','hook':'denied','by':card['by']})
+207 |             report['restart_persisted_decisions'] = True
+208 |             server.terminate(); server.wait(timeout=10)
+    |                               ^
+209 |             with contextlib.closing(sqlite3.connect(data/'board.db')) as database:
+210 |                 report['sqlite_integrity'] = database.execute('PRAGMA integrity_check').fetchone()[0]
+    |
+
+E702 Multiple statements on one line (semicolon)
+   --> review-evidence/T801/live-e2e/run.py:216:40
+    |
+214 |             for process in servers:
+215 |                 if process.poll() is None:
+216 |                     process.terminate(); process.wait(timeout=10)
+    |                                        ^
+217 |             if actor.poll() is None:
+218 |                 actor.stdin.write(json.dumps({'op':'stop'})+'\n');actor.stdin.flush()
+    |
+
+E702 Multiple statements on one line (semicolon)
+   --> review-evidence/T801/live-e2e/run.py:218:66
+    |
+216 |                     process.terminate(); process.wait(timeout=10)
+217 |             if actor.poll() is None:
+218 |                 actor.stdin.write(json.dumps({'op':'stop'})+'\n');actor.stdin.flush()
+    |                                                                  ^
+219 |             _stdout, stderr = actor.communicate(timeout=10)
+220 |             require(actor.returncode == 0, stderr)
+    |
+
+Found 9 errors.

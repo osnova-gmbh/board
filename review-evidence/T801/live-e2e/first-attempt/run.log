@@ -1,0 +1,9 @@
+Traceback (most recent call last):
+  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216/review-evidence/T801/live-e2e/run.py", line 237, in <module>
+    run()
+  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216/review-evidence/T801/live-e2e/run.py", line 201, in run
+    card = wait_card(previous)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216/review-evidence/T801/live-e2e/run.py", line 145, in wait_card
+    raise AssertionError('real gate did not reach persisted permission request')
+AssertionError: real gate did not reach persisted permission request
