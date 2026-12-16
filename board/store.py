@@ -94,10 +94,14 @@ def preserve_finished(msg, *, carry_authority=False):
     with lock:
         if not message_finished(msg):
             return
-        index = next(i for i, item in enumerate(state["messages"]) if item is msg)
+        index = next((i for i, item in enumerate(state["messages"]) if item is msg), None)
+        if index is None:
+            return  # detached planning inputs are not persisted message identities
         previous = copy.deepcopy(msg)
         msg["id"] = uuid.uuid4().hex
         msg["supersedes"] = previous["id"]
+        if carry_authority:
+            previous["retried"] = msg["id"]  # old failures must not offer a second automatic retry
         state["messages"].insert(index, previous)
         if carry_authority:
             from . import grants

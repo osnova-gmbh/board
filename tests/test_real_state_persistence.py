@@ -84,7 +84,8 @@ class Persistence(BoardCase):
         message.update(state="queued", text="authorized continuation")
         self.store.flush()
         restarted = self.store.load()
-        self.assertEqual(next(m for m in restarted["messages"] if m["id"] == original["id"]), original)
+        self.assertEqual(next(m for m in restarted["messages"] if m["id"] == original["id"]),
+                         {**original, "retried": message["id"]})
         self.assertEqual(next(m for m in restarted["messages"] if m["id"] == message["id"]), message)
         export = self.data / "export.json"
         export_json(SqliteBoardStore(self.data / "board.db"), export)
@@ -101,6 +102,15 @@ class Persistence(BoardCase):
         self.store.preserve_finished(message)
         self.assertNotEqual(message["id"], original_id)
         self.assertEqual(thread["goAheads"]["orch"]["msg"], original_id)
+
+    def test_detached_continuation_cannot_change_persisted_history(self):
+        self.store.flush()
+        before = self.disk_state()
+        detached = dict(self.store.state["messages"][0])
+        self.store.preserve_finished(detached, carry_authority=True)
+        detached["text"] = "detached planning input"
+        self.assertNotIn("supersedes", detached)
+        self.assertEqual(self.disk_state(), before)
 
     def test_newest_valid_sibling(self):
         self.store.save_and_push()
