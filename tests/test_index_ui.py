@@ -40,7 +40,7 @@ def const(name):
 
 
 def func(name):
-    m = re.search(r"^  function " + re.escape(name) + r"\(.*?(?=^  (?:const|let|function|//))", PAGE, re.S | re.M)
+    m = re.search(r"^  function " + re.escape(name) + r"\(.*?(?=^  (?:const|let|function|//|\{))", PAGE, re.S | re.M)
     if not m:
         raise AssertionError(f"board.js has no function {name}")
     return m.group(0)
