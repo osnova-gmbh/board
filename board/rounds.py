@@ -154,13 +154,13 @@ def winverify_going(t: dict[str, Any], now_s: float) -> bool:
     if not isinstance(wv, dict):
         return False
     started = store.ts(wv.get("startedAt"))
-    return started <= 0 or (now_s - started) < IDLE_WORKING_MIN * 60
+    return 0 < started <= now_s and now_s - started < IDLE_WORKING_MIN * 60
 
 
 def failed_winverify(tid: str, t: dict[str, Any]) -> str:
     """The thread's latest Windows staging verification receipt failed and no newer answer replaced it."""
     wv = t.get("winVerify")
-    if not isinstance(wv, dict) or wv.get("ok") or wv.get("status") not in ("failed", "timeout", "error"):
+    if not isinstance(wv, dict) or wv.get("ok") or wv.get("status") not in ("failed", "timeout", "error", "refused"):
         return ""
     last = last_message(tid)
     finished = store.ts(wv.get("finishedAt"))

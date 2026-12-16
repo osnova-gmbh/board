@@ -379,11 +379,17 @@ def parse(answer: str) -> list[VerifyRequest]:
         if key not in seen:
             seen.add(key)
             out.append(VerifyRequest(repo=repo, branch=branch, sha=sha, tests=tests_tuple, mode=mode))
-    return out[:MAX_REQUESTS]
+            if len(out) == MAX_REQUESTS:
+                break
+    return out
 
 
 def _git(cwd: pathlib.Path, *args: str, timeout: float = 60.0) -> tuple[int, str]:
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    # A Board started by a hook can inherit pointers into the live checkout.
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE"):
+        env.pop(key, None)
     try:
         r = subprocess.run(
             ["git", *config.GIT_SAFE, *args],
@@ -454,14 +460,16 @@ def validate_staging_dir(
     main_common = _git_common_dir(main_resolved) if (main_resolved / ".git").exists() else None
     if staging_common is None:
         return f"could not inspect git metadata of staging checkout: {resolved}"
-    if main_common is not None and os.path.normcase(str(staging_common)) == os.path.normcase(str(main_common)):
+    if (main_resolved / ".git").exists() and main_common is None:
+        return "could not inspect git metadata of the running Main checkout"
+    if _is_within(staging_common, main_resolved) or (main_common and _same_or_nested(staging_common, main_common)):
         return f"refusing staging_dir {resolved}: it shares git storage with the running Main checkout ({main_resolved})"
     dotenv = resolved / ".env"
     if dotenv.is_file():
         try:
             env_vals = config.parse_dotenv(dotenv.read_text(encoding="utf-8-sig"))
-        except OSError:
-            env_vals = {}
+        except (OSError, UnicodeError):
+            return "could not read staging .env to exclude Main port"
         if env_vals.get("BOARD_PORT", "").strip() == "7820":
             return f"refusing staging_dir {resolved}: its .env targets Main port 7820"
     return ""
@@ -483,10 +491,7 @@ def _repo_matches_staging(staging: pathlib.Path, repo: str) -> bool:
         return False
     if ident:
         return ident == repo.lower()
-    norm = remote_url.replace("\\", "/").rstrip("/")
-    if norm.endswith(".git"):
-        norm = norm[:-4]
-    return norm.lower().endswith("/" + repo.lower()) or norm.lower().endswith("/" + repo.split("/", 1)[-1].lower())
+    return False
 
 
 def _is_link_or_reparse(path: pathlib.Path) -> bool:
@@ -600,24 +605,33 @@ def _safe_scrub_links_and_writable(root: pathlib.Path) -> None:
                 continue
             with suppress(OSError):
                 st = os.lstat(fpath)
-                if not stat.S_ISLNK(st.st_mode) and not (st.st_mode & stat.S_IWRITE):
+                if st.st_nlink == 1 and not stat.S_ISLNK(st.st_mode) and not (st.st_mode & stat.S_IWRITE):
                     os.chmod(fpath, st.st_mode | stat.S_IWRITE)
+
+
+def _unregistered(staging: pathlib.Path, wt_path: pathlib.Path) -> bool:
+    rc, listing = _git(staging, "worktree", "list", "--porcelain", "-z", timeout=15.0)
+    return rc == 0 and not any(
+        pathlib.Path(field[9:]) == wt_path for field in listing.split("\0") if field.startswith("worktree ")
+    )
 
 
 def _remove_worktree(staging: pathlib.Path, wt_path: pathlib.Path) -> bool:
     """Remove only the exact detached worktree created for this run (never global prune or link traversal)."""
-    wt_root = (staging / ".worktrees").resolve()
+    wt_root = staging / ".worktrees"
     if _is_link_or_reparse(wt_root):
         return False
     # Ensure wt_path is strictly a direct child of staging/.worktrees.
     if os.path.normcase(os.path.abspath(str(wt_path.parent))) != os.path.normcase(str(wt_root)):
         return False
     if not os.path.lexists(wt_path):
-        return True
+        # The test process may already have removed the directory, leaving Git metadata.
+        _git(staging, "worktree", "remove", "--force", str(wt_path), timeout=15.0)
+        return _unregistered(staging, wt_path)
     if _is_link_or_reparse(wt_path):
         _unlink_link_only(wt_path)
         _git(staging, "worktree", "remove", "--force", str(wt_path), timeout=15.0)
-        return not os.path.lexists(wt_path)
+        return not os.path.lexists(wt_path) and _unregistered(staging, wt_path)
 
     deadline = time.monotonic() + 5.0
     while True:
@@ -633,32 +647,39 @@ def _remove_worktree(staging: pathlib.Path, wt_path: pathlib.Path) -> bool:
         with suppress(OSError):
             shutil.rmtree(wt_path)
     _git(staging, "worktree", "remove", "--force", str(wt_path), timeout=15.0)
-    return not os.path.lexists(wt_path)
+    return not os.path.lexists(wt_path) and _unregistered(staging, wt_path)
 
 
-def _detect_default_base(staging: pathlib.Path) -> str:
-    """Resolve the best available base commit ref in `staging` without mutating HEAD."""
-    for candidate in ("refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "HEAD"):
-        rc, sha = _git(staging, "rev-parse", "--verify", f"{candidate}^{{commit}}", timeout=15.0)
-        if rc == 0 and sha:
-            return sha
-    return ""
+def _fetch_head(staging: pathlib.Path, branch: str) -> tuple[str, str]:
+    """Pin each fetch to a private ref. Concurrent checks never share FETCH_HEAD."""
+    ref = "refs/board-winverify/" + uuid.uuid4().hex
+    try:
+        rc, output = _git(staging, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=",
+                          "origin", f"refs/heads/{branch}:{ref}", timeout=60.0)
+        if rc:
+            return "", f"could not fetch {branch} in staging: {_single_line_safe(output, 160)}"
+        rc, sha = _git(staging, "rev-parse", "--verify", f"{ref}^{{commit}}", timeout=15.0)
+        if rc or not re.fullmatch(r"[a-f0-9]{40}", sha):
+            return "", f"could not resolve fetched commit for {branch}"
+        return sha, ""
+    finally:
+        _git(staging, "update-ref", "-d", ref, timeout=15.0)
 
 
 def _diff_for_commit(staging: pathlib.Path, target_sha: str) -> tuple[list[str], str, str]:
-    """Compute (changed_files, unified_diff, error_reason) for `target_sha` relative to staging's base."""
-    _git(staging, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main", timeout=45.0)
-    base_ref = _detect_default_base(staging)
-    if not base_ref:
-        return [], "", "could not resolve base commit in staging checkout"
-    rc_mb, mb = _git(staging, "merge-base", base_ref, target_sha, timeout=15.0)
-    base = mb if rc_mb == 0 and mb else base_ref
+    """Require a fresh base and real common ancestor, including in shallow clones."""
+    base_ref, error = _fetch_head(staging, "main")
+    if error:
+        return [], "", error
+    rc_mb, base = _git(staging, "merge-base", base_ref, target_sha, timeout=15.0)
+    if rc_mb or not base:
+        return [], "", "could not determine merge base with origin/main"
     rc_names, names_out = _git(
-        staging, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", base, target_sha, timeout=20.0
+        staging, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, target_sha, timeout=20.0
     )
     if rc_names != 0:
         return [], "", f"git diff --name-only failed in staging: {_single_line_safe(names_out, 180)}"
-    changed = [line.strip().replace("\\", "/") for line in names_out.splitlines() if line.strip()]
+    changed = [line for line in names_out.split("\0") if line]
     rc_diff, diff_out = _git(
         staging, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U1", base, target_sha, timeout=30.0
     )
@@ -673,7 +694,8 @@ def _auto_targeted_tests(worktree: pathlib.Path, changed_files: list[str]) -> li
     def add_if_exists(rel: str) -> None:
         rel = rel.replace("\\", "/")
         cand = worktree / rel
-        if rel not in selected and cand.is_file() and not _is_link_or_reparse(cand):
+        if (_safe_test_spec(rel) == rel and rel not in selected and cand.is_file()
+                and not _is_link_or_reparse(cand) and _is_within(cand.resolve(), worktree.resolve())):
             selected.append(rel)
 
     for rel in changed_files:
@@ -708,8 +730,14 @@ def select_tests(
     files are always preserved even if the cloud agent also requested extra tests.
     """
     wt_resolved = worktree.resolve()
+    if _is_link_or_reparse(worktree / "tests"):
+        return [], mode, "tests directory is a link or reparse point"
     auto_selected = _auto_targeted_tests(worktree, changed_files)
+    if windows_required and len(auto_selected) > max_tests:
+        return [], mode, "required targets exceed max_tests; narrow the change or raise the configured limit"
 
+    if len(requested_tests) > max_tests:
+        return [], mode, "requested tests exceed max_tests"
     if requested_tests:
         validated: list[str] = []
         for raw in requested_tests:
@@ -731,7 +759,9 @@ def select_tests(
                 p for p in DEFAULT_BOARD_WINDOWS_SMOKE if (worktree / p).is_file() and not _is_link_or_reparse(worktree / p)
             ]
             merged = list(dict.fromkeys([*required_base, *validated]))
-            return merged[:max_tests], "explicit+targeted" if required_base else "explicit", ""
+            if len(merged) > max_tests:
+                return [], mode, "combined test selection exceeds max_tests"
+            return merged, "explicit+targeted" if required_base else "explicit", ""
         return validated[:max_tests], "explicit", ""
 
     if mode == "smoke":
@@ -739,12 +769,15 @@ def select_tests(
             p for p in DEFAULT_BOARD_WINDOWS_SMOKE if (worktree / p).is_file() and not _is_link_or_reparse(worktree / p)
         ]
         if smoke_candidates:
-            return smoke_candidates[:max_tests], "smoke", ""
+            required = auto_selected if windows_required else []
+            return list(dict.fromkeys([*required, *smoke_candidates]))[:max_tests], "smoke", ""
+        if windows_required and auto_selected:
+            return auto_selected, "targeted", ""
         if (worktree / "tests").is_dir():
             discovered = sorted(
                 p.relative_to(worktree).as_posix()
                 for p in (worktree / "tests").glob("test_*.py")
-                if not _is_link_or_reparse(p)
+                if p.is_file() and not _is_link_or_reparse(p) and _safe_test_spec(p.relative_to(worktree).as_posix())
             )
             if discovered:
                 return discovered[:max_tests], "smoke", ""
@@ -758,7 +791,7 @@ def select_tests(
                 selected.append(rel)
     if not selected and (worktree / "tests").is_dir():
         for cand in sorted((worktree / "tests").glob("test_*.py")):
-            if not _is_link_or_reparse(cand):
+            if cand.is_file() and not _is_link_or_reparse(cand) and _safe_test_spec(cand.relative_to(worktree).as_posix()):
                 selected.append(cand.relative_to(worktree).as_posix())
     if not selected:
         return [], "targeted", "no runnable test files discovered under tests/ in detached worktree"
@@ -1133,14 +1166,9 @@ def verify_branch(
         return fail_early("refused", f"invalid commit sha {sha!r}: expected full 40-character hex SHA")
 
     with _VERIFY_LOCK:
-        # Fetch only the requested branch into FETCH_HEAD (never touches staging working tree or HEAD).
-        rc_fetch, out_fetch = _git(target_staging, "fetch", "--no-tags", "origin", f"refs/heads/{branch}", timeout=90.0)
-        if rc_fetch != 0:
-            return fail_early("error", f"git fetch origin {branch} failed in staging: {_single_line_safe(out_fetch, 220)}")
-        rc_head, fetched_sha = _git(target_staging, "rev-parse", "--verify", "FETCH_HEAD^{commit}", timeout=15.0)
-        if rc_head != 0 or not fetched_sha:
-            return fail_early("error", f"could not resolve fetched commit for {branch}: {_single_line_safe(out_fetch, 200)}")
-        fetched_sha = fetched_sha.lower()
+        fetched_sha, fetch_error = _fetch_head(target_staging, branch)
+        if fetch_error:
+            return fail_early("error", fetch_error)
         if sha and fetched_sha != sha:
             return fail_early(
                 "refused",
@@ -1160,6 +1188,8 @@ def verify_branch(
         wt_root.mkdir(parents=True, exist_ok=True)
         wt_path = wt_root / f"wv-{safe_tid}-{run_id}"
 
+        if wt_path.parent != wt_root or os.path.lexists(wt_path):
+            return fail_early("refused", "unsafe or occupied staging worktree path", verified_sha=fetched_sha)
         rc_add, out_add = _git(target_staging, "worktree", "add", "--detach", str(wt_path), fetched_sha, timeout=60.0)
         if rc_add != 0:
             cleaned = _remove_worktree(target_staging, wt_path)
@@ -1208,7 +1238,9 @@ def verify_branch(
                         reason = py_err or "no trusted Python interpreter available"
                         status_name = "error"
                     else:
-                        cmd = [*py_cmd, "-m", "pytest", *selected, "-q", "-p", "no:cacheprovider"]
+                        # Load the trusted pytest package before allowing project imports.
+                        bootstrap = "import pytest, sys; sys.path.insert(0, '.'); sys.exit(pytest.main())"
+                        cmd = [*py_cmd, "-I", "-B", "-c", bootstrap, *selected, "-q", "-p", "no:cacheprovider"]
                         with tempfile.TemporaryDirectory(prefix="board-winverify-run-") as tmp_dir:
                             env = _scrubbed_test_env(pathlib.Path(tmp_dir))
                             exit_code, output, timed_out = _run_pytest(cmd, wt_path, env, float(cfg["timeout_s"]))
@@ -1283,7 +1315,7 @@ def _persist_receipt_jsonl(tid: str, receipt: dict[str, Any]) -> None:
         fh.write(json.dumps(receipt, ensure_ascii=True) + "\n")
 
 
-def record_receipt(tid: str, receipt: dict[str, Any], *, run_id: str = "") -> None:
+def record_receipt(tid: str, receipt: dict[str, Any], *, run_id: str = "", final: bool = True) -> None:
     """Persist redacted receipt to disk and update thread state under store.lock."""
     try:
         _persist_receipt_jsonl(tid, receipt)
@@ -1303,7 +1335,7 @@ def record_receipt(tid: str, receipt: dict[str, Any], *, run_id: str = "") -> No
         t = store.state["threads"].get(tid)
         if t is not None:
             waiting = t.get("waitingWinVerify")
-            if isinstance(waiting, dict) and (not run_id or waiting.get("id") == run_id):
+            if final and isinstance(waiting, dict) and (not run_id or waiting.get("id") == run_id):
                 t.pop("waitingWinVerify", None)
                 if t.get("status") == "working" and tid not in store.procs and t.get("run") != "running":
                     t["status"] = "need"
@@ -1312,6 +1344,7 @@ def record_receipt(tid: str, receipt: dict[str, Any], *, run_id: str = "") -> No
             t["winVerify"] = compact
             if sha:
                 by_sha = dict(t.get("winVerifyBySha") or {}) if isinstance(t.get("winVerifyBySha"), dict) else {}
+                by_sha.pop(sha, None)
                 by_sha[sha] = {
                     "id": receipt.get("id", ""),
                     "repo": receipt.get("repo", ""),
@@ -1368,7 +1401,7 @@ def receipt_for(tid: str, repo: str, sha: str) -> dict[str, Any] | None:
 def _receipt_is_valid_pass(rec: dict[str, Any] | None, *, allow_non_windows: bool) -> bool:
     if not isinstance(rec, dict) or not rec.get("ok"):
         return False
-    if rec.get("worktreeCleaned") is False:
+    if rec.get("status") != "passed" or rec.get("worktreeCleaned") is not True:
         return False
     if int(rec.get("passedCount") or 0) < 1:
         return False
@@ -1391,12 +1424,12 @@ def reply_text(receipt: dict[str, Any]) -> str:
         f"worktree_cleaned: {'true' if receipt.get('worktreeCleaned') else 'false'}",
         f"duration_s: {receipt.get('durationSec', 0.0)}",
         f"passed_count: {int(receipt.get('passedCount') or 0)}",
-        f"tests: {_single_line_safe(tests_str, 400)}",
+
     ]
 
     # All untrusted/external content (summary, reason, detected paths/markers, command output)
     # is redacted and placed strictly inside a single spotlighted fence block.
-    untrusted_parts: list[str] = []
+    untrusted_parts = [f"tests: {_single_line_safe(tests_str, 400)}"]
     if receipt.get("summary"):
         untrusted_parts.append("summary: " + _single_line_safe(receipt.get("summary"), 240))
     det = receipt.get("detection") or {}
@@ -1408,11 +1441,8 @@ def reply_text(receipt: dict[str, Any]) -> str:
     if tail:
         untrusted_parts.append("output:\n" + tail[-OUTPUT_TAIL_CHARS:])
 
-    if untrusted_parts:
-        marker = fence.new_marker()
-        lines.append("")
-        lines.append(fence.RULE)
-        lines.append(fence.block("Windows staging verification details", "\n".join(untrusted_parts), marker))
+    marker = fence.new_marker()
+    lines.extend(["", fence.RULE, fence.block("Windows staging verification details", "\n".join(untrusted_parts), marker)])
 
     lines.append("")
     sha_short = _single_line_safe(receipt.get("sha"), 10) or "(unknown)"
@@ -1456,8 +1486,8 @@ def merge_gate_reason(tid: str, repo: str, pr: int, sha: str, info: dict[str, An
         return f"Windows staging verification gate could not read staging origin remote for PR #{pr}"
     if ident and ident != repo.lower():
         return ""  # staging checkout is for a different repository
-    if not ident and not _repo_matches_staging(target_staging, repo):
-        return ""  # staging checkout is for a different repository
+    if not ident:
+        return "Windows staging verification gate could not identify staging origin"
 
     rec = receipt_for(tid, repo, sha)
     if _receipt_is_valid_pass(rec, allow_non_windows=bool(cfg["allow_non_windows"])):
@@ -1469,11 +1499,10 @@ def merge_gate_reason(tid: str, repo: str, pr: int, sha: str, info: dict[str, An
     branch = str(info.get("headRefName") or "")
     if not _safe_branch(branch):
         return f"Windows staging verification gate refused invalid or protected branch {branch!r} for PR #{pr}"
-    rc_fetch, out_fetch = _git(target_staging, "fetch", "--no-tags", "origin", f"refs/heads/{branch}", timeout=60.0)
-    if rc_fetch != 0:
-        return f"Windows staging verification gate could not fetch {branch} in staging: {_single_line_safe(out_fetch, 160)}"
-    rc_head, fetched_sha = _git(target_staging, "rev-parse", "--verify", "FETCH_HEAD^{commit}", timeout=15.0)
-    if rc_head != 0 or fetched_sha.lower() != sha:
+    fetched_sha, fetch_error = _fetch_head(target_staging, branch)
+    if fetch_error:
+        return f"Windows staging verification gate {fetch_error}"
+    if fetched_sha != sha:
         return (f"Windows staging verification gate found origin/{branch} at {fetched_sha[:10] or '(unknown)'}, "
                 f"not PR head {sha[:10]}; wait for fetch sync and retry")
     changed, diff_text, diff_err = _diff_for_commit(target_staging, sha)
@@ -1554,7 +1583,8 @@ def _release_thread(tid: str) -> None:
         _ACTIVE_THREADS.discard(tid)
 
 
-def _work_requests(tid: str, reqs: list[VerifyRequest], run_id: str) -> None:
+def _work_requests(tid: str, reqs: list[VerifyRequest], run_id: str,
+                   trigger: str = "request", notify: bool = True) -> None:
     from . import threads
     parts: list[str] = []
     try:
@@ -1563,13 +1593,13 @@ def _work_requests(tid: str, reqs: list[VerifyRequest], run_id: str) -> None:
             try:
                 receipt = verify_branch(
                     tid, req.repo, req.branch, req.sha,
-                    tests=req.tests, mode=req.mode, trigger="request", run_id=rid,
+                    tests=req.tests, mode=req.mode, trigger=trigger, run_id=rid,
                 )
             except Exception as exc:
                 receipt = _make_receipt(
                     run_id=rid, tid=tid, repo=req.repo, branch=req.branch, sha=req.sha,
-                    trigger="request", mode=req.mode, status_name="error", ok=False,
-                    staging_path=staging_dir(), wt_path=None, worktree_cleaned=True,
+                    trigger=trigger, mode=req.mode, status_name="error", ok=False,
+                    staging_path=None, wt_path=None, worktree_cleaned=False,
                     detection={"required": False, "paths": [], "markers": [], "reasons": []},
                     changed_files=[], selected_tests=[], command=[], exit_code=None,
                     passed_count=0, skipped_count=0, duration_s=0.0,
@@ -1577,7 +1607,7 @@ def _work_requests(tid: str, reqs: list[VerifyRequest], run_id: str) -> None:
                     output_tail="", reason=f"the board hit an error ({type(exc).__name__}: {exc})",
                     started_at=store.now(), finished_at=store.now(),
                 )
-            record_receipt(tid, receipt, run_id=run_id)
+            record_receipt(tid, receipt, run_id=run_id, final=idx == len(reqs) - 1)
             parts.append(reply_text(receipt))
     finally:
         with store.lock:
@@ -1586,11 +1616,24 @@ def _work_requests(tid: str, reqs: list[VerifyRequest], run_id: str) -> None:
                 t.pop("waitingWinVerify", None)
         _release_thread(tid)
         store.save_and_push()
-    if parts:
+    if notify and parts:
         threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True, orch_kind="win-verify")
 
 
 def _work_auto_check(tid: str, msg: dict[str, Any], repo: str, branch: str, run_id: str) -> None:
+    try:
+        _auto_check(tid, msg, repo, branch, run_id)
+    finally:
+        _release_thread(tid)
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if t and (t.get("waitingWinVerify") or {}).get("id") == run_id:
+                t.pop("waitingWinVerify", None)
+                t.update(status="need", needs="Windows staging verification interrupted")
+                store.save_and_push()
+
+
+def _auto_check(tid: str, msg: dict[str, Any], repo: str, branch: str, run_id: str) -> None:
     from . import cloudmerge, decisions, status, threads
     sent_receipt = False
     allow_passthrough = False
@@ -1608,7 +1651,9 @@ def _work_auto_check(tid: str, msg: dict[str, Any], repo: str, branch: str, run_
             ident, remote_url = _staging_repo_identity(target_staging)
             if not remote_url:
                 fail_reason = "could not read staging origin remote"
-            elif (ident and ident != repo.lower()) or (not ident and not _repo_matches_staging(target_staging, repo)):
+            elif not ident:
+                fail_reason = "could not identify staging origin"
+            elif ident != repo.lower():
                 # Staging checkout is for a different repo: pass through cleanly.
                 allow_passthrough = True
             else:
@@ -1625,34 +1670,27 @@ def _work_auto_check(tid: str, msg: dict[str, Any], repo: str, branch: str, run_
                     )
                     fail_status = "refused"
                 else:
-                    rc_fetch, out_fetch = _git(target_staging, "fetch", "--no-tags", "origin", f"refs/heads/{branch}", timeout=60.0)
-                    if rc_fetch != 0:
-                        fail_reason = f"git fetch origin {branch} failed in staging: {_single_line_safe(out_fetch, 200)}"
-                    else:
-                        rc_head, fsha = _git(target_staging, "rev-parse", "--verify", "FETCH_HEAD^{commit}", timeout=15.0)
-                        if rc_head != 0 or not fsha:
-                            fail_reason = f"could not resolve fetched commit for {branch}"
+                    fetched_sha, fail_reason = _fetch_head(target_staging, branch)
+                    if fetched_sha:
+                        existing = receipt_for(tid, repo, fetched_sha)
+                        if _receipt_is_valid_pass(existing, allow_non_windows=bool(cfg["allow_non_windows"])):
+                            allow_passthrough = True
                         else:
-                            fetched_sha = fsha.lower()
-                            existing = receipt_for(tid, repo, fetched_sha)
-                            if _receipt_is_valid_pass(existing, allow_non_windows=bool(cfg["allow_non_windows"])):
-                                allow_passthrough = True
+                            changed, diff_text, diff_err = _diff_for_commit(target_staging, fetched_sha)
+                            if diff_err:
+                                fail_reason = diff_err
                             else:
-                                changed, diff_text, diff_err = _diff_for_commit(target_staging, fetched_sha)
-                                if diff_err:
-                                    fail_reason = diff_err
+                                det = needs_windows_verification(changed, diff_text)
+                                if det["required"]:
+                                    receipt = verify_branch(
+                                        tid, repo, branch, fetched_sha,
+                                        trigger="auto", mode="targeted", staging=target_staging, run_id=run_id,
+                                    )
+                                    record_receipt(tid, receipt, run_id=run_id)
+                                    threads.enqueue(tid, reply_text(receipt), auto=True, by_orch=True, orch_kind="win-verify")
+                                    sent_receipt = True
                                 else:
-                                    det = needs_windows_verification(changed, diff_text)
-                                    if det["required"]:
-                                        receipt = verify_branch(
-                                            tid, repo, branch, fetched_sha,
-                                            trigger="auto", mode="targeted", staging=target_staging, run_id=run_id,
-                                        )
-                                        record_receipt(tid, receipt, run_id=run_id)
-                                        threads.enqueue(tid, reply_text(receipt), auto=True, by_orch=True, orch_kind="win-verify")
-                                        sent_receipt = True
-                                    else:
-                                        allow_passthrough = True
+                                    allow_passthrough = True
     except Exception as exc:
         logging.getLogger(__name__).warning("winverify auto-check failed for %s (%s)", tid, type(exc).__name__)
         fail_reason = f"Windows staging auto-check failed ({type(exc).__name__}: {exc})"
@@ -1661,7 +1699,7 @@ def _work_auto_check(tid: str, msg: dict[str, Any], repo: str, branch: str, run_
         err_receipt = _make_receipt(
             run_id=run_id, tid=tid, repo=repo, branch=branch, sha=fetched_sha,
             trigger="auto", mode="targeted", status_name=fail_status, ok=False,
-            staging_path=staging_dir(), wt_path=None, worktree_cleaned=True,
+            staging_path=None, wt_path=None, worktree_cleaned=False,
             detection={"required": False, "paths": [], "markers": [], "reasons": []},
             changed_files=[], selected_tests=[], command=[], exit_code=None,
             passed_count=0, skipped_count=0, duration_s=0.0,
@@ -1673,7 +1711,6 @@ def _work_auto_check(tid: str, msg: dict[str, Any], repo: str, branch: str, run_
         sent_receipt = True
 
     resume_decide = False
-    run_cloudmerge = False
     with store.lock:
         t = store.state["threads"].get(tid)
         if t and isinstance(t.get("waitingWinVerify"), dict) and t["waitingWinVerify"].get("id") == run_id:
@@ -1681,23 +1718,17 @@ def _work_auto_check(tid: str, msg: dict[str, Any], repo: str, branch: str, run_
             if allow_passthrough and not sent_receipt:
                 if str(t.get("needs") or "").startswith("checking Windows staging verification"):
                     t["needs"] = ""
-                if t.get("status") != "done" and tid not in store.procs and t.get("run") != "running":
-                    if cloudmerge.parse(str(msg.get("answer") or "")):
-                        run_cloudmerge = True
-                    elif (
-                        status.is_latest(tid, msg)
-                        and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])
-                    ):
+                if (t.get("status") != "done" and not t.get("hold") and status.is_latest(tid, msg)
+                        and t.get("run") != "running" and not any(
+                            m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
+                    cloudmerge.handle(tid, msg)
+                    if not msg.get("mergeAsked") and not msg.get("repairPr"):
                         t["deciding"] = True
                         t["status"] = "working"
                         t["needs"] = status.DECIDING_NOTE
                         resume_decide = True
-        _release_thread(tid)
     store.save_and_push()
-    if run_cloudmerge:
-        with store.lock:
-            cloudmerge.handle(tid, msg)
-    elif resume_decide:
+    if resume_decide:
         summ = textrules.parse_summary(str(msg.get("answer") or ""))
         threading.Thread(target=decisions.decide_next, args=(tid, msg, summ), daemon=True).start()
 
@@ -1707,15 +1738,19 @@ def handle(tid: str, msg: dict[str, Any]) -> bool:
 
     Returns True when a verification helper (or auto-check) was dispatched for this message.
     """
-    if msg.get("state") != "answered" or msg.get("review") or msg.get("winVerifyAsked"):
+    if msg.get("winVerifyAsked"):
+        return True
+    if msg.get("state") != "answered" or msg.get("review"):
         return False
     t = store.state["threads"].get(tid)
-    if not t or tid == "ORCH" or not t.get("cloud") or _thread_is_read_only(t):
+    if not t or t.get("status") == "done" or tid == "ORCH" or not t.get("cloud") or _thread_is_read_only(t):
         return False
+    if t.get("waitingWinVerify"):
+        return True
     reqs = parse(str(msg.get("answer") or ""))
     if reqs:
         if not _claim_thread(tid):
-            return False
+            return True
         run_id = "wv-" + uuid.uuid4().hex[:8]
         first = reqs[0]
         msg["winVerifyAsked"] = True
@@ -1736,7 +1771,7 @@ def handle(tid: str, msg: dict[str, Any]) -> bool:
     if not repo or not branch:
         return False
     if not _claim_thread(tid):
-        return False
+        return True
     run_id = "wv-" + uuid.uuid4().hex[:8]
     msg["winVerifyAsked"] = True
     t["waitingWinVerify"] = {
@@ -1768,13 +1803,15 @@ def trigger_api(
         return 409, {"error": "Windows staging verification is disabled or staging_dir is not configured"}
     if mode not in ("targeted", "smoke"):
         return 400, {"error": "mode must be 'targeted' or 'smoke'"}
-    if not repo or "/" not in repo:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         return 400, {"error": "repo must be in owner/repo format"}
     if not _safe_branch(branch):
         return 400, {"error": f"branch {branch!r} is protected or invalid"}
     if sha and not re.fullmatch(r"[0-9a-fA-F]{40}", sha):
         return 400, {"error": "sha must be a 40-character hex commit SHA"}
     test_tuple = tuple(tests or ())
+    if len(test_tuple) > settings()["max_tests"] or any(not _safe_test_spec(spec) for spec in test_tuple):
+        return 400, {"error": "invalid or excessive test targets"}
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t or tid == "ORCH":
@@ -1789,6 +1826,8 @@ def trigger_api(
         t = store.state["threads"].get(tid)
         if not t or tid == "ORCH":
             return 404, {"error": "no such thread"}
+        if t.get("status") == "done" or t.get("run") == "running" or tid in store.procs:
+            return 409, {"error": "verification requires an idle, open thread"}
         if t.get("waitingWinVerify"):
             return 409, {"error": "Windows staging verification is already running for this thread"}
         if not _claim_thread(tid):
@@ -1806,30 +1845,8 @@ def trigger_api(
         t["needs"] = f"running Windows staging verification for {branch}…"
     store.save_and_push()
 
-    def _run() -> None:
-        from . import threads
-        receipt: dict[str, Any] | None = None
-        try:
-            receipt = verify_branch(
-                tid, repo, branch, sha.lower(),
-                tests=test_tuple, mode=mode, trigger="api", run_id=run_id,
-            )
-            record_receipt(tid, receipt, run_id=run_id)
-        finally:
-            with store.lock:
-                cur = store.state["threads"].get(tid)
-                if cur and isinstance(cur.get("waitingWinVerify"), dict) and cur["waitingWinVerify"].get("id") == run_id:
-                    cur.pop("waitingWinVerify", None)
-                    if cur.get("status") == "working" and tid not in store.procs and cur.get("run") != "running":
-                        cur["status"] = "need"
-                        if str(cur.get("needs") or "").startswith("running Windows staging verification"):
-                            cur["needs"] = ""
-            _release_thread(tid)
-            store.save_and_push()
-        if notify and receipt is not None:
-            threads.enqueue(tid, reply_text(receipt), auto=True, by_orch=True, orch_kind="win-verify")
-
-    threading.Thread(target=_run, daemon=True).start()
+    request = VerifyRequest(repo, branch, sha.lower(), test_tuple, mode)
+    threading.Thread(target=_work_requests, args=(tid, [request], run_id, "api", notify), daemon=True).start()
     return 202, {"ok": True, "id": run_id, "thread": tid, "repo": repo, "branch": branch, "sha": sha.lower()}
 
 

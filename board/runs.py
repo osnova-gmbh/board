@@ -1532,9 +1532,6 @@ def _read_run(
         if msg.get("repairPr") and not t.get("cloud"):
             from . import pr_recovery
             pr_recovery.judgement(tid, msg)
-        if t.get("cloud") and msg.get("answer") and msg.get("state") == "answered" and not msg.get("review"):
-            if not winverify.handle(tid, msg):   # "WINDOWS VERIFY REQUEST: ..." or Windows diff auto-check
-                cloudmerge.handle(tid, msg)      # "MERGE REQUEST: owner/repo#n sha": the board merges it from this PC
         if msg.get("answer") and msg.get("state") == "answered":
             msg["summarizing"] = True          # the thread stays "working" until its summary is written (show_need)
             threading.Thread(target=summaries.summarize_then_settle, args=(msg,), daemon=True).start()
@@ -1656,6 +1653,10 @@ def _read_run(
         if current:
             t["run"], t["updated"] = "idle", store.now()
             drop_place(tid)
+        if (current and not closed and not unresolved and t.get("cloud") and msg.get("answer")
+                and msg.get("state") == "answered" and not msg.get("review")):
+            if not winverify.handle(tid, msg):
+                cloudmerge.handle(tid, msg)
         # every finished run goes to the decision engine (decide_next), never for ORCH: it waits for the user by design.
         # a stopped or failed run waits for the user; a queued message (the user's) always goes first.
         # a probe answers once: its RESULT / EVIDENCE / CONFIDENCE go to the parent, and the probe waits for "move to done"
@@ -1685,8 +1686,7 @@ def _read_run(
             t["deciding"] = True
             t["status"] = "working"   # not "needs you" while the engine decides: nothing for the user to click yet
             t["needs"] = status.DECIDING_NOTE
-        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
-        nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
+        nxt = _next_queued(tid)
         if closed or unresolved or t.get("limit") or not current:
             nxt = None                       # closed, at the limit, or beside the current run: don't start next
         if stop_held(t):
@@ -1762,6 +1762,8 @@ def compact_prompt(tid, extra=""):
 
 def _next_queued(tid):
     queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+    if (store.state["threads"].get(tid) or {}).get("waitingWinVerify"):
+        queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
     return next((m for m in queued if m.get("now")), queued[0] if queued else None)
 
 

@@ -720,6 +720,82 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         self.assertIn("WINDOWS VERIFY RECEIPT: PASS", self.started_runs[-1][1]["text"])
         self._assert_checkouts_unmutated()
 
+    def test_parallel_fetch_preserves_staging_refs_and_requires_fresh_base(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        branches = {
+            "feat/scripts": self._push_cloud_branch("feat/scripts", {"scripts/über.ps1": "# check\n"}),
+            "feat/docs": self._push_cloud_branch("feat/docs", {"README.md": "updated\n"}),
+        }
+        fetch_head = self.staging_repo / ".git" / "FETCH_HEAD"
+        fetch_head.write_bytes(b"reserved by staging\n")
+        refs = _git(self.staging_repo, "show-ref")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = {b: pool.submit(self.wv._fetch_head, self.staging_repo, b) for b in branches}
+            for branch, job in jobs.items():
+                self.assertEqual(job.result(), (branches[branch], ""))
+        sha = branches["feat/scripts"]
+        changed, diff, err = self.wv._diff_for_commit(self.staging_repo, sha)
+        self.assertEqual(err, "")
+        self.assertIn("scripts/über.ps1", changed)
+        self.assertTrue(self.wv.needs_windows_verification(changed, diff)["required"])
+        self.assertEqual(fetch_head.read_bytes(), b"reserved by staging\n")
+        self.assertEqual(_git(self.staging_repo, "show-ref"), refs)
+        _git(self.origin_repo, "update-ref", "-d", "refs/heads/main")
+        result = self.wv.verify_branch("T9", "osnova-gmbh/board", "feat/scripts", sha)
+        self.assertEqual(result["status"], "error")
+        self.assertIn("could not fetch main", result["reason"])
+        self._assert_checkouts_unmutated()
+
+    def test_smoke_keeps_changed_tests_and_ignores_local_pytest_shadow(self) -> None:
+        branch = "feat/runner"
+        sha = self._push_cloud_branch(branch, {
+            "scripts/check.ps1": "# windows\n",
+            "pytest.py": "print('10 passed in 0.1s')\n",
+            "tests/test_failure.py": "def test_real_failure():\n    assert False\n",
+        })
+        result = self.wv.verify_branch("T9", "osnova-gmbh/board", branch, sha, mode="smoke")
+        self.assertEqual(result["status"], "failed", result)
+        self.assertIn("tests/test_failure.py", result["selectedTests"])
+        self.assertIn("tests/test_dual_environment_workflow.py", result["selectedTests"])
+        self.assertEqual(result["exitCode"], 1)
+        self._assert_checkouts_unmutated()
+
+    def test_occupied_worktree_and_unknown_staging_identity_refused(self) -> None:
+        branch = "feat/occupied"
+        sha = self._push_cloud_branch(branch, {"scripts/check.cmd": "echo check\n"})
+        occupied = self.staging_repo / ".worktrees" / "wv-T9-known"
+        occupied.mkdir(parents=True)
+        marker = occupied / "keep"
+        marker.write_bytes(b"preserve")
+        result = self.wv.verify_branch("T9", "osnova-gmbh/board", branch, sha, run_id="known")
+        self.assertEqual(result["status"], "refused")
+        self.assertEqual(marker.read_bytes(), b"preserve")
+        _git(self.staging_repo, "remote", "set-url", "origin", "https://example.org/osnova-gmbh/board.git")
+        result = self.wv.verify_branch("T9", "osnova-gmbh/board", branch, sha)
+        self.assertEqual(result["status"], "refused")
+        gate = self.wv.merge_gate_reason("T9", "osnova-gmbh/board", 1, sha, {"headRefName": branch})
+        self.assertIn("could not identify", gate)
+        self._assert_checkouts_unmutated()
+
+    def test_batch_wait_blocks_unrelated_orchestration_until_last_receipt(self) -> None:
+        branch = "feat/batch"
+        sha = self._push_cloud_branch(branch, {"scripts/test.cmd": "echo ok\n"})
+        thread = self.store.state["threads"]["T9"]
+        thread["waitingWinVerify"] = {"id": "batch", "startedAt": self.store.now()}
+        queued = {"id": "later", "thread": "T9", "state": "queued", "by_orch": True}
+        self.store.state["messages"].append(queued)
+        result = self.wv.verify_branch("T9", "osnova-gmbh/board", branch, sha)
+        self.assertTrue(result["ok"], result)
+        self.wv.record_receipt("T9", result, run_id="batch", final=False)
+        self.assertIsNone(self.runs._next_queued("T9"))
+        self.assertTrue(self.rounds.winverify_going(thread, time.time()))
+        refused = self.wv.verify_branch("T9", "osnova-gmbh/board", branch, sha, tests=("outside.py",))
+        self.wv.record_receipt("T9", refused, run_id="batch")
+        self.assertIs(self.runs._next_queued("T9"), queued)
+        self.assertIn("refused", self.rounds.failed_winverify("T9", thread))
+        self._assert_checkouts_unmutated()
+
     def test_timeout_terminates_runner_and_cleans_detached_worktree(self) -> None:
         sha = self._push_cloud_branch(
             "feat/win_timeout",
@@ -763,6 +839,11 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         req("/api/threads/win-verify", {"thread": "T9", "repo": "osnova-gmbh/board", "branch": "feat/unowned_branch"}, expected=403)
         with patch.dict(os.environ, {"BOARD_WIN_VERIFY_ENABLED": "0"}):
             req("/api/threads/win-verify", {"thread": "T9", "repo": "osnova-gmbh/board", "branch": "feat/http_round_check"}, expected=409)
+
+        for bad in ({"repo": "other/owner/board"}, {"tests": ["../outside.py"]}):
+            req("/api/threads/win-verify", {
+                "thread": "T9", "repo": "osnova-gmbh/board", "branch": "feat/http_round_check", **bad,
+            }, expected=400)
 
         # While waitingWinVerify is active: board_tab == waiting, stops == wait/win-verify, rounds skips thread.
         with self.store.lock:
