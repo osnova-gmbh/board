@@ -49,7 +49,8 @@ def _read_pushed(f: pathlib.Path) -> list[str]:
     return [b for b in pushed if isinstance(b, str)] if isinstance(pushed, list) else []
 
 
-def _write(f: pathlib.Path, names: list[str], *, pushed: list[str] | None = None) -> None:
+def _write(f: pathlib.Path, names: list[str], *, pushed: list[str] | None = None,
+           attributions: list | None = None) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     try:
@@ -58,6 +59,8 @@ def _write(f: pathlib.Path, names: list[str], *, pushed: list[str] | None = None
         previous = {}
     base = dict(previous) if isinstance(previous, dict) else {}
     base["branches"] = names[-MAX:]
+    if attributions is not None:
+        base["attributions"] = attributions[-MAX:]
     if pushed is not None:
         base["pushed"] = pushed[-MAX:]
     elif "pushed" not in base:
@@ -279,6 +282,15 @@ def _pushes_in_repo(command: str, cwd: str, repo: str) -> list[str]:
         return []
     # branches_made excludes force/reset/delete; branches_pushed excludes forks,
     # dry runs and unnamed destinations. Neither alone is sufficient.
+    text = policy.git_config_text(cwd)
+    # An origin with a distinct push destination is a fork, even when its fetch
+    # URL is the requested repository. Repository-local URL rewrites are ambiguous.
+    if re.search(r'(?im)^\s*\[url\s', text):
+        return []
+    origin = re.search(r'(?ms)^\s*\[remote "origin"\]\s*$(.*?)(?=^\s*\[|\Z)', text)
+    push_urls = re.findall(r"(?im)^\s*pushurl\s*=\s*(\S+)", origin[1]) if origin else []
+    if any(policy._github_name(url) != repo.lower() for url in push_urls):
+        return []
     made = policy.branches_made(command)
     return [b for b in policy.branches_pushed(command) if b in made]
 
@@ -335,7 +347,11 @@ def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
                 break
             raw_item = ev.get("item")
             item = raw_item if isinstance(raw_item, dict) else {}
-            for start in events.read(ev):
+            try:
+                normalized = events.read(ev)
+            except (TypeError, AttributeError):
+                continue
+            for start in normalized:
                 if start.kind == "tool_start" and start.is_command and start.id and start.command:
                     if start.id in seen:
                         pending.pop(start.id, None)
@@ -398,12 +414,7 @@ def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: 
         if new_evidence:
             evidence.append(basis)
         if new_evidence or names != _read(f) or pushed != _read_pushed(f):
-            _write(f, names, pushed=pushed)
-            saved = json.loads(f.read_text(encoding="utf-8"))
-            saved["attributions"] = evidence[-MAX:]
-            tmp = f.with_suffix(".tmp")
-            tmp.write_text(json.dumps(saved, indent=2), encoding="utf-8")
-            tmp.replace(f)
+            _write(f, names, pushed=pushed, attributions=evidence)
     if new_evidence:
         store.log_decision({"thread": tid, "decision": "cloud-branch-attributed", "source": "rule", **basis})
     return True

@@ -90,9 +90,10 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     branch = str(info.get("headRefName") or "")
     from . import cloud
     native = cloud.provider(t) in ("codex", "antigravity")
-    owned = branch in ownbranches.of(tid)
-    if (native or not owned) and not info.get("isCrossRepository") and not PROTECTED.match(branch):
+    if native:
         owned = ownbranches.verify_cloud(tid, t, repo, pr, info, "")
+    else:
+        owned = branch in ownbranches.of(tid)
     if native and not owned and info.get("isCrossRepository") is False and not PROTECTED.match(branch):
         return (f"pull request #{pr} is not this thread's own: no matching saved successful origin-push evidence for "
                 f"{branch or '(unknown)'} in this thread's repository runs. PR authorship, dates and names do not prove "

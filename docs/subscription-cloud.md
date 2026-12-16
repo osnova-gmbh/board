@@ -79,31 +79,39 @@ The implementation and tested native client are preserved on an isolated local b
 
 ## Branch ownership evidence (T630)
 
-Cloud merging still requires a branch created or pushed by the requesting thread. Initial task instructions,
-`git_info.branch`, session IDs, PR authorship, answers and green checks are declarations or snapshots, not proof
-of that action. They must not be converted into synthetic push events or ownership records.
+Native cloud merging requires a saved successful origin-push command from the requesting thread. PR authorship,
+commit/PR dates, branch names, initial branch declarations, answers and green checks do not prove that action.
+The native check reads Board's recorded `usage.jsonl` launch row (exact thread, run and repository, no guessed or
+backfilled context), then the corresponding `logs/<thread>-<run>.jsonl`. A command start and its matching successful
+completion must occur in that same log. Explicit cwd/`git -C` context must resolve to the recorded repository.
+A fork push URL, force push, dry run, compound command, missing completion or quoted/nested event cannot grant it.
+The existing trusted Board launch/log storage is the boundary; no arbitrary log upload or provider-history importer
+is introduced. This does not authenticate files forged by someone who can modify Board's trusted storage.
 
-Investigation of the pinned native source above found:
+Two recording failures are covered. An existing empty or legacy ownership cache previously stopped log backfill;
+native verification now reads the saved receipt even when the cache exists. Native verification also previously
+overrode observed command ownership using PR metadata, which could reject real pushes involving older commits or
+accept unrelated work from the same GitHub account. It now uses the saved command evidence instead of those heuristics.
+Verified recovery persists through the normal ownership writer and records the source run, log and tool ID. Repeated
+verification is idempotent. Non-native Claude/Pi/Antigravity command recording and the landing/CI/head gates remain.
 
-- `exec/src/remote.rs::run_turn` prints only `thread.id` at startup and resumes with `exclude_turns: true`.
-- `cloud-client/src/activation.rs` exposes Git metadata but represents activated thread history as `turns: [(); 0]`.
-- `cloud-client/src/items.rs::CommandSummary` has real command, cwd, status and exit-code fields. However,
-  `app-server-client/src/cloud_backend/events.rs::item_summary` explicitly drops
-  `ItemSummary::CommandExecution(_)` with `return None`. This explains why the supported JSON stream can omit
-  the evidence even though execution happened. A provider history API is not an ownership receipt in Board:
-  the current runner neither fetches nor binds it to a Board run.
-- Board's `run.json` saves launch configuration (prompt, cwd, session, model and environment), not remote execution
-  receipts. `events.read` accepts observed command starts; `ownbranches` reads those events from each thread's
-  own saved JSONL logs. Text inside a prompt or answer does not become an observed command.
+Investigation of the pinned [native source](https://github.com/openai/codex/tree/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs)
+also found that `exec/src/remote.rs::run_turn` prints only the thread ID at startup and resumes with
+`exclude_turns: true`. `cloud-client/src/activation.rs` excludes turns from activation. Although
+`cloud-client/src/items.rs::CommandSummary` contains real command and result fields,
+`app-server-client/src/cloud_backend/events.rs::item_summary` explicitly drops `CommandExecution(_)` with
+`return None`. A stream containing only commentary cannot be reconstructed into command evidence. Saved `run.json`
+launch configuration contains no remote execution receipt.
 
-Source paths refer to [pinned OpenAI source](https://github.com/openai/codex/tree/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs).
-The isolated cloud checkout contains no live Board data or saved runs for the reported examples. Their historical
-ownership cannot be established here. This change therefore grants no new ownership and does not backfill live data.
-It improves the refusal with a supported remedy: continue the same thread using a runner that actually reports
-commands, create and push a fresh feature branch carrying the task commits, and open a PR for that branch. Selecting
-local execution remains the user's choice. Repeating an old command as text, replaying another thread's log, or
-pushing another thread's branch is not a remedy.
+This isolated checkout contains no saved creation/push runs for T584 (board-app PR 11) or T911 (cogit-core PR 243).
+Their ownership remains an explicit evidence gap; neither is attributed by this repair. On the machine holding the
+trusted data, the normal native ownership check can recover matching saved receipts after this code is deployed.
+If receipts or their launch binding are absent, it fails closed: continue the same thread through a command-reporting
+runner, create and push a fresh feature branch carrying the task commits, then open its PR and wait for green.
+Selecting local execution remains the user's choice. Do not replay commands or edit ownership files to claim a branch.
 
-Code scope is the ownership refusal and regression coverage. No agent prompt, resume behavior, permission receipt,
-provider client, repository rule or landing mechanism changes. Supporting native history in future requires verified
-provider/session/run binding and creation/push evidence; merely exposing Git metadata would weaken the boundary.
+Behavioral verification uses actual Git creation and successful pushes to disposable bare repositories, with a
+network-free transport mapping for the test GitHub origin. Tests serialize the executed commands and real results,
+then exercise saved recovery, stale caches, replay/mismatch rejection, thread/run/repository binding, protected/shared
+branches, forks and the existing HTTP landing gate. No live registry or blocked PR is modified. Code scope is ownership
+provenance and diagnostics; no prompts, cloud resume, permission matching, repository rules or landing routes change.
