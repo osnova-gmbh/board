@@ -1,0 +1,82 @@
+{
+  "started_at_utc": "2026-12-16T23:11:13.567558+00:00",
+  "tested_evidence_commit": "496abf93678b748f62e16e91f4edff8a96003887",
+  "initial_attempt": "initial-temp-attempt/live-verification-record.json",
+  "initial_failure_reason": "Temporary fixtures were initially placed inside the checkout, inheriting its Git root and Ruff configuration. Retry uses a workspace directory outside the checkout.",
+  "steps": [
+    {
+      "label": "pre-pr-gate",
+      "command": [
+        "/workspace/osnova-gmbh/board/.venv/bin/python",
+        "-I",
+        "scripts/pre_pr_check.py",
+        "--base",
+        "origin/main",
+        "--force"
+      ],
+      "exit_code": 0,
+      "seconds": 17.193,
+      "log": "pre-pr-gate.log",
+      "environment": {
+        "BOARD_CHROMIUM": "/usr/bin/chromium",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",
+        "TMPDIR": "/workspace/osnova-gmbh/board/.scratch/fresh-verification-tmp"
+      }
+    },
+    {
+      "label": "gate-regression",
+      "command": [
+        "/workspace/osnova-gmbh/board/.venv/bin/python",
+        "-m",
+        "pytest",
+        "tests/test_pre_pr_check.py",
+        "-q"
+      ],
+      "exit_code": 0,
+      "seconds": 9.452,
+      "log": "gate-regression.log",
+      "environment": {
+        "BOARD_CHROMIUM": "/usr/bin/chromium",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",
+        "TMPDIR": "/workspace/board-t952-live-verification-tmp"
+      }
+    },
+    {
+      "label": "browser-answer-controls",
+      "command": [
+        "/workspace/osnova-gmbh/board/.venv/bin/python",
+        "-m",
+        "pytest",
+        "tests/browser/test_answer_controls.py",
+        "-q"
+      ],
+      "exit_code": 0,
+      "seconds": 8.265,
+      "log": "browser-answer-controls.log",
+      "environment": {
+        "BOARD_CHROMIUM": "/usr/bin/chromium",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",
+        "TMPDIR": "/workspace/board-t952-live-verification-tmp"
+      }
+    },
+    {
+      "label": "production-http-render",
+      "command": [
+        "/workspace/osnova-gmbh/board/.venv/bin/python",
+        "-I",
+        "docs/evidence/pre-pr-false-positives/raw/fresh-verification/live_http_smoke.py",
+        "--out",
+        "docs/evidence/pre-pr-false-positives/raw/fresh-verification"
+      ],
+      "exit_code": 0,
+      "seconds": 3.976,
+      "log": "production-http-render.log",
+      "environment": {
+        "BOARD_CHROMIUM": "/usr/bin/chromium",
+        "PYTEST_XDIST_AUTO_NUM_WORKERS": "2",
+        "TMPDIR": "/workspace/board-t952-live-verification-tmp"
+      }
+    }
+  ],
+  "completed_at_utc": "2026-12-16T23:13:36.292749+00:00"
+}

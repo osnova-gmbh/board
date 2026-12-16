@@ -1,0 +1,7 @@
+{
+  "scenario": "static_comment",
+  "reason": "Collector interrupted during tool/environment reconnect; its CLI/browser child outlived the collector. Full runtime and exit code were not captured.",
+  "gate_exit_code": null,
+  "full_runtime_seconds": null,
+  "stopped_owned_process_group": 198113
+}
