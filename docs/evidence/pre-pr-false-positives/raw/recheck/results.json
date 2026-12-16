@@ -1,0 +1,164 @@
+{
+  "metadata": {
+    "revision": "768541c5c2942f581ba702aeaddd33663a4a7fc6",
+    "python": "3.12.14 (main, Aug 25 2026, 14:00:49) [Clang 22.1.3 ]",
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "cpu_count": 5,
+    "xdist_workers": "2",
+    "chromium_available": true,
+    "method": "Serial scenarios; shared warm tool caches; default 60-file cap; actual processes, no mocks.",
+    "browser_component_only": false
+  },
+  "rows": [
+    {
+      "scenario": "docs_skill",
+      "discovery": {
+        "changed_files": [
+          "docs/probe/SKILL.md"
+        ],
+        "test_files": [
+          "tests/test_board_skills_marketplace.py",
+          "tests/test_cloud_skills.py",
+          "tests/test_concurrency_steering_and_trust.py",
+          "tests/test_processes_skills_wave3b.py",
+          "tests/test_signals_telemetry_review_wave5b.py",
+          "tests/test_skill_loading.py"
+        ],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {
+          "tests/test_board_skills_marketplace.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_cloud_skills.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_concurrency_steering_and_trust.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_processes_skills_wave3b.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_signals_telemetry_review_wave5b.py": [
+            "file SKILL.md"
+          ],
+          "tests/test_skill_loading.py": [
+            "file SKILL.md"
+          ]
+        },
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.13,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.317,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "docs_skill.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 32.87,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "docs_skill.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_present": false,
+      "pass_cache_written": false,
+      "cached": null
+    },
+    {
+      "scenario": "cache_manifest",
+      "discovery": {
+        "changed_files": [
+          "test-results/manifest.json"
+        ],
+        "test_files": [
+          "tests/test_command_kinds.py",
+          "tests/test_readable_tool_boundary.py",
+          "tests/test_visual_review_wave6a.py"
+        ],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {
+          "tests/test_command_kinds.py": [
+            "file manifest.json"
+          ],
+          "tests/test_readable_tool_boundary.py": [
+            "file manifest.json"
+          ],
+          "tests/test_visual_review_wave6a.py": [
+            "file manifest.json"
+          ]
+        },
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.112,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.215,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_manifest.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 26.641,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_manifest.gate.log"
+      },
+      "working_tree_clean_after": true,
+      "pass_cache_present": true,
+      "pass_cache_written": true,
+      "cached_working_tree_clean_before": false,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 23.958,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_manifest.cached.log"
+      }
+    }
+  ]
+}
