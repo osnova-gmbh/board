@@ -174,3 +174,16 @@ headless-shell binary was absent. The installed system Chromium passed the other
 rerunning is necessary; these failures are not counted as passed or dismissed.
 The non-browser suite is still running. No production code was changed to address
 these environment prerequisites.
+
+Playwright's documented install failed with HTTP 403 `Domain forbidden` from
+`cdn.playwright.dev`. Used installed `/usr/bin/chromium` and `/usr/bin/ffmpeg`
+through links in the Cloud user's Playwright executable cache, including the
+headless-shell path needed by the one test that ignores BOARD_CHROMIUM. No
+repository browser test or system setting was changed. The full browser suite
+was restarted with those real executables.
+
+The first full non-browser invocation accidentally set BOARD_POLICY=strict for
+the entire suite; it was explicitly interrupted (exit 130) and is not counted as
+validation. Restarted all non-browser tests without that override, using CI's
+pytest-xdist loadfile isolation with four workers. Separately reran the required
+strict telemetry command with BOARD_POLICY=strict: 9 passed.
