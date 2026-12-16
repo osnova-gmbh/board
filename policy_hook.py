@@ -314,7 +314,7 @@ def additional_read(policy: ModuleType, command: str) -> bool:
     return False
 
 
-def cli_understood(policy: ModuleType, command: str, cwd: str, depth: int = 0) -> bool:
+def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
     """Existing clean local work and plain Docker reads need no fallback question."""
     try:
         shlex.split(command)
@@ -332,14 +332,8 @@ def cli_understood(policy: ModuleType, command: str, cwd: str, depth: int = 0) -
         return True
     if cli_programs(policy, command) & (CLI_PROGRAMS - {"git", "gh", "docker"}):
         return False
-    if policy.clean(command, [], cwd=cwd):
-        if all(policy._glue(policy._bare(part)) for part in policy.segments(command)):
-            return True
-        if depth < 3 and hasattr(policy, "_shell_payload"):
-            sh_pieces = policy.pieces(command, "sh")
-            ps_pieces = policy.pieces(command, "ps")
-            if len(sh_pieces) == 1 and sh_pieces == ps_pieces and (payload := policy._shell_payload(sh_pieces[0])):
-                return cli_understood(policy, payload, cwd, depth + 1)
+    if policy.clean(command, [], cwd=cwd) and all(policy._glue(policy._bare(part)) for part in policy.segments(command)):
+        return True
     if re.search(r"[;$`%|&<>(){}\n\r]", command):
         return False
     words = policy._words(command)

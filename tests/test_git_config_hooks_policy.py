@@ -121,6 +121,7 @@ ADVERSARIAL_SKIP_CHECKS = [
     'git config core.hooksPath ">/dev/null"',
     "git config core.hooksPath >/dev/null /dev/null",
     'git config core.hooksPath "',
+    'git config core.hooksPath"',
     "git config core.'hooksPath' /dev/null",
     r"git config core\.hooksPath /dev/null",
     'g"i"t config core.hooksPath /dev/null',

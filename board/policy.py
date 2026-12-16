@@ -3598,7 +3598,10 @@ def _glue(seg: str) -> bool:
     a = _plain_assignment(seg)
     if a:
         return not RISKY_VAR.match(a.group("name"))
-    if _git_config_readonly(seg, allow_file=False):
+    cfg = seg.strip()
+    if cfg and cfg[-1] in "\"'" and len(cfg) >= 2 and not cfg[-2].isspace() and cfg.count(cfg[-1]) % 2 == 1:
+        cfg = cfg[:-1]
+    if _git_config_readonly(cfg, allow_file=False):
         return True
     return bool(GLUE.match(seg)) and (not NOT_GLUE.search(seg) or _own_branch_delete(seg))
 
