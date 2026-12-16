@@ -108,3 +108,26 @@ tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[1440-900] made
 the board: http://127.0.0.1:54079
 PASSED
 tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:37241
+PASSED
+tests/browser/test_ui_e2e.py::test_full_history_phone made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:47215
+PASSED
+tests/browser/test_ui_e2e.py::test_decisions_presets_and_orch_where_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:58105
+PASSED
+tests/browser/test_ui_e2e.py::test_decisions_presets_and_orch_where_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:58415
+PASSED
+tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport0] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:37657
+PASSED
+tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport1] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:51865
+PASSED
+tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport2] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:48563
+PASSED
+tests/browser/test_ui_e2e.py::test_snoozed_screens[1440] 
