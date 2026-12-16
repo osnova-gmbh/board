@@ -71,3 +71,15 @@ PASSED
 tests/browser/test_ui_e2e.py::test_theme_before_app_script[None--False-light] made authority.md from its example: edit it freely, it stays out of git
 made the orchestrator's row
 the board: http://127.0.0.1:50687
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark--False-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:50431
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[light-dark-False-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:52971
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark-light-False-light] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:34861

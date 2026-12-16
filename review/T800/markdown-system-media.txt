@@ -8,3 +8,6 @@ collecting ... collected 2 items
 
 tests/browser/test_markdown.py::test_live_markdown[1440] made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:37651
+PASSED
+tests/browser/test_markdown.py::test_live_markdown[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:42081
