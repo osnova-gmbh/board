@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import local_worktree
-from . import cycle, measurements, scorecard, statscache, adopt, pagefiles, quiet
+from . import cycle, measurements, scorecard, statscache, adopt, mobile_auth, pagefiles, quiet
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
@@ -302,7 +302,7 @@ class H(BaseHTTPRequestHandler):
 
     _token_ok = _signed_in          # the old name
 
-    _authed = False                 # the page's session (set in do_POST)
+    _authed = False                 # verified browser session or opt-in native credentials
     _relayed = ""                   # the user's assistant session relayed this request: who relays (board/relay.py)
 
     def _user(self) -> bool:
@@ -418,17 +418,61 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _mobile_request(self, method: str, *, remote: bool = False) -> bool:
+        """Credential presence or a non-loopback peer selects a fail-closed native path; never falls back to cookies/relay."""
+        self._authed, self._relayed = False, ""
+        if remote and not mobile_auth.presented(self.headers):
+            self._refuse(401, "mobile authentication required")
+            return False
+        # Even a valid credential cannot turn an agent subprocess into the user.
+        try:
+            caller = self._agent()
+        except Exception:
+            caller = None
+        if caller != "":
+            self._refuse(403, "mobile authority requires a caller outside board agent runs")
+            return False
+        try:
+            size = mobile_auth.body_size(self.headers, method)
+        except ValueError:
+            # Keep the existing bounded drain for Windows clients with unread refused bodies.
+            self._refuse(401, "invalid mobile authentication")
+            return False
+        try:
+            self.connection.settimeout(5)
+            raw = self.rfile.read(size) if size else b""
+            if len(raw) != size:
+                raise ValueError("incomplete body")
+        except (ValueError, OSError):
+            self.close_connection = True
+            self._json(401, {"error": "invalid mobile authentication"})
+            return False
+        target = self.requestline.split()[1]
+        identity = mobile_auth.verify(self.headers, method, target, raw)
+        if not identity:
+            self.close_connection = True
+            self._json(401, {"error": "invalid mobile authentication"})
+            return False
+        self._authed, self._mobile_body = True, raw
+        store.log_decision({"thread": "BOARD", "decision": "mobile-authenticated", "source": "user",
+                            "via": "mobile:" + identity, "message": method})
+        return True
+
     def do_GET(self):
         self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
             return self._json(503, {"error": "restarting"})
         if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", *STATIC}:
             return self._json(403, {"error": "read-only canary"})
-        if self.headers.get("Host") not in HOSTS:
+        remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
+        native = remote or mobile_auth.presented(self.headers)
+        if native and not self._mobile_request("GET", remote=remote):
+            return
+        if not native and self.headers.get("Host") not in HOSTS:
             return self._json(403, {"error": "unknown host"})
         from urllib.parse import parse_qs, urlparse
         url = urlparse(self.path)
-        if url.path == "/login" or (url.path in ("/", "/index.html") and not self._signed_in()):
+        if not native and (url.path == "/login" or (url.path in ("/", "/index.html") and not self._signed_in())):
             # opening the page (or an old sign-in link) without the current cookie: hand it over, then the board page.
             # Never to an agent: the cookie is what tells the user's clicks apart from the agents' calls
             try:
@@ -476,9 +520,9 @@ class H(BaseHTTPRequestHandler):
                                         "message": req.get("message") or "The board restarted; ask again."})
             return self._json(200, {"answered": False})
         open_read = url.path in AGENT_READS        # counts only: agents read these without the cookie
-        if not open_read and not self._signed_in():
+        if not native and not open_read and not self._signed_in():
             return self._json(401, {"error": "no board cookie: reload the board page"})
-        agent = None if open_read else self._agent()     # a cookie an agent got hold of reads nothing either
+        agent = None if native or open_read else self._agent()     # a cookie an agent got hold of reads nothing either
         if agent:
             self._agent_refused(agent, "an agent read with the board's cookie at")
             if url.path in ("/", "/index.html"):
@@ -538,13 +582,17 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif self.path.startswith("/api/history?"):
             from urllib.parse import urlparse, parse_qs
-            tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
+            query = parse_qs(urlparse(self.path).query)
+            tid = (query.get("thread") or [""])[0]
             with store.lock:
                 t = store.state["threads"].get(tid)
             if not t:
                 return self._json(404, {"error": "no such thread"})
             try:
-                self._json(200, {"thread": tid, "items": threads.history(t)})
+                self._json(200, threads.history_page({**t, "id": tid}, (query.get("before") or [""])[0],
+                                                     int((query.get("limit") or ["40"])[0])))
+            except ValueError as ex:
+                self._json(400, {"error": str(ex)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
         elif self.path == "/api/run-settings":
@@ -1001,25 +1049,32 @@ class H(BaseHTTPRequestHandler):
             return self._json(code, resp)
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
-        if self.headers.get("Host") not in HOSTS:
-            return self._refuse(403, "unknown host")
-        if self.headers.get("Origin") not in ORIGINS:
-            return self._refuse(403, "only the board page may do this")
-        self._authed, self._relayed = self._signed_in(), ""
-        if self._authed:
-            agent = self._agent()        # a cookie an agent got hold of counts for nothing: it is an agent's call
-            if agent:
-                self._authed = False
-                self._agent_refused(agent, "an agent used the board's cookie on")
-        if not self._authed and self.path not in AGENT_PATHS:
-            return self._refuse(403, "only the board page may do this (reload the page if the board just restarted)")
-        try:
-            size = max(0, int(self.headers.get("Content-Length", 0) or 0))
-        except ValueError:
-            return self._refuse(400, "bad request")
-        if size > (26 * 1024 * 1024 if self._authed else AGENT_BODY_MAX):
-            return self._refuse(413, "files up to 25 MB" if self._authed else "too large")
-        raw = self.rfile.read(size) if size else b""
+        remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
+        if remote or mobile_auth.presented(self.headers):
+            if not self._mobile_request("POST", remote=remote):
+                return
+            raw = self._mobile_body
+            size = len(raw)
+        else:
+            if self.headers.get("Host") not in HOSTS:
+                return self._refuse(403, "unknown host")
+            if self.headers.get("Origin") not in ORIGINS:
+                return self._refuse(403, "only the board page may do this")
+            self._authed, self._relayed = self._signed_in(), ""
+            if self._authed:
+                agent = self._agent()        # a cookie an agent got hold of counts for nothing: it is an agent's call
+                if agent:
+                    self._authed = False
+                    self._agent_refused(agent, "an agent used the board's cookie on")
+            if not self._authed and self.path not in AGENT_PATHS:
+                return self._refuse(403, "only the board page may do this (reload the page if the board just restarted)")
+            try:
+                size = max(0, int(self.headers.get("Content-Length", 0) or 0))
+            except ValueError:
+                return self._refuse(400, "bad request")
+            if size > (26 * 1024 * 1024 if self._authed else AGENT_BODY_MAX):
+                return self._refuse(413, "files up to 25 MB" if self._authed else "too large")
+            raw = self.rfile.read(size) if size else b""
         if self.path.startswith("/api/upload?"):
             return self._upload(raw, size)
         relay_header = "" if self._authed else str(self.headers.get(relay.HEADER) or "")

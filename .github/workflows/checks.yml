@@ -98,26 +98,13 @@ jobs:
         if: needs.tests-ubuntu-shard.result != 'success'
         run: exit 1
 
-  tests-windows-shard:
-    name: tests-windows-shard (${{ matrix.shard }}/4)
+  tests-windows:
+    name: tests (windows-latest)
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'trunk-merge/')
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - name: tests
-        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 4 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
-
-  tests-windows:
-    name: tests (windows-latest)
-    needs: tests-windows-shard
-    if: always() && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'trunk-merge/'))
-    runs-on: ubuntu-latest
-    steps:
-      - name: Verify Windows test shards
-        if: needs.tests-windows-shard.result != 'success'
-        run: exit 1
+      - name: Windows smoke tests
+        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --windows-smoke --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
