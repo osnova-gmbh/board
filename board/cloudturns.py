@@ -373,16 +373,20 @@ def get_guard(tid_or_path: str | pathlib.Path) -> dict[str, Any] | None:
 
 
 def collected_receipt(tid: str, message: str) -> dict[str, Any] | None:
-    """Safely read an archived collected tombstone matching tid and message, or None."""
+    """Safely read a collected message receipt matching tid and message from board.db or legacy files."""
     if not message:
         return None
-    marker = collected(guard(tid), message)
-    if not marker.is_file() or _linked(marker) or _linked(marker.parent):
-        return None
-    try:
-        record = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    path = guard(tid)
+    _ensure_migrated(path)
+    record = _store_for(path).get_cloud_message_receipt(path.name, _hash(message))
+    if not isinstance(record, dict):
+        marker = collected(path, message)
+        if not marker.is_file() or _linked(marker) or _linked(marker.parent):
+            return None
+        try:
+            record = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
     if not isinstance(record, dict) or record.get("thread") != tid or str(record.get("message") or "") != message:
         return None
     return record

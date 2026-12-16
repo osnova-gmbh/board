@@ -1687,7 +1687,10 @@ class H(BaseHTTPRequestHandler):
                 if key:
                     previous = next((m for m in reversed(store.state["messages"]) if m.get("sendKey") == key), None)
                     if previous:
-                        return (200, {"ok": True, "queued": True, "id": previous["id"]})
+                        return (200, {"ok": True, "queued": True, "id": previous["id"],
+                                      "message": copy.deepcopy(previous),
+                                      "thread": {"id": tid, "status": t.get("status"), "needs": t.get("needs", ""),
+                                                 "updated": t.get("updated", ""), "options": copy.deepcopy(t.get("options") or [])}})
                 before = copy.deepcopy(t)
                 if compact:
                     msg = runs.compact_message(tid, text, **self._flags())
@@ -1805,15 +1808,19 @@ class H(BaseHTTPRequestHandler):
                 store.state["messages"].append(msg)
                 payload.feed.publish_thread(store.state, tid)
                 store.persist()
-                return msg
+                snap_msg = copy.deepcopy(msg)
+                snap_thread = {"id": tid, "status": t.get("status"), "needs": t.get("needs", ""),
+                               "updated": t.get("updated", ""), "options": copy.deepcopy(t.get("options") or [])}
+                return msg, snap_msg, snap_thread
 
             with store.lock:
                 result = admit(text)
-            if isinstance(result, tuple):
+            if isinstance(result, tuple) and len(result) == 2:
                 return result
-            msg = result
+            msg, snap_msg, snap_thread = result
             extra = _after_send(tid, msg)
-            return 200, {"ok": True, "queued": True, "id": msg["id"], **({"compact": True} if compact else {}), **extra}
+            return 200, {"ok": True, "queued": True, "id": msg["id"], "message": snap_msg, "thread": snap_thread,
+                         **({"compact": True} if compact else {}), **extra}
 
         if self.path == "/api/threads/from-text":
             # right-click "new thread from this": made straight away, next to whatever else is running.

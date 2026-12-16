@@ -32,8 +32,11 @@ def summarize_then_settle(msg: Message) -> None:
 
 
 def summary_note(prompt: str, tid: str) -> dict[str, Any]:
-    """Try local drivers in order. A failed or malformed reply cannot hide the answer."""
-    for engine in (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY):
+    """Try local drivers in settings/continuity order. A failed or malformed reply cannot hide the answer."""
+    preferred = continuity.order("work") if continuity.enabled() else []
+    fallback = (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY)
+    chain = list(dict.fromkeys([*preferred, *fallback]))
+    for engine in chain:
         try:
             if continuity.is_out(engine) or continuity.over_cap(engine, tid) or agents.engine_missing(engine):
                 continue
