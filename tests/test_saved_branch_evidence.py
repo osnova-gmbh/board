@@ -111,7 +111,7 @@ def test_successful_real_creation_and_origin_push_recover_stale_record(evidence,
 
 
 @pytest.mark.parametrize("variant", ["no-start", "no-end", "failed", "mismatch", "repeated-start", "other-run",
-    "other-thread", "other-repo", "backfilled", "guessed", "no-launch", "nested", "fork-pushurl", "wrong-cwd"])
+    "other-thread", "other-repo", "backfilled", "guessed", "no-launch", "nested", "fork-pushurl", "fork-fetchurl", "wrong-cwd", "ambiguous-shell"])
 def test_incomplete_forged_and_cross_context_evidence_refuses(evidence, variant):
     own, data, logs, _, _, git, execute, events, save, _, info = evidence
     assert execute("switch", "-c", info["headRefName"]).returncode == 0
@@ -145,6 +145,11 @@ def test_incomplete_forged_and_cross_context_evidence_refuses(evidence, variant)
         stream = [{"type": "result", "result": json.dumps(stream)}]
     elif variant == "fork-pushurl":
         git("config", "remote.origin.pushurl", "https://github.com/fork/repo.git")
+    elif variant == "fork-fetchurl":
+        git("config", "--add", "remote.origin.url", "https://github.com/fork/repo.git")
+    elif variant == "ambiguous-shell":
+        for event in stream:
+            event["item"]["command"] += " 2>/dev/null"
     elif variant == "wrong-cwd":
         stream[0]["item"]["cwd"] = str(data)
         stream[1]["item"]["cwd"] = str(data)
@@ -183,3 +188,26 @@ def test_existing_other_thread_claim_and_fork_refuse(evidence):
     (folder / "TOTHER.json").write_text(json.dumps([info["headRefName"]]))
     assert not verify(evidence)
     assert not own.has_record("TEVIDENCE")
+
+
+@pytest.mark.parametrize("mode", ["dry-run", "another-remote"])
+def test_successful_dry_run_or_non_origin_push_does_not_grant(evidence, mode):
+    _, _, _, _, bare, git, execute, _, save, _, info = evidence
+    execute("switch", "-c", info["headRefName"])
+    if mode == "dry-run":
+        assert execute("push", "--dry-run", "origin", info["headRefName"]).returncode == 0
+    else:
+        git("remote", "add", "fork", str(bare))
+        assert execute("push", "fork", info["headRefName"]).returncode == 0
+    save()
+    assert not verify(evidence)
+
+
+def test_explicit_git_worktree_context_uses_the_same_repository(evidence):
+    own, _, _, repo, _, git, execute, _, save, _, info = evidence
+    worktree = repo.parent / "feature-worktree"
+    git("worktree", "add", "-b", info["headRefName"], str(worktree))
+    assert execute("-C", str(worktree), "push", "origin", info["headRefName"]).returncode == 0
+    save()
+    assert verify(evidence)
+    assert own.pushed_of("TEVIDENCE") == {info["headRefName"]}

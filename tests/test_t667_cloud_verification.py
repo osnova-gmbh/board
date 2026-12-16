@@ -178,6 +178,9 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
     thread = {"cloud": True, "engine": "codex", "created": "2026-02-01T00:00:00Z", "cwd": str(repo)}
     monkeypatch.setitem(store.state["threads"], "T667", thread)
     try:
+        moved = cloudmerge.request("T667", "org/repo", 12, "b" * 40)
+        assert not moved["ok"] and "moved" in moved["reason"]
+        assert not own.has_record("T667")
         result = cloudmerge.request("T667", "org/repo", 12, "a" * 40)
         assert result["ok"] and result["queued"]
         assert info["comments"][0]["body"] == "/trunk merge"

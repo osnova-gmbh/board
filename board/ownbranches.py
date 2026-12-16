@@ -261,7 +261,7 @@ def record_pushed(tid: str, command: str) -> None:
 
 def _pushes_in_repo(command: str, cwd: str, repo: str) -> list[str]:
     """Only a single direct Git command in the recorded repository can supply a receipt."""
-    if len(policy.pieces(command)) != 1:
+    if len(policy.pieces(command)) != 1 or re.search(r"[;&|<>`$\n\r]", command):
         return []
     words = policy._words(command)
     if not words or words[0].lower() not in ("git", "git.exe"):
@@ -278,7 +278,8 @@ def _pushes_in_repo(command: str, cwd: str, repo: str) -> list[str]:
             index += 1
         else:
             return []
-    if index == len(words) or policy.repo_identity(cwd) != repo.lower():
+    origins = policy.repo_remote_map(cwd).get("origin", [])
+    if index == len(words) or not origins or any(policy._github_name(url) != repo.lower() for url in origins):
         return []
     # branches_made excludes force/reset/delete; branches_pushed excludes forks,
     # dry runs and unnamed destinations. Neither alone is sufficient.
