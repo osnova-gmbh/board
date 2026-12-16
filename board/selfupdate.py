@@ -703,7 +703,7 @@ def health_info() -> dict[str, Any]:
 
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
-    from . import orch
+    from . import orch, watchdog
     folder, effective_mode = _rev("HEAD"), mode()
     off = effective_mode == "off"
     why = "turned off" if off else _s["why"]
@@ -711,4 +711,5 @@ def view() -> dict[str, Any]:
             "target": str(_s.get("target") or "")[:7], "enabled": effective_mode == "auto",
             "saveProblem": store.save_problem(),     # state.json or board.db fault: the page's header says so
             "saveFault": store.save_fault_view(),
-            "watches": orch.watch_health()}
+            "watches": orch.watch_health(),
+            "watchdog": watchdog.health()}
