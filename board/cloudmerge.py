@@ -90,11 +90,17 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     branch = str(info.get("headRefName") or "")
     from . import cloud
     native = cloud.provider(t) in ("codex", "antigravity")
-    owned = branch in ownbranches.of(tid)
-    if (native or not owned) and not info.get("isCrossRepository") and not PROTECTED.match(branch):
-        user = VIEW(["api", "user"], cwd)
-        login = str(user.get("login") or "") if isinstance(user, dict) else ""
-        owned = ownbranches.verify_cloud(tid, t, repo, pr, info, login)
+    if native:
+        owned = ownbranches.verify_cloud(tid, t, repo, pr, info, "")
+    else:
+        owned = branch in ownbranches.of(tid)
+    if native and not owned and info.get("isCrossRepository") is False and not PROTECTED.match(branch):
+        return (f"pull request #{pr} is not this thread's own: no matching saved successful origin-push evidence for "
+                f"{branch or '(unknown)'} in this thread's repository runs. PR authorship, dates and names do not prove "
+                "ownership. Use this same thread's command-reporting runner to create and push a fresh feature branch "
+                "carrying the task commits (local execution requires the user's choice); do not replay commands or "
+                "edit ownership records. If saved commands exist, check the thread/run/repository launch binding "
+                "and matching command completion."), ""
     if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""

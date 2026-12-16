@@ -27,17 +27,13 @@ def facts():
             "commits": [{"committedDate": "2026-02-02T00:00:00Z", "oid": "a" * 40}]}
 
 
-def test_attribution_persists_and_logs_without_tool_events(board):
+def test_pr_metadata_without_tool_events_never_grants_ownership(board):
     own, _store, _, data = board
     thread = {"cloud": True, "engine": "codex", "created": "2026-02-01T00:00:00Z"}
     assert own.of("T667") == frozenset()
-    assert own.verify_cloud("T667", thread, "org/repo", 12, facts(), "owner")
-    assert own.of("T667") == {"fix/t667-cloud"}
-    saved = json.loads((data / "own-branches/T667.json").read_text())
-    assert saved["attributions"][0]["basis"] == "thread-slug"
-    assert "cloud-branch-attributed" in (data / "decisions.jsonl").read_text()
-    own.record("T667", "git switch -c fix/another")
-    assert json.loads((data / "own-branches/T667.json").read_text())["attributions"] == saved["attributions"]
+    assert not own.verify_cloud("T667", thread, "org/repo", 12, facts(), "owner")
+    assert own.of("T667") == frozenset()
+    assert not (data / "decisions.jsonl").exists()
 
 
 @pytest.mark.parametrize("change", [
@@ -61,7 +57,7 @@ def test_other_thread_claim_and_authenticated_author(board):
     thread = {"cloud": True, "engine": "codex", "created": "2026-02-01T00:00:00Z"}
     assert not own.verify_cloud("T667", thread, "org/repo", 12, facts(), "owner")
     assert own.claimed_elsewhere("T667", "fix/t667-cloud")
-    assert own.verify_cloud("T667", thread, "org/repo", 12, {**facts(), "headRefName": "feature/new"}, "owner")
+    assert not own.verify_cloud("T667", thread, "org/repo", 12, {**facts(), "headRefName": "feature/new"}, "owner")
 
 
 @pytest.mark.parametrize("admission", [
@@ -104,6 +100,34 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
     subprocess.run(["git", *own.config.GIT_SAFE, "init", str(repo)], check=True, capture_output=True)
     subprocess.run(["git", *own.config.GIT_SAFE, "-C", str(repo), "remote", "add", "origin", "https://github.com/org/repo.git"],
                    check=True, capture_output=True)
+    # Record real successful Git commands, using a local bare transport mirror.
+    import os
+    import shlex
+    bare = data / "origin.git"
+    global_config = data / "gitconfig"
+    global_config.write_text(f'[url "{bare.as_posix()}"]\n\tinsteadOf = https://github.com/org/repo.git\n')
+    environment = {**os.environ, "GIT_CONFIG_GLOBAL": str(global_config), "GIT_CONFIG_NOSYSTEM": "1"}
+    events = []
+
+    def git(*args):
+        command = ["git", *own.config.GIT_SAFE, *args]
+        iid = str(len(events))
+        events.append({"type": "item.started", "item": {
+            "type": "command_execution", "id": iid, "command": shlex.join(command)}})
+        result = subprocess.run(command, cwd=repo, env=environment, capture_output=True, text=True, check=True)
+        events.append({"type": "item.completed", "item": {"type": "command_execution", "id": iid,
+            "command": shlex.join(command), "exit_code": result.returncode, "status": "completed"}})
+        return result.stdout.strip()
+
+    git("init", "--bare", str(bare))
+    git("config", "user.name", "Evidence test")
+    git("config", "user.email", "evidence@example.test")
+    git("commit", "--allow-empty", "-m", "base")
+    git("switch", "-c", "fix/t667-cloud")
+    git("push", "origin", "fix/t667-cloud")
+    (data / "T667-proof.jsonl").write_text("\n".join(json.dumps(e) for e in events))
+    (data / "usage.jsonl").write_text(json.dumps({"ev": "start", "thread": "T667", "run": "proof",
+        "cwd": str(repo), "repo": "org/repo"}))
     policy_file = data / "policy.json"
     policy_file.write_text(json.dumps({"repo_rules": [{"repo": "org/repo", "allow": ["admin-merge"]}]}))
     monkeypatch.setattr(policy, "POLICY_FILE", policy_file)
@@ -154,13 +178,16 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
     thread = {"cloud": True, "engine": "codex", "created": "2026-02-01T00:00:00Z", "cwd": str(repo)}
     monkeypatch.setitem(store.state["threads"], "T667", thread)
     try:
+        moved = cloudmerge.request("T667", "org/repo", 12, "b" * 40)
+        assert not moved["ok"] and "moved" in moved["reason"]
+        assert not own.has_record("T667")
         result = cloudmerge.request("T667", "org/repo", 12, "a" * 40)
         assert result["ok"] and result["queued"]
         assert info["comments"][0]["body"] == "/trunk merge"
         assert "Trunk Merge Queue" in cloudmerge.reply_text("org/repo", 12, "a" * 40, result)
         assert cloudmerge.request("T667", "org/repo", 12, "a" * 40)["already"]
         info["createdAt"] = "2026-01-01T00:00:00Z"
-        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        assert cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
         info["createdAt"] = facts()["createdAt"]
         assert len([a for a in received if a[:2] == ["pr", "comment"]]) == 1
         (data / "own-branches/T667.json").unlink()
@@ -173,7 +200,7 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
         info["headRefName"] = "fix/t667-cloud"
         (data / "own-branches/T667.json").unlink()
         info["createdAt"] = "2026-01-01T00:00:00Z"
-        assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
+        assert cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
         info["createdAt"] = facts()["createdAt"]
         (data / "own-branches/T9.json").write_text(json.dumps(["fix/t667-cloud"]))
         assert not cloudmerge.request("T667", "org/repo", 12, "a" * 40)["ok"]
