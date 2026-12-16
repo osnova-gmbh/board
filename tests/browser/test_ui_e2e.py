@@ -936,6 +936,10 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             shot("stats")
             contrast(".st-label,.st-val,.st-sub,.dash-chip,.dash-note")
             page.locator(".dash-svg").scroll_into_view_if_needed()
+            if theme == "dark" and width == 390:
+                # Dense comparisons must scroll in their own region, not squeeze labels into one-letter columns.
+                assert page.locator(".cmp-tab").first.bounding_box()["width"] >= 800
+                assert page.locator(".cmp").first.bounding_box()["width"] <= width
             shot("stats-chart")
             page.locator("#dash-open").click()
             if theme == "dark":

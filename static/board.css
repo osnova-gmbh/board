@@ -744,3 +744,8 @@ html.dark .decisions-preset{background:var(--field);color:var(--ink);border-colo
 html.dark .decisions-preset:hover{background:var(--btn-hover)}
 html.dark .decisions-preset[aria-pressed="true"]{background:var(--green);color:var(--paper);border-color:var(--green)}
 html.dark dialog.fv::backdrop{background:#0009}
+
+/* Keep dense Stats comparison tables readable in the evening palette on phones. */
+html.dark .cmp{overflow-x:auto}
+html.dark .cmp-tab{min-width:800px;table-layout:auto}
+html.dark .cmp-tab th,html.dark .cmp-tab td{overflow-wrap:normal}
