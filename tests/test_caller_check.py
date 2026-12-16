@@ -160,7 +160,17 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
     def test_actual_intake_child_can_ask_at_startup_next_to_the_busy_main_run(self):
         self.request('/api/send', {'thread': 'ORCH', 'text': 'Main work FAKE-SLOW 120', 'request_id': 'main'})
         self.until(self.records, bool)
-        self.request('/api/send', {'thread': 'ORCH', 'text': 'Independent intake work FAKE-SLOW 120', 'request_id': 'intake'})
+        admitted = []
+        for key, text in (('intake', 'Independent intake work FAKE-SLOW 120'),
+                          ('correction', 'Correction to the independent intake task')):
+            body = {'thread': 'ORCH', 'text': text, 'request_id': key}
+            _, raw = self.request('/api/send', body)
+            receipt = json.loads(raw)
+            self.assertTrue(receipt['queued'])
+            self.assertEqual(receipt['message']['text'], text)
+            self.assertEqual(receipt['thread']['id'], 'ORCH')
+            self.assertEqual(json.loads(self.request('/api/send', body)[1])['id'], receipt['id'])
+            admitted.append(receipt['id'])
         records = self.until(self.records, lambda rows: len(rows) == 2)
         self.assertEqual([row['status'] for row in records], [200, 200], records)
         saved = self.until(self.snapshot, lambda state: bool(state['threads']['ORCH'].get('intakeLane', {}).get('cur', {}).get('pid')))
@@ -174,6 +184,14 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
             self.assertIsNotNone(chain)
             self.assertIn(roots[record['run']], chain)
             self.assertNotIn(next(pid for run, pid in roots.items() if run != record['run']), chain)
-        self.assertEqual(sorted(message['state'] for message in saved['messages']), ['intake', 'running'])
+        self.assertEqual(sorted(message['state'] for message in saved['messages']), ['intake', 'merged', 'running'])
+        by_id = {message['id']: message for message in saved['messages']}
+        self.assertEqual(by_id[admitted[0]]['merged'], [admitted[1]])
+        self.assertEqual(by_id[admitted[1]]['mergedInto'], admitted[0])
+        provider_calls = [json.loads(line) for line in (self.data / 'provider' / 'calls.jsonl').read_text(encoding='utf-8').splitlines()]
+        intake_prompts = [call['text'] for call in provider_calls if call['kind'] == 'run'
+                          and 'Independent intake work' in call['text']]
+        self.assertEqual(len(intake_prompts), 1)
+        self.assertIn('Correction to the independent intake task', intake_prompts[0])
         self.request('/api/stop-all', {})
         self.until(self.snapshot, lambda state: not state['threads']['ORCH'].get('intakeLane', {}).get('cur'))

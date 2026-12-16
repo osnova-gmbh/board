@@ -1,5 +1,6 @@
 """HTTP admission at actual SQLite inbox capacity, without substituted limits."""
 import json
+import socket
 
 from test_relay_live import RelayBoard
 
@@ -75,3 +76,56 @@ print(json.dumps(True))
             self.release(seqs)
         _, receipt = self.send('not admitted', 'global')
         self.assertEqual([m['id'] for m in self.snapshot()['messages']], [receipt['id']])
+
+
+    def test_real_sqlite_writer_contention_refuses_cleanly_and_recovers(self):
+        before = self.snapshot()
+        locker = self.process(r'''
+import sqlite3,sys
+con=sqlite3.connect(sys.argv[1])
+try:
+    con.execute('BEGIN IMMEDIATE')
+    print('locked',flush=True)
+    sys.stdin.readline()
+finally:
+    con.rollback()
+    con.close()
+''', str(self.data / 'board.db'))
+        self.assertEqual(self.line(locker).strip(), 'locked')
+        try:
+            # WAL readers remain real and available while an actual other writer
+            # owns the transaction; admission fails without inventing a receipt.
+            self.request('/api/state')
+            headers, result = self.send('after contention', 'contention', expected=503)
+            self.assertEqual(result, {'error': 'capacity_unavailable'})
+            self.assertEqual(headers['Retry-After'], '1')
+            self.assertEqual(self.snapshot(), before)
+        finally:
+            locker.stdin.write('release\n')
+            locker.stdin.flush()
+            locker.wait(timeout=10)
+        _, receipt = self.send('after contention', 'contention')
+        self.assertEqual([m['id'] for m in self.snapshot()['messages']], [receipt['id']])
+
+    def test_real_slow_replay_reader_does_not_block_other_state_changes(self):
+        text = 'Large real replay payload. ' + 'x' * (10 * 1024 * 1024)
+        _, first = self.send(text, 'slow-reader')
+        body = json.dumps({'thread': 'T5', 'text': text, 'by': 'you', 'request_id': 'slow-reader'}).encode()
+        with socket.socket() as connection:
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            connection.settimeout(60)
+            connection.connect(('127.0.0.1', self.port))
+            head = (f'POST /api/send HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n'
+                    f'Origin: {self.origin}\r\nCookie: {self.cookie}\r\n'
+                    f'Content-Length: {len(body)}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n')
+            connection.sendall(head.encode() + body)
+            self.assertTrue(connection.recv(1, socket.MSG_PEEK))
+            try:
+                self.request('/api/threads/rename', {'thread': 'T6', 'title': 'changed while replay waits'})
+                self.assertEqual(self.snapshot()['threads']['T6']['title'], 'changed while replay waits')
+            finally:
+                # Closing the stalled client is real network fault injection; the
+                # production app.Server suppresses only the expected hangup.
+                connection.shutdown(socket.SHUT_RDWR)
+        self.assertEqual(self.send(text, 'slow-reader')[1]['id'], first['id'])
+        self.assertEqual([m['id'] for m in self.snapshot()['messages']], [first['id']])
