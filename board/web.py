@@ -423,7 +423,9 @@ class H(BaseHTTPRequestHandler):
                 return self._html(403, AGENT_PAGE)
             self.send_response(303)
             self.send_header("Set-Cookie", f"{COOKIE}={config.SESSION}; HttpOnly; SameSite=Strict; Path=/; Max-Age={COOKIE_MAX_AGE}")
-            self.send_header("Location", "/")
+            # Keep only a validated theme override across the first-visit cookie handoff.
+            theme = (parse_qs(url.query).get("theme") or [""])[0]
+            self.send_header("Location", f"/?theme={theme}" if theme in {"dark", "light"} else "/")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -511,7 +513,7 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path in ("/", "/index.html"):
+        if url.path in ("/", "/index.html"):
             body = pagefiles.read("static/index.html")      # last commit, not the working tree; no secret in the page: the cookie is the key
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")

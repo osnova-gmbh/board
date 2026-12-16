@@ -1,6 +1,6 @@
 body{margin:0}
 
-/* layout: two-pane frame — sticky chat panel left (the selected thread), thread table right. single light look by choice. */
+/* layout: two-pane frame — sticky chat panel left (the selected thread), thread table right. light by default, with an explicit evening theme. */
 :root{
   --table:#f4f2eb; --paper:#fbfaf5; --ink:#292d27; --muted:#595c53; --line:#d9d9cd; --row:#e0e3d6; --head:#555f49; --rule:#939d84;
   --green:#3b5948; --green-dark:#2f493a; --wash:#e7ecdf; --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277;
@@ -621,3 +621,71 @@ button.act.accept-button{padding-inline:8px}
   .toolbar .tab[aria-selected="true"]{padding-inline:4px}
   .toolbar .tab .n{margin-left:2px}
 }
+
+/* Academy-style compact theme control beside Settings. Sibling rules supply height and hover. */
+.board-menu{display:flex;align-items:center;gap:6px;flex:none}
+#theme-toggle{display:inline-grid;place-items:center;padding:0;color:var(--muted)}
+#theme-toggle:hover{color:var(--ink)}
+#theme-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#theme-toggle .theme-sun,html.dark #theme-toggle .theme-moon{display:none}
+html.dark #theme-toggle .theme-sun{display:block}
+
+/* Evening editorial palette. Keep every original light declaration above unchanged. */
+html.dark{
+  color-scheme:dark;
+  --table:#090b09; --paper:#0d0f0d; --ink:#f3f2ec; --muted:#b5bbaf; --line:#363e34; --row:#2c342a; --head:#bdc9b2; --rule:#65735b;
+  --green:#9bc9ac; --green-dark:#b5dfc2; --wash:#1d2b22; --btn:#222c24; --btn-hover:#304234; --btn-line:#718268;
+  --orange:#e0855f; --orange-dark:#ec9d7c; --warn-bg:#291e17; --warn-line:#92634d; --warn-ink:#f0b395; --mark:#65735b; --field:#171d18; --user:#c1d0b5;
+  --chart-1:#9bc9ac; --chart-2:#e0855f; --chart-3:#b0c592; --chart-4:#ddc170;
+  --chart-5:#91b8d7; --chart-6:#c6a4d5; --chart-7:#d9af95; --chart-8:#b5bbaf;
+  background:var(--table);
+  scrollbar-color:var(--btn-line) var(--paper);
+}
+html.dark *{scrollbar-color:var(--btn-line) var(--paper)}
+html.dark :focus-visible{outline-color:var(--green)}
+html.dark .marked::after{border-color:var(--line)}
+html.dark .composer textarea,html.dark .q-edit,html.dark .who-limit input,html.dark .who-add input,html.dark .who-rule-note{border-color:var(--btn-line)}
+html.dark textarea::placeholder,html.dark input::placeholder{color:var(--muted);opacity:1}
+html.dark .orb{background:var(--btn);border-color:var(--btn-line);box-shadow:0 3px 0 var(--row)}
+html.dark .orb::before{border-color:var(--rule)}
+html.dark .orb:hover{background:var(--btn-hover)}
+html.dark .live.on i{box-shadow:0 0 0 3px var(--wash)}
+html.dark .live.late i{background:var(--orange)}
+html.dark .table-container{background:var(--paper)}
+html.dark th,html.dark .who-h{border-bottom-color:var(--line)}
+html.dark tbody tr:hover,html.dark tbody tr.orch{background:var(--wash)}
+html.dark tbody tr[aria-selected="true"]{background:var(--btn-hover)}
+html.dark .row-now,html.dark .row-miss,html.dark .screen .sc-now,html.dark .who-about{color:var(--muted)}
+html.dark .empty strong{color:var(--head)}
+/* Keep subdued rows readable: the light theme's .55 opacity loses AA contrast on dark paper. */
+html.dark tr.snoozed td{opacity:.85}
+html.dark tr.snoozed td:has(.snooze-menu){opacity:1}
+html.dark .act.primary,html.dark .scr-b.primary,html.dark .who-pick input:checked+span,html.dark .dash-chip[aria-pressed="true"]{color:var(--paper)}
+html.dark .pill.stuck{color:var(--table)}
+html.dark .key,html.dark .done-ico{background:var(--btn);border-color:var(--btn-line)}
+html.dark .key:hover:not(:disabled),html.dark .key[aria-pressed="true"],html.dark .done-ico:hover,html.dark .done-ico.is-pinned{background:var(--btn-hover)}
+html.dark #panel-view[aria-pressed="true"],html.dark .done-ico.is-done{background:var(--green)}
+html.dark #compactkey svg{stroke:var(--green)}
+html.dark .screen,html.dark .who-ask{background:var(--field)}
+html.dark .screen .sc-cta{color:var(--green)}
+html.dark .screen.need{background:var(--warn-bg);border-color:var(--warn-line)}
+html.dark .screen.done{background:var(--wash);border-color:var(--btn-line)}
+html.dark .screen.followups{background:#17232c;border-color:#7599b5}
+html.dark .done-ico.is-snoozed{background:var(--warn-bg)}
+html.dark .snooze-menu{border-color:var(--btn-line)}
+html.dark .snooze-menu button:hover,html.dark .snooze-menu button:focus-visible{background:var(--btn-hover)}
+html.dark tr.pinned td:first-child{box-shadow:inset 3px 0 0 var(--btn-line)}
+html.dark dialog.who::backdrop{background:#0009}
+html.dark #who{background:var(--paper);color:var(--ink)}
+html.dark .settings-tabs,html.dark .settings-field,html.dark .usage-engine{border-color:var(--line)}
+html.dark .settings-tabs button{color:var(--ink)}
+html.dark .settings-tabs [aria-selected="true"]{color:var(--green);box-shadow:inset 0 -3px var(--green)}
+html.dark .settings-field input,html.dark .settings-field select,html.dark .settings-field textarea,html.dark #settings-paths input{background:var(--field);color:var(--ink);border-color:var(--btn-line)}
+html.dark .settings-card{background:var(--field)}
+html.dark .usage-engine small{color:var(--muted)}
+html.dark .settings-footer .button{background:var(--green);color:var(--paper)}
+html.dark .settings-footer .button:hover{background:var(--green-dark)}
+html.dark .cmp input[type=date]{background:var(--field);color:var(--ink);border:1px solid var(--btn-line)}
+/* Dark ink on Academy terracotta is over 7:1; white ink on this orange would fail. */
+html.dark button.accept-button.accept-button{color:var(--table);box-shadow:0 4px 12px #0005}
+html.dark button.accept-button.accept-button:active:not(:disabled){box-shadow:0 1px 3px #0005}

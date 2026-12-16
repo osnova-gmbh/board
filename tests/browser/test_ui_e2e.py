@@ -681,3 +681,191 @@ def test_orch_lost_receipt(tmp_path):
         messages = page.request.get(url + "/api/state").json()["messages"]
         assert [(m["thread"], m["id"], m["state"]) for m in messages] == [("ORCH", retry["id"], "failed")]
         browser.close()
+
+
+def theme_contrast(page, selector, minimum=4.5):
+    """Measure rendered ink against composited ancestor backgrounds, including snoozed opacity."""
+    samples = page.locator(selector).evaluate_all("""nodes => {
+      const rgb=s=>(s.match(/[\\d.]+/g)||[]).map(Number);
+      const blend=(a,b)=>a.slice(0,3).map((v,i)=>v*(a[3]??1)+b[i]*(1-(a[3]??1)));
+      return nodes.filter(el=>el.getClientRects().length&&!el.matches(':disabled')&&!el.closest('[hidden]')).map(el=>{
+        let chain=[],opacity=1;
+        for(let n=el;n;n=n.parentElement) chain.unshift(n);
+        let bg=[9,11,9];
+        for(const n of chain){const s=getComputedStyle(n);bg=blend(rgb(s.backgroundColor),bg);opacity*=+s.opacity;}
+        const color=rgb(getComputedStyle(el).color);color[3]=(color[3]??1)*opacity;
+        return {selector:el.id||el.className,text:(el.innerText||el.value||'').slice(0,70),ink:blend(color,bg),bg};
+      });
+    }""")
+
+    def luminance(rgb):
+        values = [v / 255 for v in rgb]
+        return sum((v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4) * weight
+                   for v, weight in zip(values, (.2126, .7152, .0722), strict=True))
+
+    assert samples, selector
+    for sample in samples:
+        a, b = sorted((luminance(sample["ink"]), luminance(sample["bg"])))
+        sample["ratio"] = round((b + .05) / (a + .05), 3)
+        assert sample["ratio"] >= minimum, sample
+    return samples
+
+
+@pytest.mark.parametrize("saved,query,blocked,want", [
+    (None, "", False, "light"),
+    ("dark", "", False, "dark"),
+    ("light", "dark", False, "dark"),
+    ("dark", "light", False, "light"),
+    ("dark", "invalid", False, "dark"),
+    (None, "dark", True, "dark"),
+    (None, "", True, "light"),
+])
+def test_theme_before_app_script(tmp_path, saved, query, blocked, want):
+    """The real head bootstrap must work before board.js, including the first sign-in redirect."""
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        ctx = browser.new_context(color_scheme="dark")  # The OS preference must not change the default.
+        ctx.add_init_script("""(() => {
+          const saved=SAVED, blocked=BLOCKED;
+          if(saved) localStorage.setItem('theme',saved);
+          if(blocked) for(const key of ['getItem','setItem']) Object.defineProperty(Storage.prototype,key,{value(){throw new Error('blocked storage')}});
+          window.themeAtStylesheet=null;
+          new MutationObserver(()=>{
+            if(!window.themeAtStylesheet&&document.querySelector('link[rel="stylesheet"]'))
+              window.themeAtStylesheet={dark:document.documentElement.classList.contains('dark'),meta:document.querySelector('meta[name="theme-color"]').content};
+          }).observe(document,{childList:true,subtree:true});
+          requestAnimationFrame(()=>window.firstThemePaint=document.documentElement.classList.contains('dark'));
+        })()""".replace("SAVED", json.dumps(saved)).replace("BLOCKED", json.dumps(blocked)))
+        page = ctx.new_page()
+        page.route("**/static/board.js", lambda route: route.fulfill(content_type="text/javascript", body=""))
+        response = page.goto(url + (f"/?theme={query}" if query else "/"))
+        expect(page.locator("html")).to_have_class("dark" if want == "dark" else "")
+        page.wait_for_function("window.themeAtStylesheet!==null&&window.firstThemePaint!==undefined")
+        assert page.evaluate("themeAtStylesheet") == {"dark": want == "dark", "meta": "#090b09" if want == "dark" else "#f4f2eb"}
+        assert page.evaluate("firstThemePaint") == (want == "dark")
+        if query in {"dark", "light"}:
+            assert response.request.redirected_from.response().headers["location"] == f"/?theme={query}"
+        if not blocked:
+            assert page.evaluate("localStorage.getItem('theme')") == (query if query in {"dark", "light"} else saved)
+        # Release the real application and verify the control still works when storage is denied.
+        page.unroute("**/static/board.js")
+        page.reload()
+        button = page.get_by_role("button", name=f"Switch to {'light' if want == 'dark' else 'dark'} version", exact=True)
+        expect(button).to_have_attribute("title", button.get_attribute("aria-label"))
+        button.focus()
+        button.press("Enter")
+        expect(page.locator("html")).to_have_class("" if want == "dark" else "dark")
+        ctx.close()
+        browser.close()
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_theme_surfaces_and_persistence(tmp_path, width, height):
+    OUT.mkdir(parents=True, exist_ok=True)
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["batches"] = {"theme-batch": {"id": "theme-batch", "topic": "Evening review"}}
+    for tid in ("T507", "T509"):
+        state["threads"][tid]["batch"] = "theme-batch"
+    state["threads"]["T508"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
+    state["messages"].append({"id": "theme-code", "thread": "T503", "state": "answered", "at": state["threads"]["T503"]["updated"],
+                              "text": "Inspect the export", "answer": "Export verified.\n\n```python\nprint('ready for review')\n```"})
+    path.write_text(json.dumps(state), encoding="utf-8")
+    screenshots, contrasts, errors = [], [], []
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(base_url=url, viewport={"width": width, "height": height},
+                                      record_video_dir=OUT / "theme-videos")
+        page = context.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto("/")
+        expect(page.locator("#rows tr[data-t]").first).to_be_visible()
+        expect(page.locator("html")).not_to_have_class("dark")
+        assert page.locator("body").evaluate("el=>getComputedStyle(el).backgroundColor") == "rgb(244, 242, 235)"
+        assert page.locator(".panel").evaluate("el=>getComputedStyle(el).backgroundColor") == "rgb(251, 250, 245)"
+        for theme in ("light", "dark"):
+            if theme == "dark":
+                page.get_by_role("button", name="Switch to dark version", exact=True).click()
+            label = f"Switch to {'dark' if theme == 'light' else 'light'} version"
+            button = page.get_by_role("button", name=label, exact=True)
+            expect(button).to_have_attribute("title", label)
+            expect(button.locator(".theme-moon" if theme == "light" else ".theme-sun")).to_be_visible()
+            expect(button.locator(".theme-sun" if theme == "light" else ".theme-moon")).to_be_hidden()
+            for pseudo in (None, "hover"):
+                if pseudo:
+                    button.hover()
+                for prop in ("height", "backgroundColor"):
+                    if not pseudo:
+                        assert button.evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop) == page.locator("#menu-btn").evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop)
+            prefix = f"theme-{theme}-{width}"
+
+            def shot(view, prefix=prefix):
+                capture(page, screenshots, f"{prefix}-{view}.png", "main" if view == "main" else view)
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+            def contrast(selector, minimum=4.5, theme=theme):
+                if theme == "dark":
+                    contrasts.extend(theme_contrast(page, selector, minimum))
+
+            page.locator('[data-f="all"]').click()
+            shot("main")
+            contrast(".row-name,.row-now,.row-goal,.row-miss,.row-wait,.row-why,.row-dim,.row-id,.row-snooze,.pill,.tab,.number")
+            contrast("#accept-done", 7)
+            page.locator("#accept-done").hover()
+            contrast("#accept-done", 7)
+            page.locator("#group-batches").click()
+            expect(page.locator(".batch-topic")).to_contain_text("Evening review")
+            shot("batches")
+            contrast(".batch-topic,.batch-prog")
+            page.locator("#group-batches").click()
+            if page.locator("#panel-view").get_attribute("data-view") == "chat":
+                page.locator("#panel-view").click()
+            page.locator('[data-t="T503"] .row-name').click()
+            expect(page.locator("#conv .perm").first).to_be_visible()
+            expect(page.locator("#conv .md-code")).to_contain_text("ready for review")
+            page.locator(".panel").evaluate("el=>el.scrollIntoView({block:'start'})")
+            shot("permission-chat")
+            contrast(".perm,.perm code,.md-code,#msg")
+            page.locator("#panel-view").click()
+            expect(page.locator("#screens")).to_be_visible()
+            page.locator("#scr-feed").press("Home")
+            shot("screens")
+            contrast(".scr-name,.scr-sub,.scr-body p,.scr-note,.scr-b:not(:disabled)")
+            page.locator("#panel-view").click()
+            page.locator("#menu-btn").click()
+            shot("menu")
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            for tab, suffix in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
+                page.get_by_role("tab", name=tab, exact=True).click()
+                shot("settings-" + suffix)
+                contrast(".settings-tabs button,.settings-card h3,.settings-field input,.settings-field select,.usage-engine small,.settings-footer .button")
+                for control in page.locator(".settings-tabs button,#who-x,#settings-save").all():
+                    rect = control.bounding_box()
+                    assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width and rect["y"] >= 0 and rect["y"] + rect["height"] <= height, rect
+            page.locator("#who-x").click()
+            page.locator("#new-thread").click()
+            shot("new-thread")
+            contrast(".nt-form label,.nt-form input,.nt-form textarea,.nt-form select")
+            page.keyboard.press("Escape")
+            page.locator("#dash-open").click()
+            expect(page.locator(".st-row")).to_be_visible()
+            shot("stats")
+            contrast(".st-label,.st-val,.st-sub,.dash-chip,.dash-note")
+            page.locator("#dash-open").click()
+            if theme == "dark":
+                assert page.evaluate("localStorage.getItem('theme')") == "dark"
+                page.reload()
+                expect(page.locator("html")).to_have_class("dark")
+                expect(page.locator('meta[name="theme-color"]')).to_have_attribute("content", "#090b09")
+                page.get_by_role("button", name="Switch to light version", exact=True).click()
+                page.reload()
+                expect(page.locator("html")).not_to_have_class("dark")
+                assert page.evaluate("localStorage.getItem('theme')") == "light"
+        context.close()
+        video = str(Path(page.video.path()).resolve())
+        browser.close()
+    assert not errors
+    (OUT / f"theme-manifest-{width}.json").write_text(json.dumps({
+        "screenshots": screenshots, "contrasts": contrasts, "video": video, "errors": errors,
+    }, indent=2), encoding="utf-8")
