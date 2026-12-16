@@ -235,3 +235,145 @@ Therefore the precise conclusion is **all executed checks passed; no required
 GitHub checks were reported by the CLI; not all Trunk-listed checks executed**.
 A green workflow is not evidence that the skipped suites ran. The PR still
 reports `REVIEW_REQUIRED`, and no merge or protection bypass was performed.
+
+## FinishedMessageConflict diagnosis — Decision 46yr5vad
+
+The failure is inherited, not introduced by this documentation branch. The failed
+head `53f7f87e596e95a9c0c310eeff0617ea94d9dd49` and its reported PR base
+`251d333aff0ffef9c2e08f444e318b311bf2dbea` contain the identical
+`tests/test_decide_and_ask.py` blob `0c7ce4af07dd554aeb00796da4805d24744b8c66`.
+`git diff --name-only 251d333a...53f7f87e -- board tests .github` is empty: no
+branch-authored application, test or workflow change caused the discrepancy.
+
+The original setup reset only memory:
+
+```python
+store.state.clear()
+store.state.update({"threads": {}, "messages": [], "permissions": []})
+```
+
+The test calls `self.setUp()` within each subtest and `answered()` reuses `m0`
+with timestamps from `time.gmtime(time.time() - ago_s)`. Its previous finished
+`m0` remained in the real SQLite snapshot. Crossing a wall-clock second makes
+the newly reused record differ in `answeredAt`, `at` and `startedAt`. The real
+store correctly rejects that mutation:
+
+```python
+if rid in old and message_finished(previous := json.loads(old[rid][1])):
+    if canonical(message_content(previous)) != canonical(message_content(item)):
+        ...
+        raise FinishedMessageConflict(...)
+```
+
+Source references: [original setup and timestamp construction](https://github.com/osnova-gmbh/board/blob/251d333aff0ffef9c2e08f444e318b311bf2dbea/tests/test_decide_and_ask.py#L25),
+[subtest loop](https://github.com/osnova-gmbh/board/blob/251d333aff0ffef9c2e08f444e318b311bf2dbea/tests/test_decide_and_ask.py#L230),
+and [finished-message guard](https://github.com/osnova-gmbh/board/blob/251d333aff0ffef9c2e08f444e318b311bf2dbea/board/db.py#L237).
+The test deliberately uses a fake decision engine; the conflict reproduction
+exercises the real setup, decision function, disk persistence and SQLite guard.
+It is not a new native/model or live Board routing trial.
+
+### Paired reproduction against old base and current main
+
+The exact test is
+`NotDoneIsParked.test_a_note_that_still_names_something_open_takes_complete_back`.
+An initial bare unittest invocation produced three different `needs` assertion
+failures because it lacked pytest's policy/settings isolation. That was not the
+CI failure. Repeating with `BOARD_POLICY=strict` and absent task-owned settings
+and authority paths matched `tests/conftest.py`'s isolation and passed naturally.
+This setup correction does not change application policy or sign-ins.
+
+The retained comparison script below ran the same unmodified method on the
+branch, the old reported base, and the newly merged upstream fix. Source exports
+were created with `git archive` under this worktree's ignored `.scratch` directory;
+no clone or source-branch modification was needed. To reproduce the scheduling
+condition deterministically, the second run waited 1.05 real seconds before each
+original setup call. Time, storage, decisions and the immutability guard were not
+mocked. Each subprocess used a new task-owned temporary `BOARD_DATA`.
+
+| Source revision | Natural exact test | Same test with real clock waits |
+|---|---|---|
+| Documentation head `53f7f87e` | Exit 0 | Exit 1; exactly two FinishedMessageConflict subtest errors, matching CI fields |
+| Reported PR base `251d333a` | Exit 0 | Exit 1; same two errors and fields |
+| Current upstream main `4d8c7a5f` | Exit 0 | Exit 0; all three subtests passed |
+
+Both failed clock-wait runs reported:
+
+```text
+FinishedMessageConflict: Finished message m0 cannot be changed: answeredAt, at, startedAt
+Ran 1 test
+FAILED (errors=2)
+```
+
+### Upstream owner/fix and integration
+
+[T685 / PR #789](https://github.com/osnova-gmbh/board/pull/789) already fixed this
+exact isolation bug, merged as `4d8c7a5f28feba4b29ec0a479e8cc3ede0fef73e` at
+2026-12-16 12:00:23Z. Its description explicitly identifies manual `self.setUp()`
+inside subTest loops and `m0` across one-second ticks. The corrected setup states:
+
+```python
+with store.lock:
+    store._save_generation += 1
+    store._dirty.clear()
+    store.state.clear()
+    store.state.update({"threads": {}, "messages": [], "permissions": []})
+if config.STATE_FILE.with_name("board.db").exists():
+    with store._disk:
+        store.board_store().write_state({"threads": {}, "messages": [], "permissions": []})
+```
+
+[Exact upstream diff](https://github.com/osnova-gmbh/board/commit/4d8c7a5f28feba4b29ec0a479e8cc3ede0fef73e)
+clears SQLite consistently with memory and fences pending saves; it preserves the
+production finished-message guard. Main's check-run records for that commit show
+success for lint, compatibility, Ubuntu shards/aggregate, **Windows and UI**.
+Those are upstream main results, distinct from PR #792's skipped-job results.
+
+`git merge --no-edit origin/main` brought that existing fix and intervening main
+changes into the research branch without conflict. No new test/application fix,
+production prompt change or workflow-condition edit was authored here. The code
+changes in the merge belong to their upstream commits; the task-authored changes
+remain reports/evidence only relative to the updated base. The resulting branch's
+natural exact test passed in 0.093 seconds; the clock-wait test passed in 4.365
+seconds. The full decision-module result and the resulting head's CI checks are
+reported in the final delivery receipt. Review and original audit access limits
+remain separate obligations; no historical protocol verdict was upgraded.
+
+Reproduction commands (with `BOARD_SETTINGS` and `BOARD_AUTHORITY` set to absent
+paths under `.scratch/t765-diagnosis`, and `BOARD_POLICY=strict`):
+
+```sh
+python -I tests/test_decide_and_ask.py NotDoneIsParked.test_a_note_that_still_names_something_open_takes_complete_back
+python .scratch/t765-diagnosis/compare.py
+python -I .scratch/t765-diagnosis/compare.py "$PWD" timed
+python -I tests/test_decide_and_ask.py
+```
+
+Exact comparison script (report text only):
+
+```python
+import io,json,os,pathlib,runpy,subprocess,sys,tarfile,time,unittest,contextlib
+root=pathlib.Path.cwd();out=root/'.scratch/t765-diagnosis';runs=[]
+refs={'branch':'53f7f87e596e95a9c0c310eeff0617ea94d9dd49','reported-base':'251d333aff0ffef9c2e08f444e318b311bf2dbea','upstream-fixed':'4d8c7a5f28feba4b29ec0a479e8cc3ede0fef73e'}
+if len(sys.argv)>1:
+ folder=pathlib.Path(sys.argv[1]);timed=sys.argv[2]=='timed';os.chdir(folder)
+ os.environ['BOARD_POLICY']='strict';os.environ['BOARD_SETTINGS']=str(out/'absent-settings.json');os.environ['BOARD_AUTHORITY']=str(out/'absent-authority.md')
+ sys.path.insert(0,str(folder));mod=runpy.run_path(str(folder/'tests/test_decide_and_ask.py'));cls=mod['NotDoneIsParked']
+ if timed:
+  original=cls.setUp
+  def wall_clock_setup(self):
+   time.sleep(1.05)
+   original(self)
+  cls.setUp=wall_clock_setup
+ suite=unittest.TestSuite([cls('test_a_note_that_still_names_something_open_takes_complete_back')]);result=unittest.TextTestRunner(verbosity=2).run(suite);sys.exit(not result.wasSuccessful())
+for label,ref in refs.items():
+ folder=root if label=='branch' else out/label
+ if label!='branch':
+  folder.mkdir(exist_ok=True)
+  blob=subprocess.check_output(['git','archive',ref],cwd=root)
+  with tarfile.open(fileobj=io.BytesIO(blob)) as archive:archive.extractall(folder,filter='data')
+ for mode in ['natural','timed']:
+  cmd=[sys.executable,'-I',str(pathlib.Path(__file__).resolve()),str(folder),mode]
+  result=subprocess.run(cmd,cwd=root,capture_output=True,text=True);log=out/f'{label}-{mode}.log';log.write_text(result.stdout+result.stderr)
+  row={'source':label,'revision':ref,'mode':mode,'exit':result.returncode,'FinishedMessageConflict': 'FinishedMessageConflict' in log.read_text(),'log':str(log.relative_to(root))};runs.append(row);print(json.dumps(row),flush=True)
+(out/'comparison.json').write_text(json.dumps(runs,indent=2)+'\n')
+```
