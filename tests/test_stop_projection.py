@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import time
@@ -16,7 +17,7 @@ os.environ["BOARD_DATA"] = str(TMP)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[name]
-from board import config, holds, orch, payload, rounds, startwhen, status, stops, store, waits
+from board import config, holds, limits, orch, payload, probes, reviewgate, reviews, rounds, runs, startwhen, status, stops, store, waits
 assert config.DATA == TMP
 
 NOW = 1797206400  # 2026-12-14T00:00:00Z
@@ -217,4 +218,71 @@ def test_real_park_retains_ground_and_clock(ground):
     assert value["kind"] == "park"
     assert value["since"] == t["parked"]["at"]
     assert value["owner"] == ("board" if ground and ground["on"] == "outside" else "user")
+    assert store.state == before
+
+
+@pytest.mark.parametrize("child_kind", ["probe", "review"])
+@pytest.mark.parametrize("overlap", [{"needs": "old question"}, {"complete": True},
+                                    {"parked": {"on": "you", "note": "old park", "at": PAST}},
+                                    {"snoozeUntil": "2099-01-01T00:00:00Z"}])
+def test_real_child_setters_project_wait_before_stale_parent_fields(tmp_path, monkeypatch, child_kind, overlap):
+    t = {"id": "T2", "title": "parent", "status": "need", "cwd": str(tmp_path),
+         "run": "idle", "engine": "claude", **copy.deepcopy(overlap)}
+    message = {"id": "m1", "thread": "T2", "state": "answered", "answer": "work", "summary": "work"}
+    store.state = {"threads": {"T2": t}, "messages": [message], "permissions": []}
+    store.procs.clear()
+    launched = []
+    # Only the external provider launch is intercepted. Parent/child setters,
+    # snapshot, payload and persistence all execute their real implementations.
+    monkeypatch.setattr(runs, "start_run", lambda tid, msg: launched.append(tid))
+    if child_kind == "probe":
+        child = probes.start_probe("T2", t, {"title": "check", "question": "inspect only"}, tmp_path, "verify")
+        assert t["needs"] == f"waiting for probe {child}"
+    else:
+        child = reviews.spawn_review("T2", message, "quality")
+    assert launched == [child]
+    assert child in store.state["threads"]
+    assert t["waitingProbe" if child_kind == "probe" else "waitingReview"] == child
+    with store.lock:
+        store.save_and_push()
+    before = copy.deepcopy(store.state)
+    disk = (config.DATA / "state.json").read_bytes()
+
+    def saved_database():
+        database = sqlite3.connect((config.DATA / "board.db").as_uri() + "?mode=ro", uri=True)
+        try:
+            return tuple(database.iterdump())
+        finally:
+            database.close()
+
+    saved = saved_database()
+    value = payload.page_state(store.state)["threads"]["T2"]["effective"]
+    assert (value["blocker"], value["kind"], value["owner"]) == ("wait", child_kind, "board")
+    assert child in value["why"]
+    assert store.state == before
+    assert (config.DATA / "state.json").read_bytes() == disk
+    assert saved_database() == saved
+
+
+@pytest.mark.parametrize("setter", ["usage", "rest", "review-limit"])
+def test_real_limit_records_explain_reason_and_clock(setter):
+    t = {"id": "T2", "status": "need"}
+    message = {"id": "m1", "thread": "T2", "state": "answered", "answer": "work"}
+    store.state = {"threads": {"T2": t}, "messages": [message], "permissions": []}
+    store.procs.clear()
+    with store.lock:
+        if setter == "usage":
+            limits.hold("T2", t, message, "run", "unknown time")
+        elif setter == "rest":
+            limits.rest("T2", t, message, NOW + 600, "engine", "engine failed", event=False)
+        else:
+            reviewgate.mark_limit(t, "quality")
+    before = copy.deepcopy(store.state)
+    value = stops.effective_state(t, NOW)
+    record = t["reviewLimit" if setter == "review-limit" else "limit"]
+    assert value.since == record["at"]
+    assert value.why
+    assert value.kind == {"usage": "usage-limit", "rest": "engine", "review-limit": "review-limit"}[setter]
+    assert value.owner == ("orchestrator" if setter == "review-limit" else "board")
+    assert value.until == record.get("until", "")
     assert store.state == before
