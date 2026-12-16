@@ -102,11 +102,15 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     pr_recovery.track(repo, pr, tid, branch, default)
     if pr_recovery.review_required(repo, pr, tid, sha):
         return "the repaired head needs an independent quality review before landing", ""
+    return landing_gate(repo, pr, sha, cwd, default, rules, info, mergequeue.mode_for(repo, pr_info=info), pr_info)
+
+
+def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info):
+    """Shared protection, base freshness and CI gates after the caller verifies authority."""
     # GitHub's protected flag covers classic protection and applicable rulesets.
     protection = VIEW(["api", f"repos/{repo}/branches/{quote(default, safe='')}"], cwd)
     ordinary = isinstance(protection, dict) and protection.get("protected") is False
     state, base = policy.pr_check(str(pr), repo, cwd, sha)
-    mode = mergequeue.mode_for(repo, pr_info=info)
     if mode == "direct" and rules and not ordinary and (not isinstance(protection, dict) or protection.get("protected") is not True):
         return "the board could not verify branch protection", ""
     if not rules and (not ordinary or mode == "trunk-direct"):
@@ -134,6 +138,10 @@ def request(tid: str, repo: str, pr: int, sha: str) -> dict[str, Any]:
         return {"ok": False, "reason": why, "commit": ""}
     with store.lock:
         cwd = str((store.state["threads"].get(tid) or {}).get("cwd") or "")
+    return land_verified(tid, repo, pr, sha, cwd, mode, info)
+
+
+def land_verified(tid, repo, pr, sha, cwd, mode, info):
     res = mergequeue.land(repo, pr, sha, cwd, run=RUN, view=VIEW, mode=mode, pr_info=info)
     if res["ok"]:
         store.log_decision({"thread": tid, "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
