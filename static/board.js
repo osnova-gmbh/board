@@ -1350,7 +1350,7 @@
     if($("tab-decisions").getAttribute("aria-selected")==="true"){
       $("settings-status").textContent=line; $("settings-status").classList.toggle("err",cls==="err");
     }
-    f.className="who-foot"+(cls?" "+cls:""); f.innerHTML=`<span>${esc(line)}</span>`+(again?`<span class="who-again">${esc(again)}</span>`:""); }
+    f.className="who-foot"; f.innerHTML=again?`<span class="who-again">${esc(again)}</span>`:""; }
   // drawn from the server's description every time; what you were typing and where you were (data-k) stay
   function whoDraw(key){ const p=whoPol, body=$("who-body"); if(!p||!body) return;
     const act=document.activeElement, cur=act&&body.contains(act)&&act.dataset.k, typed=[...body.querySelectorAll("[data-dirty]")].map(i=>[i.dataset.k,i.value]);

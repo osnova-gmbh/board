@@ -80,6 +80,48 @@ class BoardCase(unittest.TestCase):
         return json.loads(self.request("/api/" + path, body, **kw)[1])
 
 
+class ManualUpdate(BoardCase):
+    def test_manual_update_reports_current_and_held_with_real_local_git(self):
+        import subprocess
+        from board import config, selfupdate
+
+        def git(folder, *args):
+            return subprocess.check_output(["git", *config.GIT_SAFE, "-c", "user.name=test",
+                "-c", "user.email=test@example.invalid", "-C", str(folder), *args], text=True,
+                stderr=subprocess.DEVNULL).strip()
+
+        origin, work, live = (self.data / name for name in ("origin.git", "work", "live"))
+        git(self.data, "init", "--bare", "-b", "main", str(origin))
+        git(self.data, "clone", str(origin), str(work))
+        (work / "app.txt").write_text("first")
+        git(work, "add", "app.txt")
+        git(work, "commit", "-m", "first")
+        git(work, "push", "origin", "main")
+        git(self.data, "clone", str(origin), str(live))
+        config.SETTINGS_FILE.write_text(json.dumps({"self_update": {"mode": "manual"}}))
+        selfupdate.REPO, selfupdate.LOG = live, self.data / "updates.jsonl"
+        selfupdate.mark_start()
+        original_head = git(live, "rev-parse", "HEAD")
+        self.start_server()
+        result = self.api("update-now", {})
+        self.assertEqual(result["state"], "current")
+        self.assertEqual(result["why"], "")
+        self.assertFalse(result["enabled"])  # manual work is allowed; automatic updates stay disabled
+        (work / "app.txt").write_text("next")
+        git(work, "commit", "-am", "next")
+        git(work, "push", "origin", "main")
+        (live / "app.txt").write_text("uncommitted local work")
+        result = self.api("update-now", {})
+        self.assertEqual(result["state"], "held")
+        self.assertIn("uncommitted changes", result["why"])
+        self.assertEqual(self.api("update")["why"], result["why"])
+        for mode in ("off", "auto"):  # fixture BOARD_SELF_UPDATE=0 also disables auto mode effectively
+            config.SETTINGS_FILE.write_text(json.dumps({"self_update": {"mode": mode}}))
+            self.assertEqual(self.api("update-now", {})["state"], "off")
+        self.assertEqual(git(live, "rev-parse", "HEAD"), original_head)
+        self.assertFalse(selfupdate.LOG.exists() and '"event": "applied"' in selfupdate.LOG.read_text())
+
+
 class Lifecycle(BoardCase):
     def setUp(self):
         super().setUp()

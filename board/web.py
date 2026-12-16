@@ -2085,7 +2085,8 @@ class H(BaseHTTPRequestHandler):
             blockers = selfupdate.busy()
             if blockers:
                 return self._json(409, {"error": "not now: " + "; ".join(blockers)})
-            return self._json(200, {"state": selfupdate.run_once(force=True), **selfupdate.view()})
+            state = selfupdate.run_once(force=True)
+            return self._json(200, {**selfupdate.view(), "state": state})
         if self.path == "/api/restart":            # the settings menu: restart the board process itself
             blockers = runs.restart_blockers()
             if blockers:

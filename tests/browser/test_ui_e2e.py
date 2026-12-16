@@ -23,6 +23,20 @@ from scale_state_500 import INTERNAL, PARENT, build
 OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
+def checkout_revision(root=ROOT):
+    """Source archives can run the browser gate without Git metadata."""
+    from board import config
+    try:
+        return subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=root,
+                                       text=True, stderr=subprocess.DEVNULL).strip() or "unknown"
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def test_manifest_revision_without_git_metadata(tmp_path):
+    assert checkout_revision(tmp_path) == "unknown"
+
+
 def _update_manifest(updater):
     """Cross-process locked, atomic read-modify-write for OUT/manifest.json under pytest-xdist."""
     OUT.mkdir(parents=True, exist_ok=True)
@@ -662,7 +676,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         note = page.get_by_label("note for t669-verification/disposable", exact=True)
         note.fill("persists after reload and restart")
         note.press("Enter")
-        expect(page.locator("#who-foot")).to_contain_text("saved")
+        expect(page.locator("#settings-status")).to_contain_text("saved")
+        expect(page.locator("#who-foot")).not_to_contain_text("saved")
         capture(page, screenshots, f"settings-{viewport_width}-repository.png", "Settings: repository controls")
         assert page.request.get(url + "/api/policy").json()["repo_rules"][0]["note"] == "persists after reload and restart"
         page.evaluate("document.fonts.ready")
@@ -672,7 +687,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
         page.get_by_label("the name of a production system", exact=True).fill("t669-production")
         page.locator("[data-who-name-add]").click()
-        expect(page.locator("#who-foot")).to_contain_text("saved")
+        expect(page.locator("#settings-status")).to_contain_text("saved")
+        expect(page.locator("#who-foot")).not_to_contain_text("saved")
         page.locator("#settings-save").click()
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
         saved = json.loads((tmp_path / "settings.json").read_text())
@@ -715,8 +731,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert Path(video).is_file()
         browser.close()
 
-    from board import config
-    revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    revision = checkout_revision()
     video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
 
     def _save_settings_manifest(manifest):
@@ -1257,8 +1272,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
         browser_version = browser.version
         browser.close()
     assert not errors
-    from board import config
-    revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    revision = checkout_revision()
     (OUT / f"theme-manifest-{width}.json").write_text(json.dumps({
         "revision": revision, "url": url, "browser": browser_version, "data": str(tmp_path),
         "settings": json.loads((tmp_path / "settings.json").read_text()), "policy": "strict",

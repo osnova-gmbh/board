@@ -322,6 +322,7 @@ dialog.who::backdrop{background:#292d2766}
 .who-sum{margin:4px 0 10px;font-size:12px;line-height:1.5;color:var(--muted)}
 .who-body{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;padding-right:8px;border-top:1px solid var(--rule)}
 .who-foot{flex:none;display:flex;flex-wrap:wrap;gap:2px 14px;border-top:1px solid var(--line);padding-top:8px;font:400 11px var(--mono);color:var(--muted)}
+.who-foot:empty{display:none}
 .who-foot.ok{color:var(--green)} .who-foot.err{color:var(--warn-ink)} .who-foot .who-again{color:var(--muted)}
 .who-h{margin:16px 0 0;padding-bottom:6px;color:var(--head);font:400 10px var(--mono);letter-spacing:.5px;border-bottom:1px solid #d1d6c6}
 .who-note{margin:8px 0;font-size:11px;line-height:1.55;color:var(--muted)}
