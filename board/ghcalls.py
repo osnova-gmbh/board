@@ -10,7 +10,9 @@ was refused by it. So the board
     a review's diff, asked once for a step someone waits on, still goes.
 Tests replace RUNNER (and set the clock with CLOCK)."""
 import json
+import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -27,8 +29,10 @@ RATE_LIMITED = re.compile(r"(?i)rate limit|HTTP 403: API rate|secondary rate")
 
 
 def _run(args: list[str], cwd: str | None, timeout: float) -> tuple[int, str, str]:
+    found = shutil.which("gh") if os.name == "nt" else None
+    gh_bin = os.path.abspath(found) if found else "gh"
     try:
-        p = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=timeout,
+        p = subprocess.run([gh_bin, *args], cwd=cwd or None, capture_output=True, text=True, timeout=timeout,
                            encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return -1, "", ""
