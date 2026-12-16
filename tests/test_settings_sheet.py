@@ -102,3 +102,101 @@ def test_protected_paths_use_enforcement_matcher():
     assert not problems
     assert policy._nt_covers(rules[0], "/repo/.env.local")
     assert not policy._nt_covers(rules[0], "/repo/src/app.py")
+
+
+def test_effective_defaults_match_runtime(tmp_path, monkeypatch):
+    from board import selfupdate
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    path.write_text('{"ci_watch": false}')
+    def shown(key):
+        return next(i["value"] for g in runsettings.describe()["groups"] for i in g["items"] if i["key"] == key)
+    assert shown("agents") == agents.threads_engine() == "codex"
+    monkeypatch.setenv("BOARD_SELF_UPDATE", "1")
+    assert shown("self_update.mode") == "auto" and selfupdate.enabled()
+    assert runsettings.save("self_update.mode", "manual") == ""
+    assert shown("self_update.mode") == "manual" and not selfupdate.enabled()
+    assert runsettings.save("self_update.mode", "auto") == ""
+    monkeypatch.setenv("BOARD_SELF_UPDATE", "0")
+    assert shown("self_update.mode") == "off" and not selfupdate.enabled()
+
+
+def test_paid_caps_block_real_dispatch_and_driver_before_launch(tmp_path, monkeypatch):
+    import time
+    from board import continuity
+    from board.engines import pi
+    from board.engines.base import RunContext
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"continuity": {"cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(usage, "LEDGER", tmp_path / "usage.jsonl")
+    t = {"id": "T1", "engine": "pi", "cwd": str(tmp_path), "run": "idle"}
+    msg = {"id": "m1", "thread": "T1", "text": "work", "state": "queued"}
+    monkeypatch.setattr(store, "state", {"threads": {"T1": t}, "messages": [msg]})
+    # Isolate only UI broadcasting; admission, disk ledger and driver execute real code.
+    monkeypatch.setattr(store, "save_and_push", lambda: None)
+    usage.LEDGER.write_text(json.dumps({"ev": "start", "run": "r1", "thread": "T1", "engine": "pi", "cost": 5, "at": time.time()}) + "\n")
+    runs.start_run("T1", msg)
+    assert msg["state"] == "failed" and "per thread" in msg["answer"]
+    assert not (tmp_path / "runs").exists()
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as process:
+        monkeypatch.setattr(store, "procs", {"T1": process})
+        monkeypatch.setattr(store, "log_decision", lambda _: None)
+        t.update(run="running", pid=process.pid)
+        queued = {"id": "m2", "thread": "T1", "text": "next", "state": "queued"}
+        runs.start_run("T1", queued)
+        assert queued["state"] == "queued" and t["run"] == "running"
+        process.stdin.close()
+    t.update(run="idle")
+    import pytest
+    with pytest.raises(RuntimeError, match="per thread"):
+        pi.ENGINE.plan_run(RunContext("T1", t, msg, "blocked", "work"))
+    assert "cost cap" in pi.ENGINE.ask("decide", str(tmp_path), summary_thread="T1")[1]["error"]
+    assert continuity.over_cap("codex", "T1") == ""  # subscription estimates do not enforce paid caps
+    # One-shot spend contributes to the same rolling day cap without inflating thread-run counts.
+    usage.record_call("decider", {"engine": "pi", "model": "deepseek", "effort": "low", "cost_usd": 15})
+    assert "per day" in continuity.over_cap("pi", "T9")
+    paid = next(r for r in usage.summary()["engines"] if r["engine"] == "pi")
+    assert paid["estimated_spend"] == 20 and paid["measured_calls"] == 1
+    assert not reviews.review_ready("pi")
+    assert len(usage.load()[0]) == 1
+    assert runsettings.save("continuity.cost_caps_usd.pi.per_day", 30) == ""
+    assert continuity.over_cap("pi", "T9") == ""
+    usage.LEDGER.write_text(json.dumps({"ev": "start", "run": "r2", "thread": "R1", "budget_thread": "T1", "engine": "pi", "cost": 5, "at": time.time()}) + "\n")
+    assert "per thread" in continuity.over_cap("pi", "T1")
+
+
+def test_paid_helper_records_one_invocation_and_enforces_its_cost(tmp_path, monkeypatch):
+    from board import continuity, tokenstats
+    from board.engines import pi
+
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"continuity": {"cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
+    monkeypatch.setattr(config, "SETTINGS_FILE", settings)
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(usage, "LEDGER", tmp_path / "usage.jsonl")
+    marker = tmp_path / "provider-starts"
+    event = {"type": "message_end", "message": {"role": "assistant", "model": "deepseek",
+             "content": [{"type": "text", "text": "ok"}],
+             "usage": {"input": 2, "output": 1, "cost": {"total": 5}}}}
+    cli = tmp_path / "provider.py"
+    cli.write_text("from pathlib import Path\n"
+                   f"with Path({str(marker)!r}).open('a') as f: f.write('started\\n')\n"
+                   f"print({json.dumps(event)!r})\n")
+    # Only the provider command is substituted; launch, parsing, ledger and caps are real.
+    monkeypatch.setattr(config, "pi_command", lambda: [sys.executable, str(cli)])
+    answer, info = pi.ENGINE.ask("summarize", str(tmp_path), model="deepseek", summary_thread="Tpaid")
+    assert answer == "ok" and info["cost_usd"] == 5
+    calls = usage.calls()
+    assert len(calls) == 1
+    assert len(tokenstats._ledger()[2]) == 1
+    assert usage.paid_calls()[0]["callId"] == calls[0]["callId"]
+    # Re-observing the same call's cost cannot double its contribution to a cap.
+    usage.record_call_cost(calls[0]["callId"], 5, "pi", "Tpaid")
+    measured = next(r for r in usage.summary()["engines"] if r["engine"] == "pi")
+    assert measured["estimated_spend"] == 5 and measured["measured_calls"] == 1
+    assert "per thread" in continuity.over_cap("pi", "Tpaid")
+    answer, info = pi.ENGINE.ask("again", str(tmp_path), summary_thread="Tpaid")
+    assert answer == "" and "cost cap" in info["error"]
+    assert marker.read_text() == "started\n"

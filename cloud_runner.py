@@ -397,7 +397,7 @@ def start(cfg):
                                    "events": [{"data": {"message": {"content": opener, "role": "user"},
                                                         "parent_tool_use_id": None, "session_id": "", "type": "user",
                                                         "uuid": str(uuid.uuid4())}}],
-                                   "session_context": {"model": cfg["model"], "allowed_tools": tools,
+                                   "session_context": {"model": cfg["model"], "effort": cfg.get("effort", "medium"), "allowed_tools": tools,
                                                        "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}}}}
     made = create(cfg, body)
     trig = (made.get("trigger") or {}).get("id")
@@ -537,7 +537,7 @@ def main():
         if not sid:
             sid, url, trig = start(cfg)
             emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"],
-                  "env": cfg.get("env_id")})
+                  "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
             say(f"· the cloud session started: {url}")
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
         send(cfg, sid, with_usage_step(cfg["text"], since))

@@ -570,10 +570,41 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         routes.nth(1).get_by_label("From engine", exact=True).select_option("codex")
         routes.nth(1).get_by_label("To engine", exact=True).select_option("antigravity")
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
+        page.get_by_label("Pi per-thread cap (USD)", exact=True).fill("6")
+        page.get_by_label("Pi per-day cap (USD)", exact=True).fill("21")
         page.locator('[data-preset=".env*"]').click()
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
         expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
         page.get_by_role("tab", name="Decisions", exact=True).click()
+        # Real repository CRUD, visible error feedback, and focused mobile geometry.
+        repo_input = page.get_by_label("repository (owner/name)", exact=True)
+        repo_input.fill("not a repository")
+        page.locator("[data-who-rule-add]").click()
+        expect(page.locator("#settings-status")).to_contain_text("a repository is owner/name")
+        expect(page.locator("#settings-status")).to_be_in_viewport()
+        capture(page, screenshots, f"settings-{viewport_width}-repository-error.png", "Settings: visible repository error")
+        repo_input.fill("t669-verification/disposable")
+        page.get_by_label("note for the new rule", exact=True).fill("real browser trial")
+        page.locator("[data-who-rule-add]").click()
+        expect(page.locator(".who-rule .who-title")).to_contain_text("t669-verification/disposable")
+        page.locator("[data-who-rule-add]").focus()
+        page.locator("[data-who-rule-add]").scroll_into_view_if_needed()
+        assert page.locator(".settings-content").evaluate("el => el.scrollWidth <= el.clientWidth && el.scrollLeft === 0")
+        assert page.locator("#who-body").evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.locator("[data-who-rule-step]").click()
+        expect(page.locator("#settings-status")).to_contain_text("a rule allows one step at least")
+        expect(page.locator("#settings-status")).to_be_in_viewport()
+        expect(page.locator("[data-who-rule-step]")).to_be_checked()
+        note = page.get_by_label("note for t669-verification/disposable", exact=True)
+        note.fill("persists after reload and restart")
+        note.press("Enter")
+        expect(page.locator("#who-foot")).to_contain_text("saved")
+        capture(page, screenshots, f"settings-{viewport_width}-repository.png", "Settings: repository controls")
+        assert page.request.get(url + "/api/policy").json()["repo_rules"][0]["note"] == "persists after reload and restart"
+        page.evaluate("document.fonts.ready")
+        for family in ("DM Sans", "JetBrains Mono", "Newsreader"):
+            assert page.evaluate("family => document.fonts.check('14px \"' + family + '\"')", family)
+        assert page.locator("body").evaluate("el => getComputedStyle(el).fontFamily").startswith('"DM Sans"')
         page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
         page.get_by_label("the name of a production system", exact=True).fill("t669-production")
         page.locator("[data-who-name-add]").click()
@@ -582,6 +613,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
         saved = json.loads((tmp_path / "settings.json").read_text())
         assert saved["local_runs_max"] == 7
+        assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
         assert saved["review_routing"]["matrix"]["claude"] == "codex"
         policy = json.loads((tmp_path / "policy.json").read_text())
         assert "t669-production" in policy["production_names"]
@@ -597,6 +629,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("120")
         expect(page.locator(".who-name")).to_contain_text("t669-production")
+        expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         for width in (viewport_width,):
             page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
             for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
@@ -641,6 +674,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         page.get_by_role("tab", name="Decisions", exact=True).click()
         expect(page.locator(".who-name")).to_contain_text("t669-production")
+        expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         browser.close()
 
     manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"
@@ -725,6 +759,51 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 page.screenshot(path=OUT / f"projection-{viewport_width}-restart-{restart}.png")
                 assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
                 ctx.close()
+        browser.close()
+
+
+@pytest.mark.parametrize("cap_kind", ["per_thread", "per_day"])
+def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
+    """The real send-now dispatcher refuses paid work before touching a CLI, even with continuity disabled."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    tid = "Tcap"
+    thread = {"id": tid, "title": "isolated paid admission", "goal": "verify cap", "engine": "pi", "cwd": str(tmp_path),
+              "status": "working", "run": "idle", "hold": {"by": "user", "why": "wait for test", "at": stamp}}
+    message = {"id": "cap-message", "thread": tid, "text": "do not launch a paid model", "state": "queued", "at": stamp}
+    (tmp_path / "state.json").write_text(json.dumps({"threads": {tid: thread}, "messages": [message], "permissions": [], "alwaysAllowed": {}}))
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False,
+        "cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
+    (tmp_path / "usage.jsonl").write_text(json.dumps({"ev": "start", "run": "past-paid-run", "thread": tid if cap_kind == "per_thread" else "Tother",
+        "engine": "pi", "cost": 5 if cap_kind == "per_thread" else 10, "at": time.time()}) + "\n"
+        + (json.dumps({"ev": "call", "engine": "pi", "cost": 10, "at": time.time()}) + "\n" if cap_kind == "per_day" else ""))
+    with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page()
+        page.goto(url)
+        response = page.request.post(url + "/api/send-now", data={"id": "cap-message"}, headers={"Origin": url})
+        assert response.status == 200, response.text()
+        usage = page.request.get(url + "/api/usage").json()
+        paid = next(r for r in usage["engines"] if r["engine"] == "pi")
+        assert paid["estimated_spend"] == (5 if cap_kind == "per_thread" else 20)
+        assert paid["measured_calls"] == (0 if cap_kind == "per_thread" else 1)
+        assert usage == page.request.get(url + "/api/stats").json()["usage"]
+        from board.db import SqliteBoardStore
+
+        disk = SqliteBoardStore(tmp_path / "board.db").read_state()
+        assert disk is not None
+        saved = next(m for m in disk["messages"] if m["id"] == "cap-message")
+        assert saved["state"] == "failed" and cap_kind.replace("_", " ") in saved["answer"]
+        assert disk["threads"][tid]["run"] == "idle"
+        assert not disk["threads"][tid].get("pid")
+        assert not (tmp_path / "runs").exists()
+        observed = page.request.get(url + "/api/state").json()["threads"][tid]
+        assert "cost cap" in observed["needs"]
+        browser.close()
+    with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page()
+        page.goto(url)
+        assert "cost cap" in page.request.get(url + "/api/state").json()["threads"][tid]["needs"]
         browser.close()
 
 
