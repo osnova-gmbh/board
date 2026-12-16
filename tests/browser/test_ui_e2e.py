@@ -1233,12 +1233,14 @@ def test_snoozed_screens(tmp_path, width):
                 page.reload()
                 screens()
                 expect(feed.locator("[data-scr-open]").nth(1)).to_be_attached()
+                # Live updates may append cards while End scrolls. Verify the
+                # card targeted by this keypress, rather than a moving last index.
+                last_key = feed.locator(".scr").last.get_attribute("data-key")
                 feed.press("End")
                 expect(card).to_have_count(0)
-                page.wait_for_function("""() => {
-                    const feed = document.getElementById("scr-feed");
-                    return Math.abs(feed.scrollLeft - feed.children[feed.children.length - 1].offsetLeft) < 2;
-                }""")
+                expect(page.locator("#scr-actions")).to_have_attribute("data-key", last_key)
+                expect(feed.locator(f'[data-key="{last_key}"]')).to_be_in_viewport(ratio=0.95)
+                expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
                 capture(page, [], f"snooze-{width}.png", "screens")
             with server(tmp_path, reset=False) as (url, _):
                 page.goto(url + "/#ORCH")
