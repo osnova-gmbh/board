@@ -1,6 +1,24 @@
 (function(){
   const $=id=>document.getElementById(id);
 
+  // The head script applies the saved theme before paint; read the actual class, as Academy does.
+  {
+    const button=$("theme-toggle"), root=document.documentElement;
+    function syncTheme(){
+      const dark=root.classList.contains("dark");
+      const label=dark?"Switch to light version":"Switch to dark version";
+      button.setAttribute("aria-label",label);
+      button.title=label;
+      document.querySelector('meta[name="theme-color"]').content=dark?"#090b09":"#f4f2eb";
+    }
+    button.addEventListener("click",()=>{
+      const dark=root.classList.toggle("dark");
+      try{localStorage.setItem("theme",dark?"dark":"light");}catch(e){/* blocked storage: this page still switches */}
+      syncTheme();
+    });
+    syncTheme();
+  }
+
   // Keep blank space equal to three quarters of the last visible thread row.
   (function(){
     const table=document.querySelector(".table-container table"), rows=$("rows"), gap=$("thread-gap");
@@ -2117,7 +2135,7 @@
   // ---- stats: threads per day, their size, the decisions that reached the user, and agent runs (GET /api/stats). read-only. it takes the
   // table's place until a tab is clicked or "stats" is clicked again
   const DASH_DIMS=[["engine","agent"],["model","model"],["effort","effort"],["repo","repository"],["where","local / cloud"],["kind","kind"]];
-  const DASH_COLORS=["#3b5948","#ad5c3a","#8aa07a","#c9a54a","#5a7d9a","#8f6f9e","#b98a6e","#74776d"];
+  const DASH_COLORS=["var(--chart-1,#3b5948)","var(--chart-2,#ad5c3a)","var(--chart-3,#8aa07a)","var(--chart-4,#c9a54a)","var(--chart-5,#5a7d9a)","var(--chart-6,#8f6f9e)","var(--chart-7,#b98a6e)","var(--chart-8,#74776d)"];
   const DASH_MAX=7;   // more values than this stack as "other"
   function dashUrl(q){ const p=new URLSearchParams({period:q.period,by:q.by}); for(const [k,v] of Object.entries(q.f||{})) if(v) p.append(k,v); return "/api/stats?"+p.toString(); }
   function dashSeries(d){ const s=d.series||[]; if(s.length<=DASH_MAX) return s;

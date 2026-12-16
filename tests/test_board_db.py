@@ -259,3 +259,43 @@ def test_core_schema_and_connection_configuration(tmp_path):
         assert columns["seq"] == "INTEGER" and columns["created_at"] == "TEXT"
         with pytest.raises(sqlite3.IntegrityError):
             con.execute("INSERT INTO principals (principal_id, issuer, subject) VALUES ('p1','issuer','subject'), ('p2','issuer','subject')")
+
+
+def test_escaped_surrogates_export_losslessly_through_api_and_cli(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    path, source, target = tmp_path / "board.db", tmp_path / "input.json", tmp_path / "export.json"
+    state = {"threads": {"T": {"title": chr(0xdfff)}},
+             "messages": [{"id": "m", "thread": "T", "text": chr(0xd800) + "é🙂"}],
+             "permissions": [], "extra": chr(0xdc00)}
+    source.write_text(json.dumps(state), encoding="utf-8")
+    repository = SqliteBoardStore(path)
+    import_json(repository, source)
+    target.write_text("previous export", encoding="utf-8")
+    export_json(repository, target)
+    assert json.loads(target.read_text(encoding="utf-8")) == state
+    target.write_text("previous export", encoding="utf-8")
+    result = subprocess.run([sys.executable, "-m", "board.db", "export", str(path), str(target)],
+                            cwd=root, env={**os.environ, "BOARD_DATA": str(tmp_path)},
+                            capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(target.read_text(encoding="utf-8")) == state
+    second = SqliteBoardStore(tmp_path / "restored.db")
+    import_json(second, target)
+    assert second.read_state() == state
+
+
+def test_export_write_failure_preserves_previous_file_and_cleans_temporary(tmp_path, monkeypatch):
+    repository = SqliteBoardStore(tmp_path / "board.db")
+    repository.write_state({"threads": {}, "messages": []})
+    target = tmp_path / "export.json"
+    original = b'{"previous": true}'
+    target.write_bytes(original)
+
+    def fail_sync(fd):
+        raise OSError("simulated full disk")
+
+    monkeypatch.setattr(os, "fsync", fail_sync)
+    with pytest.raises(OSError, match="full disk"):
+        export_json(repository, target)
+    assert target.read_bytes() == original
+    assert list(tmp_path.glob("export.json.*.tmp")) == []
