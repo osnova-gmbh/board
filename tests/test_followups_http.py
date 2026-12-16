@@ -11,6 +11,8 @@ import time
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from board.db import SqliteBoardStore
 # A passive observer runs after the production followups.watch in orch.events_loop.
 # No HTTP handler, watcher or persistence implementation is replaced.
 BOOT = '''
@@ -119,7 +121,8 @@ def test_record_survives_http_scans_persistence_restart_and_new_report(tmp_path)
         checkpoint = wait_for(lambda: (v if (v := read_json(data / "cycles.json")).get("cycles", 0) >= 2 else None), log)
         assert checkpoint["followups"] == recorded
         assert request(url, "/api/state")["threads"]["T05"]["followups"] == recorded
-        disk = read_json(data / "state.json")
+        disk = SqliteBoardStore(data / "board.db").read_state()
+        assert disk is not None
         assert disk["threads"]["T05"]["followups"] == recorded
         assert disk["threads"]["T30"]["followUpOf"] == {"thread": "T05", "action": "2"}
         assert disk["threads"]["T05"]["status"] == "done"
@@ -127,7 +130,7 @@ def test_record_survives_http_scans_persistence_restart_and_new_report(tmp_path)
     # A genuinely new valid report arrives while the isolated process is stopped.
     disk["messages"].append(dict(id="m1", thread="T05", state="answered", text="updated synthetic report",
         subtitle="updated report", answer='```follow-ups\n' + json.dumps({**digest, "found": "New valid report"}) + '\n```'))
-    (data / "state.json").write_text(json.dumps(disk), encoding="utf-8")
+    SqliteBoardStore(data / "board.db").write_state(disk)
     with running(data) as (url, log):
         fresh = request(url, "/api/state")["threads"]["T05"]["followups"]
         assert fresh["found"] == "New valid report" and fresh["sig"] != "recorded"
