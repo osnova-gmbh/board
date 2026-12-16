@@ -34,7 +34,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
-          if grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload)\.py)' "$RUNNER_TEMP/changed"; then
+          if [ -f scripts/pre_pr_check.py ]; then
+            if python3 -I scripts/pre_pr_check.py --base HEAD^1 --check-ui >/dev/null; then
+              echo "ui=true" >> "$GITHUB_OUTPUT"
+            fi
+          elif grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload|senders|buttons|filelinks|relay|local_worktree|statsview)\.py)' "$RUNNER_TEMP/changed"; then
             echo "ui=true" >> "$GITHUB_OUTPUT"
           fi
           if grep -zEq '^(policy_hook\.py|pi_gate\.py|[^/]*_runner\.py|board/local_worktree\.py|board/engines/|scripts/test_shard\.py|.*\.(cmd|ps1)$)' "$RUNNER_TEMP/changed"; then

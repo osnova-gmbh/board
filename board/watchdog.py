@@ -836,7 +836,7 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
             # Skip threads actively snoozed, explicitly held, or holding a legitimate active wait condition.
             if store.ts(t.get("snoozeUntil")) > now or holds.hold_of(t):
                 continue
-            if any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe")):
+            if any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")):
                 continue
             if isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued":
                 continue

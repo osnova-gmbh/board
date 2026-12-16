@@ -1,0 +1,95 @@
+{
+  "docs_unique": {
+    "path": "docs/probe-latency.md",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "2e49afb6275efcac8b5c95f7ed5d52bdb66febab1ee6b46bb88150baa6ca6bc4",
+    "diff": "docs_unique.diff",
+    "new_content": "# Latency notes\n"
+  },
+  "docs_collision": {
+    "path": "docs/cloud.py.md",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "2e49afb6275efcac8b5c95f7ed5d52bdb66febab1ee6b46bb88150baa6ca6bc4",
+    "diff": "docs_collision.diff",
+    "new_content": "# Latency notes\n"
+  },
+  "docs_skill": {
+    "path": "docs/probe/SKILL.md",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "0296c679c8ff3d207a527ec9e6bfd2817ba8e5108eb44dd22af15c574cd11927",
+    "diff": "docs_skill.diff",
+    "new_content": "# Local documentation\n"
+  },
+  "script_helper": {
+    "path": "scripts/probe_latency_helper.py",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "2efb792258315c6662fabde3a8f90ed3c34a367607acd5c592f91116463dc0d6",
+    "diff": "script_helper.diff",
+    "new_content": "\"\"\"Standalone helper, no application imports.\"\"\"\n"
+  },
+  "web_comment": {
+    "path": "board/web.py",
+    "before_sha256": "c5c83dad42250ec604a6f7afbfa58ad69bdb4b2575822e704a6fc54bee18432d",
+    "after_sha256": "68ab1a20f984e8f006caf8c6e57627680e51ceebe9d7c40e46742a8fce57934d",
+    "diff": "web_comment.diff"
+  },
+  "payload_docstring": {
+    "path": "board/payload.py",
+    "before_sha256": "85485f979c2ca870c53bea2003b9e8531bbb40099bbb78bce582746f82533348",
+    "after_sha256": "3e41f4c61a8fa0e244241f17c22923774e119a23859e7b80dfad49ac64cc8688",
+    "diff": "payload_docstring.diff"
+  },
+  "private_helper": {
+    "path": "board/payload.py",
+    "before_sha256": "85485f979c2ca870c53bea2003b9e8531bbb40099bbb78bce582746f82533348",
+    "after_sha256": "1d4e02fa78dc4802bdccaac2415d48030d3c9b0ac79725793b7901eb40d9c090",
+    "diff": "private_helper.diff"
+  },
+  "static_comment": {
+    "path": "static/board.js",
+    "before_sha256": "6e46c281806a05b4cf9101e6c90fcafcea42d03df908ae6cb15e506fa2404609",
+    "after_sha256": "07ff89f90d2adbfac48b76ebd1feb68f3ae6554163db949609990442bf5d96a5",
+    "diff": "static_comment.diff"
+  },
+  "store_comment": {
+    "path": "board/store.py",
+    "before_sha256": "06d05955dafda61e160d9b83c94f2ed416321f293101108db2af0b9c60d5141a",
+    "after_sha256": "ba859c609a1e64134520adf8f77c92c3a399a26e116efc883b8f80bba97b982d",
+    "diff": "store_comment.diff"
+  },
+  "cache_ignored": {
+    "path": ".mypy_cache/probe.json",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+    "diff": "cache_ignored.diff",
+    "new_content": "{}\n"
+  },
+  "cache_coverage": {
+    "path": ".coverage",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "150c1b8f4c9d99bcccbb14ce6e2d14cc5a2e2447b76e1772f6eb92655550d2dc",
+    "diff": "cache_coverage.diff",
+    "new_content": "probe cache artifact\n"
+  },
+  "cache_manifest": {
+    "path": "test-results/manifest.json",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+    "diff": "cache_manifest.diff",
+    "new_content": "{}\n"
+  },
+  "cache_report": {
+    "path": "playwright-report/index.html",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "b2737de9a5581aa917702c62cff6a65ada8e36e53456a979b82ab7e3291a48dd",
+    "diff": "cache_report.diff",
+    "new_content": "<!-- generated report -->\n"
+  },
+  "cache_pyc": {
+    "path": "probe.pyc",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "184c6f7e69688f5981b84c333a1874adc768e6f5f8b9cebe49c66133b6733c84",
+    "diff": "cache_pyc.diff",
+    "new_content": "probe bytecode artifact\n"
+  }
+}
