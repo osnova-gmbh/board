@@ -259,7 +259,7 @@
   // answer). every path in an answer (docs/x.md, board/drivers.py, C:/x/y.py, path:line) is marked here; the board says
   // which of them are files of that thread (POST /api/files/check), and only those become links. a tap opens the file in
   // the board's own reader (a dialog over the page: closing it leaves you on the same card or message)
-  const FILE_RE=/(?<![\w.\/\\:@~#$%-])(?:[A-Za-z]:\/|\/|\.{1,2}\/)?(?:[\w@+~-][\w.@+~-]*\/)+[\w@+~-][\w.@+~-]*\.[A-Za-z0-9]{1,10}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?(?![\w\/])/g;
+  const FILE_RE=/(?<![\w.\/\\:@~#$%-])(?:[A-Za-z]:\/|\/|\.{1,2}[\\/])?(?:[\w@+~-][\w.@+~-]*[\\/])+[\w@+~-][\w.@+~-]*\.[A-Za-z0-9]{1,10}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?(?![\w\\/])/g;
   const BARE_RE=/^[\w@+~-][\w.@+~-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?$/;
   const fspan=p=>`<span class="fpath" data-fpath="${p}">${p}</span>`;
   // in already-escaped html: text outside links and code blocks gets its paths marked; inside `inline code` a lone file

@@ -232,20 +232,24 @@ def mentions(text: str, tid: str) -> bool:
     return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![0-9])", text or ""))
 
 
-def user_answered(tid: str, text: str) -> None:
+def user_answered(tid: str, text: str, *, queued: dict[str, Any] | None = None) -> None:
     """The user answered a thread in the thread itself: ORCH must stop asking about it. Its waiting events go,
     and if ORCH's NEEDS line or buttons are about it, they are regenerated for what is still open."""
-    if not tid or tid == "ORCH":
-        return
     with store.lock:
-        box = events.events_box()
-        box["pending"] = [e for e in box["pending"] if e["thread"] != tid]
-        o = store.state["threads"].get("ORCH")
-        if not o:
+        # Commit the notification and its replay marker together. Never hold the
+        # shared lock while waiting for the snapshot writer below.
+        if queued is not None and not queued.pop("notifyOrch", None):
             return
-        o.setdefault("answeredElsewhere", [])
-        o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
-            {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
+        if tid and tid != "ORCH":
+            box = events.events_box()
+            box["pending"] = [e for e in box["pending"] if e["thread"] != tid]
+            o = store.state["threads"].get("ORCH")
+            if o:
+                o.setdefault("answeredElsewhere", [])
+                o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
+                    {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
+        elif queued is None:
+            return
     store.save_and_push()                     # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
 
 
