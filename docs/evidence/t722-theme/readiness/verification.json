@@ -162,5 +162,9 @@
     "theme-dark-390-stats.png": "12981e5ace1d5e10c7690f59e113581812e958b2294882937592addaf1374bf4",
     "theme-light-1440-stats.png": "ba3dea68e3c420f2a532773d9af6092b401249fadc4fceb572b5c2a5d7d828f5",
     "theme-dark-1440-stats.png": "1d61248ab8453e2962f8ec69bc0974ecb8b6089cb0d9609e8a26bcffea240406"
-  }
+  },
+  "final_integrated_source": "6f02bb3b008290206ee9bd85a956219e1a41315b",
+  "integrated_browser": "42 passed in195.57s",
+  "integrated_regressions": "3869 passed,4751 subtests,12 Windows-only skips,6 policy xfails in240.79s; short --basetemp",
+  "integrated_ci_run": 49747434293
 }

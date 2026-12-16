@@ -50,3 +50,16 @@ During checkpointing, configured CLI GitHub authentication expired (`GH_TOKEN` i
 Managed Git access subsequently recovered without changing any settings. The connector checkpoint was reconciled by an ordinary merge (no force push), all evidence including the large contact sheet was pushed, and maina518c2a5 was merged cleanly as5745fab1. Upstream T830 snooze persistence and T803 lifecycle changes were retained unchanged. The application assets did not change in that main interval. The pre-integration final full browser suite passed40/40 in215.46s; integrated-source CI run49746542888 passed all PR jobs including ui-gate (Windows is skipped by normal PR policy). Integrated local browser verification follows below.
 
 The isolated full regression rerun again had3868 passed/4751 subtests and the same one GPG failure (12 platform skips,6 policy xfails). This was diagnosed against its **existing temporary test home**: gpg-agent exited2 with `socket name '/tmp/pytest-of-agent/pytest-39/popen-gw0/test_verify_and_install_key_re0/gnupg_attacker/S.gpg-agent.browser' is too long` (107 bytes). The identical untouched test with xdist and short `--basetemp=/tmp/t722-gpg-short` passed (0.88s). This establishes a test-environment Unix socket path limit rather than a runner/application defect. No GPG configuration or unowned test code changed; the final full local regression check uses a shorter isolated temporary root, retaining this initiating error.
+
+
+## Final integrated validation
+
+On source6f02bb3b008290206ee9bd85a956219e1a41315b (application/test source identical to integrated5745fab1; later changes are evidence only):
+
+- Ruff, mypy (116 files), JavaScript syntax, encoding and strict-policy telemetry (9 tests) passed.
+- Full browser suite with two workers: **42 passed** in195.57s, including both complete dual-theme flows, four controlled current-response cases, upstream normal/contended snooze persistence, and unchanged shared lifecycle paths.
+- Full strict-policy regressions with four workers and short temporary root: **3869 passed,4751 subtests passed** in240.79s. The12 skips are existing Windows-only process/profile/file-sharing/access-list cases;6 KnownGaps policy xfails remain explicit. No failure was skipped. The prior long-path GPG failure remains above and was resolved by test-root length only.
+- Three fixed four-worker rounds on the final owned theme code passed **18/18** cases; the earlier failed batches and expected old-readiness negative control remain recorded.
+- Integrated CI run49747434293 on6f02bb3b passed all PR checks including ui-gate. Final evidence-only head CI is awaited before the merge request. Windows is normally skipped in PR CI and runs in queue/main.
+
+[Final local summaries](final-checks.txt) retain the exact totals and skip/xfail reasons. Current-main integration retains T830/T803 changes unchanged. No production code, CSS colors, prompts, provider configuration, network policy or live Board state changed. The historical Stats incident's missing DOM/network detail remains a stated limit; controlled real HTTP proves the fixed readiness gap, not an invented low-ratio or application-palette defect.
