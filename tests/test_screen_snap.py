@@ -108,7 +108,7 @@ class TheWiring(unittest.TestCase):
             self.assertIn(needle, watch)
         self.assertIn("scrWatch(feed);", PAGE)
         render = func("scrRender")
-        self.assertIn("scrPos(); scrAlign(); }", render, "a redraw of the deck puts the card in place")
+        self.assertIn("scrAlign(); }", render, "a redraw of the deck puts the card in place")
         self.assertIn("keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0", render, "a leftover offset is not carried over")
 
 
