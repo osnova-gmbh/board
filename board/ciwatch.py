@@ -155,6 +155,7 @@ def running(tid: str) -> bool:
 def watched() -> dict[str, dict[str, Any]]:
     """Index answers once. Retain known own-repository folders even after their last thread finishes."""
     with store.lock:
+        orch_cwd = (store.state["threads"].get("ORCH") or {}).get("cwd")
         rows = [(tid, str(t.get("cwd") or ""), t.get("status") == "done", t.get("adoptedPr"))
                 for tid, t in store.state["threads"].items()
                 if tid != "ORCH" and t.get("kind") not in ("review", "probe")]
@@ -190,6 +191,14 @@ def watched() -> dict[str, dict[str, Any]]:
             for branch in BRANCHES(tid):
                 if branch not in ("main", "master"):
                     w["branches"].setdefault(branch, tid)
+    # A new Board may only have its orchestrator. Include its checkout and configured work folder.
+    if policy.load()["own_orgs"]:
+        for folder in (orch_cwd, config.setting("default_folder", "")):
+            if not isinstance(folder, str) or not folder or config.is_unc(folder) or folder in origins:
+                continue
+            repo = REPO_OF(folder)
+            if repo and pr_sweep.own(repo):
+                out.setdefault(repo, {"threads": [], "prs": {}, "branches": {}, "cwd": folder, "sweep": True})
     for tid, _, _, _ in rows:
         for repo, num in prs.get(tid, []):
             if repo in out:

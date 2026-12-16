@@ -8,8 +8,11 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 REPO = "osnova-gmbh/board"
+OTHER = "osnova-gmbh/other"
 GH = '''import json, os, sys, urllib.request
 args = sys.argv[1:]
+if os.path.basename(os.getcwd()) == "other":
+    args.append("fixture-other")
 with urllib.request.urlopen(os.environ["FIXTURES"], json.dumps(args).encode(), timeout=5) as response:
     if "-i" in args:
         print("HTTP/2.0 200 OK\\nETag: test\\n")
@@ -38,17 +41,21 @@ def test_standing_sweep(tmp_path):
             args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(args)
             data = {}
+            other = OTHER in args or "fixture-other" in args
+            direct = pull(3, url=f"https://github.com/{OTHER}/pull/3", mergeCommit={"oid": "c" * 40})
             if args[:2] == ["pr", "list"]:
-                data = pulls
+                data = [direct] if other else pulls
             elif args[:2] == ["pr", "view"]:
-                data = pulls[int(args[2])-1]
+                data = direct if other else pulls[int(args[2])-1]
             elif args[:2] == ["pr", "diff"]:
                 data = "diff --git a/README.md b/README.md\n+++ b/README.md\n@@ -1 +1 @@\n+docs"
             elif args[:2] == ["pr", "comment"]:
                 data = f"https://github.com/{REPO}/pull/3#issuecomment-42"
             elif args[0] == "run":
                 data = "FAILED tests/test_lint.py" if "--log-failed" in args else {"jobs": [{"name": "lint", "conclusion": "failure"}]}
-            elif f"repos/{REPO}" in args:
+            elif f"repos/{OTHER}/branches/main" in args:
+                data = {"protected": False}
+            elif f"repos/{REPO}" in args or f"repos/{OTHER}" in args:
                 data = {"default_branch": "main"}
             elif "/compare/" in str(args):
                 data = {"behind_by": 0}
@@ -80,7 +87,8 @@ def test_standing_sweep(tmp_path):
         server.server_close()
     assert not any("osnova-gmbh/client" in str(a) or "osnova-gmbh/opera" in str(a) for a in calls)
     assert [a for a in calls if a[:2] == ["pr", "comment"]] == [["pr", "comment", "3", "-R", REPO, "--body", "/trunk merge --direct"]]
-    assert not any(a[:2] == ["pr", "merge"] for a in calls)
+    assert [a for a in calls if a[:2] == ["pr", "merge"]] == [
+        ["pr", "merge", "3", "-R", OTHER, "--merge", "--match-head-commit", "3"*40, "fixture-other"]]
 
 
 if __name__ == "__main__":
@@ -89,12 +97,15 @@ if __name__ == "__main__":
     quiet.RESTARTING.set()  # Real admission, with external agent launches paused during restart.
     orch = {"id": "ORCH", "run": "idle"}
     store.state.update(threads={"ORCH": orch}, messages=[])
-    for i, repo in enumerate((REPO, "osnova-gmbh/client", "osnova-gmbh/opera")):
+    for i, repo in enumerate((REPO, "osnova-gmbh/client", "osnova-gmbh/opera", OTHER)):
         folder = pathlib.Path.cwd() / repo
         folder.mkdir(parents=True)
         subprocess.run(["git", *config.GIT_SAFE, "init", "-q"], cwd=folder, check=True)
         subprocess.run(["git", *config.GIT_SAFE, "remote", "add", "origin", f"https://github.com/{repo}.git"], cwd=folder, check=True)
-        store.state["threads"][f"T{i}"] = {"cwd": str(folder), "status": "done"}
+        if repo == OTHER:
+            orch["cwd"] = str(folder)
+        else:
+            store.state["threads"][f"T{i}"] = {"cwd": str(folder), "status": "done"}
     config.SETTINGS_FILE.write_text('{"ci_watch":false}')
     ciwatch.run_watch(force=True)
     config.SETTINGS_FILE.write_text('{}')
