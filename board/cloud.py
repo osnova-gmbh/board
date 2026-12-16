@@ -206,7 +206,8 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
     if t.get("kind") == "probe":
         return "a probe cannot run in the cloud"
     running = tid in store.procs or t.get("run") == "running"
-    if any(m["thread"] == tid and m.get("remoteWait") for m in store.state["messages"]):
+    if any(m["thread"] == tid and m.get("remoteWait") and not m.get("dropped") and not store.message_finished(m)
+           for m in store.state["messages"]):
         return "waiting for remote turn"
     already = on and bool(t.get("cloud"))          # in the cloud already: a new model or repository counts from its next run
     if running and not already and not (while_running and on):

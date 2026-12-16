@@ -3,8 +3,7 @@
 Claude, Codex, Antigravity and Pi should follow these rules.
 
 - Start at `server.py`. Keep new application modules flat in `board/`. Only introduce subpackages when explicitly specified. Browser assets live in `static/`, agent instructions in `prompts/`.
-- Keep the UI minimal. Never add unrequested chrome, buttons or banners. Exercise real interactions with Playwright in `tests/browser/`. Performance and scale assertions belong in `tests/browser/test_ui_e2e.py`.
-- Any PR adding a new tab or major view MUST add a `capture(...)` call in `tests/browser/test_ui_e2e.py`.
+- Keep the UI minimal (no unrequested chrome, buttons or banners). Exercise Playwright in `tests/browser/`, put scale assertions and new-tab/view `capture(...)` calls in `tests/browser/test_ui_e2e.py`, and directly inspect rendered desktop/phone screenshots with your own vision before reporting any UI work complete—never rely solely on DOM checks or text summaries.
 - Test observable behavior through HTTP, disk, browser or real function calls. Isolate test state with a temporary `BOARD_DATA`. Avoid source greps and mocking the entire flow. Never silently skip a failure.
 - Release `store.lock` before subprocess or network I/O. Use `["git", *config.GIT_SAFE, ...]` for Git commands. Keep review engines read-only. Sanitize untrusted external text with `board/fence.py` before it enters prompts.
 - Formulate dispatch prompts using [issue-template](~/.agents/skills/issue-template/SKILL.md).

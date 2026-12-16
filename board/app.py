@@ -72,13 +72,13 @@ def claim(port: int, folder: pathlib.Path, waits: int) -> tuple[Server, IO[str]]
 CONTINUE = "The board was down while you were working, and your run ended there. Continue where you stopped."
 
 
-def _resume_ready(tid, t, cut):
+def _resume_ready(tid, t, cut, *, check_cloud=True):
     """Called under the admission lock, including after any competing user action."""
     if store.state["threads"].get(tid) is not t or t.get("cutOff") != cut:
         return False
     # The observer needs the marker to distinguish a dead watcher from a
     # user stop, even if a newer instruction has queued behind the guard.
-    if cloudturns.reason(tid, t):
+    if check_cloud and cloudturns.reason(tid, t):
         return False
     last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
     if (not last or last.get("id") != cut or last.get("state") != "stopped" or last.get("answer") != store.CUT_OFF_ANSWER
@@ -92,12 +92,16 @@ def _resume_ready(tid, t, cut):
 def continue_cut_off() -> list[str]:
     """Retry temporary refusals each round. Consume the marker with the queued continuation."""
     with store.lock:
-        todo = [(tid, t, t["cutOff"]) for tid, t in store.state["threads"].items()
-                if t.get("cutOff") and _resume_ready(tid, t, t["cutOff"])]
+        candidates = [(tid, t, t["cutOff"], dict(t)) for tid, t in store.state["threads"].items()
+                      if t.get("cutOff")]
+    # Check cloudturns guard/receipts outside store.lock before _resume_ready may drop cutOff.
+    unblocked = [(tid, t, cut) for tid, t, cut, t_snap in candidates if not cloudturns.reason(tid, t_snap)]
+    with store.lock:
+        todo = [(tid, t, cut) for tid, t, cut in unblocked if _resume_ready(tid, t, cut, check_cloud=False)]
     continued = []
     for tid, t, cut in todo:
         msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True,
-                              eligible=partial(_resume_ready, tid, t, cut),
+                              eligible=partial(_resume_ready, tid, t, cut, check_cloud=False),
                               on_admit=partial(t.pop, "cutOff", None))
         if msg is not None:
             continued.append(tid)
@@ -202,15 +206,21 @@ def main() -> None:
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
         print("made the orchestrator's row", flush=True)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
-        from . import delivery
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
-        delivery.backfill()
+    from . import delivery
+    delivery.backfill()                           # reads guard/request.json outside store.lock
+    with store.lock:
+        cloud_checks = [(_tid, dict(_t)) for _tid, _t in store.state["threads"].items()
+                        if _t.get("run") != "running" and not _t.get("cutOff")
+                        and not any(o.get("label") == "continue" for o in (_t.get("options") or []))]
+    cloud_blocked = {_tid for _tid, _t_snap in cloud_checks if cloudturns.reason(_tid, _t_snap)}
+    with store.lock:
         pending_summaries = []
         for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
             _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
             if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
-                    and not cloudturns.reason(_tid, _t) \
+                    and _tid not in cloud_blocked \
                     and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
                 _st = time.strftime("%H:%M")
                 _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
@@ -241,7 +251,7 @@ def main() -> None:
             if _t.get("status") == "done" and _t.get("complete") and _t.get("run") != "running" \
                     and _t.get("kind") not in ("review", "probe"):   # back to needs you (reviews and probes close themselves)
                 _t["status"] = "need"
-        summaries.recheck_complete_at_start()
+    summaries.recheck_complete_at_start()
     with store.lock:                             # there is no "waiting" state: a parked thread shows what is open
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",

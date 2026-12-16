@@ -43,6 +43,21 @@ class IdempotencyConflict(Exception):
 class FinishedMessageConflict(ValueError):
     """A snapshot tried to replace content already committed as finished history."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        row_id: str = "",
+        message_id: str = "",
+        thread_id: str = "",
+        fields: tuple[str, ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.row_id = row_id
+        self.message_id = message_id
+        self.thread_id = thread_id
+        self.fields = fields
+
 
 # These are updated after completion by summaries, live cleanup and retry/drop.
 # They live in a separate projection so the finished message row stays unchanged.
@@ -327,7 +342,13 @@ class SqliteBoardStore:
                     if canonical(message_content(prior_item)) != canonical(message_content(item)):
                         fields = sorted(k for k in (prior_item.keys() | item.keys()) - MESSAGE_VIEW_FIELDS
                                         if k not in prior_item or k not in item or canonical(prior_item[k]) != canonical(item[k]))
-                        raise FinishedMessageConflict(f"Finished message {item.get('id', rid)} cannot be changed: {', '.join(fields)}")
+                        raise FinishedMessageConflict(
+                            f"Finished message {item.get('id', rid)} cannot be changed: {', '.join(fields)}",
+                            row_id=rid,
+                            message_id=str(item.get("id", rid)),
+                            thread_id=str(item.get("thread") or prior_item.get("thread") or ""),
+                            fields=tuple(fields),
+                        )
                     if row[:2] != (seq, body):
                         values["@view:" + rid] = canonical([seq, {k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}])
                     else:
@@ -369,6 +390,12 @@ class SqliteBoardStore:
             row = con.execute("SELECT body_json, rev FROM threads WHERE id=?", (thread_id,)).fetchone()
             return (json.loads(row[0]), row[1]) if row else None
 
+    def read_message_row(self, row_id: str) -> dict[str, Any] | None:
+        """Return the committed message body for one internal row id, or None."""
+        with self._connection() as con:
+            row = con.execute("SELECT body_json FROM messages WHERE id=?", (row_id,)).fetchone()
+            return json.loads(row[0]) if row else None
+
     def put_thread(self, thread_id: str, body: dict[str, Any], expected_rev: int) -> int:
         encoded = canonical(body)
         with self._transaction() as con:
@@ -389,7 +416,7 @@ class SqliteBoardStore:
         key = item["deliveryId"]
         envelope = canonical({k: item[k] for k in ("thread", "text", "attachments", "sendKey") if k in item})
         digest = hashlib.sha256(envelope.encode()).hexdigest()
-        state = "waiting for remote turn" if item.get("remoteWait") else item["state"]
+        state = "waiting for remote turn" if item.get("remoteWait") and not item.get("dropped") else item["state"]
         con.execute("""INSERT INTO inbox(seq,scope,principal_id,op,idempotency_key,request_hash,state,envelope_json,receipt_json,created_at)
                        VALUES ((SELECT COALESCE(MAX(seq),0)+1 FROM inbox),'native',?,'deliver',?,?,?,?,?,?)
                        ON CONFLICT(scope,principal_id,op,idempotency_key) DO UPDATE SET state=excluded.state""",

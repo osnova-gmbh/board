@@ -362,13 +362,17 @@ def _start_run(tid, msg):
             msg = delivery.next_message(queued) or msg
             if any(m.get("remoteWait") for m in queued):
                 return
-        blocked = cloudturns.reason(tid, t, str(msg.get("id") or ""))
-        if blocked:
-            # Keep the queued request and all user holds/options; this is a wait, never another submission.
-            if not msg.get("remoteWait"):
-                t["needs"] = blocked
-            t.pop("limit", None)
+        t_snap = dict(t)
+        mid = str(msg.get("id") or "")
+    blocked = cloudturns.reason(tid, t_snap, mid)
     if blocked:
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if t:
+                # Keep the queued request and all user holds/options; this is a wait, never another submission.
+                if not msg.get("remoteWait"):
+                    t["needs"] = blocked
+                t.pop("limit", None)
         store.save_and_push()
         return
     # a local run beyond the cap waits in the queue for a free slot (a review is spawned in a thread of its own,
@@ -505,10 +509,11 @@ def _start_run(tid, msg):
         p = spawn(args, t["cwd"], log_path, env, prompt, **extra)
     except (OSError, RuntimeError) as e:
         return fail_start(tid, msg, str(e)[:300])
+    pid_started = peers.started(p.pid)        # read process start time outside store.lock
     with store.lock:
         store.procs[tid] = p
         t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
-        t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
+        t["pidStarted"] = pid_started        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
         if opus_plans:
@@ -1340,7 +1345,8 @@ def _read_run(
     # lock: it runs git and gh, and only for a thread with a passed review)
     passed_now = set() if msg.get("review") else reviewgate.still_passed(tid, store.state["threads"].get(tid) or {})
     with store.lock:
-        t_snap = store.state["threads"].get(tid) or {}
+        t_snap = dict(store.state["threads"].get(tid) or {})
+        msg_snap = dict(msg)
         is_cloud_thread = bool(t_snap.get("cloud"))
         src_cloud_snap = cloud.provider(t_snap) if is_cloud_thread else ""
         src_eng_snap = "cloud" if src_cloud_snap == engines.CLAUDE else (src_cloud_snap or str(t_snap.get("engine") or engines.CLAUDE))
@@ -1358,8 +1364,12 @@ def _read_run(
             and not (expected and not all(turn.verified(name) for name in expected))
         )
         need_cloud_probe = not clean_answer
-    # Probe subscription cloud availability outside store.lock (runs CLI subprocess checks).
+    # Probe subscription cloud availability and cloud guard/request files outside store.lock.
     cloud_ready: frozenset[str] | None = cloud.available_providers() if need_cloud_probe else None
+    from . import cloudturns, delivery
+    unresolved_codex = bool(cloud_run and cloud.provider(t_snap) == engines.CODEX
+                            and (cloudturns.guard(tid).exists() or cloudturns.legacy_receipt(tid, t_snap)))
+    rejected_record = delivery.rejected(tid, t_snap, msg_snap) if unresolved_codex else None
     with store.lock:
         t = store.state["threads"][tid]
         # the thread's current run is the one the board holds (or, held by none, the one the state names). A second
@@ -1367,9 +1377,7 @@ def _read_run(
         # out of procs nor mark the thread idle: the thread would look free while its run goes on, and the next
         # message would start yet another run beside it
         current = is_current(tid, pid, run_id)
-        from . import cloudturns, delivery
-        unresolved = bool(current and cloud_run and cloud.provider(t) == engines.CODEX
-                          and (cloudturns.guard(tid).exists() or cloudturns.legacy_receipt(tid, t)))
+        unresolved = bool(current and unresolved_codex)
         if unresolved:
             # A dead watcher can leave a plausible partial answer. It is not a terminal remote result.
             errored = True
@@ -1398,6 +1406,10 @@ def _read_run(
             continuity.classify(eng, final) if errored else continuity.classify_trailing(eng, final)
         )
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
+        if store.is_committed_finished(msg):
+            store.preserve_finished(msg)
+        # Pop toCloud BEFORE marking msg finished so a committed finished row is never mutated later.
+        to_cloud = bool(msg.pop("toCloud", None) if not store.message_finished(msg) else msg.get("toCloud"))
         if msg.get("state") == "stopped":
             note = ("remote turn stopped." if msg.get("remoteCancelConfirmed") else
                     "stopped watching; the remote task may still be running.") if cloud_run else "stopped by you."
@@ -1449,7 +1461,7 @@ def _read_run(
             continuity.record_turn(tid, msg, eng, run_id)
         except Exception:
             logging.exception("Could not record turn for %s (%s)", tid, run_id)
-        if msg.pop("toCloud", None) and t.get("cloud"):
+        if to_cloud and t.get("cloud"):
             # the agent moved its thread to the cloud while this run went (the user asked it to): the message goes
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
@@ -1573,7 +1585,7 @@ def _read_run(
                     "until": limits.until(msg.get("limit"))} if msg.get("limit") else {}), eng,
                     available_cloud=cloud_ready)
         if unresolved and not closed:
-            if not delivery.wait(tid, t, msg):
+            if not delivery.wait(tid, t, msg, record=rejected_record):
                 t["needs"] = cloudturns.WAIT
             t.pop("autoContinue", None)
             t.pop("limit", None)
@@ -1759,6 +1771,7 @@ def start_compact(tid, msg):
         store.save_and_push()
         free_slots()
         return
+    pid_started = peers.started(p.pid)
     with store.lock:
         t["log"] = str(log_path)
         store.procs[tid] = p
@@ -1766,7 +1779,7 @@ def start_compact(tid, msg):
         t.pop("steerDir", None)
         t.pop("runnerEngine", None)
         t["run"], t["status"], t["needs"], t["pid"], t["updated"] = "running", "working", "compacting the conversation…", p.pid, store.now()
-        t["pidStarted"] = peers.started(p.pid)
+        t["pidStarted"] = pid_started
         stopped = msg.get("state") == "stopped"
     if stopped:  # stop_run may have raced the unlocked spawn
         kill_tree(p)
@@ -1904,7 +1917,7 @@ def _restart_board():
     Surviving runs are re-attached at startup."""
     store.save_and_push()
     if store.background:
-        store.flush()
+        store.flush(isolate_conflicts=True)
     runtime = config.DATA / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     # Keep the hidden console policy: DETACHED_PROCESS can make later children flash windows.
@@ -2009,16 +2022,25 @@ def auto_continue(tid, mid, n):
         last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
         if not last or last["id"] != mid or tid in store.procs:
             return                              # the user (or something newer) took over
-        from . import cloudturns
-        blocked = cloudturns.reason(tid, t)
+        t_snap = dict(t)
+    from . import cloudturns
+    blocked = cloudturns.reason(tid, t_snap)
+    should_save = False
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
+        last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
+        if not last or last["id"] != mid or tid in store.procs:
+            return
         if blocked:
             if t.get("status") != "done" and not stop_held(t):
                 t["needs"] = blocked
             return
         if stop_held(t) or t.get("limit") or t.get("status") == "done":
             t["status"], t["needs"] = "need", "the run broke off: continue it, or ask where it stood"
-            store.save_and_push()
-            return
+            should_save = True
+    if should_save:
+        store.save_and_push()
+        return
     store.log_decision({"thread": tid, "decision": "auto-continue", "source": "rule", "attempt": n,
                         "reason": f"the run ended without an answer; the board continues it (try {n} of {len(AUTO_BACKOFF)})"})
     _enqueue(tid, AUTO_CONTINUE, autoRetry=n, auto=True, by_orch=True)

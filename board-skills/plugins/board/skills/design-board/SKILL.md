@@ -32,15 +32,18 @@ tab, navigation, or interaction, including UI fixes during recovery.
    invent capabilities or diagnostic/meta panels such as "Live Predicted Effects"
    or "Spec Acceptance Checks". Keep the product UI minimal.
 6. Open the HTML with Playwright, exercise every proposed control in every option
-   at both widths, and inspect screenshots for overflow, hierarchy, legibility
-   and keyboard/focus behavior. Check SVG rendering too. Fix artifact defects.
+   at both widths, capture desktop/phone screenshots, and directly inspect the
+   rendered PNG images with your own vision (plus SVG rendering)—never rely
+   only on DOM queries or text summaries. Fix overflow, hierarchy, spacing,
+   legibility and keyboard/focus defects before presenting.
 7. Present file links to every SVG, the comparison and HTML, with concise A/B/C
    trade-offs. **Wait for the owner's option selection and feedback before editing
    production UI files.** Record the selection and requested revisions; a vague
    acknowledgement is not selection. Iterate sketches when feedback changes layout.
 8. Implement only the selected design, then exercise real interactions in
-   `tests/browser/` at both widths and compare captures to the approved prototype.
-   Report remaining deviations rather than silently changing the selected design.
+   `tests/browser/` at both widths and directly inspect the rendered screenshots
+   with vision against the approved prototype and owner rules before reporting
+   done. Report remaining deviations rather than silently changing the selected design.
 
 Store artifacts in a task-specific folder under `docs/design/`; keep their links
 and the recorded selection with the task. This skill creates design artifacts
