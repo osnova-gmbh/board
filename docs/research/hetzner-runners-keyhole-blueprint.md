@@ -119,7 +119,7 @@ Option B (self-hosted OpenBao) and Option C (hybrid AKV + OpenBao) are rejected 
 
 ### 3.1 Broker-Side Runner-Group Restriction (Defense Against Compromised Runner Host)
 
-`gha-jit-runner.sh` sends **only** `{"hostname": "<host>", "slot": <1..12>}` to Keyhole's overlay-only endpoint `POST /ops/v1/github/jitconfig`. Keyhole enforces all policy server-side:
+`gha-jit-runner.sh` sends **only** `{"hostname": "<host>", "slot": <1..12>}` to Keyhole's overlay-only endpoint `POST /ops/v1/github/jitconfig`. The future Keyhole implementation must enforce all policy server-side (no production broker implementation is delivered by these artifacts):
 1. Maps the authenticated `KEYHOLE_HOST_TOKEN` to a static host record: `{org: "osnova-gmbh", allowed_slots: 1..12, runner_group_id: <pinned-private-id>, labels: ["self-hosted","linux","x64","hetzner-private"], work_folder: "_work"}`. Any extra client fields (`runner_group_id`, `labels`, `org`) are **rejected (`400`)**.
 2. Before minting a JIT config, Keyhole checks (cached up to 60s, fail-closed on API error) via `GET /orgs/osnova-gmbh/actions/runner-groups/{runner_group_id}` that **`allows_public_repositories == false`**. If an admin accidentally toggles public repository access on the group, Keyhole refuses to mint runners (`403`).
 3. Keyhole signs a short-lived GitHub App JWT from the AKV-stored PEM (`Self-hosted runners: write` org permission only), exchanges it for an installation token, calls `POST /orgs/osnova-gmbh/actions/runners/generate-jitconfig`, and returns only `{"runner_name": "...", "encoded_jit_config": "..."}`.
@@ -132,7 +132,7 @@ Option B (self-hosted OpenBao) and Option C (hybrid AKV + OpenBao) are rejected 
 | **LLM VMs never see raw upstream secrets** | Provider egress proxy injects 1 Keyhole Bearer token; Keyhole injects real upstream `Authorization` to pinned origins and strips echoed auth headers. | Assumes upstream APIs do not echo request `Authorization` headers in response bodies/errors; assumes Keyhole follows no redirects to unpinned hosts; assumes raw keys are never placed in plain env vars. |
 | **Zero cross-job & concurrent-container leakage** | Single-use GitHub JIT config + `docker run --rm` + `--tmpfs /tmp:rw,nosuid,nodev,size=2g` + **per-slot `/29` bridge networks** (`gha-slot-1..12`, `br-gha1..12`, `enable_icc=false`, `br_netfilter`) + `DOCKER-USER` & `INPUT` IPv4/IPv6 drop rules + `--cap-drop=ALL --security-opt=no-new-privileges:true` + no `/var/run/docker.sock`. | Assumes no Linux kernel or container-runtime escape vulnerability; assumes no host volumes or Docker socket are mounted; assumes workflows needing OS packages use a pre-baked derived runner image rather than re-enabling `sudo`. |
 | **Pinned, signature-verified host & runner software** | Zero `curl \| sh`; `install-pinned-repos.sh` checks exact Docker (`9DC858229FC7DD38854AE2D88D81803C0EBFCD88`) and Tailscale (`2596A99EAAB33821893C0A79458CA832957F5868`) GPG fingerprints into `Signed-By` APT sources; `gha-jit-runner.sh` enforces immutable `@sha256:<64-hex>` image digest (verified pre-rollout via `gh attestation verify --owner actions`). | Assumes pinned fingerprints are verified against vendor docs on key rotation and operator runs `gh attestation verify` before updating `RUNNER_IMAGE` in `/etc/gha-runner/env`. |
-| **Strict deny-all-inbound Hetzner Firewall** | `provision-hetzner-runner.sh` verifies every existing firewall (`verify_firewall_json`: zero `direction == "in"` rules + expected outbound rules) and fails closed on drift unless `--reconcile-firewall` is passed. | Assumes no out-of-band Hetzner Console edits after provisioning (or periodic audit runs). |
+| **Strict deny-all-inbound Hetzner Firewall** | `provision-hetzner-runner.sh` checks the named `osnova-gha-runner-fw`: zero inbound rules and presence of outbound TCP/UDP ports 1–65535 and ICMP. It rejects inbound drift unless explicitly reconciled. It does not validate exact rule count, destination CIDRs, other attached firewalls, or later console changes. | Assumes no out-of-band Hetzner Console edits after provisioning (or periodic audit runs). |
 | **Ownership-scoped cleanup only** | Runner containers tagged `managed-by=osnova-gha-runner`; daily cron prunes only containers matching `label=managed-by=osnova-gha-runner` & `until=24h`; never runs host-wide `docker system prune` or image prune. | Assumes non-runner containers on the host do not set `managed-by=osnova-gha-runner`. |
 | **Public repos never schedule onto Hetzner runners** | GitHub org runner group policy (`Allow public repositories` UNCHECKED; `Selected repositories` on Team) + Keyhole fail-closed `allows_public_repositories == false` assertion + repo-level self-hosted runners disabled on public repos. | Assumes org owner keeps repo-level self-hosted runners disabled on public repos (`osnova-gmbh/board` stays on `ubuntu-latest`). |
 
@@ -142,7 +142,7 @@ Option B (self-hosted OpenBao) and Option C (hybrid AKV + OpenBao) are rejected 
 |---|---|---|---|
 | **Single LLM cloud caller token** (`antigravity-cloud` / `codex-cloud` / `claude-cloud`) | `keyhole-ctl revoke <caller_id>` | **1–5 seconds** (in-memory revocation table reload) | Already in-flight upstream HTTP calls run to completion/timeout (**up to 30–120 seconds**). No upstream key rotation required. |
 | **Runner host `KEYHOLE_HOST_TOKEN`** | Revoke host token in Keyhole + remove WireGuard peer / Tailscale node | **1–5 seconds** for new JIT mints | Currently executing ephemeral job container continues until job completion, GitHub workflow cancel, `docker rm -f`, or `hcloud server delete` (**up to 15–60 minutes** unless host is killed). |
-| **GitHub App installation token** (if leaked from Keyhole RAM) | `DELETE /installation/token` + rotate GitHub App PEM in GitHub & AKV | Immediate upon `DELETE` / PEM revoke | Unrevoked GitHub App installation tokens carry a **1-hour TTL**. |
+| **GitHub App installation token** (if leaked from Keyhole RAM) | `DELETE /installation/token` + rotate GitHub App PEM in GitHub & AKV | Immediate for the token successfully revoked by `DELETE` | Unrevoked GitHub App installation tokens carry a **1-hour TTL**; rotating the PEM prevents future signing with that key but must not be treated as revoking already-issued installation tokens. |
 | **Cloudflare Tunnel route** (`/svc/*`) | Disable/delete tunnel route in Cloudflare Zero Trust | **Seconds to ~2 minutes** edge propagation | Existing long-lived HTTPS connections may persist briefly until dropped by `cloudflared` shutdown on VPS. |
 | **Keyhole control-plane VPS root compromise** | (1) Power off / delete VPS immediately, (2) delete Azure Arc resource & remove AKV RBAC, (3) **rotate every upstream secret at each vendor + AKV** | VPS kill stops local proxy in **< 1 minute** | **Critical reality:** Removing Azure RBAC or Arc does **not** revoke already-issued Entra Managed Identity tokens (**up to 60–90 minutes** TTL), and Keyhole cached AKV secrets for **5 minutes** in RAM. Full containment **requires** rotating all upstream vendor keys (Hetzner, OpenRouter, GitHub App PEM, etc.). |
 
@@ -180,7 +180,9 @@ Option B (self-hosted OpenBao) and Option C (hybrid AKV + OpenBao) are rejected 
 
 ## 5. Validation Record: What Was Proven Locally vs. What Requires Live Deployment
 
-### 5.1 Locally Validated (Live Upstream Verification + Local TLS/SQLite/Docker E2E Trials, Zero Cloud Provisioning)
+### 5.1 Source-Reported Local Validation (Not Deployed Acceptance)
+
+The following records are retained from PR #612 at source head `a7473e301e639354b1ea6bd0aeed4f814fdef76f`. T718 independently read the source and GitHub merge/CI metadata, but did not reproduce or independently attest these earlier trials. The local TLS broker and SQLite-backed CLI trial are isolated test substitutes, not deployed Keyhole, GitHub JIT registration, Azure, or Hetzner behavior. Truncated historical command records cannot establish their full effects or authorization. See §9 for independently retained evidence.
 
 - **Live upstream supply-chain verification (15 Dec 2026):**
   - Downloaded live APT signing keys from `https://download.docker.com/linux/ubuntu/gpg` and `https://pkgs.tailscale.com/stable/ubuntu/noble.noarmor.gpg` and verified exact primary GPG fingerprint matches (`9DC858229FC7DD38854AE2D88D81803C0EBFCD88` and `2596A99EAAB33821893C0A79458CA832957F5868`, `match=YES`).
@@ -236,7 +238,9 @@ Option B (self-hosted OpenBao) and Option C (hybrid AKV + OpenBao) are rejected 
 
 ---
 
-## 7. Structured Follow-Up Actions (Classified by Gate & Cost)
+## 7. Future Owner-Authorized Rollout Options (Not Handover Requirements)
+
+This table is a design backlog only. T718 neither authorizes nor launches these actions; deploying the design is not required to complete the report reconciliation.
 
 | ID | Action | Classification | Dependencies | Est. Monthly Cost |
 |---|---|---|---|---|
@@ -269,3 +273,66 @@ Option B (self-hosted OpenBao) and Option C (hybrid AKV + OpenBao) are rejected 
 - Tailscale Pricing & Signed APT Packages: https://tailscale.com/pricing , https://pkgs.tailscale.com/stable/
 - Cloudflare Zero Trust Pricing: https://www.cloudflare.com/plans/zero-trust-services/
 - Docker Engine Ubuntu Signed APT Install: https://docs.docker.com/engine/install/ubuntu/
+
+
+## 9. T718 Report Reconciliation and Acceptance Mapping
+
+### Independently read-back repository evidence
+
+- [Source PR #612](https://github.com/osnova-gmbh/board/pull/612): merged; exact source head `a7473e301e639354b1ea6bd0aeed4f814fdef76f`.
+- [Queue PR #622](https://github.com/osnova-gmbh/board/pull/622): closed, not itself merged; body identifies #612 and base `1f5b1812a71aedc779b72d854013540c667218e7`. Queue head `2ae816aa5e6431769f42db6ef7efd1853b943067` has four successful checks in [run 49665720205](https://github.com/osnova-gmbh/board/actions/runs/49665720205).
+- [Actual main commit](https://github.com/osnova-gmbh/board/commit/8b73dbce4ebe9e752c0d5e5c4fcbda97d9fe1ace): PR #612 merge result, parent is the queue base above, exactly this report and its three companion artifacts changed.
+- [Main push run 49666885940](https://github.com/osnova-gmbh/board/actions/runs/49666885940): completed successfully on that exact merge SHA; `lint`, `ui-gate`, `tests (ubuntu-latest)`, and `tests (windows-latest)` all succeeded. These are Board repository checks, not a Hetzner runner acceptance test.
+- The complete four artifacts on T718's starting `origin/main` (`4440e7d`) match the exact #612 source head byte-for-byte (`git diff` empty). T718 changes documentation only; the original runnable scripts remain unchanged.
+
+| Original required deliverable | Acceptance / retained location | Evidence limit |
+|---|---|---|
+| Unified Azure, Antigravity, Codex, Claude, Hetzner credential plane | §2 decision, diagram and provider matrix | AKV is selected; OpenBao/hybrid explicitly evaluated and deferred, not deployed. Provider mechanisms remain design/source evidence. |
+| Architecture diagram and security model | §2 diagram; §3 trust, isolation, revocation and audit model | Broker policy and timing are requirements/estimates, not measured production guarantees. |
+| Cost table | §4 assumptions and scenario table | Dated estimates; no current stock, account pricing, org tier, billing SKU split or realized savings verified. Slot counts are configurable ceilings, not benchmarked capacity. |
+| Rollout checklist and recovery | §6; optional owner actions in §7 | Future authorization required; no rollout performed or requested by this handover. |
+| Exact private-only ephemeral Docker blueprint | Three linked artifacts; §3 broker contract; workflow example below | Runner bootstrap is supplied; Keyhole must still be built. Private-only enforcement requires real org policy and broker acceptance. |
+| Trunk compatibility | §1.2 trigger/concurrency/status contract; example below | Existing public Board queue success does not prove a private repo running on Hetzner. Private workflow inventory is still unavailable in the original evidence. |
+
+### Concrete private-repository workflow contract (design example)
+
+Apply only in an owner-authorized private canary, with a pre-baked pinned runner image containing its dependencies. The group name `hetzner-private` below is an operator-chosen example: create a private-only group with this name and pin its numeric ID in the broker. Labels alone do not enforce repository privacy. Keep each existing required check name unchanged in the real workflow and Trunk configuration; do not copy this example as a replacement for an uninspected private workflow.
+
+```yaml
+name: private-canary
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: canary-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') }}
+jobs:
+  canary:
+    name: private-runner-canary
+    if: ${{ github.event.repository.private == true }}
+    runs-on:
+      group: hetzner-private
+      labels: [self-hosted, linux, x64, hetzner-private]
+    timeout-minutes: 10
+    steps:
+      - name: Confirm isolated Linux runtime
+        run: |
+          test "$(uname -s)" = Linux
+          test ! -S /var/run/docker.sock
+          test -z "${ACTIONS_RUNNER_INPUT_JITCONFIG:-}"
+```
+
+This probe performs no checkout or private application build. A real canary must additionally run its existing build/test steps, preserve all Trunk required statuses (including any Windows jobs on their existing runner), and bypass changed-path filtering for `trunk-merge/` draft PRs. Docker builds and service-container jobs cannot use the supplied no-socket launcher unchanged; merely pre-installing Docker in an image is insufficient. Workflows needing `sudo` or system packages must pre-bake those dependencies. Select slot count from measured CPU/RAM needs rather than assuming 8–12 default 2 GiB slots fit a chosen host.
+
+### T718 validation
+
+Documentation-only change: `git diff --check`, encoding check, JavaScript syntax check, and strict telemetry review (9 tests) passed. Companion YAML parsing, embedded Bash syntax and daemon JSON parsing passed without executing the artifacts. Local `ruff`, `mypy`, and both pytest suites could not run because their commands are absent in this environment; no dependencies were installed. The strict check initially failed in the read-only sandbox because it could not create temporary state, then passed with temporary-file access. Current PR CI is reported separately from the historical main run above.
+
+### Scope and remaining uncertainty
+
+Report reconciliation is complete with these documentation corrections. No provisioning, deployment, billing/account change, installation, Windows change, production change or implementation follow-up is part of T718. Actual network-secret injection, Arc identity, private GitHub JIT jobs/Trunk merges, reboot isolation, billing savings and recovery timings remain unproven in production. Owner access is needed only for a separately authorized inventory or rollout, not for acceptance of this design report.

@@ -137,11 +137,13 @@ class CloudIdentity(unittest.TestCase):
         for provider in ("codex", "antigravity"):
             t = self.thread(engine=provider, cloud=True, cloudProvider=provider, cloudSid=SID)
             msg = {"state": "failed", "answer": "provider unavailable"}
-            with mock.patch.object(continuity, "next_engine", side_effect=AssertionError("must not switch providers")), \
+            cfg = {"enabled": True, "order": {"work": [provider, "pi"]}, "wait_minutes": 0, "return": "stay"}
+            with mock.patch.object(config, "setting", side_effect=lambda name, default=None, _cfg=cfg: _cfg if name == "continuity" else default), \
                     mock.patch.object(config, "refuse_codex_model", side_effect=AssertionError("must not change local routing")):
-                for kind in ("limit", "signin", "model"):
+                for kind in ("limit", "quota", "auth", "model"):
                     self.assertFalse(continuity.failover("T1", t, msg, {"engine": provider, "kind": kind}))
-            self.assertEqual((t["cloudSid"], msg["state"]), (SID, "failed"))
+            self.assertTrue(t["cloud"])
+            self.assertEqual((t["engine"], t["cloudProvider"], t["cloudSid"], msg["state"]), (provider, provider, SID, "failed"))
 
 
 class NativeProtocol(unittest.TestCase):

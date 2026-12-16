@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 from collections.abc import Callable
 from . import agents, config, engines, events, grants, holds, orders, runs, startwhen, status, store, textrules
-from .shapes import Message
+from .shapes import Message, Thread
 
 SETTING_MODES = config.SETTING_MODES
 BOARD_SETTINGS = re.compile(r"(?i)^\s*board settings:\s*(?:mode\s+(\S+)|allow\s+(.+?)|revoke\s+(.+?))\s*\.?\s*$")
@@ -90,7 +90,7 @@ ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "ans
 
 def enqueue(tid: str, text: str, read_as: str | None = None, *,
             eligible: Callable[[], bool] | None = None, on_admit: Callable[[], None] | None = None,
-            consent: Callable[[], Message] | None = None, expected_wait: dict[str, Any] | None = None,
+            consent: Callable[[], Thread] | None = None, expected_wait: dict[str, Any] | None = None,
             **flags: Any) -> Message | None:
     """Add a message to a thread and start it if the thread is idle. Two backstops for messages the board itself writes:
     eligible, consent (a non-mutating thread preview) and on_admit run under the admission lock.
@@ -158,8 +158,9 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
                     current.pop("waitFor", None)
                 store.state["messages"].append(msg)
     if need:
-        if not eligible or flags.get("orch_kind") == "review-fix":
-            hold_for_user(tid, text, flags.get("orch_kind", ""), eligible)
+        # Consent may have changed after the engine screened the instruction. Recheck
+        # eligibility under lock before replacing the row with the user's question.
+        hold_for_user(tid, text, flags.get("orch_kind", ""), eligible)
         return None
     if held is not None:
         # one decider at a time (board/orders.py): a repeat of the sender's own open message is merged into it, the
@@ -230,7 +231,7 @@ def history(t, limit=40):
         for raw in f:
             try:
                 e = json.loads(raw)
-            except Exception:
+            except ValueError:
                 continue
             if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
                 continue

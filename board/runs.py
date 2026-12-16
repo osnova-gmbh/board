@@ -1006,7 +1006,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             live[:] = _trim_live(live)
         try:
             ev = json.loads(line)
-        except Exception:
+        except ValueError:
             continue
         if isinstance(ev, dict):
             if expected:
@@ -1199,11 +1199,15 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                     o["state"] = "answered" if orders.quoted(final, o.get("ref")) else "queued"
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
-        eng = "cloud" if t.get("cloud") and cloud.provider(t) == engines.CLAUDE else str(t.get("engine") or engines.CLAUDE)
+        src_cloud = cloud.provider(t) if t.get("cloud") else ""
+        eng = "cloud" if src_cloud == engines.CLAUDE else (src_cloud or str(t.get("engine") or engines.CLAUDE))
         # only a run that ended in an error: Claude's is_error result, or the runners' own "the run ended with an
-        # error: …" (Pi, Antigravity). An ordinary answer that mentions a login or a quota is an answer
+        # error: …" (Pi, Antigravity). An ordinary answer that mentions a login or a quota is an answer; however,
+        # Antigravity ACP appends its trailing quota banner to a normal stream and closes with is_error=False.
         errored = errored or (final or "").startswith("the run ended with an error:")
-        account = {} if msg.get("state") == "stopped" or msg.get("stalled") or not errored else continuity.classify(eng, final)
+        account = {} if msg.get("state") == "stopped" or msg.get("stalled") else (
+            continuity.classify(eng, final) if errored else continuity.classify_trailing(eng, final)
+        )
         at_limit = at_limit or (account.get("when") or "unknown time" if account.get("kind") == "limit" else "")
         if msg.get("state") == "stopped":
             note = ("remote turn stopped." if msg.get("remoteCancelConfirmed") else
@@ -1735,7 +1739,7 @@ def _restart_board():
 
 def kill_tree(p):
     """Explicit stop/cancellation: kill the full tree, including jobs detached for restart."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         contained = peers.terminate_job(p.pid)
         try:
             if subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, timeout=15).returncode == 0:

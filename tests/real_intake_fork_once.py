@@ -6,6 +6,7 @@ the history (it names the file read first) and read it from the prompt cache; th
 
 Real model calls on the orchestrator's model: a few dollars in all. Run:  python -I tests\\real_intake_fork_once.py [port]
 """
+import logging
 import json
 import os
 import pathlib
@@ -99,8 +100,8 @@ def main() -> None:
     finally:
         try:
             post("/api/stop", {"thread": "ORCH"})         # the main run's long step ends with it
-        except Exception:
-            pass
+        except Exception as error:
+            logging.getLogger(__name__).warning("main failed (%s)", type(error).__name__)
         srv.terminate()
         print("data folder:", D)
 

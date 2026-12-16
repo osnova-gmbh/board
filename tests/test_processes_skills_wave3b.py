@@ -120,7 +120,7 @@ class Processes(unittest.TestCase):
 
     def test_windows_job_then_bounded_taskkill(self):
         proc = mock.Mock(pid=44)
-        with mock.patch.object(runs.os, "name", "nt"), mock.patch.object(runs.peers, "terminate_job") as job, \
+        with mock.patch.object(sys, "platform", "win32"), mock.patch.object(runs.peers, "terminate_job") as job, \
                 mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("taskkill", 15)) as run:
             runs.kill_tree(proc)
             job.assert_called_once_with(44)
@@ -195,7 +195,7 @@ class Processes(unittest.TestCase):
 
     def test_posix_tree_uses_owned_group(self):
         proc = mock.Mock(pid=44)
-        with mock.patch.object(os, "name", "posix"), mock.patch.object(os, "getpgid", return_value=44, create=True), \
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(os, "getpgid", return_value=44, create=True), \
                 mock.patch.object(os, "getpgrp", return_value=12, create=True), mock.patch.object(os, "killpg", create=True) as kill, \
                 mock.patch.object(runs.signal, "SIGKILL", 9, create=True):
             runs.kill_tree(proc)

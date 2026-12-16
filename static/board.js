@@ -405,8 +405,9 @@
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
   const tabOf=t=>waitingPerms(t.id).length?(onHold(t)||snoozed(t)?"waiting":"need"):busy(t)?"working":t.status==="done"?"done":snoozed(t)?"waiting":!onHold(t)&&waitStart(t)&&t.startWhen.blocked?"need":(onHold(t)||t.held||t.startWhen||t.waitFor||t.handoff||t.parked||t.limit||t.waitingReview||t.waitingProbe)?"waiting":"need";
-  // Reuse the same user actions as each held row, including scheduled starts and legacy proposals.
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held));
+  // Bulk resume is for the user's holds; orchestrator holds keep their own owner.
+  // Reuse each row's user action so scheduled start conditions remain in force.
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
   let resumingHeld=false;
   $("resume-held").onclick=async()=>{
     if(resumingHeld) return;
@@ -672,9 +673,6 @@
   function saveDismissed(){ try{ localStorage.setItem(DISMISS_KEY,JSON.stringify([...dismissed].slice(-300))); }catch(e){} }
   // the threads a set of orchestrator buttons acts on: "Send T07: …" or a "T07: …" label
   const optTargets=opts=>[...new Set((opts||[]).map(o=>((o.text||"").match(/^Send\s+(T\d+)\b/)||(o.label||"").match(/^(T\d+)\b/)||[])[1]).filter(Boolean))];
-  // an orchestrator answer's question is settled once you clicked one of its buttons or dismissed it,
-  // or every thread its buttons act on got a newer message (the question there has moved on)
-  function orchSettled(m, opts){ return qFate(m, opts, false)!==""; }
   // a question's words without times, numbers and punctuation: "Independent architecture review (20:21)" and "(20:45)"
   // are the same ask
   const askKey=s=>String(s||"").toLowerCase().replace(/^send\s+t\d+\s*:\s*/,"").replace(/\d{1,2}:\d{2}/g,"").replace(/[^a-z0-9]+/g," ").trim();
@@ -906,9 +904,9 @@
       } });
     // the new board has a new page token: reload once it answers again
     async function backAfterRestart(){
-      const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
+      const t0=Date.now(); await new Promise(r=>{setTimeout(r,1500);});
       while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ saveDrafts(); if(sel) history.replaceState(null,"","#"+sel); location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
-        await new Promise(r=>setTimeout(r,1000)); }
+        await new Promise(r=>{setTimeout(r,1000);}); }
       say("the board didn't come back within a minute: start it with start-board.cmd.");
     }
     btn.addEventListener("click",()=>{ if(!menu.hidden) loadUpdate(); });
@@ -1175,13 +1173,21 @@
   const OUT_KEY="board.outbox"; let outbox=[];
   try{ outbox=JSON.parse(localStorage.getItem(OUT_KEY)||"[]"); }catch(e){}
   function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox)); }catch(e){} }
-  function queueOffline(tid,text,items){ outbox.push({tid,text,at:new Date().toISOString()}); saveOut(); if(sel===tid){ $("msg").value=""; delete drafts[tid]; saveDrafts(); } clearAttachments(tid,items); status("",false); renderPanel(); }
+  function queueOffline(tid,text,items,request_id,typed){
+    const waiting=outbox.length;
+    outbox.push({tid,text,request_id,at:new Date().toISOString()}); saveOut();
+    if(sel===tid&&draftFor===tid&&$("msg").value===typed){ $("msg").value=""; delete drafts[tid]; saveDrafts(); }
+    clearAttachments(tid,items); status("",false); renderPanel();
+    if(connected&&!waiting) setTimeout(flushOutbox,15000);
+  }
   let flushing=false;
   async function flushOutbox(){
     if(flushing||!outbox.length||!connected) return; flushing=true;
     try{ while(outbox.length&&connected){ const o=outbox[0];
-        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you"}); }
-        catch(e){ if(e instanceof TypeError) break; status(o.tid+": "+e.message,true); }   // refused: drop it, say why
+        if(!o.request_id){ o.request_id=crypto.getRandomValues(new Uint32Array(4)).join("-"); saveOut(); }
+        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you",request_id:o.request_id}); }
+        catch(e){ if(e instanceof TypeError||e.timeout||e.status>=500){ setTimeout(flushOutbox,15000); break; }
+          status(o.tid+": "+e.message,true); }   // refused: drop it, say why
         outbox.shift(); saveOut(); }
     } finally{ flushing=false; renderPanel(); }
   }
@@ -1252,13 +1258,15 @@
     const sentAtts=atts.length;
     if(sentAtts) text=(text?text+"\n":"")+atts.map(a=>"[attached: "+a.path+"]").join("\n");
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
-    if(!connected){ queueOffline(sel,text,atts); return; }
+    // Keep the same admission key if the reply is lost after the server saves the message.
+    const request_id=crypto.getRandomValues(new Uint32Array(4)).join("-");
+    if(!connected||outbox.some(o=>o.tid===sel)){ queueOffline(sel,text,atts,request_id,typed); return; }
     const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
     try{
       let j;
-      try{ j=await post("/api/send",{thread:tid,text,by:"you"}); }
-      catch(e){ if(e instanceof TypeError){ queueOffline(tid,text,atts); return; } throw e; }   // network failure, not a refusal
+      try{ j=await post("/api/send",{thread:tid,text,by:"you",request_id}); }
+      catch(e){ if(e instanceof TypeError||e.timeout){ queueOffline(tid,text,atts,request_id,typed); return; } throw e; }   // network failure, not a refusal
       // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
       // way stay (11 Dec: they were wiped)
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
@@ -1556,7 +1564,7 @@
   // ...but not one you just snoozed here (T298): that thread leaves the deck at once, as you asked. a snooze that ends or
   // is lifted ("wake now") takes it off this list again
   const scrSnoozedAway=new Set();
-  const scrSnoozedWait=t=>snoozed(t)&&!scrSnoozedAway.has(t.id)&&(waitingPerms(t.id).length>0||(t.status==="need"&&!busy(t)));
+  const scrSnoozedWait=t=>snoozed(t)&&!scrSnoozedAway.has(t.id)&&tabOf({...t,snoozeUntil:null})==="need";
   const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&(tabOf(t)==="need"||scrSnoozedWait(t));
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
