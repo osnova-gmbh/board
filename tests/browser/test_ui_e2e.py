@@ -195,16 +195,14 @@ def check_threads(page, zombie, screenshots):
         toggle.click()
     expect(toggle).to_have_attribute("data-view", "screens")
     toggle.click()
-    pos = page.locator("#scr-pos")
-    expect(pos).to_be_visible()
     feed = page.locator("#scr-feed")
     feed.press("Home")
-    expect(pos).to_have_text(re.compile("^1 /"))
+    expect(page.locator("#scr-actions")).to_have_attribute("data-key", feed.locator(".scr").first.get_attribute("data-key"))
     feed.press("ArrowRight")
-    expect(pos).to_have_text(re.compile("^2 /"))
+    expect(page.locator("#scr-actions")).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
     capture(page, screenshots, "02_desktop_1440_screens.png", "screens")
     feed.press("ArrowLeft")
-    expect(pos).to_have_text(re.compile("^1 /"))
+    expect(page.locator("#scr-actions")).to_have_attribute("data-key", feed.locator(".scr").first.get_attribute("data-key"))
     toggle.click()
     page.locator('[data-f="done"]').click()
     rows = page.locator("#rows")
@@ -802,7 +800,10 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
     thread = {"id": tid, "title": "isolated paid admission", "goal": "verify cap", "engine": "pi", "cwd": str(tmp_path),
               "status": "working", "run": "idle", "hold": {"by": "user", "why": "wait for test", "at": stamp}}
     message = {"id": "cap-message", "thread": tid, "text": "do not launch a paid model", "state": "queued", "at": stamp}
-    (tmp_path / "state.json").write_text(json.dumps({"threads": {tid: thread}, "messages": [message], "permissions": [], "alwaysAllowed": {}}))
+    orch = {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
+            "hold": {"by": "user", "why": "isolated paid-cap trial", "stop": True, "at": stamp}}
+    (tmp_path / "state.json").write_text(json.dumps({"threads": {tid: thread, "ORCH": orch}, "messages": [message],
+                                                    "permissions": [], "alwaysAllowed": {}, "orchRounds": {"on": False}}))
     (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False,
         "cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
     (tmp_path / "usage.jsonl").write_text(json.dumps({"ev": "start", "run": "past-paid-run", "thread": tid if cap_kind == "per_thread" else "Tother",
@@ -835,7 +836,8 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
         assert saved["state"] == "failed" and cap_kind.replace("_", " ") in saved["answer"]
         assert disk["threads"][tid]["run"] == "idle"
         assert not disk["threads"][tid].get("pid")
-        assert not (tmp_path / "runs").exists()
+        run_folders = tmp_path / "runs"
+        assert not run_folders.exists(), sorted(p.name for p in run_folders.iterdir())
         observed = page.request.get(url + "/api/state").json()["threads"][tid]
         assert "cost cap" in observed["needs"]
         browser.close()
@@ -902,7 +904,8 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
             toggle.click()
         page.locator("#scr-feed").press("Home")
         card = page.locator("#scr-feed .scr").first
-        button = card.locator(".accept-button")
+        expect(page.locator("#scr-actions")).to_have_attribute("data-key", card.get_attribute("data-key"))
+        button = page.locator("#scr-actions .accept-button")
         expect(button).to_have_count(1)
         expect(button).to_contain_text("ReconcileInvoiceTotalsAfterRefunds")
         button.click(trial=True)
@@ -1390,6 +1393,106 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
 
+@pytest.mark.parametrize("viewport", [(1440, 900), (390, 844), (1440, 600)])
+def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
+    """Real server, reload, keyboard and horizontal scrolling honor the Screens contract."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    threads = {
+        "ORCH": {"id": "ORCH", "kind": "orch", "title": "Orchestrator", "status": "need",
+                 "driver": "board", "run": "idle", "hold": {"by": "user", "why": "isolated browser trial"}},
+    }
+    for i in range(1, 4):
+        threads[f"T{i}"] = {"id": f"T{i}", "title": f"Card {i}", "status": "need", "driver": "board",
+                             "run": "idle", "updated": stamp, "needs": "Choose the next step",
+                             "options": [{"label": "Keep waiting", "text": "Keep waiting", "rec": True}]}
+    threads["T1"]["complete"] = True
+    threads["T3"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
+    messages = [{"id": "long", "thread": "T2", "state": "answered", "text": "Read report", "at": stamp,
+                 "answeredAt": stamp, "summary": "Verified detailed evidence", "title": "Long report", "answer": "Long report.\n" + "Verified detailed evidence.\n" * 200}]
+    (tmp_path / "state.json").write_text(json.dumps({"threads": threads, "messages": messages,
+                                                    "permissions": [], "orchRounds": {"on": False}}), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": viewport[0], "height": viewport[1]}, has_touch=True)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto("/")
+        feed = page.locator("#scr-feed")
+        dock = page.locator("#scr-actions")
+        msg = page.locator("#msg")
+        expect(feed.locator(".scr")).to_have_count(3)
+        for reload in range(2):
+            if reload:
+                page.reload()
+                expect(feed.locator(".scr")).to_have_count(3)
+            expect(page.locator(".scr-nav, #scr-pos, [data-scr-step], .scr.end")).to_have_count(0)
+            expect(feed.locator('[data-scr-open="T3"]')).to_have_count(0)
+            expect(feed.locator(".scr-acts, [data-scr-act]")).to_have_count(0)
+            feed.press("Home")
+            page.wait_for_function("document.querySelector('#scr-feed').scrollLeft === 0")
+            feed.press("ArrowRight")
+            expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
+            height = msg.bounding_box()["height"]
+            assert height == (56 if viewport[1] <= 640 else 64)
+            msg.fill("one\ntwo\nthree\nfour\nfive\nsix")
+            assert msg.bounding_box()["height"] == height
+            x = dock.locator("button").first.bounding_box()["x"]
+            feed.evaluate("""el => {
+                window.dockPositions = [];
+                el.addEventListener('scroll', () => window.dockPositions.push(
+                    document.querySelector('#scr-actions button').getBoundingClientRect().x), {passive: true});
+                el.scrollTo({left: el.clientWidth * 2, behavior: 'smooth'});
+            }""")
+            page.wait_for_function("""() => {
+                const el = document.querySelector('#scr-feed');
+                return Math.abs(el.scrollLeft - el.clientWidth * 2) < 1;
+            }""")
+            positions = page.evaluate("window.dockPositions")
+            assert positions and all(position == x for position in positions)
+            expect(dock).to_have_attribute("data-key", feed.locator(".scr").last.get_attribute("data-key"))
+            assert msg.bounding_box()["height"] == height
+            assert dock.locator("button").first.bounding_box()["x"] == x
+            details = feed.locator(".scr").last.locator(".scr-full")
+            details.locator("summary").click()
+            assert msg.bounding_box()["height"] == height
+            for _ in range(3):
+                feed.press("ArrowRight")
+            page.mouse.move(feed.bounding_box()["x"] + 50, feed.bounding_box()["y"] + 50)
+            page.mouse.wheel(800, 0)
+            expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
+            expect(page.locator("#panel-view")).to_have_attribute("data-view", "chat")
+            assert page.evaluate("localStorage.getItem('board.view')") != "chat"
+            assert msg.bounding_box()["height"] == height
+        assert dock.evaluate("el => el.nextElementSibling.id") == "composer"
+        assert abs(msg.bounding_box()["y"] - dock.bounding_box()["y"] - dock.bounding_box()["height"] - 6) < 1
+        if viewport[0] == 390:
+            y = dock.bounding_box()["y"]
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            assert dock.bounding_box()["y"] == y
+            page.evaluate("window.scrollTo(0, 0)")
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"screens-fixed-{viewport[0]}x{viewport[1]}.png", "screens")
+        feed.press("Home")
+        page.wait_for_function("document.querySelector('#scr-feed').scrollLeft === 0")
+        feed.press("ArrowRight")
+        expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
+        with page.expect_response("**/api/status") as accepted:
+            dock.get_by_role("button", name="accept", exact=True).click()
+        assert accepted.value.status == 200
+        assert page.request.get("/api/state").json()["threads"]["T1"]["status"] == "done"
+        expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
+        page.locator('#rows [data-snooze-open="T2"]').click()
+        with page.expect_response("**/api/snooze") as snoozed:
+            page.locator('#rows [data-thread="T2"][data-snooze="1"]').click()
+        assert snoozed.value.status == 200
+        expect(feed.locator('[data-scr-open="T2"]')).to_have_count(0)
+        page.reload()
+        expect(feed.locator(".scr")).to_have_count(1)
+        expect(feed.locator('[data-scr-open="T2"], [data-scr-open="T3"]')).to_have_count(0)
+        assert not errors, errors
+        browser.close()
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 def test_snoozed_screens(tmp_path, width):
     build(tmp_path)
@@ -1401,6 +1504,7 @@ def test_snoozed_screens(tmp_path, width):
         page = ctx.new_page()
 
         def screens():
+            page.bring_to_front()
             toggle = page.locator("#panel-view")
             expect(toggle).to_be_visible()
             if toggle.get_attribute("data-view") == "screens":
@@ -1428,13 +1532,14 @@ def test_snoozed_screens(tmp_path, width):
                 page.reload()
                 screens()
                 expect(feed.locator("[data-scr-open]").nth(1)).to_be_attached()
+                # Live updates may append cards while End scrolls. Verify the
+                # card targeted by this keypress, rather than a moving last index.
+                last_key = feed.locator(".scr").last.get_attribute("data-key")
                 feed.press("End")
-                expect(page.locator("#scr-pos")).to_have_text(re.compile(r"^(\d+) / \1\b"))
                 expect(card).to_have_count(0)
-                page.wait_for_function("""() => {
-                    const feed = document.getElementById("scr-feed");
-                    return Math.abs(feed.scrollLeft - feed.children[feed.children.length - 2].offsetLeft) < 2;
-                }""")
+                expect(page.locator("#scr-actions")).to_have_attribute("data-key", last_key)
+                expect(feed.locator(f'[data-key="{last_key}"]')).to_be_in_viewport(ratio=0.95)
+                expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
                 capture(page, [], f"snooze-{width}.png", "screens")
             with server(tmp_path, reset=False) as (url, _):
                 page.goto(url + "/#ORCH")
