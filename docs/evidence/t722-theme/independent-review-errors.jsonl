@@ -1,0 +1,11 @@
+{"type": "error", "message": "Reconnecting... 2/5 (unexpected status 403 Forbidden: Domain forbidden, url: wss://chatgpt.com/backend-api/codex/responses)"}
+{"type": "error", "message": "Reconnecting... 3/5 (unexpected status 403 Forbidden: Domain forbidden, url: wss://chatgpt.com/backend-api/codex/responses)"}
+{"type": "error", "message": "Reconnecting... 4/5 (unexpected status 403 Forbidden: Domain forbidden, url: wss://chatgpt.com/backend-api/codex/responses)"}
+{"type": "error", "message": "Reconnecting... 5/5 (unexpected status 403 Forbidden: Domain forbidden, url: wss://chatgpt.com/backend-api/codex/responses)"}
+{"type": "error", "message": "Reconnecting... 1/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type": "error", "message": "Reconnecting... 2/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type": "error", "message": "Reconnecting... 3/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type": "error", "message": "Reconnecting... 4/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type": "error", "message": "Reconnecting... 5/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type": "error", "message": "unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses"}
+{"type": "turn.failed", "error": {"message": "unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses"}}
