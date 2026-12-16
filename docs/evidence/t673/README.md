@@ -238,3 +238,28 @@ archiving/clear, policy-file persistence and fail-closed restart admission for a
 run missing its recoverable PID. The module passed 10 tests and five subtests in
 9.99s. This establishes protected-route effects and refusal, not successful
 whole-Board restart; the broader restart plan remains outstanding.
+
+
+## Save/recovery replacements
+
+`test_save_when_state_is_held.py` no longer replaces Path.replace, sleep, holder
+lookup, decision logging or orchestrator-note internals. Portable fresh-process
+cases exercise actual recovery-file timestamps, truncated copies, tie ordering
+and the authoritative SQLite database. The Windows case starts a real reader
+without share-delete, checks pending snapshots and canonical recovery, waits for
+the actual retry/warning deadline, reads actual orchestrator notes and decision
+logs, closes the reader, and observes automatic recovery. Its only platform skip
+is explicit Windows file-sharing behavior; it is added to the early Windows CI
+step and has not yet been claimed as executed successfully.
+
+Fixture production diagnostics now go to the server log, with control replies
+kept on their own stdout stream. The notes query calls the actual production
+function in the server process. The portable recovery/caller/rename selection
+passed 16 tests and 12 subtests in 40.95s; its one Windows-sharing case is skipped
+on Linux. Ruff passed.
+
+The preceding full local core rerun passed 3960 tests and 4841 subtests, with
+21 existing skips and six expected failures in 570.40s. That run began before
+the protected-route and held-save replacements; it is not a full receipt for
+the newest head. The new production-root ancestry assertion also passed its
+separate actual intake run in 19.32s.

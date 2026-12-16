@@ -19,6 +19,8 @@ import faulthandler, importlib, json, os, pathlib, sys, threading, time
 from http.server import ThreadingHTTPServer
 sys.path.insert(0, sys.argv[1])
 faulthandler.dump_traceback_later(30, repeat=True)
+protocol = sys.stdout
+sys.stdout = sys.stderr
 from board import config, quiet, runs, store, web
 store.state.clear()
 control = pathlib.Path(sys.argv[2])
@@ -31,7 +33,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
     server.RequestHandlerClass = importlib.reload(web).H
     worker = threading.Thread(target=server.serve_forever, args=(0.02,))
     worker.start()
-    print(json.dumps({"port": port}), flush=True)
+    print(json.dumps({"port": port}), file=protocol, flush=True)
     try:
         while not (control / "stop").exists():
             for path in sorted(control.glob("command-*.json")):
@@ -45,11 +47,16 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
                             thread.setdefault("intakeLane", {})["cur"] = dict(identity, run=command["intake"], msgs=[])
                         else:
                             thread.update(identity, run="running")
+                elif command["op"] == "notes":
+                    from board import orch
+                    path.unlink()
+                    print(json.dumps({"ok": True, "notes": orch.notes()}), file=protocol, flush=True)
+                    continue
                 elif command["op"] != "flush":
                     raise ValueError(command)
                 store.flush()
                 path.unlink()
-                print(json.dumps({"ok": True}), flush=True)
+                print(json.dumps({"ok": True}), file=protocol, flush=True)
             time.sleep(0.01)
     finally:
         quiet.RESTARTING.set()
@@ -211,7 +218,12 @@ class HTTPBoard(unittest.TestCase):
         temporary = path.with_suffix(".tmp")
         temporary.write_text(json.dumps(body), encoding="utf-8")
         temporary.replace(path)
-        self.assertEqual(json.loads(self.line(self.proc)), {"ok": True})
+        result = json.loads(self.line(self.proc))
+        if body["op"] == "notes":
+            self.assertTrue(result["ok"])
+        else:
+            self.assertEqual(result, {"ok": True})
+        return result
 
     def caller(self, tid=None, *, intake=None):
         proc = self.process(CALLER, CALLER)
