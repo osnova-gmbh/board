@@ -4,13 +4,13 @@ from collections import Counter, defaultdict
 from itertools import groupby, pairwise
 from typing import Any
 
-from .measurements import DAY, emit, metric, number, percentile, rate, union
+from .measurements import DAY, Row, emit, metric, number, percentile, rate, union
 
 REASONS = ("paused", "human", "upstream", "review", "CI", "running", "idle")
 _previous: dict[str, tuple] = {}
 
 
-def transition(state):
+def transition(state: Row) -> None:
     """Called under store.lock, only on durable state changes. No I/O here."""
     from . import status
 
@@ -43,7 +43,7 @@ def transition(state):
             _previous[tid] = key
 
 
-def close(tid, t, route, human):
+def close(tid: str, t: Row, route: str, human: bool) -> None:
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("status") == "done":
         return
     accepted = bool(human and t.get("complete"))
@@ -57,12 +57,12 @@ def close(tid, t, route, human):
     )
 
 
-def episodes(rows, runs, threads):
+def episodes(rows: list[Row], runs: list[Row], threads: dict[str, Row]) -> list[Row]:
     from . import store
 
     result: dict[str, Any] = {}
 
-    def get(tid, ep):
+    def get(tid: str, ep: str) -> Row:
         return result.setdefault(ep, dict(thread=tid, episodeId=ep, states=[], progress=[], work=[], prs={}, reopened=tid != ep))
 
     for tid, t in threads.items():
@@ -72,8 +72,8 @@ def episodes(rows, runs, threads):
                 e["created"] = store.ts(t["created"]) or None
             e["inactive"] = t.get("status") == "done"
     for r in runs:
-        if r.get("kind") == "work" and not r.get("backfilled") and r.get("thread") != "ORCH":
-            tid = r.get("thread")
+        if r.get("kind") == "work" and not r.get("backfilled") and r.get("thread") and r["thread"] != "ORCH":
+            tid = r.get("thread") or ""
             e = get(tid, r.get("episodeId") or tid)
             e["work"].append(r)
             e["progress"].append(r["at"])
@@ -84,7 +84,7 @@ def episodes(rows, runs, threads):
             elif e["dimensions"][1] != r.get("engine"):
                 e["mixed"] = True
     for r in rows:
-        tid = r.get("thread")
+        tid = r.get("thread") or ""
         if not tid or tid == "ORCH":
             continue
         e = get(tid, r.get("episodeId") or tid)
@@ -114,11 +114,11 @@ def episodes(rows, runs, threads):
     return [e for e in result.values() if e.get("created")]
 
 
-def phase(e, at):
+def phase(e: Row, at: float) -> str:
     return next((r for t, r in reversed(e["states"]) if t <= at), "unknown")
 
 
-def estimate(target, histories, end, now):
+def estimate(target: Row, histories: list[Row], end: str, now: float) -> Row:
     age = now - target["created"]
     current = phase(target, now)
     dims = target.get("dimensions", [])
@@ -131,7 +131,7 @@ def estimate(target, histories, end, now):
         return info
     for tier, indices in (("exact", (0, 1, 2, 3)), ("pooled repositories", (0, 1, 2)), ("pooled repositories and engines", (0, 2))):
         samples = []
-        competing = 0
+        cohort = events = competing = 0
         for e in histories:
             start = e["created"]
             if (
@@ -142,22 +142,28 @@ def estimate(target, histories, end, now):
                 or e["reopened"] != target["reopened"]
             ):
                 continue
-            if any(dims[i] != e["dimensions"][i] for i in indices) or e.get("launch", now + 1) > start + age:
+            if any(dims[i] != e["dimensions"][i] for i in indices) or e.get("launch", now + 1) > min(now, start + age):
                 continue
+            # Cohort support is measured before conditioning on survival to
+            # this age. Only matching survivors enter the residual curve.
+            finish = e.get(end, now + 1)
+            stop = min(e.get("closed", now + 1), e.get("done", now + 1) if end == "pr" else now + 1)
+            cohort += 1
+            events += int(finish <= now and finish <= stop)
             at = start + age
-            if at >= now or phase(e, at) != current or (e.get("pr", now + 1) <= at) != (target.get("pr", now + 1) <= now):
+            if at >= now or min(finish, stop) <= at or phase(e, at) != current:
                 continue
-            if e.get(end, now + 1) <= at:
+            if (e.get("pr", now + 1) <= at) != (target.get("pr", now + 1) <= now):
                 continue
-            if e.get("closed", now + 1) <= now or (end == "pr" and e.get("done", now + 1) <= now and e.get("pr", now + 1) > now):
+            if stop <= now and stop < finish:
                 competing += 1
                 continue
-            finish = e.get(end, now + 1)
             samples.append((min(now, finish) - at, finish <= now))
         n = len(samples)
         count = sum(hit for _, hit in samples)
-        info.update(tier=tier, samples=n, events=count, censored=n - count, competing=competing, atRisk=n)
-        if n < 30 or count < 20 or n < 10:
+        info.update(tier=tier, samples=cohort, events=events, censored=n - count, competing=competing, atRisk=n,
+                    landmarkEvents=count)
+        if cohort < 30 or events < 20 or n < 10:
             continue
         survival = 1.0
         for duration, items in groupby(sorted(samples), key=lambda x: x[0]):
@@ -171,7 +177,7 @@ def estimate(target, histories, end, now):
     return info
 
 
-def snapshot(history, now):
+def snapshot(history: list[Row], now: float) -> list[Row]:
     wip = []
     for e in history:
         if e.get("inactive") or e.get("closed") or e.get("done") or e["created"] > now:
@@ -192,7 +198,7 @@ def snapshot(history, now):
     return wip
 
 
-def clocks(history, rows, lo, hi):
+def clocks(history: list[Row], rows: list[Row], lo: float, hi: float) -> Row:
     metrics = {}
     for key, start, end in (
         ("dispatchWaitMs", "created", "launch"),
@@ -255,7 +261,7 @@ def clocks(history, rows, lo, hi):
     return dict(metrics=metrics, seconds=dict(times))
 
 
-def quota(rows, now):
+def quota(rows: list[Row], now: float) -> dict[str, list[Row]]:
     pools = defaultdict(list)
     for r in rows:
         if (
@@ -287,7 +293,7 @@ def quota(rows, now):
     return result
 
 
-def backtest(history, now):
+def backtest(history: list[Row], now: float) -> list[Row]:
     """Rolling origins at five minutes. Score held-out, observed outcomes only, grouped by launch tuple."""
     scores = defaultdict(list)
     candidates = sorted((e for e in history if e.get("dimensions") and e["created"] < now - 300), key=lambda e: e["created"])

@@ -21,6 +21,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from . import cleanup, config, periods, stats, store, usage, measurements, generations, quality
@@ -95,8 +96,9 @@ class Inputs:
     def lines(self) -> list[dict[str, Any]]:
         return [d for _t, ls in self.files.values() for d in ls]
 
-    def observations(self, ledger):
-        paths = [*sorted(ledger.parent.glob(ledger.stem + "-????-??.jsonl")), ledger]
+    def observations(self, ledger: Path, paths: list[Path] | None = None) -> list[dict[str, Any]]:
+        if paths is None:
+            paths = [*sorted(ledger.parent.glob(ledger.stem + "-????-??.jsonl")), ledger]
         old = self.extra.get(ledger, {})
         self.extra[ledger] = current = {}
         for path in paths:
@@ -231,14 +233,16 @@ def build(force: bool = False) -> dict[str, Any]:
         snap["messages"] = stats._messages(snap)         # the cleared messages too (data/archive): a cleared thread's
         _set_progress(3)                                  # decisions and reviews still count
         data = stats.gather(snap, runs, lines)
-        facts = {
+        facts: dict[str, Any] = {
             "at": time.time(), "tookMs": 0, "msgSig": sig, "inSig": insig, "baselines": periods.read_baselines(), "version": (cur["version"] + 1) if cur else 1,
             "runs": runs, "stats": data, "decisions": lines,
             "runList": sorted((r for r in runs.values() if isinstance(r.get("at"), (int, float))), key=lambda r: r["at"]),
             "idx": {},                   # what the views derive from these (statsview), cleared with them
         }
         from . import scorecard
-        facts["quality"] = measurements.unique(_inputs.observations(quality.LEDGER))
+        live = measurements.live_files(quality.LEDGER, facts["at"])
+        samples = _inputs.observations(live[0].parent, live)
+        facts["quality"] = measurements.unique(_inputs.observations(quality.LEDGER) + samples)
         facts["gens"] = {r["gen"]: {k: r.get(k) for k in ("commit","dirty","policy_sig","prompts_hash","skills_verified")}
                          for r in _inputs.observations(generations.LEDGER) if isinstance(r.get("gen"), str)}
         facts["legacy"] = quality.summary()
