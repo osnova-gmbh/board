@@ -68,6 +68,40 @@ class Persistence(BoardCase):
         self.assertEqual(self.disk_state(), expected)
         self.assertEqual(self.store.load(), expected)
 
+    def test_explicit_continuation_preserves_the_finished_record(self):
+        from board.db import SqliteBoardStore, export_json, import_json, verify_parity
+        self.store.flush()
+        message = self.store.state["messages"][0]
+        original = json.loads(json.dumps(message))
+        thread = self.store.state["threads"]["T"]
+        thread.update(goAheads={"orch": {"msg": original["id"], "classes": ["merge-pr"], "at": "original-time"}},
+                      saidOnce=[original["id"] + ":push-default"])
+        self.store.preserve_finished(message, carry_authority=True)
+        self.assertNotEqual(message["id"], original["id"])
+        self.assertEqual(message["supersedes"], original["id"])
+        self.assertEqual(thread["goAheads"]["orch"], {"msg": message["id"], "classes": ["merge-pr"], "at": "original-time"})
+        self.assertIn(message["id"] + ":push-default", thread["saidOnce"])
+        message.update(state="queued", text="authorized continuation")
+        self.store.flush()
+        restarted = self.store.load()
+        self.assertEqual(next(m for m in restarted["messages"] if m["id"] == original["id"]), original)
+        self.assertEqual(next(m for m in restarted["messages"] if m["id"] == message["id"]), message)
+        export = self.data / "export.json"
+        export_json(SqliteBoardStore(self.data / "board.db"), export)
+        restored = SqliteBoardStore(self.data / "restored.db")
+        import_json(restored, export)
+        verify_parity(restored, restarted)
+
+    def test_review_continuation_does_not_transfer_authority(self):
+        message = self.store.state["messages"][0]
+        original_id = message["id"]
+        thread = self.store.state["threads"]["T"]
+        thread["goAheads"] = {"orch": {"msg": original_id, "classes": ["merge-pr"]}}
+        self.store.flush()
+        self.store.preserve_finished(message)
+        self.assertNotEqual(message["id"], original_id)
+        self.assertEqual(thread["goAheads"]["orch"]["msg"], original_id)
+
     def test_newest_valid_sibling(self):
         self.store.save_and_push()
         old = self.disk_state()

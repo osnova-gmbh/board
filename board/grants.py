@@ -462,6 +462,17 @@ def step_allowed(t: Thread, run: str, classes: list[str]) -> list[str]:
     return ok
 
 
+def continue_message(t: Thread, previous: str, current: str) -> None:
+    """Retarget existing bindings for an explicitly authorized retry, without granting or renewing anything."""
+    orch = (t.get("goAheads") or {}).get("orch") or {}
+    if orch.get("msg") == previous:
+        orch["msg"] = current
+    seen = [k for k in t.get("saidOnce") or [] if isinstance(k, str)]
+    aliases = [current + key[len(previous):] for key in seen if key.startswith(previous + ":")]
+    if aliases:
+        t["saidOnce"] = [*seen, *aliases][-KEEP_SAID:]
+
+
 def run_started(t: Thread, msg: Message, run: str) -> None:
     """A run begins: when the orchestrator's instruction started it, its go-ahead is this run's. Under the lock."""
     orch = (t.get("goAheads") or {}).get("orch") or {}

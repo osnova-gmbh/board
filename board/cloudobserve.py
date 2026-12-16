@@ -81,12 +81,19 @@ def observe(tid, exe):
                 t["needs"] = cloudturns.WAIT
                 store.save_and_push()
             return
-        msg = next((m for m in store.state["messages"] if m["thread"] == tid and m["id"] == record["message"]), None)
+        msg = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid
+                    and (m["id"] == record["message"] or
+                         (m.get("supersedes") == record["message"] and m.get("observedRun") == info["run"]))), None)
         if not msg or msg.get("state") in ("deleted", "stopped") or msg.get("review"):
             return
         if msg.get("state") == "answered" and msg.get("observedRun") != info["run"]:
             return
-        msg.update(state="answered", answer=answer, answeredAt=store.now(), observedRun=info["run"])
+        if msg.get("state") == "answered" and msg.get("observedRun") == info["run"]:
+            if msg.get("answer") != answer:
+                raise ValueError("Collected native result changed; request remains guarded")
+        else:
+            store.preserve_finished(msg)
+            msg.update(state="answered", answer=answer, answeredAt=store.now(), observedRun=info["run"])
         t.pop("observingCloud", None)
         summary = textrules.parse_summary(answer)
         t.update(needs=summary.get("needs") or "", updated=store.now(), status="need", observedRun=info["run"],

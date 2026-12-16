@@ -48,7 +48,7 @@ ANSWER = "Fixed the parser.\nDONE: fixed the parser bug\nLEFT: wire it into the 
 class Base(unittest.TestCase):
     def setUp(self):
         # Some table-driven tests call setUp again within one pytest case.
-        store.board_store().write_state({})
+        store.board_store().write_state({"threads": {}, "messages": [], "permissions": []})
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()

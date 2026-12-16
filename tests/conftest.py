@@ -122,7 +122,7 @@ def _own_snapshot(request):
                 store._save_generation += 1
                 store._dirty.clear()
             with store._disk:
-                store.board_store().write_state({})
+                store.board_store().write_state({"threads": {}, "messages": [], "permissions": []})
 
 
 # Nothing a test does may end the test process: an os._exit, a signal to itself or a kill of its own process id would

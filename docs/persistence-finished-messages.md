@@ -33,6 +33,17 @@ list order, Unicode and unknown data. Existing v1 databases without the projecti
 are read normally and acquire it on their next successful snapshot, with the guard
 already enforced on their original rows.
 
+Existing usage-limit retries, engine failover, later review deliveries and bound
+native-result collection previously replaced terminal records in place. These
+explicit continuation paths now call `store.preserve_finished`: retain the old
+record and continue with a new UUID linked by `supersedes`. The existing live
+object remains usable by the caller. Only retry/failover paths retarget existing
+authorization bindings; they do not grant classes, renew timestamps or restore
+spent user approvals. Review delivery and observation do not transfer authority.
+Collection replay reuses its already-persisted result if guard retirement was
+interrupted, rather than appending another result. No native submission operation
+is added, and native history matching/admission checks remain mandatory.
+
 ## Behavioral evidence
 
 - `tests/test_board_db.py:test_finished_content_rejected_atomically_across_process_restart`
@@ -50,6 +61,15 @@ already enforced on their original rows.
   report replacement, verifies it after restart, performs authenticated HTTP clear,
   waits for the real asynchronous checkpoint and verifies HTTP/database/archive
   agreement after another restart. No persistence or request handler is mocked.
+- Real-store continuation tests check old history survives reload/export and
+  authorization timestamps/classes do not change. Retry/review/grant suites cover
+  the existing application flows. Native history responses are synthetic in the
+  reconnect regressions; their SQLite and receipt files are real, but they are
+  not evidence of live provider access or the status of this conversation.
+- Legacy scenario suites reuse synthetic IDs after resetting memory. Their test
+  setup now clears the actual temporary snapshot, fencing previous checkpoints;
+  dedicated persistence/server fixtures retain their own lifecycle. The guard
+  is never disabled to make scenarios pass.
 
 ## Original Phase 1 reconciliation
 

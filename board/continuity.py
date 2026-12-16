@@ -604,6 +604,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             # the account refuses the model chosen by size, not Codex: the same message starts again on the last-resort one
             config.refuse_codex_model(picked)
             _checked.clear()
+            store.preserve_finished(msg, carry_authority=True)
             for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
                 msg.pop(key, None)
             msg.update(state="queued", now=True)
@@ -649,6 +650,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
              **({"wip": wip} if wip else {}), **({"branch": branch} if branch else {})}
     t.setdefault("failovers", []).append(moved)
     t["movedFrom"] = moved
+    store.preserve_finished(msg, carry_authority=True)
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
         msg.pop(key, None)
     msg.update(state="queued", now=True, failoverFrom=old)
