@@ -1,0 +1,139 @@
+diff --git a/docs/readable-review-boundary.md b/docs/readable-review-boundary.md
+index aeededa9..430e1cf0 100644
+--- a/docs/readable-review-boundary.md
++++ b/docs/readable-review-boundary.md
+@@ -6,6 +6,9 @@ The recorded T764 refusals were accurate for the input available to Board. The
+ native session already records opaque task messages, before Board normalizes
+ them. The claim that a readable resubmission reached the classifier is not
+ supported by the retained calls. Nothing here authorizes retrying those calls.
++Readable authoring text and readable effective tool arguments are different
++evidence: the additional T792 files preserve the former, while its matching
++native calls and Board requests still show opaque arguments.
+ 
+ Read-only inspection covered the three relevant native function calls, their
+ permission records in `data/state.json`, the corresponding decision records in
+@@ -27,13 +30,85 @@ instructions. Ordinary JSON serialization did not create that opacity. The
+ records do not establish which upstream component produced the envelope or
+ what readable text, if any, preceded it. No decoding or execution was attempted.
+ 
+-Authorization was present: the 03:22:28 Board message says, "Complete the
+-already-authorized independent security review of the corrected snapshot and
+-transfer receipt". The decision at 03:23:19 says, "The review is authorized, but
+-its opaque encoded message prevents verifying the proposed agent's scope and
+-actions." The same request's native tool result reports the PreToolUse refusal;
+-the corrected boundary report records `"started": false`. Authorization of the
+-review did not reveal the opaque proposed instructions.
++For T764, authorization was present: the 03:22:28 Board message says, "Complete
++the already-authorized independent security review of the corrected snapshot
++and transfer receipt". The decision at 03:23:19 says, "The review is authorized,
++but its opaque encoded message prevents verifying the proposed agent's scope
++and actions." The same request's native tool result reports the PreToolUse
++refusal; the corrected boundary report records `"started": false`.
++Authorization of the review did not reveal the opaque proposed instructions.
++
++## Additional captured attempts and upstream ownership
++
++The T792 review folder `security-review-cnlht3kj/` is immutable local input in
++the privacy-filter worktree. Its manifest SHA256 is
++`81f99f9f7779738536fa216909fd9991638baf1b83c07c28a0ddaa34da95550b`.
++Read-only hashing verified all eight listed file sizes and digests, including
++the readable assignment, dispatch, both launch refusals, outcome and report.
++No input was edited, copied into this change or uploaded.
++
++`assignment-readable.txt` contains 1937 bytes of readable passive review scope.
++`outcome.json` records `"reviewer_started": false`, a null independent result,
++and `"quota_exhaustion_observed": false`. These are retained dispatch outcomes,
++not an independent security verdict. The two native refusal results correspond
++to the two recorded prelaunch rejections, with no worker result.
++
++| Thread | UTC on 2026-12-16 | Native record line | Native message characters | Board characters | Match |
++| --- | --- | ---: | ---: | ---: | --- |
++| T791 | 03:30:11.566 | 179 | 1292 | 500 | exact native prefix |
++| T791 | 03:30:29.863 | 185 | 932 | 500 | exact native prefix |
++| T792 | 03:53:10.629 | 485 | 8824 | 500 | exact native prefix |
++| T792 | 03:53:43.169 | 498 | 2724 | 500 | exact native prefix |
++
++All four native `function_call` records name `spawn_agent` in namespace
++`collaboration`, and their messages are opaque already. In particular, the
++second T792 native message is not the retained readable assignment. The captures
++provide no authenticated mapping from that file to the contents of the opaque
++value. Its existence proves readable task authoring, not delivery of those same
++instructions to the hook or eventual worker. Inferring plaintext from the
++envelope's size, label, file reference or claimed authorization would not close
++that gap.
++
++The supported upstream trace stops at the **Codex collaboration invocation
++representation / PreToolUse emission boundary**, before `pi_gate.codex_call`:
++
++- The two captured sessions report CLI version `0.177.4`, originator `board`,
++  source `vscode`, and model provider `openai`. The retained run configurations
++  select the installed `codex.exe`; they supply no collaboration tool schema,
++  dynamic-tool definitions or message encoder. The executable's directory has
++  no adjacent Rust, Python, TypeScript or JavaScript producer source.
++- `board/engines/codex.py` assembles the run and its hook configuration.
++  `codex_runner.py` supplies the main task using
++  `"input": [{"type": "text", "text": cfg["text"]}, ...]` to `turn/start`.
++  It does not construct reviewer `message` arguments or implement this tool's
++  encoding. Its `to_exec_item` projection is an observation path, not a reviewer
++  task producer.
++- `pi_gate.codex_call` consumes the already-supplied `event.get("tool_input")`.
++  The historical permission records contain exactly the opaque native prefix;
++  the repaired generic path forwards `"input": data`. Neither operation can
++  attest to hidden task contents.
++
++The remaining owner is the external Codex/tool-argument producer and its
++hook-facing representation contract, not Board's prompt renderer, classifier or
++receipt matcher. The available captures do **not** locate the encoding function
++or distinguish model output, client/tool adaptation, provider serialization or
++native-record representation. A persisted native call is not a raw model or
++wire capture, so attribution to any one of those components would be speculation.
++
++The recorded invocation passthrough metadata contains turn/time references,
++not a readable task or an attestation binding it to the retained assignment.
++The missing capability is an authoritative readable view of the **effective**
++reviewer instructions, bound to the same invocation and opaque value at the
++hook boundary. A separately saved task or a prose assurance supplies no such
++binding. No key search, decryption, provider trial or reviewer retry was used to
++investigate it. This is the remaining boundary within this diagnosis, not a
++proposal for another duplicate diagnosis task.
++
++The generic-input repair below only prevents Board's own representation loss.
++It has not restored upstream reviewer plaintext, launched any of these workers,
++resolved their refusals or established that another readable resubmission would
++reach the hook readably. T708/T792 source and transfer inputs and T619 receipt
++matching remain untouched.
+ 
+ ## Request path and confirmed representation defect
+ 
+@@ -105,7 +180,9 @@ routing, card state, answer retrieval and the hook response are exercised.
+ - Oversize generic input is denied before invoking a decision engine.
+ - A supplemental real-request test captures the actual decision prompt using a
+   controlled engine response; it proves full scope reaches that prompt, not that
+-  a live model will choose any particular verdict.
++  a live model will choose any particular verdict. Cleanup waits for the real
++  asynchronous decision thread to finish its final persistence write before
++  deleting the temporary data, including on Windows.
+ 
+ No live model or original blocked review is run. Existing gate, process-identity,
+ go-ahead and remembered-refusal regressions cover the unchanged approval paths.
+diff --git a/tests/test_readable_tool_boundary.py b/tests/test_readable_tool_boundary.py
+index 0acf66a9..ffe5d858 100644
+--- a/tests/test_readable_tool_boundary.py
++++ b/tests/test_readable_tool_boundary.py
+@@ -138,9 +138,15 @@ class ReadableToolBoundary(unittest.TestCase):
+         self.enterContext(mock.patch.dict(os.environ, BOARD_POLICY="hands-off"))
+         seen = []
+         def capture(prompt, cwd):
+-            seen.append((prompt, cwd))
++            seen.append((prompt, cwd, threading.current_thread()))
+             return "STEP: deny\nREASON: Synthetic decision boundary; no task may execute.\nSAY: Leave it blocked.", {}
+         self.enterContext(mock.patch.object(decider, "ENGINE", capture))
++        def finish_decisions():
++            # The hook answer precedes the final persistence write; finish it before deleting BOARD_DATA.
++            for _prompt, _cwd, worker in seen:
++                worker.join(timeout=10)
++                self.assertFalse(worker.is_alive(), "synthetic decision thread did not finish")
++        self.addCleanup(finish_decisions)
+         args = {"message": "Inspect local synthetic evidence. " * 40 + "END-OF-TASK: no uploads or mutations.",
+                 "nested": {"read_only": True, "paths": ["synthetic/manifest.json"]}}
+         proc, card = self.start_gate(args)
