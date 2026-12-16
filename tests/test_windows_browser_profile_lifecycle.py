@@ -1,8 +1,11 @@
 """Real Windows browser trees release disposable profiles before render returns or raises."""
 import contextlib
+import json
 import os
 import pathlib
 import queue
+import subprocess
+import sys
 import tempfile
 from unittest import mock
 
@@ -28,7 +31,7 @@ def args(browser, profile):
 
 
 @contextlib.contextmanager
-def observed_cleanup():
+def observed_cleanup(*, profiles=None):
     """Keep real process handles across termination; PID absence alone could mean reuse."""
     original = browser_fixture._WindowsBrowserJob.stop
     original_start = browser_fixture._WindowsBrowserJob.start
@@ -40,6 +43,8 @@ def observed_cleanup():
         original_start(job, browser)
 
     def stop(job, profile, *args, **kwargs):
+        if profiles is not None:
+            profiles.append(profile)
         assert (profile / "Local State").is_file(), "browser must create a real on-disk profile"
         handles = job.process_handles()
         counts.append(len(handles))
@@ -193,3 +198,96 @@ def test_shutdown_transport_error_still_waits_for_real_exit(browser):
                 result = browser_fixture.render(page, args(browser, page.parent / "profile"))
             assert "<title>W123</title>" in result.stdout
         assert not pathlib.Path(directory).exists()
+
+
+REPLAY_CONTROL = r'''
+import contextlib
+import json
+import pathlib
+import queue
+import sys
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path.cwd() / "tests"))
+import browser_fixture
+from test_windows_browser_profile_lifecycle import observed_cleanup
+from test_idle_working_rows import RowLine, page_replay
+
+browser, mode, report = sys.argv[1:]
+page_replay.BROWSER = browser
+profiles, receipts = [], []
+real_render, real_serve = browser_fixture.render, browser_fixture.serve
+
+@contextlib.contextmanager
+def unavailable_measurement(page, *, report):
+    with real_serve(page, report=report) as (url, result):
+        get = result.get
+        def fail(*args, **kwargs):
+            html = get(*args, **kwargs)
+            assert "<title>R" in html and "parser fix" in html, "the actual replay must draw before fault injection"
+            receipts.append(url)
+            if mode == "timeout":
+                raise queue.Empty
+            raise RuntimeError("idle-row measurement consumer failed")
+        with mock.patch.object(result, "get", fail):
+            yield url, result
+
+def timed_render(page, args):
+    return real_render(page, args, timeout=10)
+
+with observed_cleanup(profiles=profiles) as counts:
+    if mode == "repeat":
+        for _ in range(2):
+            RowLine("test_the_page_shows_in_review_by").test_the_page_shows_in_review_by()
+            RowLine("test_no_review_line_when_the_review_is_closed").test_no_review_line_when_the_review_is_closed()
+        assert len(counts) == 4
+    else:
+        with (mock.patch.object(browser_fixture, "serve", unavailable_measurement),
+              mock.patch.object(browser_fixture, "render", timed_render)):
+            try:
+                RowLine("test_no_review_line_when_the_review_is_closed").test_no_review_line_when_the_review_is_closed()
+            except queue.Empty:
+                assert mode == "timeout"
+            except RuntimeError as error:
+                assert mode == "exception" and str(error) == "idle-row measurement consumer failed"
+            else:
+                raise AssertionError("the real caller must propagate its measurement failure")
+        expected = 2 if mode == "timeout" else 1
+        assert len(counts) == len(receipts) == expected
+assert profiles and all(not profile.parent.exists() for profile in profiles), "the caller must remove its own temporary directory"
+pathlib.Path(report).write_text(json.dumps({"mode": mode, "browser": browser, "owned_tree_sizes": counts,
+    "http_receipts": len(receipts), "profiles_removed": len(profiles)}), encoding="utf-8")
+'''
+
+
+@pytest.mark.parametrize("mode", ["repeat", "exception", "timeout"])
+def test_idle_row_replay_releases_its_real_browser(browser, mode):
+    # Its module creates a fresh BOARD_DATA and imports board modules; keep that setup isolated.
+    root = pathlib.Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory(prefix="board-replay-lifecycle-") as directory:
+        data = pathlib.Path(directory)
+        report = data / "result.json"
+        env = {**os.environ, "TEMP": directory, "TMP": directory, "TMPDIR": directory, "BOARD_POLICY": "strict"}
+        job = browser_fixture._WindowsBrowserJob()
+        process = None
+        try:
+            process = subprocess.Popen([sys.executable, "-c", REPLAY_CONTROL, browser, mode, str(report)],
+                                       cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True, encoding="utf-8", creationflags=0x4)
+            job.start(process)
+            stdout, stderr = process.communicate(timeout=300)
+            assert process.returncode == 0, stdout + stderr
+            result = json.loads(report.read_text(encoding="utf-8"))
+            assert result["profiles_removed"] == (4 if mode == "repeat" else 2 if mode == "timeout" else 1)
+        finally:
+            try:
+                if process:
+                    job.stop(data, browser=process)
+            finally:
+                job.close()
+                if process:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=10)
+                    process._handle.Close()
+    assert not data.exists()
