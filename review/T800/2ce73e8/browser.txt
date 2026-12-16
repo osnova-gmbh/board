@@ -130,4 +130,13 @@ PASSED
 tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport2] made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:48563
 PASSED
-tests/browser/test_ui_e2e.py::test_snoozed_screens[1440] 
+tests/browser/test_ui_e2e.py::test_snoozed_screens[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:40683
+the board: http://127.0.0.1:43823
+PASSED
+tests/browser/test_ui_e2e.py::test_snoozed_screens[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:60845
+the board: http://127.0.0.1:55463
+PASSED
+
+======================== 36 passed in 561.69s (0:09:21) ========================
