@@ -415,13 +415,12 @@ def test_dispatch_from_board_python_snippet_end_to_end(tmp_path: Path) -> None:
         def do_POST(self) -> None:
             assert isinstance(self.server, http.server.HTTPServer)
             port = self.server.server_port
-            cookie_name = f"board_session_{port}"
             expected_origin = f"http://127.0.0.1:{port}"
             if self.headers.get("Origin") != expected_origin:
                 self._send_json(403, {"error": "bad origin"})
                 return
-            if f"{cookie_name}=test-session" not in self.headers.get("Cookie", ""):
-                self._send_json(401, {"error": "missing cookie"})
+            if self.headers.get("Cookie") or not self.headers.get("X-Board-Relay", "").startswith("v1.dispatch."):
+                self._send_json(401, {"error": "missing supervisor signature or unexpected cookie"})
                 return
             size = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(size).decode("utf-8"))
@@ -465,6 +464,7 @@ def test_dispatch_from_board_python_snippet_end_to_end(tmp_path: Path) -> None:
                     "base_url, extra = mod.discover_board_url(repo)",
                     "opener, cookie = mod.open_board_session(base_url, extra)",
                     "assert cookie == 'test-session'",
+                    "os.environ.update(BOARD_RELAY_DRIVER_KEY='test-driver', BOARD_RELAY_VIA='dispatch')",
                     "upd = mod.api_get(opener, base_url, '/api/update', extra)",
                     "eng = mod.api_get(opener, base_url, '/api/engines', extra)",
                     "assert upd['running'] == 'abc1234' and eng['default'] == 'pi'",
@@ -603,7 +603,9 @@ def test_dispatch_from_board_real_board_pi_default_regression(tmp_path: Path) ->
             ),
             encoding="utf-8",
         )
-        client_env = {**base_env, "BOARD_PORT": str(port)}
+        key = subprocess.check_output([sys.executable, "-I", str(ROOT / "scripts" / "relay.py"),
+                                       "driver-key", "dispatch"], env=server_env, text=True).strip()
+        client_env = {**base_env, "BOARD_PORT": str(port), "BOARD_RELAY_DRIVER_KEY": key, "BOARD_RELAY_VIA": "dispatch"}
         result = subprocess.run(
             [sys.executable, "-I", str(runner), str(helper_path), str(work_repo)],
             capture_output=True,

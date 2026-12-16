@@ -1661,7 +1661,7 @@ class HttpBoundary(unittest.TestCase):
         self.assertEqual(self.req("POST", "/api/send", {"thread": "T7", "text": "Push the branch now."}, token=token)[0], 200,
                          "the user, on the board page, may ask for anything")
         mine = [x for x in store.state["messages"] if x["thread"] == "T7"][-1]
-        self.assertFalse(mine.get("from_agent"))
+        self.assertEqual(mine["principal"], "unknown", "a script with a copied cookie is not the page")
         self.assertNotIn("pinned", store.state["threads"]["T7"], "an agent can't pin")
         self.assertEqual(self.req("POST", "/api/pin", {"thread": "T7", "on": True}, token=token)[0], 200)
         self.assertTrue(store.state["threads"]["T7"].get("pinned"))
@@ -1997,7 +1997,7 @@ class RunLiveOption(Base):
         return f"{prose}\nDONE: {done}\nLEFT: {left}\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none"
 
     def user_asks(self, text="you should do a live run"):
-        store.state["messages"].append({"id": "u1", "thread": "T1", "text": text, "at": stamp(600), "state": "answered"})
+        store.state["messages"].append({"principal": "user", "id": "u1", "thread": "T1", "text": text, "at": stamp(600), "state": "answered"})
 
     def complete(self, answer):
         self.reply = "DECISION: complete\nREASON: the report says the goal is reached and the tests pass"

@@ -39,8 +39,11 @@ def stamp(ago_s=0):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, cookie=True, origin=None, agent=""):
-        raw = json.dumps(body).encode()
+        raw = json.dumps({"via": "typed", **body}).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": origin or f"http://127.0.0.1:{config.PORT}",
                         "Host": f"127.0.0.1:{config.PORT}"}
@@ -227,7 +230,7 @@ class Api(Base):
         store.procs["T114"] = object()
         store.state["messages"] += [
             {"id": "q1", "thread": "T114", "text": "Orchestrator: resume", "state": "queued", "at": stamp(), "from_agent": True},
-            {"id": "q2", "thread": "T114", "text": "also fix the readme", "state": "queued", "at": stamp()}]
+            {"principal": "user", "id": "q2", "thread": "T114", "text": "also fix the readme", "state": "queued", "at": stamp()}]
         code, out = call("/api/threads/hold", {"thread": "T114", "why": "moved to the cloud", "stop": True},
                          cookie=False, agent="ORCH")
         self.assertEqual(code, 200)

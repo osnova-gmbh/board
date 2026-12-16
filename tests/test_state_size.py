@@ -33,6 +33,8 @@ class LiveText(unittest.TestCase):
             {"id": "b", "thread": "T1", "state": "answered", "answeredAt": stamp(60), "live": "x"},
             {"id": "c", "thread": "T1", "state": "answered", "answeredAt": stamp(3600), "live": "x"},
             {"id": "d", "thread": "T1", "state": "failed", "at": stamp(3600), "live": "x"}]
+        for message in store.state["messages"]:
+            message["principal"] = "unknown"
         q = mock.Mock()
         store.listeners.append(q)
         try:

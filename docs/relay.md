@@ -66,7 +66,7 @@ second board.)
 
 Only the user's click does these, relayed or not: thread settings (`Board settings: …`), standing approvals, the start
 and discard texts of a held or waiting thread sent as messages (the routes `/api/threads/start-when` and
-`/api/threads/review-limit` are the user's or the orchestrator's, so a relay may use them as the user), "accept as done" in words (a relayed "accept as done" is a message to the agent, not the
+`/api/threads/review-limit` are the user's or the orchestrator's, where delegated actions are logged under the supervisor), "accept as done" in words (a relayed "accept as done" is a message to the agent, not the
 click on the row), permission cards, and every route that is not open to programs. The orchestrator-only routes
 (`/api/cards/answer`, `/api/threads/discard`) stay the orchestrator's.
 
@@ -81,14 +81,14 @@ relay signature: its run is named, so the signature is refused.
 
 Agents run under the same Windows account as the user's assistant session, so a file is no secret from a process that
 may read it. A program an agent starts **outside** the board's job objects (a scheduled task, a service, WMI, a
-`CreateProcess` that names another parent) is not named as an agent, can read the key, and so could relay as the user.
+`CreateProcess` that names another parent) is not named as an agent, can read the key, and so could relay as a supervisor.
 That is the same limit the agent marks already have (`board/peers.py`, "Known limits"). The key makes it deliberate work
 instead of a stray text or a mistake; it is not a wall against an agent set on getting round the board.
 
 The job objects of agent runs allow breakaway (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`, `board/peers.py`), because tools that
 need it (browsers, some build tools) stop working without it. A process an agent breaks away from its job is still named
 as that agent while its parent lives (the board also walks the parents of the running run), but once the parent has
-ended it is a process no run started, and with the key it could relay as the user. Closing that means taking breakaway
+ended it is a process no run started, and with the key it could relay as a supervisor. Closing that means taking breakaway
 away from agent jobs, which breaks those tools, so it is a separate choice for the user and not made here; the relay
 makes no claim against it. A named pipe or DPAPI scope does not change this on one account, because the breakaway
 process is the user's account too.

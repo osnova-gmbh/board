@@ -81,7 +81,7 @@ def test_recovery_selects_only_rested_review_and_bounds_unavailable_retries(pare
 def test_rests_survive_journal_eviction_and_reset_by_identity(parent):
     t, msg = parent
     t.pop("waitingReview")
-    user = dict(thread="T1", id="u1", state="answered", at=store.now())
+    user = dict(principal="user", thread="T1", id="u1", state="answered", at=store.now())
     store.state["messages"].insert(0, user)
     with store.lock:
         for kind in ("brake", "engine", "stuck"):

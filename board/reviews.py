@@ -398,6 +398,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             rt["reviewDone"] = True
         if pm:
             store.preserve_finished(pm)
+            pm["answerPrincipal"] = f"thread:{rtid}"
             pm["answer"] = (f"{rtid} ({kind} review) " + ("broke off without a verdict." if failed else "reported:\n\n" + answer))
             pm["answeredAt"] = store.now()
         if pt.get("waitingReview") == rtid:
@@ -566,12 +567,12 @@ def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
                                        if done else text),
                               read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
                               by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}",
-                              reviewFix=rtid, eligible=eligible, on_admit=admitted)
+                              principal=f"thread:{rtid}", reviewFix=rtid, eligible=eligible, on_admit=admitted)
     if closed:
         why = "discarded" if pt.get("discarded") else "on hold" if holds.hold_of(pt) else "waiting for its start condition"
         threads.enqueue("ORCH", f"Review findings (board, {time.strftime('%H:%M')}): {parent} is {why}, so the board "
                         f"did not send it these findings. Route them: to {parent} when it may run again, or to a fix "
-                        "thread.\n" + text, event=True, auto=True, by_orch=True, orch_kind="review-findings", on_admit=admitted)
+                        "thread.\n" + text, event=True, auto=True, by_orch=True, orch_kind="review-findings", principal=f"thread:{rtid}", on_admit=admitted)
     return bool(msg)
 
 

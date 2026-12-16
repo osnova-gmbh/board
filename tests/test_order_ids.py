@@ -252,10 +252,7 @@ class EachSideSeesTheOther(Base):
         for words in ("is an ORDER", "is a DECISION", "open order or an open decision", "refuses it (409)"):
             self.assertIn(words, line)
 
-    def test_the_page_names_them_apart(self):
-        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
-        for words in ('"decision engine":"orchestrator"', '"orchestrator order"', 'm.decider==="engine"?"decision":"order"'):
-            self.assertIn(words, js)
+    # The page's order and decision labels are checked in tests/browser/test_senders.py.
 
 
 class AgentSees(Base):

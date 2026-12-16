@@ -1386,7 +1386,8 @@ def _read_run(
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
                                             "at": store.now(), "state": "queued", "now": True,
-                                            **{k: msg[k] for k in ("principal", "from_thread", "by_orch", "from_agent", "relay", "orch_kind", "ref", "decider") if msg.get(k)}})
+                                            "principal": "board" if msg.get("principal") == "user" else msg.get("principal", "unknown"),
+                                            **{k: msg[k] for k in ("from_thread", "by_orch", "from_agent", "relay", "orch_kind", "ref", "decider") if msg.get(k)}})
         for mid in watch.unanswered():
             sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
             if not sm or sm.get("state") != "steered":

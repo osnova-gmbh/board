@@ -34,8 +34,8 @@ HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other H
 # stay out: the Host check (DNS rebinding), the Origin check on every POST, and
 # SameSite=Strict, so another site's request never carries the cookie.
 # The user's own assistant session (a Claude desktop session, a terminal they started) has no cookie and is no board run:
-# scripts/relay.py signs its requests with the board's relay key (board/relay.py), and the board takes them as the user's
-# words only from a caller that no agent run started. docs/relay.md.
+# scripts/relay.py signs each request with a driver credential. Relay messages always identify a supervisor.
+# For typed messages, a cookie also requires an OS-verified browser peer. See docs/relay.md.
 # The cookie carries the port in its name: browsers keep cookies per host, not per port, so two boards on this PC (a
 # test board beside the real one) would otherwise overwrite each other's and sign each other's page out.
 COOKIE = f"board_session_{config.PORT}"
@@ -320,19 +320,18 @@ class H(BaseHTTPRequestHandler):
         return (self.headers.get("Sec-Fetch-Site") == "same-origin"
                 and peers.browser_peer(self.client_address[1], config.PORT))
 
-    def _message_flags(self, body: dict[str, Any], tid: str = "") -> dict[str, Any]:
+    def _message_flags(self, body: dict[str, Any], who: str | None, tid: str = "") -> dict[str, Any]:
         if self._relayed:
             return {"principal": "supervisor:" + self._relayed, "relay": self._relayed}
         if self._authed:
             return {"principal": "user" if body.get("via") == "typed" else "board"}
-        who = self._agent()
         principal = "unknown"
         if who == "ORCH":
             principal = "orchestrator"
         elif who and who != peers.UNKNOWN:
             if who == tid:
                 with store.lock:
-                    engine = (store.state["threads"].get(tid) or {}).get("engine")
+                    engine = usage.engine_of(store.state["threads"][tid])
                 principal = "agent:" + str(engine or "unknown")
             else:
                 principal = "thread:" + who
@@ -1092,6 +1091,8 @@ class H(BaseHTTPRequestHandler):
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
         if remote or mobile_auth.presented(self.headers):
+            if self.headers.get(relay.HEADER):
+                return self._refuse(403, "send a single credential")
             if not self._mobile_request("POST", remote=remote):
                 return
             raw = self._mobile_body
@@ -1570,8 +1571,9 @@ class H(BaseHTTPRequestHandler):
             if ordered and not self._may_orchestrate("send a stop order at"):
                 return self._json(403, {"error": "only the orchestrator and the user send stop orders"})
             compact = runs.COMPACT_RE.match(text)
-            flags = self._message_flags(body, tid)
-            sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._page_or_supervisor() else ""
+            caller = None if self._page_or_supervisor() else self._agent()
+            flags = self._message_flags(body, caller, tid)
+            sender = (caller or peers.UNKNOWN) if tid == "ORCH" and not self._page_or_supervisor() else ""
             if sender and sender != "ORCH":
                 # a message to the orchestrator that is not the user's (a thread's batch note, or an agent the system
                 # can't name): the board's marker always comes first, whatever the text itself claims, so a note
@@ -1586,7 +1588,7 @@ class H(BaseHTTPRequestHandler):
             peer = ""
             who_sent: str | None = None
             if tid != "ORCH" and not self._page_or_supervisor():
-                who_sent = self._agent()
+                who_sent = caller
                 peer = "" if who_sent in ("ORCH", intake.LANE) else (who_sent or UNNAMED)
             if peer:
                 who = peer if peer not in (peers.UNKNOWN, UNNAMED) else "an agent" if peer == peers.UNKNOWN \
@@ -1665,7 +1667,7 @@ class H(BaseHTTPRequestHandler):
                     # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                     # decision engine, leave a thread alone while another's order to it is open
                     skip = self._page_or_supervisor() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
-                    who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(self._agent() or "", "")
+                    who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(caller or "", "")
                     verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
                     if other is not None:
                         store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
@@ -1856,7 +1858,8 @@ class H(BaseHTTPRequestHandler):
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
             lane = ""
-            if not self._authed and self._agent() == "ORCH":
+            caller = None if self._page_or_supervisor() else self._agent()
+            if caller == "ORCH":
                 lane = getattr(self, "_lane", "")
                 with store.lock:
                     batch = batches.open_for_orch(str(body.get("topic") or ""), lane)
@@ -1871,7 +1874,7 @@ class H(BaseHTTPRequestHandler):
                     if cloud_hook is not None:
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
-                                     msg_flags=self._message_flags(body), engine=engine, model=model,
+                                     msg_flags=self._message_flags(body, caller), engine=engine, model=model,
                                      on_created=made, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
@@ -2055,6 +2058,8 @@ class H(BaseHTTPRequestHandler):
                             if k in m}
                     nm = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": m["text"], "at": store.now(),
                           "state": "queued", "retryOf": m["id"], **keep}
+                    if nm.get("principal") == "user":
+                        nm["principal"] = "board"  # retrying old text is not a new user turn
                     m["retried"] = nm["id"]
                     store.state["messages"].append(nm)
                 busy = tid in store.procs or runs.stop_held(store.state["threads"].get(tid) or {})

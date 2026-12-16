@@ -310,7 +310,7 @@ class BlockedContinue(Base):
     def test_a_user_message_drops_the_held_question(self):
         t = store.state["threads"]["T1"]
         t["heldAsk"] = {"q": "Merge PR #400 into staging.", "at": stamp(120), "why": "rule 1"}
-        store.state["messages"].append({"id": "u1", "thread": "T1", "text": "leave the merge", "at": stamp(30), "state": "answered"})
+        store.state["messages"].append({"principal": "user", "id": "u1", "thread": "T1", "text": "leave the merge", "at": stamp(30), "state": "answered"})
         self.reply = "DECISION: pause\nREASON: no progress on the parser\nASK USER: stuck"
         self.assertEqual(self.decide(self.answered("x\nDONE: d\nLEFT: l\nNEEDS YOU: nothing\nGOAL REACHED: no")), "pause")
         self.assertEqual(len(self.engine_calls), 1)
@@ -327,7 +327,7 @@ class BlockedContinue(Base):
 
 class Prompts(Base):
     def test_engine_prompt_asks_one_sentence_and_knows_extras(self):
-        store.state["messages"].append({"id": "u0", "thread": "T1", "text": "Publishing waits for my go-ahead.",
+        store.state["messages"].append({"principal": "user", "id": "u0", "thread": "T1", "text": "Publishing waits for my go-ahead.",
                                     "at": stamp(300), "state": "answered", "answer": "ok"})
         self.reply = "DECISION: complete\nREASON: done"
         self.decide(self.answered("x\nDONE: d\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"))

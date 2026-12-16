@@ -19,8 +19,9 @@ def internal(m: dict[str, Any]) -> str:
 def legacy(m: dict[str, Any]) -> str:
     if m.get("relay"):
         return f"supervisor:{m['relay']}"
-    if re.fullmatch(r"T\d+", str(m.get("from_thread"))):
-        return f"thread:{m['from_thread']}"
+    thread = m.get("from_thread") or m.get("reviewFix")
+    if re.fullmatch(r"T\d+", str(thread)):
+        return f"thread:{thread}"
     if any(m.get(k) for k in ("decider", "from_orch", "by_orch", "auto", "event", "review")):
         return internal(m)
     if note := _NOTE.match(str(m.get("text") or "")):
