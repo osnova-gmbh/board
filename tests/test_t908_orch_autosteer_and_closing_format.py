@@ -300,6 +300,11 @@ class BusyOrchImmediateRoutingTests(RealBoardHTTPBase):
                 self.assertEqual(agent_msg["state"], "queued")
                 self.assertEqual(list(steer_dir.glob("*.json")), [])
 
+        self.assertTrue(self.steer.is_user_message({"thread": "ORCH", "text": "hello"}))
+        self.assertTrue(self.steer.is_user_message({"thread": "ORCH", "text": "hello", "relay": "claude"}))
+        for flag in ("by_orch", "event", "orch_kind", "from_agent", "from_thread", "compact", "review", "auto", "stop_order"):
+            self.assertFalse(self.steer.is_user_message({"thread": "ORCH", "text": "x", flag: True}), flag)
+
     def test_non_steerable_non_claude_orch_runs_real_parallel_intake_process(self) -> None:
         # When ORCH runs codex without a steerable runner (e.g. codex exec), real user messages
         # still never sit queued behind a 30-minute round: they route to parallel fresh intake.
