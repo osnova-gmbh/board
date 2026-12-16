@@ -188,7 +188,12 @@ def to_exec_item(it):
     if ty == "agentMessage":
         return {"type": "agent_message", "text": it.get("text", ""), "id": it.get("id")}
     if ty == "commandExecution":
-        return {"type": "command_execution", "command": it.get("command", ""), "id": it.get("id")}
+        item = {"type": "command_execution", "command": it.get("command", ""), "id": it.get("id")}
+        if "exit_code" in it or "exitCode" in it:
+            item["exit_code"] = it["exit_code"] if "exit_code" in it else it["exitCode"]
+        if "status" in it:
+            item["status"] = it["status"]
+        return item
     if ty == "fileChange":
         return {"type": "file_change", "id": it.get("id")}
     if ty == "mcpToolCall":

@@ -483,6 +483,8 @@ def watch(cfg, sid, since):
     # call ids, and a turn's results come back in the order its calls were made, so each result belongs to the oldest
     # call still waiting, never simply to the line above it
     waiting: collections.deque[bool] = collections.deque()
+    tool_ids: collections.deque[str] = collections.deque()
+    tool_seq = 0
     while True:
         poll = cfg.get("poll", 45)
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
@@ -513,16 +515,26 @@ def watch(cfg, sid, since):
                 # only when it was the one call waiting (with calls in parallel, which result is whose is not certain)
                 alone = len(waiting) == 1
                 ours = waiting.popleft() if waiting else False
+                call_id = tool_ids.popleft() if tool_ids else ""
+                if call_id:
+                    is_err = "error" in kind.lower() or "is_error=true" in text.lower()
+                    emit({"type": "user", "message": {"content": [{
+                        "type": "tool_result", "tool_use_id": call_id,
+                        **({"is_error": True} if is_err else {}),
+                    }]}})
                 if ours and alone and USAGE_MARK in text:
                     usage_seen = read_usage(text) or usage_seen
             elif kind.startswith("tool_use"):
                 waiting.append(usage_command(text, since))
+                tool_seq += 1
+                call_id = f"cloud-{tool_seq}"
+                tool_ids.append(call_id)
                 try:                            # one unreadable line never ends the run
                     shown = tool_input(text)
                 except Exception:
                     shown = {"command": text[:200]}
                 emit({"type": "assistant", "message": {"role": "assistant", "content": [
-                    {"type": "tool_use", "name": kind.split(" ", 1)[-1], "input": shown}]}})
+                    {"type": "tool_use", "id": call_id, "name": kind.split(" ", 1)[-1], "input": shown}]}})
             elif kind == "result":
                 answer = last or CUT.sub("", text.split(" — ", 1)[-1])
                 finish(answer, error="is_error=true" in text)
