@@ -283,8 +283,9 @@ class H(BaseHTTPRequestHandler):
         use_gzip = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
         if use_gzip:
             body = gzip.compress(body, compresslevel=4)
-        if getattr(self,"_sample_stats",False):
-            measurements.emit("statsLatencyMs", phase=self._sample_stats, fixture="live", cacheAge=self._cache_age,
+        if phase := getattr(self, "_sample_stats", None):
+            self._sample_stats = None
+            measurements.emit("statsLatencyMs", phase=phase, fixture="live", cacheAge=self._cache_age,
                               value=(time.perf_counter()-self._received)*1000)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
