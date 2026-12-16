@@ -351,6 +351,16 @@ def step_text(req: dict[str, Any], limit: int = 3000) -> str:
     return "\n".join(parts)[:limit]
 
 
+DECISION_INPUT_LIMIT = 16000
+
+
+def decision_text(req: dict[str, Any]) -> str:
+    """Decision evidence, separate from the short display/refusal text. Never decode opaque task text."""
+    if req.get("tool") in ("Bash", "PowerShell", *policy.FILE_TOOLS):
+        return step_text(req)
+    return json.dumps(req.get("input") or {}, ensure_ascii=True, indent=2)
+
+
 def said_no(no: dict[str, Any], classes: list[str] | tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
     """The answer to a step the user already refused on a card: no at once, and no second card."""
     return "deny", {"message": REFUSED.format(what=grants.refusal_words(no)), "by": "your no",
@@ -576,6 +586,9 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
     A step whose card got no answer earlier in this run gets no second card: it would wait as long again.
     Under the lock."""
     what, more = _route(t, req)
+    if what == "orchestrator" and len(decision_text(req)) > DECISION_INPUT_LIMIT:
+        return "deny", {"message": "The complete tool input exceeds the decision limit of 16000 characters. "
+                        "No step was run; a clipped preview cannot establish its scope.", "by": "input limit"}
     if what == "card" and t is not None:
         quiet = unanswered_of(str(req.get("thread") or ""), str(req.get("run") or "") or grants.run_now(t), step_text(req),
                               (more.get("policy") or {}).get("classes") or ())
