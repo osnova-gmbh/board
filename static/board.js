@@ -1964,7 +1964,12 @@
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
       +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
-      +`<div class="scr-history" data-history="${esc(s.tid)}">${threadMsgs(s.tid).slice().reverse().map(m=>`<div class="message" data-history-id="${esc(m.id)}">${m.text?`<div class="user"><span class="who">you · ${esc(hm(m.at))}</span>${mdb(m.text)}</div>`:""}${m.answer&&m.id!==s.fullId?`<span class="who">agent</span>${mdb(m.answer)}`:""}${m.reply?mdb(m.reply):""}</div>`).join("")}</div>`
+      // the thread's earlier messages: folded under one closed line, never a wall under the card (16 Dec); each says
+      // who wrote it, so the engine's and the orchestrator's orders never read as "you"
+      +(()=>{ const hist=threadMsgs(s.tid), hk="scr-hist:"+s.tid; if(!hist.length) return "";
+        const who=m=>m.by_orch?(m.decider==="engine"?"decision engine":"orchestrator"):m.from_agent?"orchestrator order":"you";
+        return `<details class="scr-full scr-earlier" data-full="${esc(hk)}"${openFull.has(hk)?" open":""}><summary>earlier messages (${hist.length})</summary>`
+          +`<div class="scr-history" data-history="${esc(s.tid)}">${hist.slice().reverse().map(m=>`<div class="message" data-history-id="${esc(m.id)}">${m.text?`<div class="user"><span class="who">${esc(who(m))} · ${esc(hm(m.at))}</span>${mdb(m.text)}</div>`:""}${m.answer&&m.id!==s.fullId?`<span class="who">agent</span>${mdb(m.answer)}`:""}${m.reply?mdb(m.reply):""}</div>`).join("")}</div></details>`; })()
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
@@ -2088,7 +2093,7 @@
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
         scrScrollAt=Date.now();
         const h=sc.querySelector("[data-history]");
-        if(h&&sc.scrollTop+sc.clientHeight>=sc.scrollHeight-100) loadOlder(h.dataset.history);
+        if(h&&h.closest("details[open]")&&sc.scrollTop+sc.clientHeight>=sc.scrollHeight-100) loadOlder(h.dataset.history);
         const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrActions(scrIndex()); clearTimeout(settle);
         settle=setTimeout(()=>{ if(view!=="screens") return; const i=scrIndex(); scrFollow(i); scrActions(i); scrAlign(); },250); },{passive:true});
