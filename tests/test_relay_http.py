@@ -225,9 +225,12 @@ else:
     if ctypes.CDLL(None,use_errno=True).prctl(4,0,0,0,0):
         raise OSError(ctypes.get_errno(),'PR_SET_DUMPABLE failed')
 '''
-        agent = self.process(restriction + '\n' + CALLER, CALLER)
+        identity = "import os,json; print(json.dumps({'pid': os.getpid()}), flush=True)\n"
+        agent = self.process(restriction + '\n' + identity + CALLER, CALLER)
+        actual = json.loads(self.line(agent))['pid']
         self.assertEqual(self.line(agent).strip(), 'ready')
-        self.assertIsNone(self.evaluate('from board import peers; print(json.dumps(peers.marked(int(sys.argv[2]))))', agent.pid))
+        # Windows venv launchers can have a different PID from the Python child.
+        self.assertIsNone(self.evaluate('from board import peers; print(json.dumps(peers.marked(int(sys.argv[2]))))', actual))
         before = self.snapshot()
         result = self.relayed('/api/threads/rename', {'thread': 'T5', 'title': 'uninspectable'}, agent=agent, expected=403)
         self.assertIn('agent run the board started', result['error'])

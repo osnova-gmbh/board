@@ -622,3 +622,17 @@ failures in 697.63 seconds; all 53 browser cases passed in 661.13 seconds. Those
 receipts precede the subsequent SQLite-main integration and relay changes.
 Full suites on the newer integrated head are running separately and are not
 reported as passed yet. The broader T672 inventory is still incomplete.
+
+### Final relay slice and replay mutation
+
+All three relay modules now pass together: 35 tests, 64 subtests in 87.78
+seconds. The actual uninspectable-process fixture emits its own Python PID so
+Windows venv launcher indirection cannot invalidate the native ACL precondition.
+No process identity or OS query function is replaced. Windows execution remains
+required before claiming native ACL validation.
+
+At `7f5dd73d`, disabling the production nonce-reuse check caused the real HTTP
+replay test to fail: a repeated signed request returned 200 instead of 403.
+Receipt: `relay-mutations/replay-rejection.log`. Production source was restored,
+the detached worktree diff verified empty, and that worktree removed before
+this evidence commit. No mutant is retained or pushed in the task history.
