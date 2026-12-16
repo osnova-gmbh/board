@@ -44,7 +44,7 @@ def summary(days: float = 7, *, lo: float | None = None, hi: float | None = None
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(row, dict) or type(row.get("at")) not in (int, float) or not start <= row["at"] < end:
+                if not isinstance(row, dict) or row.get("schema") == 2 or type(row.get("at")) not in (int, float) or not start <= row["at"] < end:
                     continue
                 for key, value in row.items():
                     if _valid(key, value):

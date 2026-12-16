@@ -76,7 +76,9 @@ class Signals(unittest.TestCase):
                                                                   "Cookie": f"{web.COOKIE}={config.SESSION}"})
                 response = conn.getresponse()
                 self.assertEqual(response.status, 200)
-                self.assertEqual(json.load(response), summary)
+                body = json.load(response)
+                self.assertIn("metrics", body.pop("scorecard")["current"])
+                self.assertEqual(body, summary)
             finally:
                 conn.close()
                 server.shutdown()
