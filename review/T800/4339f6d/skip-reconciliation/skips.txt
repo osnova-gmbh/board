@@ -1,0 +1,28 @@
+CI tree:5f0041281f673b89c3a73bfaa9be53de7b86f89c; platform Linux; isolated git archive; selected Windows-only cases
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /tmp/t800-review-venv/bin/python
+rootdir: /workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/.t800-skip-audit-_mpazuiy
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+collecting ... collected 9 items
+
+tests/test_continuity.py::CodexDefaults::test_a_folder_codex_writes_in_names_this_user SKIPPED [ 11%]
+tests/test_save_when_state_is_held.py::Held::test_a_real_reader_without_share_delete SKIPPED [ 22%]
+tests/test_windows_browser_profile_lifecycle.py::test_repeated_success_releases_profile_and_processes[missing-browser] SKIPPED [ 33%]
+tests/test_windows_browser_profile_lifecycle.py::test_timeout_cleans_each_retry_before_profile_removal[missing-browser] SKIPPED [ 44%]
+tests/test_windows_browser_profile_lifecycle.py::test_exception_releases_profile_and_preserves_diagnostics[missing-browser-exception] SKIPPED [ 55%]
+tests/test_windows_browser_profile_lifecycle.py::test_exception_releases_profile_and_preserves_diagnostics[missing-browser-exception-and-cleanup-error] SKIPPED [ 66%]
+tests/test_windows_browser_profile_lifecycle.py::test_another_browser_and_its_profile_are_untouched[missing-browser] SKIPPED [ 77%]
+tests/test_windows_browser_profile_lifecycle.py::test_launch_failure_and_profile_ownership_checks[missing-browser] SKIPPED [ 88%]
+tests/test_windows_browser_profile_lifecycle.py::test_shutdown_transport_error_still_waits_for_real_exit[missing-browser] SKIPPED [100%]
+
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_continuity.py:942: Windows access lists
+SKIPPED [1] tests/test_save_when_state_is_held.py:98: Windows file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:63: Windows only: native process jobs and profile file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:78: Windows only: native process jobs and profile file sharing
+SKIPPED [2] tests/test_windows_browser_profile_lifecycle.py:123: Windows only: native process jobs and profile file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:148: Windows only: native process jobs and profile file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:163: Windows only: native process jobs and profile file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:181: Windows only: native process jobs and profile file sharing
+============================== 9 skipped in 1.38s ==============================
