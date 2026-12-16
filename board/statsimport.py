@@ -49,6 +49,9 @@ def checks(link: Row, attempts: list[Row]) -> Iterator[Row]:
         raise ValueError("empty required check set")
     key = f"{link['repo']}#{link['pr']}"
     dims = {k: link.get(k) for k in ("repo", "pr", "thread", "episodeId", "required", "checkVersion", "gen")}
+    # Heads can finish out of order. A newer green must not hide a
+    # later-finishing failure on the first reviewable head.
+    found_green = False
     for attempt in sorted(attempts, key=lambda a: a["at"]):
         results = attempt["checks"]
         complete = all(results.get(k) in ("success", "failure", "timed_out", "action_required") for k in required)
@@ -65,9 +68,9 @@ def checks(link: Row, attempts: list[Row]) -> Iterator[Row]:
                 numerator=int(green),
                 denominator=1,
             )
-        if green:
+        if green and not found_green:
+            found_green = True
             yield m.event("green", key + ":" + attempt["headSha"], attempt["at"], "GitHub", **dims, headSha=attempt["headSha"])
-            break
 
 
 def pull(link: Row) -> Iterator[Row]:

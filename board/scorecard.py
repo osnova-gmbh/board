@@ -92,6 +92,7 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
         "to": hi,
         "metrics": metrics,
         "via": dict(via),
+        "quota": cycle.quota(facts["quality"], lo, hi),
         "seconds": clocks["seconds"],
         "reopened": reopened,
         "generations": [{"gen": k, "runs": n, "details": facts["gens"].get(k)} for k, n in generations.items()],
@@ -111,7 +112,6 @@ def prepare(facts: Row, threads: dict[str, Row], calls: list[Row], uses: list[Ro
     now = facts["at"]
     facts["wip"] = cycle.snapshot(facts["history"], now)
     facts["calibration"] = cycle.backtest(facts["history"], now)
-    facts["quota"] = cycle.quota(facts["quality"], now)
     facts["tokens"] = [
         dict(key=k, label=label, since=now - span, **tokenstats.window(facts["runs"], calls, uses, now - span, now))
         for k, label, span in tokenstats.WINDOWS
@@ -133,7 +133,7 @@ def report(facts: Row, days: int, filters: dict[str, list[str]], baseline: str) 
         asOf=facts["at"],
         tokens=facts["tokens"],
         wip=facts["wip"],
-        quota=facts["quota"],
+        quota=data["current"]["quota"],
         calibration=facts["calibration"],
         dropped=m.lost,
         baselines=[dict(id=k, name=str(v.get("name") or k)) for k, v in facts["baselines"].items()],

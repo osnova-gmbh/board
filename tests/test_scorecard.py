@@ -207,11 +207,11 @@ def test_both_http_routes_from_disk():
 def test_quota_resets_and_fixture_exclusions():
     data = [row("quota", str(i), i*m.DAY, start=m.DAY, reset=8*m.DAY, provider="Claude", pool="a", used=u)
             for i, u in [(1, 0), (2, .125)]]
-    result = cycle.quota(data, 3*m.DAY)
+    result = cycle.quota(data, m.DAY, 3*m.DAY)
     assert result["Claude"][0]["burn"] == 12.5
     assert result["Claude"][0]["target"] == 100/7
     assert result["Codex"] == [] and result["Gemini"] == []
-    assert cycle.quota(data, 8*m.DAY)["Claude"] == []
+    assert cycle.quota(data, 8*m.DAY, 9*m.DAY)["Claude"] == []
     report = statsimport.suite(dict(metric="realVsMockTestRatio", at=12, repo="o/r", headSha="abc",
                                     suite="unit", version="v1", outcomes=["real", "mockOnly", "unknown"]))
     value = m.audit([report], 10, 15)["realVsMockTestRatio"]
@@ -308,3 +308,31 @@ def test_import_ignores_blank_lines_but_keeps_both_records(tmp_path):
     subprocess.run([sys.executable, "-m", "board.statsimport"], input="\n"+lines[0]+"\n  \n"+lines[1]+"\n\n",
                    text=True, env=dict(os.environ, BOARD_DATA=str(tmp_path)), check=True)
     assert [json.loads(line)["value"] for line in (tmp_path/"quality.jsonl").read_text().splitlines()] == [1,2]
+
+
+def test_newer_green_cannot_hide_first_head_failure():
+    attempts = [
+        dict(at=11, headSha="first", attempt=1, checks={"lint": "failure"}),
+        dict(at=10, headSha="next", attempt=1, checks={"lint": "success"}),
+        dict(at=12, headSha="first", attempt=2, checks={"lint": "success"}),
+    ]
+    rows = list(statsimport.checks(dict(repo="o/r", pr=1, firstHead="first", required=["lint"]), attempts))
+    assert [(r["metric"], r["at"]) for r in rows] == [("green", 10), ("firstPassGreenRate", 11)]
+    assert m.audit(rows, 10, 12)["firstPassGreenRate"]["value"] == 0
+
+
+def test_quota_compares_selected_periods_across_resets_and_baselines():
+    day = m.DAY
+    rows = [row("quota", str(t), t*day, start=start*day, reset=(start+7)*day, provider="Claude", pool="a", used=u)
+            for t, start, u in [(6,0,.7), (6.5,0,.75), (7,7,0), (7.5,7,.1), (8,7,.4), (8.5,7,.5), (9,7,.9)]]
+    facts = dict(at=8*day, runList=[], runs={}, quality=rows, gens={}, decisions=[], stats=dict(events=[], answers=[]), baselines={})
+    scorecard.prepare(facts, {}, [], [])
+    day_view = scorecard.report(facts, 1, {}, "")
+    assert round(day_view["quota"]["Claude"][0]["burn"]) == 20
+    assert round(day_view["reference"]["quota"]["Claude"][0]["burn"]) == 10
+    assert len(scorecard.report(facts, 7, {}, "")["quota"]["Claude"]) == 2
+    facts["baselines"]["saved"] = {"scorecard": scorecard.window(facts, 8*day, 9*day)}
+    saved = scorecard.report(facts, 1, {}, "saved")
+    assert round(saved["reference"]["quota"]["Claude"][0]["burn"]) == 20
+    assert saved["reference"]["quota"]["Claude"][0]["samples"] == 2
+    assert not saved["quota"]["Gemini"]
