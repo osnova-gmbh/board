@@ -1,0 +1,2 @@
+T793 POST /api/send failed: URLError <urlopen error [Errno 111] Connection refused>
+ORCH: exact delivery failure retained; no alternate route attempted. Existing T800-F2 owner T793; finding bound to 2ce73e82 only, newer claimed fix unassessed.
