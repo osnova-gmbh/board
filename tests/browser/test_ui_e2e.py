@@ -2625,4 +2625,3 @@ def test_panel_engine_switch_control(tmp_path):
         assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390, box
         capture(page, [], "panel-engine-switch-mobile.png", "engine switch mobile")
         browser.close()
-
