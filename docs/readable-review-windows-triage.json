@@ -1,0 +1,574 @@
+{
+  "base": "91032655ddfe62443f433927eaecee20fc926b2b",
+  "head": "3d7d34599ad4e707eea7b355d763ceac8ebbfedb",
+  "python": "3.11.14",
+  "platform": "Windows",
+  "isolation": "Each run has its own BOARD_DATA, BOARD_SETTINGS, BOARD_AUTHORITY, TEMP and TMP; strict policy; equal-length base/head source and data paths. No live Board or real model invocation.",
+  "runs": [
+    {
+      "label": "base",
+      "attempt": 1,
+      "mode": "serial",
+      "exit_code": 1,
+      "elapsed_seconds": 50.92,
+      "command": [
+        "<PYTHON>",
+        "-I",
+        "-m",
+        "pytest",
+        "tests/test_idle_working_rows.py::RowLine::test_no_review_line_when_the_review_is_closed",
+        "tests/test_idle_working_rows.py::RowLine::test_the_page_shows_in_review_by",
+        "tests/test_screen_card_fits.py::CardFits::test_desktop_width",
+        "tests/test_screen_card_fits.py::CardFits::test_phone_width",
+        "tests/test_answer_button_row.py::ButtonRowInABrowser::test_not_now_keeps_its_width",
+        "tests/test_file_links.py::Routes::test_swap_after_discovery",
+        "tests/test_open_questions.py::CountInAChat::test_count_and_order",
+        "tests/test_orch_lands_at_bottom.py::OrchLandsAtBottom::test_landing",
+        "tests/test_screens_end.py::ScreensEndClamp::test_past_the_last_card_stays_in_screens",
+        "tests/test_settings.py::Rules::test_the_orchestrators_command_line_fits_windows",
+        "tests/test_screen_snap.py::EachScreenLiesExactlyInPlace",
+        "tests/test_truncated_titles.py::CutTextShowsInFullOnHover",
+        "-q",
+        "--tb=short",
+        "-p",
+        "no:cacheprovider",
+        "--junitxml=<RUN>/results.xml"
+      ],
+      "cases": [
+        {
+          "test": "test_answer_button_row.ButtonRowInABrowser::test_not_now_keeps_its_width",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_file_links.Routes::test_swap_after_discovery",
+          "outcome": "failed",
+          "failure": "WinError 1314: symlink privilege unavailable"
+        },
+        {
+          "test": "test_idle_working_rows.RowLine::test_no_review_line_when_the_review_is_closed",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_idle_working_rows.RowLine::test_the_page_shows_in_review_by",
+          "outcome": "failed",
+          "failure": "WinError 32: browser-profile file still in use"
+        },
+        {
+          "test": "test_open_questions.CountInAChat::test_count_and_order",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_orch_lands_at_bottom.OrchLandsAtBottom::test_landing",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_card_fits.CardFits::test_desktop_width",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_card_fits.CardFits::test_phone_width",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_far_card_too",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_finger_on_the_strip_is_not_fought_and_it_settles_when_let_go",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_leftover_offset_after_a_swipe_is_put_back",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_narrower_or_fractional_or_much_narrower_strip_follows",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_it_starts_in_place",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screens_end.ScreensEndClamp::test_past_the_last_card_stays_in_screens",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_settings.Rules::test_the_orchestrators_command_line_fits_windows",
+          "outcome": "failed",
+          "failure": "14001 not less than 12000"
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_clamped_text_shows_all_of_it",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_title_the_page_wrote_is_left_alone",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_text_that_fits_gets_no_tooltip",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_header_that_is_cut_shows_its_whole_title",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_tooltip_follows_the_text",
+          "outcome": "passed",
+          "failure": null
+        }
+      ]
+    },
+    {
+      "label": "head",
+      "attempt": 1,
+      "mode": "serial",
+      "exit_code": 1,
+      "elapsed_seconds": 40.3,
+      "command": [
+        "<PYTHON>",
+        "-I",
+        "-m",
+        "pytest",
+        "tests/test_idle_working_rows.py::RowLine::test_no_review_line_when_the_review_is_closed",
+        "tests/test_idle_working_rows.py::RowLine::test_the_page_shows_in_review_by",
+        "tests/test_screen_card_fits.py::CardFits::test_desktop_width",
+        "tests/test_screen_card_fits.py::CardFits::test_phone_width",
+        "tests/test_answer_button_row.py::ButtonRowInABrowser::test_not_now_keeps_its_width",
+        "tests/test_file_links.py::Routes::test_swap_after_discovery",
+        "tests/test_open_questions.py::CountInAChat::test_count_and_order",
+        "tests/test_orch_lands_at_bottom.py::OrchLandsAtBottom::test_landing",
+        "tests/test_screens_end.py::ScreensEndClamp::test_past_the_last_card_stays_in_screens",
+        "tests/test_settings.py::Rules::test_the_orchestrators_command_line_fits_windows",
+        "tests/test_screen_snap.py::EachScreenLiesExactlyInPlace",
+        "tests/test_truncated_titles.py::CutTextShowsInFullOnHover",
+        "-q",
+        "--tb=short",
+        "-p",
+        "no:cacheprovider",
+        "--junitxml=<RUN>/results.xml"
+      ],
+      "cases": [
+        {
+          "test": "test_answer_button_row.ButtonRowInABrowser::test_not_now_keeps_its_width",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_file_links.Routes::test_swap_after_discovery",
+          "outcome": "failed",
+          "failure": "WinError 1314: symlink privilege unavailable"
+        },
+        {
+          "test": "test_idle_working_rows.RowLine::test_no_review_line_when_the_review_is_closed",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_idle_working_rows.RowLine::test_the_page_shows_in_review_by",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_open_questions.CountInAChat::test_count_and_order",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_orch_lands_at_bottom.OrchLandsAtBottom::test_landing",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_card_fits.CardFits::test_desktop_width",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_card_fits.CardFits::test_phone_width",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_far_card_too",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_finger_on_the_strip_is_not_fought_and_it_settles_when_let_go",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_leftover_offset_after_a_swipe_is_put_back",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_narrower_or_fractional_or_much_narrower_strip_follows",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_it_starts_in_place",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screens_end.ScreensEndClamp::test_past_the_last_card_stays_in_screens",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_settings.Rules::test_the_orchestrators_command_line_fits_windows",
+          "outcome": "failed",
+          "failure": "14001 not less than 12000"
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_clamped_text_shows_all_of_it",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_title_the_page_wrote_is_left_alone",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_text_that_fits_gets_no_tooltip",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_header_that_is_cut_shows_its_whole_title",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_tooltip_follows_the_text",
+          "outcome": "passed",
+          "failure": null
+        }
+      ]
+    },
+    {
+      "label": "head",
+      "attempt": 2,
+      "mode": "four workers, loadfile",
+      "exit_code": 1,
+      "elapsed_seconds": 18.3,
+      "command": [
+        "<PYTHON>",
+        "-I",
+        "-m",
+        "pytest",
+        "tests/test_idle_working_rows.py::RowLine::test_no_review_line_when_the_review_is_closed",
+        "tests/test_idle_working_rows.py::RowLine::test_the_page_shows_in_review_by",
+        "tests/test_screen_card_fits.py::CardFits::test_desktop_width",
+        "tests/test_screen_card_fits.py::CardFits::test_phone_width",
+        "tests/test_answer_button_row.py::ButtonRowInABrowser::test_not_now_keeps_its_width",
+        "tests/test_file_links.py::Routes::test_swap_after_discovery",
+        "tests/test_open_questions.py::CountInAChat::test_count_and_order",
+        "tests/test_orch_lands_at_bottom.py::OrchLandsAtBottom::test_landing",
+        "tests/test_screens_end.py::ScreensEndClamp::test_past_the_last_card_stays_in_screens",
+        "tests/test_settings.py::Rules::test_the_orchestrators_command_line_fits_windows",
+        "tests/test_screen_snap.py::EachScreenLiesExactlyInPlace",
+        "tests/test_truncated_titles.py::CutTextShowsInFullOnHover",
+        "-q",
+        "--tb=short",
+        "-p",
+        "no:cacheprovider",
+        "--junitxml=<RUN>/results.xml",
+        "-n",
+        "4",
+        "--dist",
+        "loadfile",
+        "--junitxml=<RUN>/results.xml",
+        "--no-loadscope-reorder"
+      ],
+      "cases": [
+        {
+          "test": "test_answer_button_row.ButtonRowInABrowser::test_not_now_keeps_its_width",
+          "outcome": "failed",
+          "failure": "WinError 32: browser-profile file still in use"
+        },
+        {
+          "test": "test_file_links.Routes::test_swap_after_discovery",
+          "outcome": "failed",
+          "failure": "WinError 1314: symlink privilege unavailable"
+        },
+        {
+          "test": "test_idle_working_rows.RowLine::test_no_review_line_when_the_review_is_closed",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_idle_working_rows.RowLine::test_the_page_shows_in_review_by",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_open_questions.CountInAChat::test_count_and_order",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_orch_lands_at_bottom.OrchLandsAtBottom::test_landing",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_card_fits.CardFits::test_desktop_width",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_card_fits.CardFits::test_phone_width",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_far_card_too",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_finger_on_the_strip_is_not_fought_and_it_settles_when_let_go",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_leftover_offset_after_a_swipe_is_put_back",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_narrower_or_fractional_or_much_narrower_strip_follows",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_it_starts_in_place",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screens_end.ScreensEndClamp::test_past_the_last_card_stays_in_screens",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_settings.Rules::test_the_orchestrators_command_line_fits_windows",
+          "outcome": "failed",
+          "failure": "14001 not less than 12000"
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_clamped_text_shows_all_of_it",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_title_the_page_wrote_is_left_alone",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_text_that_fits_gets_no_tooltip",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_header_that_is_cut_shows_its_whole_title",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_tooltip_follows_the_text",
+          "outcome": "passed",
+          "failure": null
+        }
+      ]
+    },
+    {
+      "label": "base",
+      "attempt": 2,
+      "mode": "four workers, loadfile",
+      "exit_code": 1,
+      "elapsed_seconds": 25.01,
+      "command": [
+        "<PYTHON>",
+        "-I",
+        "-m",
+        "pytest",
+        "tests/test_idle_working_rows.py::RowLine::test_no_review_line_when_the_review_is_closed",
+        "tests/test_idle_working_rows.py::RowLine::test_the_page_shows_in_review_by",
+        "tests/test_screen_card_fits.py::CardFits::test_desktop_width",
+        "tests/test_screen_card_fits.py::CardFits::test_phone_width",
+        "tests/test_answer_button_row.py::ButtonRowInABrowser::test_not_now_keeps_its_width",
+        "tests/test_file_links.py::Routes::test_swap_after_discovery",
+        "tests/test_open_questions.py::CountInAChat::test_count_and_order",
+        "tests/test_orch_lands_at_bottom.py::OrchLandsAtBottom::test_landing",
+        "tests/test_screens_end.py::ScreensEndClamp::test_past_the_last_card_stays_in_screens",
+        "tests/test_settings.py::Rules::test_the_orchestrators_command_line_fits_windows",
+        "tests/test_screen_snap.py::EachScreenLiesExactlyInPlace",
+        "tests/test_truncated_titles.py::CutTextShowsInFullOnHover",
+        "-q",
+        "--tb=short",
+        "-p",
+        "no:cacheprovider",
+        "--junitxml=<RUN>/results.xml",
+        "-n",
+        "4",
+        "--dist",
+        "loadfile",
+        "--junitxml=<RUN>/results.xml",
+        "--no-loadscope-reorder"
+      ],
+      "cases": [
+        {
+          "test": "test_answer_button_row.ButtonRowInABrowser::test_not_now_keeps_its_width",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_file_links.Routes::test_swap_after_discovery",
+          "outcome": "failed",
+          "failure": "WinError 1314: symlink privilege unavailable"
+        },
+        {
+          "test": "test_idle_working_rows.RowLine::test_no_review_line_when_the_review_is_closed",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_idle_working_rows.RowLine::test_the_page_shows_in_review_by",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_open_questions.CountInAChat::test_count_and_order",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_orch_lands_at_bottom.OrchLandsAtBottom::test_landing",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_card_fits.CardFits::test_desktop_width",
+          "outcome": "failed",
+          "failure": "WinError 32: browser-profile file still in use"
+        },
+        {
+          "test": "test_screen_card_fits.CardFits::test_phone_width",
+          "outcome": "failed",
+          "failure": "WinError 32: browser-profile file still in use"
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_far_card_too",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_finger_on_the_strip_is_not_fought_and_it_settles_when_let_go",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_leftover_offset_after_a_swipe_is_put_back",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_narrower_or_fractional_or_much_narrower_strip_follows",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_it_starts_in_place",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_screens_end.ScreensEndClamp::test_past_the_last_card_stays_in_screens",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_settings.Rules::test_the_orchestrators_command_line_fits_windows",
+          "outcome": "failed",
+          "failure": "14001 not less than 12000"
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_clamped_text_shows_all_of_it",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_title_the_page_wrote_is_left_alone",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_text_that_fits_gets_no_tooltip",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_header_that_is_cut_shows_its_whole_title",
+          "outcome": "passed",
+          "failure": null
+        },
+        {
+          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_tooltip_follows_the_text",
+          "outcome": "passed",
+          "failure": null
+        }
+      ]
+    }
+  ],
+  "identical_fixture_sha256": {
+    "static/board.css": "2e51255e991c86cf72e4ce7296271a7f687efaea2449c5bfa8c8b1ec166ff15a",
+    "static/board.js": "ad179dc2517bb4f3441a986bbe274793e7cc58b4fadd782a83223d26bdb6d0ec",
+    "static/index.html": "0fea1255a725f4ffdc196145dfa927c31665167ab34c4020a1d8e5fddb4bda25",
+    "tests/browser_fixture.py": "17131674f2fd84892b542e3372890a81df3dafbac04a7aae74a45e78e2174e10",
+    "tests/conftest.py": "91d8e82bd19dbdc3f07835811f65c70ec7425efe79198a7d666c694c864246ac",
+    "tests/page_replay.py": "9d2e20c6d453a398ee11008bbdf578db063b8c44d13a1a586c9c6392d91bfe49",
+    "tests/test_answer_button_row.py": "b32bcfae6fce26d36debcda29ee027c85b23a8635e95261d7ad1eb35c9256886",
+    "tests/test_file_links.py": "66d3c42b1dd8577eb2a41756ba6904b205e855768b3ddf6291c3e54282361f4a",
+    "tests/test_idle_working_rows.py": "9d7b5e2e3d2a81092b44e64dfc8eb08a9650cc21c72928f5bc627f0e784e04d9",
+    "tests/test_open_questions.py": "d521f773b8e523f561e5b000f75062ae52181692b0e307b4720ea5bcf9688354",
+    "tests/test_orch_lands_at_bottom.py": "66bbb4ddcba826c0d2c2b4fd312fb8e65214975996117166b0ecd128483414e6",
+    "tests/test_screen_card_fits.py": "8bb2be541076464d9886f92c3d8b1c8905009c51e339b69fe7a2d00843b53a89",
+    "tests/test_screen_snap.py": "bc963138fb3b7cb85f64f37e139b2b71c9fc691ab30d0e30887db3913ba1ee40",
+    "tests/test_screens_end.py": "5d803dd808480a91a4f9010b308ec2fe420002b3d9a19cdb5fcedc9244ad4339",
+    "tests/test_settings.py": "c57f3e9d9c3bcd0a9a92e45f7143d0f1f7362b1d0ee96de18ad0482b417d6536",
+    "tests/test_truncated_titles.py": "0c005d5402e8a2a78d6ac8795bccaf12e6395132677a6fef756095ee28bb99bf"
+  },
+  "limits": [
+    "No clean full Windows backend run is claimed.",
+    "The original two queue.Empty outcomes did not recur; do not identify their underlying cause from these results.",
+    "All ten original setup-error cases passed in every paired run; the exact setup failures were not reproduced.",
+    "Browser-profile locks reproduced on base and head, with different individual cases affected between runs.",
+    "Only harmless synthetic tests were run. Captured reviewer inputs were not executed and no refused action was retried."
+  ]
+}
