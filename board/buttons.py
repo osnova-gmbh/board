@@ -207,13 +207,35 @@ def board_option(o: dict[str, Any]) -> bool:
     return bool(o.get("_board") is True or o.get("review") or o.get("batch") or o.get("matched"))
 
 
-def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
-    """The summary writer's buttons, checked: at most 3, each with a label and the message it sends; none that only
-    closes the thread or repeats a board button or an existing label; none that puts a push, merge, deploy, publish
-    or release to the user (the decision matcher adds those with the user's go-ahead wording, after the board has
-    checked they are possible), none that names a step only the user may decide, none that deletes or removes
-    anything (destructive), and none that carries a board control message (control_message). Never preselected."""
-    if not isinstance(raw, list):
+DEFAULT_BUTTONS = textrules.DEFAULT_BUTTONS
+MAX_BUTTONS = textrules.MAX_BUTTONS
+
+
+def order_primary_first(options: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Place the primary recommended option (rec=True) at index 0 while preserving relative order of the rest."""
+    items = [dict(o) for o in options or [] if isinstance(o, dict)]
+    rec_idx = next((i for i, o in enumerate(items) if o.get("rec") and not o.get("gen")), -1)
+    if rec_idx > 0:
+        primary = items.pop(rec_idx)
+        items.insert(0, primary)
+    seen_rec = False
+    for o in items:
+        if o.get("rec") and not o.get("gen") and not seen_rec:
+            o["rec"] = True
+            seen_rec = True
+        else:
+            o["rec"] = False
+    return items
+
+
+def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None, *, limit: int = MAX_BUTTONS) -> list[dict[str, Any]]:
+    """The summary writer's buttons, checked: prefer 3 by default and allow at most limit (default 6), each with a
+    label and the message it sends; none that only closes the thread or repeats a board button or an existing label;
+    none that puts a push, merge, deploy, publish or release to the user (the decision matcher adds those with the
+    user's go-ahead wording, after the board has checked they are possible), none that names a step only the user may
+    decide, none that deletes or removes anything (destructive), and none that carries a board control message
+    (control_message). Never preselected."""
+    if not isinstance(raw, list) or limit <= 0:
         return []
     have = {" ".join(str(o.get("label") or "").split()).lower() for o in existing or []}
     out: list[dict[str, Any]] = []
@@ -231,7 +253,7 @@ def generated_buttons(raw: Any, existing: list[dict[str, Any]] | None = None) ->
             continue
         have.add(label.lower())
         out.append({"label": label, "text": text, "rec": False, "gen": True})
-        if len(out) == 3:
+        if len(out) == limit:
             break
     return out
 
@@ -278,7 +300,8 @@ def add_generated(tid: str | None, msg: dict[str, Any]) -> bool:
     board = [o for o in opts if not o.get("gen") and not FALLBACK_ONLY.match(" ".join(str(o.get("label") or "").split()))]
     if any(not board_option(o) for o in board):
         return False                                  # the agent's own next steps stand
-    new = generated_buttons(gen, board) + board
+    room = max(0, MAX_BUTTONS - len(board))
+    new = generated_buttons(gen, board, limit=room) + board
     if new == opts:
         return False
     t["options"] = new
