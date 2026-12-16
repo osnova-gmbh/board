@@ -1,6 +1,6 @@
 # T722 theme design review
 
-Owner selection: pending. No production UI changes yet.
+Owner selection: Option A, beside Settings, selected explicitly in decision abodzoi2. Production implementation authorized.
 
 - A (recommended): toggle immediately beside Settings in the table header. Matches the requested sibling button behavior. On phones the existing conversation-first layout puts this header below the conversation.
 - B: toggle before the filter navigation. Theme control leads the table controls, but shifts the familiar filter order and consumes wrapping space on phones.
