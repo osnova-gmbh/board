@@ -261,12 +261,13 @@ def spent(engine: str, tid: str = "", runs: dict[str, dict[str, Any]] | None = N
     """(USD this engine spent on the thread, USD it spent in the last 24 hours), from the usage ledger."""
     if runs is None:
         runs, _ = usage.load()
+        runs = {**runs, **{f"call-{i}": r for i, r in enumerate(usage.paid_calls())}}
     now = time.time() if now is None else now
     mine = day = 0.0
     for r in runs.values():
         if r.get("engine") != engine or not isinstance(r.get("cost"), (int, float)):
             continue
-        if tid and r.get("thread") == tid:
+        if tid and r.get("budget_thread", r.get("thread")) == tid:
             mine += float(r["cost"])
         if isinstance(r.get("at"), (int, float)) and now - float(r["at"]) < 86400:
             day += float(r["cost"])
@@ -285,7 +286,7 @@ def over_cap(engine: str, tid: str = "") -> str:
     try:
         mine, day = spent(engine, tid)
     except Exception:
-        return ""
+        return f"{engine} cannot start: its cost ledger could not be read"
     for key, have in (("per_thread", mine), ("per_day", day)):
         cap = caps.get(key)
         if isinstance(cap, (int, float)) and have >= cap:

@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from typing import Any
 from unittest.mock import patch
 
 import yaml
@@ -28,7 +29,7 @@ HEAD = "a" * 40
 def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str = "",
                           ref_branch: str = "", ui_changed: bool = False) -> dict:
     """Evaluate checks.yml trigger matching, concurrency cancellation, and job/status names."""
-    triggers = workflow_doc.get("on") if "on" in workflow_doc else workflow_doc[True]
+    triggers: dict[str, Any] = workflow_doc["on"] if "on" in workflow_doc else workflow_doc[True]
     triggered = False
     if event_name == "push":
         branches = (triggers.get("push") or {}).get("branches") or []
@@ -96,34 +97,41 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
 
 
 class Queue(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.enterContext(patch.dict(os.environ, BOARD_MERGE_QUEUE="", BOARD_TRUNK_DIRECT="", GH_REPO="", GH_HOST=""))
         self.settings = DATA / "settings.json"
         self.settings.write_text("{}", encoding="utf-8")
         self.enterContext(patch.object(config, "SETTINGS_FILE", self.settings))
-        self.info = {"state": "OPEN", "headRefName": "feat/mine", "headRefOid": HEAD, "baseRefName": "main",
-                     "isCrossRepository": False, "mergeCommit": {"oid": "b" * 40}, "comments": [],
-                     "commits": [{"oid": HEAD, "committedDate": "2026-01-02T00:00:00Z"}],
-                     "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}]}
-        self.calls = []
+        mergequeue._receipts_file().unlink(missing_ok=True)
+        self.info: dict[str, Any] = {
+            "state": "OPEN", "headRefName": "feat/mine", "headRefOid": HEAD, "baseRefName": "main",
+            "isCrossRepository": False, "mergeCommit": {"oid": "b" * 40}, "comments": [],
+            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
+        }
+        self.calls: list[list[str]] = []
 
-    def view(self, args, cwd):
+    def view(self, args: list[str], cwd: str) -> dict[str, Any]:
         if args[0] == "pr":
             return self.info
         if "/compare/" in args[1]:
             return {"behind_by": 0}
         return {"default_branch": "main"}
 
-    def gh_run(self, args, cwd):
+    def gh_run(self, args: list[str], cwd: str) -> tuple[int, str]:
         self.calls.append(args)
         if args[1] == "comment":
-            self.info["comments"].append({"body": args[-1], "createdAt": "2026-01-03T00:00:00Z"})
+            self.info["comments"].append({
+                "id": f"IC_{len(self.info['comments']) + 1}",
+                "author": {"login": "owner"},
+                "body": args[-1],
+                "createdAt": "2026-01-03T00:00:00Z",
+            })
         return 0, ""
 
-    def land(self, mode=None):
-        return mergequeue.land(REPO, 12, HEAD, str(DATA), run=self.gh_run, view=self.view, mode=mode)
+    def land(self, mode: str | None = None, sha: str = HEAD) -> dict[str, Any]:
+        return mergequeue.land(REPO, 12, sha, str(DATA), run=self.gh_run, view=self.view, mode=mode)
 
-    def test_workflow(self):
+    def test_workflow(self) -> None:
         workflow_path = ROOT / ".github/workflows/checks.yml"
         workflow = workflow_path.read_text(encoding="utf-8")
         self.assertFalse((ROOT / "scripts" / "check_merge_losses.py").exists())
@@ -252,8 +260,8 @@ class Queue(unittest.TestCase):
         self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
 
         # Push to main, merge_group, and workflow_dispatch run all 4 required statuses without cancelling in progress.
-        for ev, kwargs in (("push", {"ref_branch": "main"}), ("merge_group", {}), ("workflow_dispatch", {})):
-            res = _eval_checks_workflow(doc, event_name=ev, **kwargs)
+        for ev, ref_branch in (("push", "main"), ("merge_group", ""), ("workflow_dispatch", "")):
+            res = _eval_checks_workflow(doc, event_name=ev, ref_branch=ref_branch)
             self.assertTrue(res["triggered"])
             self.assertFalse(res["cancel_in_progress"])
             self.assertEqual(set(res["statuses"]), set(required_statuses))
@@ -283,7 +291,7 @@ class Queue(unittest.TestCase):
         self.assertIn("--no-loadscope-reorder", win_cmd)
         self.assertIn("--ignore=tests/browser", win_cmd)
 
-    def test_configuration(self):
+    def test_configuration(self) -> None:
         self.assertEqual(mergequeue.mode_for(REPO), "direct")
         self.settings.write_text(json.dumps({"merge_queue": {"default": "github", "repos": {REPO: "trunk"}}}), encoding="utf-8")
         self.assertEqual(mergequeue.mode_for(REPO.upper()), "trunk")
@@ -295,7 +303,7 @@ class Queue(unittest.TestCase):
         self.assertTrue(self.land()["already"])
         self.assertEqual(self.calls, [])
 
-    def test_trunk_direct_configuration(self):
+    def test_trunk_direct_configuration(self) -> None:
         # 1. Repo mode "trunk-direct" (and underscore alias "trunk_direct")
         self.settings.write_text(
             json.dumps({"merge_queue": {"default": "direct", "repos": {REPO: "trunk-direct"}}}),
@@ -355,8 +363,8 @@ class Queue(unittest.TestCase):
             pr_with_trunk = {"statusCheckRollup": [{"context": "trunk-merge", "state": "SUCCESS"}]}
             self.assertEqual(mergequeue.mode_for(REPO, {}, pr_with_trunk), "trunk-direct")
 
-    def test_invalid_trunk_direct_values_fail_closed(self):
-        invalid_values = ("disabled", "never", "nope", "fals", "2", 1, 2, ["false"], {"enabled": True})
+    def test_invalid_trunk_direct_values_fail_closed(self) -> None:
+        invalid_values: tuple[Any, ...] = (None, "disabled", "never", "nope", "fals", "2", 1, 2, ["false"], {"enabled": True})
         for bad in invalid_values:
             with self.subTest(bad=bad):
                 cfg_mq = {"merge_queue": {"default": "trunk", "trunk_direct": bad}}
@@ -367,7 +375,7 @@ class Queue(unittest.TestCase):
                 self.assertEqual(mergequeue.mode_for(REPO, cfg_top), "trunk")
                 self.assertFalse(mergequeue.trunk_direct_for(REPO, cfg_top))
 
-                # Invalid per-repo entry must fail closed even when default is True.
+                # Invalid per-repo entry (including explicit JSON null) must fail closed even when default is True.
                 cfg_repo = {
                     "merge_queue": {
                         "default": "trunk",
@@ -381,6 +389,18 @@ class Queue(unittest.TestCase):
                 self.assertEqual(mergequeue.mode_for(REPO, cfg_default), "trunk")
                 self.assertFalse(mergequeue.trunk_direct_for(REPO, cfg_default))
 
+        # Explicit null repo override under merge_queue.repos must also fail closed rather than falling back to default.
+        cfg_null_mode = {
+            "merge_queue": {
+                "default": "trunk-direct",
+                "repos": {REPO: None},
+            }
+        }
+        self.assertEqual(mergequeue.mode_for(REPO, cfg_null_mode), "direct")
+        self.assertFalse(mergequeue.trunk_direct_for(REPO, cfg_null_mode))
+        self.assertEqual(mergequeue.mode_for("other/project", cfg_null_mode), "trunk-direct")
+        self.assertTrue(mergequeue.trunk_direct_for("other/project", cfg_null_mode))
+
         # Invalid non-empty BOARD_TRUNK_DIRECT env value must fail closed even over trunk-direct settings.
         for bad_env in ("disabled", "never", "maybe", "2"):
             with self.subTest(bad_env=bad_env):
@@ -390,8 +410,9 @@ class Queue(unittest.TestCase):
                 with patch.dict(os.environ, BOARD_MERGE_QUEUE="trunk", BOARD_TRUNK_DIRECT=bad_env):
                     self.assertEqual(mergequeue.mode_for(REPO, {"merge_queue": {"default": "trunk", "trunk_direct": True}}), "trunk")
 
-    def test_trunk_once_per_head(self):
-        self.info["comments"].append({"body": "/trunk merge", "createdAt": "2026-01-01T00:00:00Z"})
+    def test_trunk_once_per_head(self) -> None:
+        # An unverified historical GitHub comment without a matching head-SHA receipt does not block queueing HEAD.
+        self.info["comments"].append({"id": "IC_old", "author": {"login": "owner"}, "body": "/trunk merge", "createdAt": "2026-01-01T00:00:00Z"})
         self.assertEqual(self.land("trunk"), dict(ok=True, queued=True, queue="trunk", commit="", reason=""))
         self.assertTrue(self.land("trunk")["already"])
         self.assertEqual(self.calls, [["pr", "comment", "12", "-R", REPO, "--body", "/trunk merge"]])
@@ -399,9 +420,9 @@ class Queue(unittest.TestCase):
         self.assertFalse(self.land("trunk")["ok"])
         self.assertEqual(len(self.calls), 1)
 
-    def test_trunk_direct_invocation_and_dedup(self):
-        # Old comment before commit date does not block queueing the new head.
-        self.info["comments"].append({"body": "/trunk merge --direct", "createdAt": "2026-01-01T00:00:00Z"})
+    def test_trunk_direct_invocation_and_dedup(self) -> None:
+        # Historical PR comment without a receipt for HEAD does not suppress queueing HEAD.
+        self.info["comments"].append({"id": "IC_old", "author": {"login": "owner"}, "body": "/trunk merge --direct", "createdAt": "2026-01-01T00:00:00Z"})
         self.settings.write_text(
             json.dumps({
                 "merge_queue": {
@@ -415,83 +436,89 @@ class Queue(unittest.TestCase):
         res = self.land()
         self.assertEqual(res, dict(ok=True, queued=True, queue="trunk-direct", commit="", reason=""))
         self.assertEqual(self.calls, [["pr", "comment", "12", "-R", REPO, "--body", "/trunk merge --direct"]])
-        # Re-landing in either trunk-direct or trunk mode recognizes /trunk merge --direct as already queued.
+        # Durable SHA receipt on disk recognizes HEAD as already queued in either trunk-direct or trunk mode.
         self.assertTrue(self.land()["already"])
         self.assertTrue(self.land("trunk")["already"])
         self.assertEqual(len(self.calls), 1)
 
-    def test_sha_deduplication_with_misleading_commit_timestamps(self):
-        # 1. Positive timezone offset: 02:00+02:00 == 00:00Z; comment at 00:30Z IS after commit -> deduplicate.
-        self.info["commits"] = [{"oid": HEAD, "committedDate": "2026-01-02T02:00:00+02:00"}]
-        self.info["comments"] = [{"body": "/trunk merge --direct", "createdAt": "2026-01-02T00:30:00Z"}]
-        self.assertTrue(self.land("trunk-direct")["already"])
-        self.assertEqual(self.calls, [])
+    def test_verifiable_sha_receipts_and_force_push_dedup(self) -> None:
+        """Real GitHub PR comments lack headRefOid; deduplication uses verifiable SHA receipts, never timestamps."""
+        head_1 = HEAD
+        head_2 = "d" * 40
+        head_3 = "e" * 40
 
-        # 2. Negative timezone offset: 00:00-08:00 == 08:00Z; comment at 05:00Z is BEFORE commit -> must queue.
-        self.info["commits"] = [{"oid": HEAD, "committedDate": "2026-01-02T00:00:00-08:00"}]
-        self.info["comments"] = [{"body": "/trunk merge --direct", "createdAt": "2026-01-02T05:00:00Z"}]
-        res = self.land("trunk-direct")
-        self.assertTrue(res["ok"] and res["queued"] and not res.get("already"))
+        # 1. Queue head_1: posts real GitHub-shaped comment (no headRefOid on comment) and records durable SHA receipt.
+        self.info["headRefOid"] = head_1
+        self.info["comments"] = []
+        first = self.land("trunk-direct", sha=head_1)
+        self.assertEqual(first, dict(ok=True, queued=True, queue="trunk-direct", commit="", reason=""))
+        self.assertEqual(len(self.calls), 1)
+        saved = json.loads(mergequeue._receipts_file().read_text(encoding="utf-8"))
+        self.assertEqual(saved[f"{REPO}#12"]["sha"], head_1)
+        self.assertEqual(saved[f"{REPO}#12"]["command"], "/trunk merge --direct")
+
+        # 2. Repeat for head_1 deduplicates via durable SHA receipt corroborated by GitHub comments.
+        repeat = self.land("trunk-direct", sha=head_1)
+        self.assertTrue(repeat["ok"] and repeat["queued"] and repeat.get("already"))
         self.assertEqual(len(self.calls), 1)
 
-        # 3. Clock-skewed future commit timestamp: explicit same-SHA comment still deduplicates.
-        self.calls.clear()
-        self.info["commits"] = [{"oid": HEAD, "committedDate": "2026-01-02T01:00:00Z"}]
-        self.info["comments"] = [{"body": "/trunk merge --direct", "headRefOid": HEAD.upper(), "createdAt": "2026-01-02T00:05:00Z"}]
-        self.assertTrue(self.land("trunk-direct")["already"])
-        self.assertEqual(self.calls, [])
+        # 3. Force-push / rebase / cherry-pick to head_2 while old comment from head_1 remains on GitHub
+        #    (even if head_2 had an older commit timestamp than the comment): receipt SHA != head_2 -> MUST queue.
+        self.info["headRefOid"] = head_2
+        second = self.land("trunk-direct", sha=head_2)
+        self.assertTrue(second["ok"] and second["queued"] and not second.get("already"))
+        self.assertEqual(len(self.calls), 2)
+        saved = json.loads(mergequeue._receipts_file().read_text(encoding="utf-8"))
+        self.assertEqual(saved[f"{REPO}#12"]["sha"], head_2)
+        self.assertTrue(self.land("trunk-direct", sha=head_2)["already"])
+        self.assertEqual(len(self.calls), 2)
 
-        # 4. Backdated commit with newer comment scoped to an OLD head SHA -> must NOT deduplicate.
-        self.info["commits"] = [{"oid": HEAD, "committedDate": "2026-01-01T00:00:00Z"}]
-        self.info["comments"] = [{"body": "/trunk merge --direct", "headRefOid": "d" * 40, "createdAt": "2026-01-05T00:00:00Z"}]
-        res = self.land("trunk-direct")
-        self.assertTrue(res["ok"] and res["queued"] and not res.get("already"))
-        self.assertEqual(len(self.calls), 1)
+        # 4. If the GitHub comment was deleted, the stale local receipt is uncorroborated -> queues cleanly.
+        self.info["comments"] = []
+        requeue = self.land("trunk-direct", sha=head_2)
+        self.assertTrue(requeue["ok"] and requeue["queued"] and not requeue.get("already"))
+        self.assertEqual(len(self.calls), 3)
 
-        # 5. Cherry-picked/backdated head commit stacked after a newer PR commit -> old comment must NOT deduplicate.
-        self.calls.clear()
-        self.info["commits"] = [
-            {"oid": "d" * 40, "committedDate": "2026-01-04T00:00:00Z"},
-            {"oid": HEAD, "committedDate": "2026-01-01T00:00:00Z"},
-        ]
-        self.info["comments"] = [{"body": "/trunk merge", "createdAt": "2026-01-02T00:00:00Z"}]
-        res = self.land("trunk-direct")
-        self.assertTrue(res["ok"] and res["queued"] and not res.get("already"))
-        self.assertEqual(len(self.calls), 1)
+        # 5. Corrupt receipt file fails safely without crashing and queues head_3 cleanly.
+        mergequeue._receipts_file().write_text("{not-valid-json", encoding="utf-8")
+        self.info["headRefOid"] = head_3
+        third = self.land("trunk-direct", sha=head_3)
+        self.assertTrue(third["ok"] and third["queued"] and not third.get("already"))
+        self.assertEqual(len(self.calls), 4)
 
-        # 6. Missing head committedDate: old un-SHA-scoped comment must NOT suppress queueing,
-        #    but an explicit same-SHA comment still deduplicates.
-        self.calls.clear()
-        self.info["commits"] = [{"oid": HEAD}]
-        self.info["comments"] = [{"body": "/trunk merge --direct", "createdAt": "2026-01-01T00:00:00Z"}]
-        res = self.land("trunk-direct")
-        self.assertTrue(res["ok"] and res["queued"] and not res.get("already"))
-        self.assertEqual(len(self.calls), 1)
+        # 6. Active trunk-merge statusCheckRollup on headRefOid deduplicates even without a local receipt.
+        mergequeue._receipts_file().unlink(missing_ok=True)
+        self.info["comments"] = []
+        self.info["statusCheckRollup"].append({"name": "trunk-merge", "status": "IN_PROGRESS"})
+        self.assertTrue(self.land("trunk-direct", sha=head_3)["already"])
+        self.assertEqual(len(self.calls), 4)
 
-        self.calls.clear()
-        self.info["comments"] = [{"body": "/trunk merge --direct", "head_sha": HEAD, "createdAt": "2026-01-01T00:00:00Z"}]
-        self.assertTrue(self.land("trunk-direct")["already"])
-        self.assertEqual(self.calls, [])
-
-    def test_already_queued_trunk_variants(self):
-        self.assertTrue(mergequeue.already_queued_trunk([{"body": "/trunk merge"}], HEAD))
-        self.assertTrue(mergequeue.already_queued_trunk([{"body": "/trunk merge --direct"}], HEAD))
-        self.assertTrue(mergequeue.already_queued_trunk([{"body": "Queueing now\n  /trunk merge   --direct  "}], HEAD))
+    def test_already_queued_trunk_variants(self) -> None:
+        # Un-SHA-bound bare comments are NOT verifiable receipts for HEAD.
+        self.assertFalse(mergequeue.already_queued_trunk([{"body": "/trunk merge"}], HEAD))
+        self.assertFalse(mergequeue.already_queued_trunk([{"body": "/trunk merge --direct"}], HEAD))
+        self.assertFalse(mergequeue.already_queued_trunk([{"body": "Queueing now\n  /trunk merge   --direct  "}], HEAD))
+        # SHA-bound command receipts deduplicate (case-insensitive) for both /trunk merge and /trunk merge --direct.
+        self.assertTrue(mergequeue.already_queued_trunk([{"body": "/trunk merge", "headRefOid": HEAD}], HEAD))
+        self.assertTrue(mergequeue.already_queued_trunk([{"body": "/trunk merge --direct", "head_sha": HEAD.upper()}], HEAD))
+        self.assertTrue(mergequeue.already_queued_trunk([{"body": "Queueing now\n  /trunk merge   --direct  ", "commit_id": HEAD}], HEAD))
+        self.assertTrue(mergequeue.already_queued_trunk([{"body": f"/trunk merge --direct\n<!-- board-trunk-sha: {HEAD} -->"}], HEAD))
         # Different head SHA does not deduplicate.
         self.assertFalse(mergequeue.already_queued_trunk([{"body": "/trunk merge --direct", "headRefOid": "d" * 40}], HEAD))
-        # Same head SHA deduplicates (case-insensitive).
-        self.assertTrue(mergequeue.already_queued_trunk([{"body": "/trunk merge --direct", "head_sha": HEAD.upper()}], HEAD))
-        # Prose mentioning the command inline does not falsely count as queued.
-        self.assertFalse(mergequeue.already_queued_trunk([{"body": "Please do not run /trunk merge --direct yet"}], HEAD))
+        # Prose mentioning the command inline does not falsely count as queued even with matching SHA.
+        self.assertFalse(mergequeue.already_queued_trunk([{"body": "Please do not run /trunk merge --direct yet", "headRefOid": HEAD}], HEAD))
+        # Active trunk-merge check context for the current head deduplicates; mismatched SHA does not.
+        self.assertTrue(mergequeue.already_queued_trunk([{"name": "trunk-merge", "status": "PENDING"}], HEAD))
+        self.assertFalse(mergequeue.already_queued_trunk([{"name": "trunk-merge", "status": "PENDING", "head_sha": "d" * 40}], HEAD))
 
-    def test_running_trunk_and_github(self):
+    def test_running_trunk_and_github(self) -> None:
         self.info["statusCheckRollup"].append({"name": "trunk-merge", "status": "IN_PROGRESS"})
         self.assertTrue(self.land("auto")["already"])
         self.assertEqual(self.land("github"), dict(ok=True, queued=True, queue="github", commit="", reason=""))
         self.assertEqual(self.calls, [["pr", "merge", "12", "-R", REPO, "--auto", "--squash", "--match-head-commit", HEAD]])
 
-    def test_failed_queue_does_not_admin_merge(self):
-        def fail(args, cwd):
+    def test_failed_queue_does_not_admin_merge(self) -> None:
+        def fail(args: list[str], cwd: str) -> tuple[int, str]:
             self.calls.append(args)
             return 1, "queue unavailable"
         for mode, expected_body in (("trunk", "/trunk merge"), ("trunk-direct", "/trunk merge --direct")):
@@ -500,15 +527,16 @@ class Queue(unittest.TestCase):
             self.assertFalse(res["ok"] or res["queued"])
             self.assertIn("queue unavailable", res["reason"])
             self.assertEqual(self.calls, [["pr", "comment", "12", "-R", REPO, "--body", expected_body]])
+            self.assertFalse(mergequeue._receipts_file().exists())
 
-    def test_local_comment(self):
+    def test_local_comment(self) -> None:
         self.enterContext(patch.object(policy, "repo_identity", return_value=REPO))
         self.enterContext(patch.object(policy, "gh_target_is_identity", return_value=True))
         self.enterContext(patch.object(policy, "_gh_json", self.view))
         self.enterContext(patch.object(policy, "_merge_main_ci", return_value={"state": "green"}))
-        def verdict_cmd(cmd):
+        def verdict_cmd(cmd: str) -> str:
             return policy.command_verdict(cmd, str(DATA), own_branches=["feat/mine"]).action
-        def verdict(body):
+        def verdict(body: str) -> str:
             return verdict_cmd(f'gh pr comment 12 --body "{body}"')
         trunk_variants = (
             "/trunk merge",
@@ -533,7 +561,7 @@ class Queue(unittest.TestCase):
         self.assertIn(verdict("Please do not run /trunk merge --direct yet"), ("none", "allow"))
         self.assertIn(verdict("/trunk cancel"), ("none", "allow"))
 
-    def test_cloud_outcomes(self):
+    def test_cloud_outcomes(self) -> None:
         self.enterContext(patch.dict(store.state["threads"], T1={"cloud": True, "cwd": str(DATA)}))
         self.enterContext(patch.object(policy, "repo_identity", return_value=REPO))
         self.enterContext(patch.object(policy, "load", return_value={"repo_rules": [{"repo": REPO, "allow": ["admin-merge"]}]}))
@@ -571,7 +599,7 @@ class Queue(unittest.TestCase):
         self.assertFalse(cloudmerge.request("T1", REPO, 12, HEAD)["ok"])
         self.assertEqual(len(self.calls), 4)
 
-    def test_cloud_trunk_direct_end_to_end_over_http(self):
+    def test_cloud_trunk_direct_end_to_end_over_http(self) -> None:
         """Real git repo, settings/policy files on disk, and loopback HTTP transport for trunk-direct."""
         import http.server
         import subprocess
@@ -606,7 +634,7 @@ class Queue(unittest.TestCase):
         self.enterContext(patch.dict(store.state["threads"], T680={"cloud": True, "cwd": str(repo_dir)}))
         self.enterContext(patch.object(ownbranches, "of", return_value={"feat/mine"}))
 
-        pr_state = {
+        pr_state: dict[str, Any] = {
             **self.info,
             "comments": [],
             "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
@@ -614,11 +642,17 @@ class Queue(unittest.TestCase):
         received: list[list[str]] = []
 
         class GitHub(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
+            def do_POST(self) -> None:
                 args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 received.append(args)
+                result: dict[str, Any]
                 if args[:2] == ["pr", "comment"]:
-                    pr_state["comments"].append({"body": args[-1], "createdAt": "2026-01-03T00:00:00Z"})
+                    pr_state["comments"].append({
+                        "id": f"IC_{len(pr_state['comments']) + 1}",
+                        "author": {"login": "owner"},
+                        "body": args[-1],
+                        "createdAt": "2026-01-03T00:00:00Z",
+                    })
                     result = {}
                 elif args[0] == "pr":
                     result = pr_state
@@ -630,30 +664,40 @@ class Queue(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(json.dumps(result).encode())
 
-            def log_message(self, *_args):
+            def log_message(self, *_args: Any) -> None:
                 pass
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
         worker = threading.Thread(target=server.serve_forever)
         worker.start()
 
-        def transport(args, cwd):
+        def transport(args: list[str], cwd: str) -> dict[str, Any]:
             req = urllib.request.Request(f"http://127.0.0.1:{server.server_port}", data=json.dumps(args).encode(), method="POST")
             with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310 -- fixed loopback HTTP test server
                 return json.load(resp)
 
+        def run_transport(args: list[str], cwd: str) -> tuple[int, str]:
+            return 0, json.dumps(transport(args, cwd))
+
         self.enterContext(patch.object(cloudmerge, "VIEW", transport))
         self.enterContext(patch.object(policy, "_gh_json", transport))
-        self.enterContext(patch.object(cloudmerge, "RUN", lambda args, cwd: (0, json.dumps(transport(args, cwd)))))
+        self.enterContext(patch.object(cloudmerge, "RUN", run_transport))
         try:
             first = cloudmerge.request("T680", REPO, 12, HEAD)
             self.assertTrue(first["ok"] and first["queued"], first)
             self.assertEqual(first["queue"], "trunk-direct")
-            self.assertEqual(pr_state["comments"], [{"body": "/trunk merge --direct", "createdAt": "2026-01-03T00:00:00Z"}])
+            self.assertEqual([c["body"] for c in pr_state["comments"]], ["/trunk merge --direct"])
             self.assertIn("Trunk Merge Queue", cloudmerge.reply_text(REPO, 12, HEAD, first))
+            # Repeat for same head deduplicates via durable SHA receipt on disk.
             second = cloudmerge.request("T680", REPO, 12, HEAD)
             self.assertTrue(second["ok"] and second["already"], second)
             self.assertEqual(len([a for a in received if a[:2] == ["pr", "comment"]]), 1)
+            # Force-push to a new head queues again even while the earlier comment remains on GitHub.
+            new_head = "f" * 40
+            pr_state["headRefOid"] = new_head
+            third = cloudmerge.request("T680", REPO, 12, new_head)
+            self.assertTrue(third["ok"] and third["queued"] and not third.get("already"), third)
+            self.assertEqual(len([a for a in received if a[:2] == ["pr", "comment"]]), 2)
         finally:
             server.shutdown()
             worker.join()
