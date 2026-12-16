@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, engines, policy, rounds, runs, store
+from . import agents, config, engines, policy, rounds, runs, selfupdate, store
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -71,12 +71,12 @@ def _s(key: str, group: str, title: str, kind: str, default: Any, **extra: Any) 
 
 def catalog() -> list[dict[str, Any]]:
     out = [
-        _s("agents", "Runs", "Primary engine", "choice", engines.CLAUDE, options=ENGINES),
+        _s("agents", "Runs", "Primary engine", "choice", engines.CODEX, options=ENGINES),
         _s("default_where", "Runs", "Work threads location", "choice", "cloud", options=["cloud", "local"]),
         _s("orch_where", "Runs", "Orchestrator (ORCH) location", "choice", "local", options=["local", "cloud"]),
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
-        _s("self_update.mode", "Runs", "Board self-update", "choice", "manual", options=["off", "manual", "auto"]),
+        _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
         _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
         _s("merge_queue.repos", "Runs", "Per-repository merge queue overrides", "mapping", {}),
     ]
@@ -190,6 +190,10 @@ def describe() -> dict[str, Any]:
     items = []
     for s in cat:
         v, own = current(raw, s)
+        if s["key"] == "agents":
+            v = agents.agents_setting()
+        elif s["key"] == "self_update.mode":
+            v = selfupdate.mode()
         items.append({**s, "value": v, "set": own})
     groups: list[dict[str, Any]] = []
     for it in items:

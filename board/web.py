@@ -173,7 +173,9 @@ def needs_user(path: str, body: dict[str, Any]) -> bool:
 needs_token = needs_user          # the old name
 
 
-STATIC = {"/static/board.js": ("board.js", "text/javascript; charset=utf-8"),
+STATIC = {**{f"/static/fonts/{name}.ttf": (f"fonts/{name}.ttf", "font/ttf")
+             for name in ("dm-sans", "jetbrains-mono", "newsreader")},
+          "/static/board.js": ("board.js", "text/javascript; charset=utf-8"),
           "/static/board.css": ("board.css", "text/css; charset=utf-8"),
           "/static/favicon.svg": ("favicon.svg", "image/svg+xml"),
           "/static/favicon.ico": ("favicon.ico", "image/x-icon"),
