@@ -273,10 +273,44 @@ def board_approved(command: str, cwd: str = "") -> bool:
     return False
 
 
+def patch_paths(changes):
+    """Legacy fileChanges is keyed by path. V2 supplies changes on item/started."""
+    if isinstance(changes, dict):
+        changes = [{"path": path, "kind": kind} for path, kind in changes.items()]
+    if not isinstance(changes, list) or not changes:
+        raise ValueError("missing patch targets")
+    paths = []
+    for change in changes:
+        kind = change.get("kind") or {}
+        paths.append(change["path"])
+        for obj in (change, kind):
+            if isinstance(obj, dict):
+                paths.extend(obj[k] for k in ("move_path", "movePath") if obj.get(k) is not None)
+    if any(not isinstance(p, str) or not p.strip() or p.startswith(("//", "\\\\")) or any(ord(c) < 32 for c in p) for p in paths):
+        raise ValueError("invalid patch target")
+    return list(dict.fromkeys(paths))
+
+
+def patch_decision(changes, config, environ):
+    """Use the run's hash-checked gate and authenticated Board bridge for each target."""
+    try:
+        paths = patch_paths(changes)
+        argv = json.loads(environ["BOARD_PI_GATE"])["argv"]
+        for path in paths:
+            call = {"tool": "edit", "input": {"path": path}, "cwd": config["cwd"], "requestApproval": True}
+            proc = subprocess.run(argv, input=json.dumps(call), text=True, capture_output=True, env=environ,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True)
+            result = json.loads(proc.stdout)
+            if result.get("block") is not False:
+                return False, result.get("reason") or "Board did not approve the file change"
+        return True, f"Board approved all {len(paths)} file targets"
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        return False, f"Board could not verify the patch targets or permission bridge ({type(exc).__name__})"
+
+
 def on_request(msg):
     """The app-server asks the client something. A request to run a command outside what the sandbox allows is answered
-    by the board's command check (board_approved): yes for a command the check approved, no for any other. File changes
-    and everything else are declined (nobody watches a terminal). Never refresh sign-in tokens."""
+    by the board's command check (board_approved): yes for a command the check approved, no for any other. File requests go through the same gate. Never refresh sign-in tokens."""
     m, rid = msg.get("method", ""), msg.get("id")
     params = msg.get("params") or {}
     if m == "item/commandExecution/requestApproval":
@@ -285,10 +319,15 @@ def on_request(msg):
         send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "accept" if ok else "decline"}})
         emit({"type": "board.note", "text": ("accepted" if ok else "declined") + f" an approval request ({m}): the board's check "
               + ("had approved the command" if ok else "had not approved the command")})
-    elif m == "item/fileChange/requestApproval":
-        send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "decline"}})
-        emit({"type": "board.note", "text": f"declined an approval request ({m})"})
-    elif m in ("execCommandApproval", "applyPatchApproval"):
+    elif m in ("item/fileChange/requestApproval", "applyPatchApproval"):
+        legacy = m == "applyPatchApproval"
+        key = (params.get("threadId"), params.get("turnId"), params.get("itemId"))
+        changes = params.get("fileChanges") if legacy else state.get("patches", {}).pop(key, None)
+        ok, reason = patch_decision(changes, cfg, os.environ)
+        decision = ("approved" if ok else "denied") if legacy else ("accept" if ok else "decline")
+        emit({"type": "board.note", "text": f"{decision} ({m}): {reason}"})
+        send({"jsonrpc": "2.0", "id": rid, "result": {"decision": decision}})
+    elif m == "execCommandApproval":
         send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "denied"}})
     else:
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "not supported by the board"}})
@@ -349,7 +388,20 @@ def read_messages():
             watching[0] = True
             threading.Thread(target=gate_watch, daemon=True).start()
         if m in ("item/started", "item/completed"):
-            it = to_exec_item(p.get("item") or {})
+            item = p.get("item") or {}
+            if item.get("type") == "fileChange" and item.get("id"):
+                key = (p.get("threadId"), p.get("turnId"), item["id"])
+                patches = state.setdefault("patches", {})
+                if m == "item/started":
+                    patches[key] = item.get("changes")
+                else:
+                    patches.pop(key, None)
+            if item.get("type") == "commandExecution" and item.get("status") == "failed":
+                if "app runtime provisioning service is unavailable" in str(item.get("aggregatedOutput")).lower():
+                    state["gate_failed"] = "Windows app runtime provisioning service is unavailable"
+                    done.set()
+                    return
+            it = to_exec_item(item)
             if it:
                 emit({"type": "item.started" if m == "item/started" else "item.completed", "item": it})
         elif m == "thread/tokenUsage/updated":

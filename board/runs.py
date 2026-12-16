@@ -1009,6 +1009,23 @@ def _size(path):
         return 0
 
 
+SANDBOX_HELP = ("Codex cannot start commands because the Windows app runtime provisioning service is unavailable. "
+                "Restart or repair the local Codex app and its sandbox service, then continue, or switch to cloud after pushing your changes.")
+
+
+def sandbox_failure(ev):
+    kind = ev.get("type")
+    error = ev.get("error")
+    if kind in ("item.completed", "item/completed"):
+        item = ev.get("item") or {}
+        if item.get("type") not in ("command_execution", "commandExecution") or item.get("status") != "failed":
+            return False
+        error = item.get("aggregated_output") or item.get("aggregatedOutput")
+    elif kind not in ("error", "turn.failed", "turn.completed"):
+        return False
+    return "app runtime provisioning service is unavailable" in str(error or ev.get("message")).lower()
+
+
 def _read_run(
     tid: str,
     msg: dict[str, Any],
@@ -1025,6 +1042,8 @@ def _read_run(
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     cloud_run = bool(store.state["threads"][tid].get("cloud"))
+    local_codex = not cloud_run and engines.engine_of(store.state["threads"][tid]) == engines.CODEX
+    sandbox_down = False
     cloud_driver = engines.get(engines.CLOUD)
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     expected = skills_check.claude_plugins(str(msg.get("text") or "")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
@@ -1090,6 +1109,8 @@ def _read_run(
         except ValueError:
             continue
         if isinstance(ev, dict):
+            if local_codex and sandbox_failure(ev):
+                sandbox_down = True
             if expected:
                 turn.see(ev)
             act.see(ev)
@@ -1338,6 +1359,9 @@ def _read_run(
             note = ("remote turn stopped." if msg.get("remoteCancelConfirmed") else
                     "stopped watching; the remote task may still be running.") if cloud_run else "stopped by you."
             msg["answer"] = msg.get("answer") or note
+        elif sandbox_down:
+            msg.update(state="failed", answer=SANDBOX_HELP)
+            t.pop("autoContinue", None)
         elif msg.get("ungated"):
             msg["state"], msg["answer"] = "failed", UNGATED_NOTE + ": it was not continued by itself."
         elif msg.get("stalled"):
@@ -1436,6 +1460,7 @@ def _read_run(
             t["options"] = (go_on + keep)[:4]
             t["done"] = t.get("done") or ""
             t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else \
+                SANDBOX_HELP if sandbox_down else \
                 UNGATED_NOTE + ": say if it may go on" if msg.get("ungated") else \
                 f"the run went silent for {msg['stalled']} min and the board closed it: continue it, or ask where it stood" \
                 if msg.get("stalled") else "the run broke off: continue it, or ask where it stood"
@@ -1514,7 +1539,7 @@ def _read_run(
             pass                             # it moved to the next engine of the user's order: the message starts there
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
-        elif (current and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
+        elif (current and not sandbox_down and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
               and not msg.get("skillReceipts") and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
             # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after
             # a short wait (a few times in a row; after that the thread waits as before). A run that crashed has its

@@ -342,15 +342,16 @@ def titles(classes: list[str] | tuple[str, ...]) -> str:
     return "; ".join(policy.BY_ID[c].title for c in classes if c in policy.BY_ID)
 
 
-def step_text(req: dict[str, Any], limit: int = 3000) -> str:
+def step_text(req: dict[str, Any], limit: int | None = None) -> str:
     """One request as the engine, the log and the user's no see it: the command, or the tool's input."""
     inp = req.get("input") or {}
     if isinstance(inp, dict) and isinstance(inp.get("command"), str):
         return inp["command"][:limit]
     parts = [f"{k}: {' '.join(str(v).split())[:400]}" for k, v in (inp.items() if isinstance(inp, dict) else [])]
-    return "\n".join(parts)[:limit]
+    return "\n".join(parts)[:3000 if limit is None else limit]
 
 
+COMMAND_LIMIT = 128_000
 DECISION_INPUT_LIMIT = 16000
 TOOL_NAME_LIMIT = 200
 INPUT_LIMIT_MESSAGE = ("The complete tool input exceeds the decision limit of 16000 characters. "
@@ -368,6 +369,8 @@ def request_limit_error(req: dict[str, Any]) -> str:
         return "The tool input must be a JSON object. This step was not run."
     if len(tool) > TOOL_NAME_LIMIT:
         return "The tool name exceeds the limit of 200 characters. This step was not run."
+    if tool in ("Bash", "PowerShell") and len(str(req["input"].get("command") or "")) > COMMAND_LIMIT:
+        return f"The complete command exceeds {COMMAND_LIMIT} characters. Split the work into smaller steps."
     if tool not in ("Bash", "PowerShell", *policy.FILE_TOOLS):
         try:
             if not fence.json_within_limit(req["input"], DECISION_INPUT_LIMIT):
@@ -735,7 +738,7 @@ def card_answered(req: dict[str, Any], allow: bool, always: bool = False, every_
         grants.card_allowed(t, classes, run)
     if allow:
         went_through(t, req)                         # what else in the command stood on an earlier yes of theirs
-    if not allow:
+    if not allow and req.get("state") == "denied" and not req.get("auto") and req.get("by") in (None, "user"):
         # their no stands for this step and its kind until they write to the thread again: the board refuses a repeat
         # by itself, and neither the agent nor the orchestrator asks a second time
         grants.card_refused(t, classes, step_text(req), run, words, str(req.get("tool") or ""))
