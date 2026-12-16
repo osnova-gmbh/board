@@ -1,0 +1,44 @@
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmp2Zp1Ix/bin/python', '-m', 'pytest', 'tests/browser/test_markdown.py::test_live_markdown[1440]', 'tests/browser/test_markdown.py::test_live_markdown[390]', 'tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440]', 'tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390]', 'tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[1440]', 'tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[390]', '-vs', '-p', 'no:cacheprovider']
+BOARD_CHROMIUM=/usr/bin/chromium; BOARD_POLICY=strict; system FFmpeg available in user Playwright cache
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /home/agent/.cache/uv/builds-v0/.tmp2Zp1Ix/bin/python
+rootdir: /workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 6 items
+
+tests/browser/test_markdown.py::test_live_markdown[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:55263
+PASSED
+tests/browser/test_markdown.py::test_live_markdown[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:58097
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:36315
+the board: http://127.0.0.1:56395
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:51327
+the board: http://127.0.0.1:34991
+PASSED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:42389
+the board: http://127.0.0.1:50973
+PASSED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:57941
+the board: http://127.0.0.1:36529
+PASSED
+
+=============================== warnings summary ===============================
+../../../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+  /opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 6 passed, 1 warning in 46.55s =========================

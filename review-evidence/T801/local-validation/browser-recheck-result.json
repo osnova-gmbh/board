@@ -1,0 +1,19 @@
+{
+  "name": "browser-recheck-after-ffmpeg-setup",
+  "argv": [
+    "/home/agent/.cache/uv/builds-v0/.tmp2Zp1Ix/bin/python",
+    "-m",
+    "pytest",
+    "tests/browser/test_markdown.py::test_live_markdown[1440]",
+    "tests/browser/test_markdown.py::test_live_markdown[390]",
+    "tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440]",
+    "tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390]",
+    "tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[1440]",
+    "tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[390]",
+    "-vs",
+    "-p",
+    "no:cacheprovider"
+  ],
+  "exit_code": 0,
+  "seconds": 47.18
+}

@@ -1,3 +1,5 @@
+> Decision lq4khaqn: limitation-to-task mapping and all omitted permitted local check executions are complete; see [local validation](local-validation/README.md). Historical before-push timing is explicitly recorded. CONCERNS remains tied to 782357ecc19343116ac610001713daec09722d39 and is stale for replacement PR head 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c. No assessment of that replacement or landing approval is implied.
+
 > Final status under order 2vdg5vjp: independent review complete, **CONCERNS** at 782357ecc19343116ac610001713daec09722d39. ORCH confirms Board delivered MUST FIX T801-1 to T793; remediation is active under T793 decision z4ftenvw. No T801 assessment or delivery requirement remains unmet. Findings and limitations remain preserved below and in the current report. No PASS or landing approval.
 
 > Completion checked under decision gq2kwedm: the review and exact-failure fallback reporting are complete. Current findings, limitations and existing owners are in the linked new-head report; historical delivery requests below are not pending T801 work.
