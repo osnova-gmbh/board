@@ -105,3 +105,83 @@ strengthening. Production code and prompts have no new authored diff.
 These are local follow-up results, not a claim that the follow-up is merged or
 covered by the original exact-merge main CI. PR #694 remains the original merged
 investigation. Its source/main-CI receipts are preserved unchanged.
+
+## T828 should-fix follow-up (message plfd2xut)
+
+The user supplied a review excerpt as untrusted evidence, then authorized fixing
+verified in-scope findings. Current main `857eaddb` still lacked the explicit
+T670 auto-accept qualification and the test entry point was unannotated.
+
+Both observations were checked before editing. In temporary BOARD_DATA, the
+retained full T670 report yields empty verification_gap/not_finished results but
+`has_live_verification_proof == False` and guard result
+`('unverified', 'report does not prove live execution or verification')`.
+The isolated default delay was None; no auto-accept setting was enabled.
+
+The investigation now documents that distinction, quotes the separate proof
+guard, identifies both immediate and delayed guarded-auto-accept call paths,
+and qualifies the earlier text-check result. The test received annotations on
+its pytest entry point, embedded Git helper and heterogeneous JSON fixture state;
+its behavior and fresh-process SQLite readback remain unchanged. Production
+completion code, proof requirements, prompts, permissions and settings were not
+modified.
+
+Focused real-server/SQLite test: 1 passed in 1.50s. Ruff, explicit mypy checking
+of the test file, encoding and whitespace checks passed. A bounded read-only
+re-review by the same independent cloud reviewer returned:
+
+> Both follow-up findings are **resolved**.
+>
+> - Documentation now clearly separates passing `verification_gap`/`not_finished` checks from T670’s failed guarded-auto-accept execution-proof check. The quoted guard and caller references match current main.
+> - The HTTP test now annotates its pytest entry point, embedded Git helper, and heterogeneous fixture state without changing behavior.
+>
+> **MUST-FIX: none. SHOULD-FIX: none identified.**
+>
+> I inspected the actual two-file working diff against `857eaddbfd132b2d84d689d594cd420c754b7edb` and relevant current guard/caller source. No trials were repeated.
+>
+> The verdict remains **acceptable investigation-only delivery**. These changes do not fix production classification, explain historical parked states, enable settings, or relax original-task proof or user acceptance requirements. The fresh-process SQLite verification remains intact. Focused test/check results are supplied receipts, not independently rerun evidence.
+
+Required broader checks for this follow-up are recorded below when complete.
+The previously merged #743 source and exact-main-CI receipts remain preserved;
+those receipts are not claimed as CI for these new documentation/annotation edits.
+
+T828 validation note: the first required full non-browser run completed with
+3867 passed, 1 failed, 9 skipped, 6 xfailed and 4751 subtests passed (279.99s).
+The failure was the existing
+`test_verify_and_install_key_rejects_additional_signing_keys` GPG dummy-key
+fixture: `gpg --quick-generate-key` returned 2 for its attacker key. It is not in
+the changed files; its root cause is not established by that generic traceback.
+The failure is retained in `/tmp/t733-t828-nonbrowser.log`, not counted as green.
+
+A single isolated rerun of that exact test, with an observational subprocess-error
+hook, passed (1 test in 0.52s; `/tmp/t733-t828-gpg-rerun.log`). No failure stderr
+was emitted on the passing rerun. No provisioning code, GPG setting or test skip
+was changed. The full browser suite passed: 36 tests in 333.32s, with separate
+artifacts/log `/tmp/t733-t828-browser.log`. A controlled full non-browser retry
+without concurrent browser load is being run to finish the required check; this
+is not proof of the initial GPG failure's cause.
+
+The controlled full retry reproduced the same GPG fixture failure (3867 passed,
+1 failed, 9 skipped, 6 xfailed, 4751 subtests; 283.87s), retained in
+`/tmp/t733-t828-nonbrowser-recheck.log`. A bounded dummy-key diagnostic then
+reproduced GPG agent startup failure with an 87-character home path and passed
+with a 48-character home path (`/tmp/t733-t828-gpg-path-evidence.log`). This
+supports a temporary-path-dependent fixture limitation; it does not establish
+an application defect. The next full run uses pytest's supported short
+`--basetemp` option, with no test or provisioning-code changes or added skips.
+
+The full short-root run completed green: **3868 passed, 9 skipped, 6 xfailed,
+4751 subtests passed in 255.41s** (exit 0;
+`/tmp/t733-t828-nonbrowser-short.log`). Command:
+
+```sh
+uv run --python 3.11 --with pytest --with pytest-xdist --with pyyaml --with pip --with tzdata python -m pytest tests --ignore=tests/browser -n 4 --dist loadfile --basetemp=/tmp/t733-pytest-short -q -p no:cacheprovider
+```
+
+Full Ruff, mypy (116 application source files), explicit mypy checking of the
+changed test, JavaScript syntax, encoding, whitespace and strict telemetry
+(9 tests) also passed. Together with 36 browser tests and the focused isolated
+HTTP/SQLite test, the required local checks are complete. No additional skip,
+GPG/provisioning modification or production classifier/prompt change was made.
+The two earlier failures remain recorded above. These are local receipts for
+the T828 follow-up, not a claim that the follow-up has landed or passed main CI.
