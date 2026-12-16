@@ -1,6 +1,6 @@
 # Guardrails and policy engines for agent harnesses
 
-*Research from 13 December 2026. Implementation and pricing reviewed on 15 December 2026. Section 8 distinguishes shipped controls from proposals.*
+*Research from 13 December 2026. Prices checked on 15 December. Implementation checked against [main on 16 December](https://github.com/osnova-gmbh/board/tree/6c4f1cf1). Section 8 distinguishes shipped controls from proposals.*
 
 The question: how do other agent harnesses and guardrail tools decide what an agent may do, and where should each
 of the board's guardrails sit? The board has three needs:
@@ -20,23 +20,23 @@ from the projects' own GitHub repositories. Claims that rest only on search snip
 
 ---
 
-## 1. Board safeguards on 15 December 2026
+## 1. Board safeguards on 16 December 2026
 
 The findings above describe the original review. These are the controls in the reviewed revision.
 
 | Layer | What runs | Limits and failure handling |
 |---|---|---|
-| Claude commands | [Command hook](../../policy_hook.py) checks Bash and PowerShell. | Errors return `ask`. [Claude settings](../../board/engines/claude.py) set `onFailure: block` from version 2.1.295. Older or unidentified versions lack that fallback. |
+| Claude commands and writes | [Policy hook](../../policy_hook.py) checks Bash, PowerShell, Write, Edit, MultiEdit and NotebookEdit. | Errors return `ask`. [Claude settings](../../board/engines/claude.py) set `onFailure: block` from version 2.1.295. Older or unidentified versions lack that fallback. |
 | File access | [Permission rules](../../board/agents.py) translate [user-protected paths](../never-touch.md) into Claude deny rules, Pi restrictions and read-only Codex sessions for affected folders. | Shell matching adds protection for visible paths. It cannot resolve every path constructed at runtime. |
 | Headless approvals | [Permission bridge](../../perm_mcp.py) routes questions to the board. | Failure to reach the board blocks the action. |
 | Pi and agy | [Tool checks](../../pi_gate.py) apply command and file rules. | Check failures block execution. Unknown agy tools are denied. |
 | Codex | [Codex runner](../../board/engines/codex.py) registers a per-run shell hook using `pi_gate.py --codex`. | Registration and trust do not guarantee that the host blocks a hook that never starts. |
 | Decisions | [Decision code](../../board/decisions.py) marks outside text with [per-prompt delimiters](../../board/fence.py). | Declared classes count. A class inferred from prose must also appear in the report. Section 7 proposes a stricter test. |
 
-**Remaining P1 risk.** [#259](https://github.com/osnova-gmbh/board/pull/259) already returned `ask` on exceptions
-when the research merged. A successful check can still classify a command as `none`. In that case the
-[Claude hook](../../policy_hook.py) returns no decision and Claude's own permissions apply. An unrecognized
-operation can therefore proceed without board review. Section 7 proposes asking when it could affect an external system.
+**P1 and coverage.** [#259](https://github.com/osnova-gmbh/board/pull/259) already returned `ask` on exceptions
+when the research merged. A `none` result is a separate case. The [Claude hook](../../policy_hook.py) now
+asks if it detects a sensitive command that it cannot classify fully. Other silent results leave the decision
+to Claude's own permissions. The remaining risk is an operation the detector fails to recognize.
 
 ---
 
@@ -110,11 +110,12 @@ directory and a record no more than 600 seconds old. It compares the complete tr
 script decoded from a recognized shell wrapper. Each matching record can be used once. Missing or unmatched
 records cause a refusal, even if a policy check previously permitted the action.
 
-PowerShell display quoting can prevent a match. In two recorded cases, a test invocation and a cleanup command,
-the displayed arguments split into four and seven pieces respectively instead of the expected three
-(`pwsh`, `-Command`, script). Neither matched. These are false refusals. They do not establish that a person
-rejected either action. Prefer structured arguments where available. Any future decoder should preserve exact
-script and directory checks and reject extra arguments, expired records and reuse.
+PowerShell display quoting used to cause false refusals. A test invocation and a cleanup command split into
+four and seven pieces instead of three (`pwsh`, `-Command`, script). [#553](https://github.com/osnova-gmbh/board/pull/553)
+decodes the displayed arguments once using `shlex.split(command, posix=True)`. In an isolated replay, both
+original displays matched their complete scripts once with fresh records in the original directory. Expired
+records, changed directories, appended arguments and reuse were rejected. A match here does not override
+the initial policy decision or establish that a command executed.
 
 ### Cursor
 
@@ -512,10 +513,10 @@ These are as before (P3), and every harness above agrees with them.
 
 - **Implemented.** The command hook asks the board on error. Supported Claude versions block hook failures.
   Keep tests for missing, late and malformed replies.
-- **Wider matcher.** Also register the hook for `Write|Edit|MultiEdit|NotebookEdit`, and later for `mcp__.*` and
-  `WebFetch`, so that the L1 path list and the board's rights-file rules are checked in one place for every tool.
-- **Proposed handling of `none`.** Ask and log when an unclassified command can reach external systems,
-  for example through git, gh, docker, ssh, scp, curl or a cloud CLI. Keep routine local operations quiet.
+- **Tool coverage.** The four file-writing tools are covered. Extend equivalent checks to external tool calls
+  and `WebFetch` where they can expose protected data.
+- **Silent results.** Keep regression cases for unclassified operations involving git, gh, docker, ssh, scp,
+  curl and cloud CLIs. Include wrappers that can hide the actual program from the detector.
 - **Codex.** The board uses a per-run shell hook. Test a host-side timeout separately from a failure
   inside the running check. Require both to block or ask before execution.
 
@@ -572,13 +573,13 @@ agent read from steering it:
 
 ## 8. Implementation status and priorities
 
-| Priority | Control | Status on 15 December 2026 |
+| Priority | Control | Status on 16 December 2026 |
 |---|---|---|
 | 1 | Failed command checks (P1) | [#259](https://github.com/osnova-gmbh/board/pull/259) added `ask` on exceptions. [#312](https://github.com/osnova-gmbh/board/pull/312) handles bad replies and [#352](https://github.com/osnova-gmbh/board/pull/352) blocks hook failures where supported. Item 5 covers remaining silent decisions. |
 | 2 | Permission classes (I1) | Partial. [#291](https://github.com/osnova-gmbh/board/pull/291) restricts prose-derived grants. Requiring both declaration and request remains a proposal. |
 | 3 | Untrusted prompt text (I1) | [#360](https://github.com/osnova-gmbh/board/pull/360) added markers. Check review verdict coverage and standalone incomplete marker lines separately. |
 | 4 | User-protected paths | [#356](https://github.com/osnova-gmbh/board/pull/356) implemented `never_touch`. |
-| 5 | Broader tool coverage | Proposal. Check file tools and escalate unrecognized commands that can reach external systems. |
-| 6 | Codex checks (P2) | [#313](https://github.com/osnova-gmbh/board/pull/313) established hook trust for steerable sessions. Verify host failure handling separately. |
+| 5 | Broader tool coverage | File writes and recognized sensitive programs are covered. Test missed programs and extend coverage to external tools. |
+| 6 | Codex checks (P2) | [#313](https://github.com/osnova-gmbh/board/pull/313) established hook trust for steerable sessions. [#553](https://github.com/osnova-gmbh/board/pull/553) fixed approval matching. Verify host failure handling separately. |
 | 7 | Outside data and sensitive actions | Proposal. Require the user to approve deployment or production access after outside input. |
 | 8 | Local Prompt Guard 2 | Optional. A warning can require more review and can never grant permission. |
