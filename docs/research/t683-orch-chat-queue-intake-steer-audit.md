@@ -456,3 +456,5 @@ suites could not run because Ruff/pytest executables and the mypy module are
 absent in this environment. No tools were installed under this report-only scope.
 CI results are reported separately in the delivery receipt; unavailable local
 checks are not counted as passes. No fresh native/model/browser trial was run.
+
+Decision 43gmms22 adds [live Git/disk/HTTP/SQLite verification](t765-live-verification.md), including exact executed scripts and outputs. The report delivery path passed; real isolated Board startup/restart returned HTTP 401, so authorized UI/queue/engine behavior remains blocked. The initial readiness timeout is retained as a failed harness attempt. No mock result or process availability is counted as a model trial.
