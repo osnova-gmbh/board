@@ -625,19 +625,22 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
                                       record_video_dir=OUT / "settings-videos")
         page = context.new_page()
         errors = []
-        policy_reads = []
-        page.on("request", lambda r: policy_reads.append(r.url) if r.method == "GET" and r.url.endswith("/api/policy") else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
 
         def open_settings():
-            before = len(policy_reads)
+            policy_reads = []
+            def read_policy(r):
+                if r.method == "GET" and r.url.endswith("/api/policy"):
+                    policy_reads.append(r.url)
+            page.on("request", read_policy)
             page.locator("#menu-btn").click()
             expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
             expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
             expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=15000)
-            assert len(policy_reads) == before + 1
+            page.remove_listener("request", read_policy)
+            assert len(policy_reads) == 1
 
         page.goto(url)
         open_settings()
