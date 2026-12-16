@@ -1023,6 +1023,65 @@ def theme_contrast(page, selector, minimum=4.5):
     return samples
 
 
+def theme_open_stats(page):
+    """Wait for this navigation's real scorecard response, not retained cards from the last theme."""
+    def scorecard(response):
+        return (response.url.split("?", 1)[0].endswith("/api/stats") and response.ok
+                and bool(response.json().get("scorecard")))
+
+    with page.expect_response(scorecard, timeout=20000) as loaded:
+        page.locator("#dash-open").click()
+    loaded.value.finished()
+    expect(page.locator("#dash")).to_be_visible()
+    expect(page.locator("#dash-body")).not_to_have_attribute("aria-busy", "true")
+    cards = page.locator(".sc-grid > details")
+    expect(cards).to_have_count(4)
+    for card in cards.all():
+        expect(card).to_be_visible()
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_theme_stats_refresh_readiness(tmp_path, width, height, theme):
+    """A real refresh retains four stale cards until its response replaces them."""
+    build(tmp_path)
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(base_url=url, viewport={"width": width, "height": height})
+        page = context.new_page()
+        page.goto("/?theme=" + theme)
+        expect(page.locator("#rows tr[data-t]").first).to_be_visible()
+        theme_open_stats(page)
+        previous = page.locator(".sc").element_handle()
+        page.locator("#dash-open").click()
+        # The original count-only condition succeeds even with every card hidden.
+        expect(page.locator(".sc-grid > details")).to_have_count(4)
+        expect(page.locator(".sc-grid > details").first).to_be_hidden()
+        selector = ".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label"
+        with pytest.raises(AssertionError, match=re.escape(selector)):
+            theme_contrast(page, selector)  # Empty rendered samples must remain a hard failure.
+        observed = []
+
+        def refresh(route):
+            response = route.fetch()  # Real isolated-server HTTP, never a fabricated scorecard.
+            assert response.ok and response.json().get("scorecard")
+            expect(page.locator("#dash-body")).to_have_attribute("aria-busy", "true")
+            expect(page.locator(".sc-grid > details")).to_have_count(4)
+            assert previous.evaluate("el=>el.isConnected")
+            observed.append("old cards still attached while current response withheld")
+            route.fulfill(response=response)
+
+        page.route("**/api/stats?*", refresh)
+        theme_open_stats(page)
+        assert observed == ["old cards still attached while current response withheld"]
+        assert not previous.evaluate("el=>el.isConnected")
+        assert page.evaluate("localStorage.getItem('theme')") == theme
+        if theme == "dark":
+            theme_contrast(page, selector)
+        context.close()
+        browser.close()
+
+
 @pytest.mark.parametrize("saved,query,blocked,want", [
     (None, "", False, "light"),
     ("dark", "", False, "dark"),
@@ -1226,8 +1285,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             shot("new-thread")
             contrast(".nt-form label,.nt-form input,.nt-form textarea,.nt-form select")
             page.keyboard.press("Escape")
-            page.locator("#dash-open").click()
-            expect(page.locator(".sc-grid > details")).to_have_count(4)
+            theme_open_stats(page)
             page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
             shot("stats")
             contrast(".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label")

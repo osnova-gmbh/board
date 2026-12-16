@@ -1,0 +1,27 @@
+# Theme Stats sampling readiness (order o6e52fa7)
+
+## Initiating evidence and ownership
+
+Root's retained latest-attempt log reports `test_theme_surfaces_and_persistence[390-844]` failed at `theme_contrast: assert samples, selector` for `.sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label` at 2026-12-16T06:14:44Z. Run49731587212 attempt2, ui-gate153202865577, revision81b9140ec93c528803be884d94d0e33413fbfa8d: 1 failed,35 passed. This is absent rendered samples, not a measured low contrast ratio. Attempt1's separate snooze failure is not attributed to this cause; T830 owns it. API metadata confirms attempt2 failed. Newer main6477b826d04528bdfb5e667456468e9f56d82d8b's run49732882654 succeeded; that does not diagnose the earlier failure.
+
+The exact failed test file and current-main test file are byte-identical (SHA256 ccf7892c5403b3805ca6fe2993cd627c4bb89d9e50d39611f566bdf4b0c6b0cf). GitHub lists retained board-uat artifacts16967984114 and16967863299. Direct artifact retrieval was denied by the storage host; the GitHub connector produced a file reference, but materializing it also failed with `Tunnel connection failed: 403 Forbidden`. Signed URLs and credentials are omitted. The failed-run screenshots/video were therefore **not inspected locally**; the exact incident's transient DOM/network state cannot be reconstructed from them here. The initiating log observation is retained, not reclassified as a palette failure or explained away by later green results.
+
+Only theme-owned functions/tests in tests/browser/test_ui_e2e.py change. No browser_fixture/page_replay, snooze function/path, application CSS/JS, colors, prompts, provider settings, CLI settings or network policies change.
+
+## Proven source boundary and real-browser experiment
+
+Settings `whoOpen` awaits `settingsOpen`, which fetches /api/run-settings (catalogue), /api/usage and policy before showing the dialog. Theme tab clicks therefore wait on an actual visible dialog. Stats differs: `dashShow(true)` unhides #dash and starts `dashLoad`; `dashLoad` intentionally retains existing #dash-body content while /api/stats is pending, then replaces it from the response. A cold `building` response causes application polling. A count of four cards is neither current-response completion nor visibility.
+
+The new controlled HTTP regression uses a real isolated server and real Stats payload. It first loads four cards, closes Stats and demonstrates that the old count-only predicate still passes while the cards are hidden. The original theme_contrast must reject those empty rendered samples. On reopening, Playwright fetches the real refresh response but withholds delivery while asserting aria-busy=true and the old four cards still attached. After delivery the new readiness helper must return with all four cards visible and the old scorecard detached. No payload is fabricated and no sleep or retry-until-green is used.
+
+`theme_open_stats` now waits for this navigation's successful real /api/stats scorecard response, response completion, visible dashboard, cleared aria-busy and all four visible cards. It then permits the existing screenshot and contrast measurement. `assert samples`, the complete selector, all 4.5:1 text and7:1 Accept thresholds, and every prior surface/persistence flow remain intact. This fixes the **proven stale-count readiness defect**. The unavailable incident artifacts prevent claiming it proves the sole cause of the historical failure; no missing application rendering was observed in the isolated trials.
+
+## Trials
+
+Baseline diagnostic-only parallel desktop/phone run:2 passed in31.94s. Controlled real-refresh four theme/viewport cases plus both full theme flows:6 passed in41.45s (before the explicit hidden-sample rejection assertion was added). Final fixed-count parallel trials and full repository/browser checks are recorded below when completed; no failed trial is silently skipped.
+
+## Separate independent review limitation
+
+The independent provider review remains blocked before model execution by enforced egress: `403 Forbidden: Domain forbidden` from the ordinary Codex Responses endpoint. Its exact sanitized receipt remains at task-branch commit43984b00d86d3a2644dd20704a3e1e15e1e09de7, docs/evidence/t722-theme/independent-review-dispatch.md. This runtime-test investigation does not change or bypass that limitation and does not claim an independent verdict.
+
+Original theme PR691 merged at0dfc29b16734087eb15c60476cc86dad36042d19; exact original main run49703350804 passed all jobs including ui-gate and Windows. Those receipts remain historical and are not replaced by this follow-up.
