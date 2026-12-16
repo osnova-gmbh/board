@@ -43,12 +43,12 @@ def git(root, *args):
     return subprocess.check_output(['git', *SAFE, *args], cwd=root, text=True).strip()
 
 
-def execute(cmd, root, log, timeout):
+def execute(cmd, root, log, timeout, env=None):
     """Record real output and whole-process wall time; timeout kills the process group."""
     start = time.monotonic()
     with log.open('w') as stream:
         proc = subprocess.Popen(cmd, cwd=root, stdout=stream, stderr=subprocess.STDOUT,
-                                start_new_session=True)
+                                start_new_session=True, env=env)
         timed_out = False
         try:
             proc.wait(timeout=timeout)
@@ -125,7 +125,8 @@ def main():
             if not discovery.browser_tests:
                 raise RuntimeError(f'{name}: no browser component selected')
             base_cmd = [sys.executable, '-m', 'pytest', *discovery.browser_tests, '-q', '-p', 'no:cacheprovider']
-        row['gate'] = execute(base_cmd, clone, out / f'{name}.gate.log', args.timeout)
+        row['gate'] = execute(base_cmd, clone, out / f'{name}.gate.log', args.timeout,
+                              env=gate._child_env(clone) if args.browser_component_only else None)
         row['working_tree_clean_after'] = gate.working_tree_clean(clone)
         row['pass_cache_present'] = gate.pass_cache_path(clone).exists()
         row['pass_cache_written'] = 'Recorded pass cache' in (out / f'{name}.gate.log').read_text()
