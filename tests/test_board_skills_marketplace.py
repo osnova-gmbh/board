@@ -116,12 +116,17 @@ EXPECTED_MANIFESTS: dict[Path, dict[str, Any]] = {
 }
 
 
-def test_no_root_agent_or_claude_skills() -> None:
-    assert not (ROOT / ".agents" / "skills").exists()
-    assert not (ROOT / ".claude" / "skills").exists()
-    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-    assert "/.agents/skills/" in gitignore
-    assert "/.claude/skills/" in gitignore
+def test_no_tracked_root_agent_or_claude_skills() -> None:
+    tracked = subprocess.run(
+        ["git", "ls-files", "--", ".agents/skills", ".claude/skills"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    assert not tracked.stdout.strip(), tracked.stdout
+    ignored = subprocess.run(
+        ["git", "check-ignore", "--no-index", ".agents/skills/example/SKILL.md", ".claude/skills/example/SKILL.md"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    assert len(ignored.stdout.splitlines()) == 2
 
 
 def test_foundation_tooling_checks_pass() -> None:
@@ -176,6 +181,35 @@ def test_foundation_tooling_rejects_invalid_behavioral_cases(
     )
     assert result.returncode != 0, f"Expected failure for {expected_error}, got stdout:\n{result.stdout}"
     assert expected_error in result.stderr
+
+
+@pytest.mark.parametrize("value", ["null", "~", "42", "1.5", "true", "false"])
+@pytest.mark.parametrize("field", ["id", "prompt", "expected"])
+@pytest.mark.parametrize("quoted", [False, True])
+def test_fallback_case_string_values(tmp_path: Path, value: str, field: str, quoted: bool) -> None:
+    """Run the actual validator without site packages, including PyYAML."""
+    pkg = tmp_path / "board-skills"
+    shutil.copytree(MARKETPLACE, pkg)
+    scalar = json.dumps(value) if quoted else value
+    fields = {"id": "first", "prompt": "do the audit", "expected": "report evidence"}
+    fields[field] = scalar
+    fixture = (
+        "triggers:\n  - audit board\n  - inspect board\n  - check board\n"
+        "distractors:\n  - make tea\n  - read book\n"
+        f"cases:\n  - id: {fields['id']}\n    prompt: {fields['prompt']}\n"
+        f"    expected:\n      - {fields['expected']}\n"
+        "  - id: second\n    prompt: inspect settings\n    expected:\n      - report settings\n"
+    )
+    (pkg / "plugins/board/skills/audit-board/evals.yaml").write_text(fixture, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(pkg / "tooling/validate_package.py"), str(pkg)],
+        capture_output=True, text=True, check=False,
+    )
+    if quoted:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1, result.stdout
+        assert "expected a string scalar" in result.stderr
 
 
 @pytest.mark.parametrize(
