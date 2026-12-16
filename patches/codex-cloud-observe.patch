@@ -1,7 +1,6 @@
 --- a/codex-rs/exec/src/main.rs
 +++ b/codex-rs/exec/src/main.rs
-@@ -50,7 +50,16 @@
- 
+@@ -51,6 +51,15 @@
  fn main() -> anyhow::Result<()> {
      arg0_dispatch_or_else(|arg0_paths: Arg0DispatchPaths| async move {
 -        let inner = parse_cli(std::env::args_os())?;

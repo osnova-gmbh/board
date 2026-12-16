@@ -188,7 +188,7 @@ def discover():
                     break
                 for item in items:
                     head, base = item.get("head") or {}, item.get("base") or {}
-                    branch = head.get("ref")
+                    branch = str(head.get("ref") or "")
                     owner = owners.get(branch)
                     if (owner and str((head.get("repo") or {}).get("full_name")).lower() == repo and
                             base.get("ref") == (base.get("repo") or {}).get("default_branch") and type(item.get("number")) is int):
