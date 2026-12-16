@@ -112,22 +112,8 @@ class Frontend(unittest.TestCase):
         self.assertEqual(got, [["removed", "queued", "sent", "cleared", "failed"], 0])
 
 
-class Contrast(unittest.TestCase):
-    def test_small_text(self):
-        # This legacy static contract checks the light palette. Live browser tests
-        # check both themes using computed styles, including foreground/background order.
-        root = re.search(r":root\{([^}]+)\}", ui.CSS).group(1)
-        colors = dict(re.findall(r"--([a-z-]+):#([0-9a-f]{6})", root))
-
-        def luminance(name):
-            channels = [v / 255 for v in bytes.fromhex(colors[name])]
-            r, g, b = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in channels]
-            return .2126 * r + .7152 * g + .0722 * b
-
-        for fg in ("muted", "head"):
-            for bg in ("paper", "table", "btn"):
-                ratio = (luminance(bg) + .05) / (luminance(fg) + .05)
-                self.assertGreaterEqual(ratio, 4.5, (fg, bg))
+# Small-text palette contrast is verified against the live cascade for both themes in
+# tests/browser/test_ui_e2e.py, rather than flattening every CSS variable declaration.
 
 
 if __name__ == "__main__":

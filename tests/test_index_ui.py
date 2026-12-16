@@ -1154,14 +1154,14 @@ class StillList(unittest.TestCase):
 
 
 class Layout(unittest.TestCase):
-    """The page is markup only and links its style and code; the open tab reloads when any of the three changes."""
+    """The page links application style and code; a head bootstrap applies the theme before paint."""
 
-    def test_page_links_style_and_code_and_inlines_neither(self):
+    def test_page_links_style_and_app_code(self):
         if not LINKS_STATIC:
             self.skipTest("this page still inlines its style and code (index.next.html not swapped in yet)")
         self.assertIn('<link rel="stylesheet" href="/static/board.css">', HTML)
         self.assertNotIn("<style>", HTML)
-        self.assertNotIn("<script>", HTML)
+        # The synchronous head theme bootstrap is covered before app load in the browser gate.
         self.assertTrue((ROOT / "static" / "board.css").is_file())
         self.assertIn(":root{", CSS)
 
