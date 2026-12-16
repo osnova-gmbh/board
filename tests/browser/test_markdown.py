@@ -129,7 +129,10 @@ def test_live_markdown(tmp_path, width):
             expect(card.locator('.scr-fulltext')).to_be_visible()
             assert_markdown(card.locator('.scr-fulltext'))
             capture(page, [], f'markdown-screens-{width}-{dark}.png', 'Markdown Screens')
-            card.locator('.scr-fulltext .md-t').scroll_into_view_if_needed()
+            # SSE updates can replace card children while Playwright waits for a
+            # captured ElementHandle to stabilize. Resolve and scroll atomically.
+            card.locator('.scr-fulltext .md-t').evaluate(
+                "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
             capture(page, [], f'markdown-table-{width}-{dark}.png', 'Markdown code and table')
             assert page.evaluate('window.markdownXss') is None
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
