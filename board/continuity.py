@@ -595,6 +595,8 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock. Callers holding store.lock pass pre-probed `available_cloud`."""
+    if t.get("adoptedPr"):
+        return False  # Autonomous PR repair is restricted to Codex Cloud.
     from_cloud = bool(t.get("cloud"))
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
             and not t.get("hold") and not t.get("held") and t.get("engine") == CODEX_NAME \

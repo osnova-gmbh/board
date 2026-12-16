@@ -1,0 +1,193 @@
+"""Standing recovery for same-repository PRs in Board's own organizations."""
+import os
+import re
+
+from . import cloudmerge, config, events, fence, ghcalls, ownbranches, policy, pr_recovery, reviewgate, store, threads, trunk_webhooks
+
+EXCLUDED_CLIENT_REPOS = {"opera"}
+
+
+def excluded(repo):
+    names = set(EXCLUDED_CLIENT_REPOS)
+    names.update(re.split(r"[,;\s]+", os.getenv("EXCLUDED_CLIENT_REPOS", "")))
+    settings = config.settings()
+    for key in ("excluded_client_repos", "EXCLUDED_CLIENT_REPOS"):
+        values = settings.get(key, [])
+        names.update(values if isinstance(values, list) else str(values).split(","))
+    repo = repo.lower()
+    return bool({repo, *repo.split("/")} & {str(n).strip().lower() for n in names})
+
+
+def own(repo):
+    return repo.split("/")[0].lower() in {o.lower() for o in policy.load()["own_orgs"]} and not excluded(repo)
+
+
+def enabled():
+    with store.lock:
+        orch = store.state["threads"].get("ORCH") or {}
+        return config.setting("ci_watch", True) is not False and not (orch.get("hold") or orch.get("held"))
+
+
+def classify(p, now, tracked):
+    checks = policy.latest_checks(p.get("statusCheckRollup"))
+    ci = reviewgate.ci_of(checks)
+    age = max(0, now - (store.ts(p.get("updatedAt")) or store.ts(p.get("createdAt")) or now))
+    queue = trunk_webhooks.parse_pr_status("", p)["status"]
+    if tracked.get("head") == p["headRefOid"] and queue == "open":
+        queue = tracked.get("state")
+    if p.get("mergeable") == "CONFLICTING" or p.get("mergeStateStatus") == "DIRTY":
+        return "merge conflict", age
+    if queue in ("removed", "failed"):
+        return "Trunk ejection", age
+    if ci == "red":
+        return "failed CI", age
+    if queue == "queued" or p.get("autoMergeRequest"):
+        return "", age
+    if ci == "green" and p.get("mergeable") == "MERGEABLE":
+        latest = max((store.ts(c.get("completedAt")) for c in checks), default=0)
+        if min(age, now - latest) >= 60 * config.setting("pr_unqueued_minutes", 10):
+            return "green and unqueued", age
+    if age >= 3600 * config.setting("pr_stale_hours", 24):
+        return "stale", age
+    return "", age
+
+
+def evidence(repo, p, reason):
+    from . import ciwatch
+    lines = []
+    for check in policy.latest_checks(p.get("statusCheckRollup")):
+        if reviewgate.ci_of([check]) != "red":
+            continue
+        lines.append(str(check.get("name") or check.get("context") or "failed check"))
+        match = ciwatch.RUN_URL.search(check.get("detailsUrl") or check.get("targetUrl") or "")
+        if match:
+            jobs, errors = ciwatch._failure(repo, match[1])
+            lines.extend([*(jobs or []), errors])
+            break
+    if reason == "merge conflict":
+        # GitHub reports mergeability but does not publish an authoritative conflict file list.
+        files = ghcalls.rest("ciwatch", f"repos/{repo}/pulls/{p['number']}/files?per_page=100")
+        if isinstance(files, list):
+            lines.append("Changed files to check for conflicts: " + ", ".join(str(f.get("filename")) for f in files))
+    return fence.block("GitHub evidence", "\n".join(lines)[:3000], fence.new_marker()) if lines else ""
+
+
+def idle(tid):
+    from . import ciwatch
+    t = store.state["threads"].get(tid) or {}
+    return not tid or (bool(t) and not ciwatch.running(tid) and t.get("status") != "need"
+                       and not any(t.get(k) for k in ("hold", "held", "waitingReview", "waitingProbe", "waitFor", "parked", "slotWait")))
+
+
+def repair(repo, cwd, p, reason, key, tid):
+    number, head = p["number"], p["headRefOid"]
+    with store.lock:
+        t = store.state["threads"].get(tid) or {}
+        if tid and t.get("adoptedPr") != key:
+            return tid
+        if tid and (t.get("adoptedHead") == head or not t.get("cloud") or t.get("cloudProvider") != "codex"):
+            return tid
+    text = (f"Repair https://github.com/{repo}/pull/{number} ({reason}) at {head}. Verify the open same-repo head "
+            "before editing. Stop if it moved. Fetch the base, identify conflicts with git merge-tree, rebase safely, "
+            "fix failures, preserve concurrent changes, run tests and push to this PR only. Never merge or bypass gates. "
+            f"When green end with MERGE REQUEST: {repo}#{number} <full new head SHA>.\n" + evidence(repo, p, reason))
+
+    def eligible():
+        return enabled() and idle(tid) and (bool(tid) or not any(
+            t.get("adoptedPr") == key for t in store.state["threads"].values()))
+
+    if tid:
+        threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible,
+                        on_admit=lambda: t.update(adoptedHead=head))
+        return tid
+    return threads.new_thread(f"Repair {key}", f"Restore https://github.com/{repo}/pull/{number}", cwd, text,
+                              engine="codex", cloud=True, cloudProvider="codex", adoptedPr=key, adoptedHead=head,
+                              eligible=eligible, msg_flags={"auto": True, "by_orch": True})
+
+
+def queue(repo, cwd, p, tid):
+    """The sweep's authority is scoped to an own repo and its default branch, never a branch claim."""
+    number, head = p["number"], p["headRefOid"]
+    with store.lock:
+        t = dict(store.state["threads"].get(tid) or {})
+    if tid and pr_recovery.review_required(repo, number, tid, head):
+        if t.get("adoptedPr") and t.get("sweepReview") != head:
+            msg = threads.enqueue(tid, f"Independently review https://github.com/{repo}/pull/{number} at {head}.",
+                                  auto=True, review="quality", recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
+            if msg and msg.get("reviewThread"):
+                with store.lock:
+                    store.state["threads"][tid]["sweepReview"] = head
+        return False
+    if tid and any(k in reviewgate.gate(tid, t) for k in ("review", "stop", "checks_required")):
+        return False
+    info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
+        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup"])
+    if (not isinstance(info, dict) or info.get("state") != "OPEN" or info.get("headRefOid") != head
+            or info.get("headRefName") != p["headRefName"] or info.get("isCrossRepository") is not False
+            or info.get("isDraft") is not False or info.get("mergeable") != "MERGEABLE" or info.get("autoMergeRequest")
+            or info.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
+            or info.get("mergeStateStatus") in ("DIRTY", "BLOCKED", "DRAFT", "UNKNOWN")):
+        return False
+    mode = "trunk-direct" if repo == "osnova-gmbh/board" else "direct"
+    rules = [r for r in policy.rules_for(cwd, repo) if "admin-merge" in r["allow"]]
+    why, _ = cloudmerge.landing_gate(repo, number, head, cwd, p["baseRefName"], rules, info, mode, info)
+    with store.lock:
+        if why or not enabled() or not idle(tid):
+            return False
+    return cloudmerge.land_verified(tid, repo, number, head, cwd, mode, info)["ok"]
+
+
+def sweep(repo, w, prs, now):
+    from . import ciwatch
+    if not enabled() or not own(repo):
+        return
+    meta = ghcalls.rest("ciwatch", f"repos/{repo}") if prs else None
+    if prs and (not isinstance(meta, dict) or not meta.get("default_branch")):
+        return
+    with store.lock:
+        hanging = ciwatch.box().setdefault("hanging", {})
+        sent = ciwatch.box().setdefault("landed", {})
+        tracked = dict(store.state.get("trunkWebhooks", {}).get("tracked", {}))
+    seen = set()
+    for pr in prs:
+        p = pr.get("raw")
+        if not p or pr["fork"] or pr["draft"] or pr["branch"].startswith(("exp/", "trunk-merge/")):
+            continue
+        key = f"{repo}#{pr['number']}"
+        if (not pr["branch"] or cloudmerge.PROTECTED.match(pr["branch"]) or not re.fullmatch("[0-9a-f]{40}", pr["head"])
+                or p.get("baseRefName") != (meta or {}).get("default_branch")):
+            continue
+        seen.add(key)
+        tid = ciwatch._owner(w, pr["number"], pr["branch"])
+        reason, age = classify(p, now, tracked.get(key, {}))
+        with store.lock:
+            if not reason or (reason == "green and unqueued" and sent.get(key) == pr["head"]):
+                hanging.pop(key, None)
+                continue
+            sig = pr["head"] + reason
+            previous = hanging.get(key, {}).get("sig")
+            hanging[key] = {"line": f"{key} {reason}, inactive {int(age/60)} min", "sig": sig, "owner": tid, "sweep": True}
+            if not idle(tid):
+                continue
+        if not enabled() or ghcalls.low("core") or ghcalls.low("graphql"):
+            continue
+        if not tid and ownbranches.claimed_elsewhere("", pr["branch"]):
+            continue
+        if reason == "green and unqueued":
+            if queue(repo, w["cwd"], p, tid):
+                with store.lock:
+                    sent[key] = pr["head"]
+                    hanging.pop(key, None)
+        else:
+            owner = repair(repo, w["cwd"], p, reason, key, tid)
+            with store.lock:
+                hanging[key]["owner"] = owner
+                if reason == "Trunk ejection":
+                    sent.pop(key, None)
+                if tid and previous != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
+                    events.record_event(tid, "pr-recovery", hanging[key]["line"], "now")
+    with store.lock:
+        for items in (hanging, sent):
+            for key in list(items):
+                if key.startswith(repo + "#") and key not in seen:
+                    del items[key]
