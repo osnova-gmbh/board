@@ -8,7 +8,7 @@
   },
   "current_reviewer": "/root/settings_review_revalidation",
   "current_role": "fresh Codex review; read-only; no implementation role",
-  "current_status": "review_in_progress",
+  "current_status": "completed",
   "quota_notice_encountered": false,
   "quota_reset": null,
   "availability_evidence": [
@@ -18,5 +18,20 @@
   ],
   "scope": "Reconcile full original requirements with pinned source and retained real-server/desktop/mobile evidence; no unchanged implementation work, owner reload, or native-provider retry",
   "quota_rule": "An attempt ending in quota is incomplete, never PASS. If quota is observed, retain its concrete notice/reset and use bounded foreground waits.",
-  "application_changed": false
+  "application_changed": false,
+  "current_verdict": "PASS",
+  "independent_settings_tests_passed": 9,
+  "artifact_hashes_verified": 18,
+  "quota_wait_required": false,
+  "quota_ending_attempt_counted_as_pass": false,
+  "report": "revalidation.md",
+  "remaining_implementation_work": [],
+  "remaining_required_verification_work": [],
+  "main_ci": {
+    "run": 49692151241,
+    "head": "a628a3b644009502b1e85f96748e29347f22a6f7",
+    "status": "completed",
+    "conclusion": "success"
+  },
+  "owner_reload_asserted": false
 }

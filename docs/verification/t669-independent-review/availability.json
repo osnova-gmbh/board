@@ -1,7 +1,7 @@
 {
   "decision": "lx2fkk3v",
   "review_target": "a628a3b644009502b1e85f96748e29347f22a6f7",
-  "status": "complete_independent_codex_review_pass",
+  "status": "complete_independent_codex_review_revalidated_pass",
   "independent_verdict_obtained": true,
   "local_engines": {
     "codex": true,
@@ -14,7 +14,7 @@
   "local_board_listening": false,
   "subagent_catalog": "GPT models only; not a different engine",
   "plugin_directory_matching_routes": 0,
-  "remaining_action": "None identified; completed independent review and implementer assessment retained.",
+  "remaining_action": "None; the full original task and accepted independent review are complete.",
   "application_changed": false,
   "paid_fallback_used": false,
   "reviewer": "/root/independent_settings_review",
@@ -22,5 +22,8 @@
   "verdict": "PASS",
   "reviewer_model": "GPT-6 family; exact serving identifier not exposed",
   "review_report": "verdict.md",
-  "assessment": "assessment.md"
+  "assessment": "assessment.md",
+  "latest_reviewer": "/root/settings_review_revalidation",
+  "latest_revalidation": "revalidation.md",
+  "quota_notice_encountered_on_revalidation": false
 }
