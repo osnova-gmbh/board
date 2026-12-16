@@ -60,13 +60,14 @@ MUTATIONS = [
 ]
 
 
-def check(root, tests):
+def check(root: Path, tests: list[str]) -> tuple[str, str]:
     with tempfile.TemporaryDirectory() as data:
-        env = dict(os.environ, BOARD_POLICY="strict", BOARD_DATA=data, TMPDIR=data, PYTHONDONTWRITEBYTECODE="1")
+        env = dict(os.environ, BOARD_POLICY="strict", BOARD_DATA=data, TMPDIR=data, PYTHONDONTWRITEBYTECODE="1",
+                   PYTHONIOENCODING="utf-8")
         report = Path(data) / "pytest.xml"
         run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short",
                               f"--junitxml={report}", *["tests/test_" + t for t in tests]], cwd=root, env=env,
-                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+                             encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
         # A collection or fixture error must never earn a kill. Pytest also
         # records unittest subtest failures here, independent of console format.
         if report.exists():
