@@ -17,7 +17,7 @@ class AnswerControls(HTTPBoard):
         ]
         seed['messages'] = [{'id': 'answer-controls', 'thread': 'ORCH', 'text': 'Status?',
                              'answer': 'Ready for your choice.', 'summary': 'Ready for your choice.', 'title': 'Ready', 'state': 'answered',
-                             'at': '2026-01-01T00:00:00Z', 'options': seed['threads']['ORCH']['options']}]
+                             'at': '2026-01-01T00:00:00Z', 'answeredAt': '2026-01-01T00:00:00Z', 'options': seed['threads']['ORCH']['options']}]
         for number in range(10, 30):
             tid = f'T{number}'
             seed['threads'][tid] = {**seed['threads']['T5'], 'id': tid, 'title': f'Bottom work {number}'}

@@ -15,12 +15,20 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = r'''
-import faulthandler, importlib, json, os, pathlib, sys, threading, time
+import importlib, json, os, pathlib, sys, threading, time, traceback
 from http.server import ThreadingHTTPServer
 sys.path.insert(0, sys.argv[1])
-faulthandler.dump_traceback_later(30, repeat=True)
 protocol = sys.stdout
 sys.stdout = sys.stderr
+diagnostics = threading.Event()
+def dump_threads():
+    while not diagnostics.wait(30):
+        print("fixture server thread snapshot after 30 seconds", file=sys.stderr, flush=True)
+        for ident, frame in sys._current_frames().items():
+            print("Thread", ident, file=sys.stderr, flush=True)
+            traceback.print_stack(frame, file=sys.stderr)
+watchdog = threading.Thread(target=dump_threads, daemon=True)
+watchdog.start()
 from board import config, quiet, runs, store, web
 store.state.clear()
 control = pathlib.Path(sys.argv[2])
@@ -81,7 +89,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
             runs.kill_tree(proc)
             proc.wait(timeout=5)
         store.flush()
-        faulthandler.cancel_dump_traceback_later()
+        diagnostics.set()
+        watchdog.join(timeout=5)
+        assert not watchdog.is_alive(), "fixture diagnostic thread leaked"
 '''
 CALLER = r'''
 import http.client, json, subprocess, sys

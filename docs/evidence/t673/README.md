@@ -392,3 +392,24 @@ Needs You membership and real waitFor fixture are retained; the synthetic send
 interception is not reintroduced. Resume still completes via the actual send,
 provider executable and durable admission checks. The new AGENTS requirement
 for direct screenshot vision is read and will be included in merged UI validation.
+
+
+The merged Linux replacement/upstream selection passed 119 tests and 108
+subtests, with one Windows-sharing skip, in 218.39s; strict standalone signals
+passed nine tests. On Windows, the merged head passed 104 early cases but its
+server exited with native access violation 0xC0000005 during the expected
+30-second timed faulthandler dump in the held-reader case. The captured dump
+ended midway through a subprocess frame. This failed run is retained as a
+failure. The fixture now snapshots Python thread frames under the interpreter
+instead of using the native timed dump, retaining 30-second diagnostics and all
+real warning/holder/retry behavior. Windows confirmation is pending.
+
+Actual merged desktop/phone and final-row-menu screenshots were directly
+inspected: buttons wrap as whole controls, dismiss text stays on one line and
+all menu choices remain visible and hittable. Vision also found an invalid-date
+label caused by the fixture missing answeredAt; that seed now supplies the same
+valid completion timestamp as real answered records. No production UI changed.
+
+The shell GitHub API credential expired; configured HTTPS Git access and the
+connected GitHub API still work. CI monitoring continues through the connected
+API in this turn, without requesting PC credentials or ending on a monitor task.
