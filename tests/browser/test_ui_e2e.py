@@ -1728,6 +1728,32 @@ def test_snoozed_screens(tmp_path, width, save_blocked):
             browser.close()
 
 
+def test_incremental_save_latency(tmp_path):
+    """Time synchronous save_and_push including publication and real DB commits."""
+    subprocess.run([sys.executable, "-I", "-c", """
+import statistics, sys, time
+sys.path.insert(0, ".")
+from board import store
+store.state.update(
+    threads={f"T{i}": dict(id=f"T{i}", title=f"Check invoice {i}", status="done",
+                          goal="verify " * 128, options=[]) for i in range(1000)},
+    messages=[dict(id=str(j), thread=f"T{j//10}", state="answered", text=f"Check invoice {j}",
+                   answer="Checked ledger totals. " * 40, at=store.now()) for j in range(10000)])
+store.state["messages"][-1].update(state="running")
+store.save_and_push()
+times = []
+for j in range(12):
+    store.state["messages"][-1]["live"] = str(j)
+    store.state["threads"]["T999"]["title"] = str(j)
+    start = time.perf_counter()
+    store.save_and_push()
+    times.append((time.perf_counter() - start) * 1000)
+print("save_and_push median %.1f ms, max %.1f ms" % (statistics.median(times), max(times)))
+assert statistics.median(times) < 250, times
+assert store.load() == store.state
+"""], cwd=ROOT, env=dict(os.environ, BOARD_DATA=str(tmp_path), BOARD_CANARY="0"), check=True)
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_thread_view_and_latest_message(tmp_path, width, theme):

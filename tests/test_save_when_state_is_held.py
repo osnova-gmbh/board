@@ -33,6 +33,8 @@ def held_replace(self, target):
 
 class Held(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(setattr, store, "CACHE_INTERVAL", store.CACHE_INTERVAL)
+        store.CACHE_INTERVAL = 0
         store.save_trouble.clear()
         if store._retry[0] is not None:
             store._retry[0].cancel()

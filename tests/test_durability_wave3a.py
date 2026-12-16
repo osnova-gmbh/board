@@ -34,6 +34,7 @@ def board_state(monkeypatch):
 
 def test_late_success_cannot_delete_newer_pending(board_state, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "STATE_FILE", tmp_path / "state.json")
+    monkeypatch.setattr(store, "CACHE_INTERVAL", 0)  # exercise every compatibility cache placement
     monkeypatch.setattr(store, "save_trouble", {})
     monkeypatch.setattr(store, "_retry", [None])
     ready, resume = threading.Event(), threading.Event()
