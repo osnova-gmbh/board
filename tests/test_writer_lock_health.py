@@ -372,8 +372,9 @@ def test_owner_access_uses_native_acl_and_resolved_folder_cache(tmp_path):
             assert target.read_text(encoding="utf-8") == "actual owner access"
         if os.name == "nt":
             assert sid, "native Windows SID lookup failed"
-            keys = {{(os.path.normcase(str(pathlib.Path(f).resolve())), sid) for f in (folder_a, folder_b)}}
-            assert set(agents._OWNER_ACCESS_CACHE) == keys
+            elevated = agents._is_elevated_admin()
+            keys = {{(os.path.normcase(str(pathlib.Path(f).resolve())), sid, elevated) for f in (folder_a, folder_b)}}
+            assert set(agents._OWNER_ACCESS_CACHE) == keys, (agents._OWNER_ACCESS_CACHE, keys)
             for folder in (folder_a, folder_b):
                 acl = subprocess.run(["icacls", folder], capture_output=True, text=True, check=True).stdout
                 assert acl.strip(), "real ACL inspection returned no entries"
