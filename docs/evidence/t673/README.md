@@ -263,3 +263,28 @@ The preceding full local core rerun passed 3960 tests and 4841 subtests, with
 the protected-route and held-save replacements; it is not a full receipt for
 the newest head. The new production-root ancestry assertion also passed its
 separate actual intake run in 19.32s.
+
+
+## Decision budget and actual dispatch
+
+The synthetic Routing.test_continue scenario in test_decision_engine.py was
+replaced by real decision admission at/over the spending cap. The actual engine
+calls a provider-boundary executable, its real reply flows through production
+policy/dispatch, and an actual child runs only when admitted. Assertions retain
+the original prompt content, decision provenance, message reference and durable
+last-decision guarantees, adding real PID/run lifecycle and cancellation. The
+remaining 171 legacy decision tests are retained pending their own replacements.
+The combined run passed 173 tests and 16 subtests in 39.56s.
+
+A fresh isolated `_start_run` no-op mutation failed the new admission test:
+no provider run appeared (decision-mutations/actual-child-launch.log). The mutant
+and copied fixture were restored, the production diff verified empty, and the
+worktree removed before committing evidence. This directly detects the historical
+T672 dispatch blind spot; it is not a claim that the full decision module is done.
+
+Windows CI at 85392452 passed 52 early checks but failed the real-reader warning
+assertion: the Windows virtual-environment Python redirector was the Popen root,
+while its Python child actually held the file. The reader now reports its actual
+OS PID and the test checks its real ancestry before comparing Restart Manager's
+reported holder. No production holder lookup or warning output is replaced.
+Native retry/recovery still requires the subsequent successful Windows receipt.

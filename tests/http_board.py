@@ -47,6 +47,13 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
                             thread.setdefault("intakeLane", {})["cur"] = dict(identity, run=command["intake"], msgs=[])
                         else:
                             thread.update(identity, run="running")
+                elif command["op"] == "decide":
+                    from board import decisions, textrules
+                    msg = next(msg for msg in store.state["messages"] if msg["id"] == command["message"])
+                    result = decisions.decide_next(command["thread"], msg, textrules.parse_summary(msg["answer"]))
+                    path.unlink()
+                    print(json.dumps({"ok": True, "decision": result}), file=protocol, flush=True)
+                    continue
                 elif command["op"] == "notes":
                     from board import orch
                     path.unlink()
@@ -219,7 +226,7 @@ class HTTPBoard(unittest.TestCase):
         temporary.write_text(json.dumps(body), encoding="utf-8")
         temporary.replace(path)
         result = json.loads(self.line(self.proc))
-        if body["op"] == "notes":
+        if body["op"] in ("notes", "decide"):
             self.assertTrue(result["ok"])
         else:
             self.assertEqual(result, {"ok": True})

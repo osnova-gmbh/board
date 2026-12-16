@@ -369,29 +369,6 @@ class UserOnly(Base):
 
 
 class Routing(Base):
-    def test_continue(self):
-        self.reply = ("DECISION: continue\nREASON: authority rule 1: local work inside the goal\n"
-                      "MESSAGE: Wire the parser into cli.py (the --parse flag), then run pytest tests/test_cli.py and report the result.")
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertEqual(len(self.started), 1)
-        sent = self.started[0]
-        self.assertTrue(sent["text"].startswith("Decision: Wire the parser"))
-        self.assertTrue(sent["by_orch"])
-        ds = self.decisions()
-        self.assertEqual(len(ds), 1)
-        self.assertEqual(ds[0]["decision"], "continue")
-        # a decision has a short id of its own; the message it sent carries it, as a decision of the engine
-        self.assertRegex(ds[0]["id"], r"^[a-z2-7]{8}$")
-        self.assertEqual((sent["ref"], sent["decider"]), (ds[0]["id"], "engine"))
-        self.assertIn("rule 1", ds[0]["reason"])
-        self.assertEqual(ds[0]["inputs"]["done"], "fixed the parser bug")
-        last = store.state["threads"]["T1"]["lastDecision"]
-        self.assertEqual(last["words"], "continue")
-        self.assertNotIn("deciding", store.state["threads"]["T1"])
-        prompt = self.engine_calls[0]
-        for part in ("AUTHORITY", "fixed the parser bug", "LEFT: wire it into the CLI", "Spent this hour", "Earlier decisions"):
-            self.assertIn(part, prompt)
-        self.assertNotIn("OPTION: wire it", prompt)
 
     def test_generic_continue_refused(self):
         self.reply = "DECISION: continue\nREASON: fine\nMESSAGE: Keep going toward the goal."

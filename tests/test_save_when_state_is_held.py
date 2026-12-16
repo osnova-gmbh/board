@@ -63,7 +63,7 @@ class Recovery(unittest.TestCase):
 
 
 WINDOWS_READER = r'''
-import ctypes, sys
+import ctypes, json, os, sys
 from ctypes import wintypes
 kernel = ctypes.WinDLL('kernel32', use_last_error=True)
 kernel.CreateFileW.argtypes = [wintypes.LPCWSTR,wintypes.DWORD,wintypes.DWORD,wintypes.LPVOID,wintypes.DWORD,wintypes.DWORD,wintypes.HANDLE]
@@ -73,7 +73,7 @@ handle = kernel.CreateFileW(sys.argv[1], 0x80000000, 3, None, 3, 0x80, None)
 if handle == ctypes.c_void_p(-1).value:
     raise ctypes.WinError(ctypes.get_last_error())
 try:
-    print('holding', flush=True)
+    print(json.dumps({'holding': True, 'pid': os.getpid()}), flush=True)
     sys.stdin.read()
 finally:
     kernel.CloseHandle(handle)
@@ -100,7 +100,10 @@ class Held(HTTPBoard):
     def test_real_reader_preserves_saves_warns_and_recovers_automatically(self):
         state_file = self.data / 'state.json'
         reader = self.process(WINDOWS_READER, str(state_file))
-        self.assertEqual(self.line(reader).strip(), 'holding')
+        identity = json.loads(self.line(reader))
+        self.assertTrue(identity['holding'])
+        chain = self.evaluate('from board import peers; print(json.dumps(peers.ancestry(int(sys.argv[2]))))', identity['pid'])
+        self.assertIn(reader.pid, chain)
         self.request('/api/threads/rename', {'thread': 'T5', 'title': 'first save while held'})
         self.command(op='flush')
         self.assertEqual(json.loads(state_file.read_text(encoding='utf-8'))['threads']['T5']['title'], 'the work')
@@ -115,7 +118,7 @@ class Held(HTTPBoard):
         reloaded = self.evaluate('from board import store; print(json.dumps(store.load()))')
         self.assertEqual(reloaded['threads']['T5']['title'], 'newest save while held')
         problem = self.until(self.update, lambda status: bool(status['saveProblem']))['saveProblem']
-        self.assertIn(str(reader.pid), problem)
+        self.assertIn(str(identity['pid']), problem)
         self.assertIn('not saved since', problem)
         self.assertIn(problem, self.command(op='notes')['notes'])
         self.assertEqual(sum(event.get('decision') == 'state-not-saved' for event in self.decisions()), 1)
