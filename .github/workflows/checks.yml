@@ -68,7 +68,7 @@ jobs:
       - name: Install Chromium
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m playwright install --with-deps chromium
       - name: Browser contracts
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m pytest tests/browser -vs
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with playwright python -m pytest tests/browser -n auto --dist worksteal -v -p no:cacheprovider
       - uses: actions/upload-artifact@v4
         if: always()
         with:
