@@ -259,7 +259,7 @@
   // answer). every path in an answer (docs/x.md, board/drivers.py, C:/x/y.py, path:line) is marked here; the board says
   // which of them are files of that thread (POST /api/files/check), and only those become links. a tap opens the file in
   // the board's own reader (a dialog over the page: closing it leaves you on the same card or message)
-  const FILE_RE=/(?<![\w.\/\\:@~#$%-])(?:[A-Za-z]:\/|\/|\.{1,2}\/)?(?:[\w@+~-][\w.@+~-]*\/)+[\w@+~-][\w.@+~-]*\.[A-Za-z0-9]{1,10}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?(?![\w\/])/g;
+  const FILE_RE=/(?<![\w.\/\\:@~#$%-])(?:[A-Za-z]:\/|\/|\.{1,2}[\\/])?(?:[\w@+~-][\w.@+~-]*[\\/])+[\w@+~-][\w.@+~-]*\.[A-Za-z0-9]{1,10}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?(?![\w\\/])/g;
   const BARE_RE=/^[\w@+~-][\w.@+~-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?$/;
   const fspan=p=>`<span class="fpath" data-fpath="${p}">${p}</span>`;
   // in already-escaped html: text outside links and code blocks gets its paths marked; inside `inline code` a lone file
@@ -1598,15 +1598,15 @@
   function applySent(tid,j){
     if(!j||typeof j!=="object") return;
     if(j.message&&j.message.id){
-      const idx=S.messages.findIndex(m=>m.id===j.message.id);
-      if(idx>=0) S.messages[idx]=j.message; else S.messages.push(j.message);
-      const cached=typeof fetched!=="undefined"&&fetched[tid];
-      if(cached&&Array.isArray(cached.messages)){
-        const fidx=cached.messages.findIndex(m=>m.id===j.message.id);
-        if(fidx>=0) cached.messages[fidx]=j.message; else cached.messages.push(j.message);
-      }
+      // The admission snapshot predates any streamed update for this message.
+      // Keep both the message and thread intact if SSE or history arrived first.
+      if(msgById(j.message.id)) return;
+      S.messages.push(j.message);
+      const cached=fetched[tid];
+      if(Array.isArray(cached?.messages)) cached.messages.push(j.message);
     }
-    if(j.thread&&S.threads[tid]) Object.assign(S.threads[tid],j.thread);
+    // A probe can return the new work thread's ID instead of a snapshot.
+    if(j.thread&&typeof j.thread==="object"&&!Array.isArray(j.thread)&&S.threads[tid]) Object.assign(S.threads[tid],j.thread);
   }
   async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }

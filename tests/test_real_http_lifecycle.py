@@ -142,6 +142,28 @@ class Lifecycle(BoardCase):
         super().setUp()
         self.start_server()
 
+    def test_answer_notification_does_not_block_other_http_reads_during_save(self):
+        self.store.state["threads"]["ORCH"] = {"id": "ORCH", "driver": "board", "status": "need"}
+        answer = dict(thread="T", id="reply", principal="user", text="Use the local file", state="queued", notifyOrch=True)
+        self.store.state["messages"].append(answer)
+        self.store.flush()
+        updates = self.payload.feed.subscribe(self.store.state)
+        self.addCleanup(self.payload.feed.unsubscribe, updates)
+        updates.get(timeout=2)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with self.store._disk:
+                notification = pool.submit(self.web.resume_answers)
+                # ORCH has published the answer and must wait for the real snapshot writer.
+                change = json.loads(updates.get(timeout=3))
+                self.assertEqual(change["threads"]["set"]["ORCH"]["answeredElsewhere"][0]["text"], answer["text"])
+                state = pool.submit(self.api, "state").result(timeout=3)
+                self.assertEqual(state["threads"]["T"]["status"], "done")
+                self.assertFalse(notification.done())
+            notification.result(timeout=3)
+        saved = self.store.load()
+        self.assertNotIn("notifyOrch", saved["messages"][-1])
+        self.assertEqual(len(saved["threads"]["ORCH"]["answeredElsewhere"]), 1)
+
     def test_cookie_and_page(self):
         # Both entry points issue a cookie and point directly at the signed-in page.
         root, _ = self.request("/", auth=False, expected=303)
@@ -272,6 +294,62 @@ class Lifecycle(BoardCase):
         self.assertTrue(all(len(m["answer"]) > 6000 for m in combined))
         self.api("history?thread=T&before=broken", expected=400)
         self.api("history?thread=missing", expected=404)
+
+    def test_history_unreadable_archives_leave_readable_messages_available(self):
+        for folder in (self.data / "archive", self.data / "archive-messages"):
+            folder.mkdir()
+            archived = {"id": "archived", "thread": "T", "at": "2024-01-01T00:00:00Z",
+                        "state": "answered", "text": "kept archive", "answer": "x" * 7001}
+            (folder / "good.json").write_text(json.dumps([archived]), encoding="utf-8")
+            bad = folder / "bad.json"
+            for broken in (b'{"messages": [', b'\xff', b'null', b'42', b'"text"', b'{"messages": null}',
+                           b'{"messages": {}}', b'{"messages": "text"}'):
+                with self.subTest(folder=folder.name, broken=broken):
+                    bad.write_bytes(broken)
+                    page = self.api("history?thread=T")
+                    self.assertEqual({m["id"] for m in page["messages"]}, {"1", "2", "archived"})
+                    self.assertEqual(next(m["answer"] for m in page["messages"] if m["id"] == "archived"), "x" * 7001)
+            bad.unlink()
+
+    def test_history_archive_entries_require_a_usable_message_id(self):
+        archive = self.data / "archive"
+        archive.mkdir()
+        entries = [{"thread": "T", "at": "2024-01-01T00:00:00Z", "text": "broken record"},
+                   {"id": None, "thread": "T"}, {"id": "", "thread": "T"}, {"id": [], "thread": "T"},
+                   {"id": "kept", "thread": "T", "at": "2024-02-01T00:00:00Z", "text": "valid archive"}]
+        (archive / "mixed.json").write_text(json.dumps({"messages": entries}), encoding="utf-8")
+        page = self.api("history?thread=T")
+        self.assertEqual([m["id"] for m in page["messages"]], ["2", "1", "kept"])
+
+    def test_history_uses_earliest_board_boundary_across_archives_and_live_state(self):
+        import shutil
+        import uuid
+        cid = uuid.uuid4().hex
+        from board import threads
+        project = Path.home() / ".claude" / "projects" / ("board-history-test-" + uuid.uuid4().hex)
+        project.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, project)
+        self.addCleanup(threads._conv_paths.pop, cid, None)
+        session = [{"type": "user", "uuid": "mirror", "timestamp": "2025-01-01T11:00:00Z",
+                    "message": {"content": "earliest archived question"}},
+                   {"type": "assistant", "uuid": "outside", "timestamp": "2025-01-01T11:30:00Z",
+                    "message": {"content": "conversation-only answer"}}]
+        (project / (cid + ".jsonl")).write_text("\n".join(json.dumps(e) for e in session), encoding="utf-8")
+        archive = self.data / "archive"
+        archive.mkdir()
+        for name, at, text in (("a-early", "10:00:00", "earliest archived question"),
+                               ("z-late", "12:00:00", "later archived question")):
+            (archive / (name + ".json")).write_text(json.dumps({"thread": "T", "ccid": cid, "messages": [
+                {"id": name, "thread": "T", "at": "2025-01-01T" + at + "Z", "text": text}]}), encoding="utf-8")
+        self.store.state["messages"] = [{"id": "live", "thread": "T", "at": "2025-01-01T14:00:00Z", "text": "live question"}]
+        for current in (False, True):
+            with self.subTest(current=current):
+                self.store.state["threads"]["T"].update(ccid=cid if current else "", oldCcids=[] if current else [cid])
+                first = self.api("history?thread=T&limit=2")
+                second = self.api("history?thread=T&limit=2&before=" + first["next"])
+                self.assertEqual([m["id"] for m in first["messages"] + second["messages"]],
+                                 ["live", "z-late", "conversation:outside", "a-early"])
+                self.assertIsNone(second["next"])
 
     def test_upload(self):
         self.api("upload", expected=404)
