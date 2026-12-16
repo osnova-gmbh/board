@@ -5,6 +5,7 @@ import pathlib
 import queue
 import secrets
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -64,10 +65,195 @@ def serve(page, *, report=False):
             server.shutdown()
 
 
-def _render_once(page, launch_args, timeout=45.0):
-    with serve(page, report=True) as (url, result):
-        browser = subprocess.Popen([*launch_args, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+class _WindowsBrowserJob:
+    """Contain only this launch, before Chrome can start any profile-owning children."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        self.ctypes = ctypes
+        self.api = ctypes.WinDLL("kernel32", use_last_error=True)
+        signatures = {
+            "CreateJobObjectW": ([ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
+            "SetInformationJobObject": ([wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD], wintypes.BOOL),
+            "AssignProcessToJobObject": ([wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+            "TerminateJobObject": ([wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
+            "QueryInformationJobObject": ([wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p], wintypes.BOOL),
+            "OpenProcess": ([wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE),
+            "IsProcessInJob": ([wintypes.HANDLE, wintypes.HANDLE, ctypes.c_void_p], wintypes.BOOL),
+            "WaitForSingleObject": ([wintypes.HANDLE, wintypes.DWORD], wintypes.DWORD),
+            "CloseHandle": ([wintypes.HANDLE], wintypes.BOOL),
+            "CreateFileW": ([wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                             wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE], wintypes.HANDLE),
+        }
+        for name, (args, result) in signatures.items():
+            fn = getattr(self.api, name)
+            fn.argtypes, fn.restype = args, result
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("times", ctypes.c_int64 * 2), ("flags", wintypes.DWORD),
+                        ("minimum", ctypes.c_size_t), ("maximum", ctypes.c_size_t),
+                        ("processes", wintypes.DWORD), ("affinity", ctypes.c_size_t),
+                        ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
+
+        self.handle = self.api.CreateJobObjectW(None, None)
+        self.check(self.handle)
         try:
+            limits = Extended()
+            limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; no child breakaway.
+            self.check(self.api.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)))
+        except BaseException:
+            self.close()
+            raise
+
+    def check(self, result):
+        if not result:
+            raise self.ctypes.WinError(self.ctypes.get_last_error())
+        return result
+
+    def start(self, browser):
+        self.check(self.api.AssignProcessToJobObject(self.handle, int(browser._handle)))
+        # Popen closes the primary thread handle, so resume through the retained process handle.
+        resume = self.ctypes.WinDLL("ntdll").NtResumeProcess
+        resume.argtypes, resume.restype = [self.ctypes.c_void_p], self.ctypes.c_long
+        status = resume(int(browser._handle))
+        if status:
+            raise OSError(f"NtResumeProcess failed: {status:#x}")
+
+    def process_handles(self):
+        """Retain waitable handles, checking job membership against PID reuse."""
+        from ctypes import wintypes
+
+        ctypes = self.ctypes
+        # Chromium uses a small tree; refuse an unexpectedly large fixture rather than truncate it.
+        class Pids(ctypes.Structure):
+            _fields_ = (("assigned", wintypes.DWORD), ("count", wintypes.DWORD), ("pids", ctypes.c_size_t * 1024))
+
+        pids = Pids()
+        self.check(self.api.QueryInformationJobObject(self.handle, 3, ctypes.byref(pids), ctypes.sizeof(pids), None))
+        handles = []
+        try:
+            for pid in pids.pids[:pids.count]:
+                handle = self.api.OpenProcess(0x100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+                if not handle and ctypes.get_last_error() == 87:  # exited before OpenProcess
+                    continue
+                self.check(handle)
+                handles.append(handle)
+                inside = wintypes.BOOL()
+                self.check(self.api.IsProcessInJob(handle, self.handle, ctypes.byref(inside)))
+                if not inside.value:
+                    self.api.CloseHandle(handles.pop())
+            return handles
+        except BaseException:
+            for handle in handles:
+                self.api.CloseHandle(handle)
+            raise
+
+    def stop(self, profile, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        handles = self.process_handles()
+        try:
+            self.check(self.api.TerminateJobObject(self.handle, 1))
+            for handle in handles:
+                result = self.api.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000)))
+                if result == 0xFFFFFFFF:
+                    self.check(False)
+                if result != 0:
+                    raise TimeoutError("fixture browser process did not exit")
+            # Job accounting alone is not a file-handle completion barrier. A child born
+            # between the snapshot and termination must also finish releasing profile I/O.
+            while True:
+                accounting = (self.ctypes.c_byte * 48)()
+                self.check(self.api.QueryInformationJobObject(self.handle, 1, accounting, 48, None))
+                empty = int.from_bytes(bytes(accounting[40:44]), "little") == 0
+                if empty and self.profile_released(profile):
+                    return
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"fixture browser still owns processes or profile files: {profile}")
+                time.sleep(0.025)
+        finally:
+            for handle in handles:
+                self.api.CloseHandle(handle)
+
+    def profile_released(self, profile):
+        for path in profile.rglob("*"):
+            if not path.is_file():
+                continue
+            handle = self.api.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)
+            if handle == self.ctypes.c_void_p(-1).value:
+                error = self.ctypes.get_last_error()
+                if error in (32, 33):  # sharing/lock violation: drain outstanding profile I/O within the deadline.
+                    return False
+                if error == 2:  # a terminating child removed a transient file
+                    continue
+                raise self.ctypes.WinError(error)
+            self.check(self.api.CloseHandle(handle))
+        return True
+
+    def close(self):
+        self.check(self.api.CloseHandle(self.handle))
+
+
+@contextlib.contextmanager
+def _browser(launch_args, profile):
+    job = _WindowsBrowserJob() if os.name == "nt" else None
+    browser = None
+    try:
+        browser = subprocess.Popen(launch_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   creationflags=0x4 if job else 0)  # CREATE_SUSPENDED: assign before children exist.
+        if job:
+            job.start(browser)
+        yield browser
+    finally:
+        primary = sys.exception()
+        failures = []
+        try:
+            if job and browser:
+                job.stop(profile)
+        except Exception as cleanup:
+            failures.append(cleanup)
+        finally:
+            if job:
+                try:
+                    job.close()
+                except Exception as cleanup:
+                    failures.append(cleanup)
+        try:
+            if browser and browser.poll() is None:
+                browser.terminate()
+                try:
+                    browser.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    browser.kill()
+                    browser.wait(timeout=5)
+        except Exception as cleanup:
+            failures.append(cleanup)
+        if failures:
+            if primary:
+                failures.insert(0, primary)
+            raise BaseExceptionGroup("fixture browser cleanup failed", failures) from None
+
+
+def _profile(page, launch_args):
+    if os.name != "nt":
+        return None
+    profiles = [arg.split("=", 1)[1] for arg in launch_args if arg.startswith("--user-data-dir=")]
+    if len(profiles) != 1:
+        raise ValueError("fixture browser requires one explicit temporary --user-data-dir")
+    profile = pathlib.Path(profiles[0]).resolve()
+    if not profile.is_relative_to(page.parent.resolve()) or profile == page.parent.resolve():
+        raise ValueError("fixture browser profile must be inside the fixture directory")
+    return profile
+
+
+def _render_once(page, launch_args, timeout=45.0):
+    profile = _profile(page, launch_args)
+    with serve(page, report=True) as (url, result):
+        with _browser([*launch_args, url], profile) as browser:
             deadline = time.monotonic() + timeout
             while True:
                 remaining = deadline - time.monotonic()
@@ -83,23 +269,18 @@ def _render_once(page, launch_args, timeout=45.0):
                             return subprocess.CompletedProcess(launch_args, 0, html, "")
                         except queue.Empty:
                             raise
-        finally:
-            if browser.poll() is None:
-                browser.terminate()
-                try:
-                    browser.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    browser.kill()
-                    browser.wait(timeout=5)
 
 
-def render(page, args):
+def render(page, args, *, timeout=45.0):
     launch_args = list(args)
+    profile = _profile(page, launch_args)
+    if profile is not None and profile.exists():
+        raise ValueError("fixture browser requires a new temporary profile")
     if os.name != "nt" and "--disable-dev-shm-usage" not in launch_args:
         launch_args.insert(1, "--disable-dev-shm-usage")
     for attempt in range(2):
         try:
-            return _render_once(page, launch_args)
+            return _render_once(page, launch_args, timeout=timeout)
         except queue.Empty:
             if attempt == 1:
                 raise
