@@ -787,7 +787,7 @@ def holders(path: pathlib.Path) -> str:
 
     class Info(ctypes.Structure):
         _fields_ = [("proc", Unique), ("app", ctypes.c_wchar * 256), ("service", ctypes.c_wchar * 64),
-                    ("type", ctypes.c_int), ("status", wintypes.DWORD), ("session", ctypes.DWORD),
+                    ("type", ctypes.c_int), ("status", wintypes.DWORD), ("session", wintypes.DWORD),
                     ("restartable", wintypes.BOOL)]
     try:
         rm = ctypes.WinDLL("rstrtmgr")
