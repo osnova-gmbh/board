@@ -9,7 +9,7 @@ Only production browser code/styles changed; no files under `prompts/`, no agent
 - `static/board.js:117`: “Parse source tokens before generating HTML: raw HTML is always text, never markup.” Inline formatting operates on source before HTML generation, with escaped output and allowlisted destinations. Repository destinations use the existing file discovery/reader; Windows links retain the open action and thread links retain `data-go`.
 - `static/board.js:156`: “Block parsing is recursive for list items and quotes, and never accepts HTML.” Adds compact h3–h6, lists, quotes, rules, fences with language labels and aligned tables.
 - `static/board.js:755`: summary output now calls `${mdb(m.summary)}`; reply summaries use `${mdb(rep.summary)}` at line 745. Screens calls `${mdb(s.lines.join("\n"))}` at line 1890. User text passes through block rendering while preserving attachments at line 1407.
-- `static/board.css:701`: “Continuous editorial Markdown; palette variables follow light and html.dark.” Structural spacing, code/table scroll and bounded preview styling use theme variables. Phone thread-table column hiding is overridden for Markdown tables.
+- `static/board.css:703`: “Continuous editorial Markdown; palette variables follow light and html.dark.” Structural spacing, code/table scroll and bounded preview styling use theme variables. Phone thread-table column hiding is overridden for Markdown tables.
 
 ## Feature checks before synchronizing main
 
