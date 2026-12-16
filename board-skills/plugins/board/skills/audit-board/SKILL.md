@@ -21,8 +21,10 @@ Inspect all four areas:
   stubs or real services. Map each behavioral claim to observable HTTP, disk,
   browser or real function evidence. Mock-only coverage cannot prove a live flow.
 - Live UI/UX: use a real running Board and Playwright at 1440px and 390px;
-  exercise actual navigation, thread actions and settings. Inspect screenshots,
-  errors and accessibility/focus behavior; compare to the intended warm light UI.
+  exercise actual navigation, thread actions and settings. Open and visually
+  inspect the captured screenshots directly with your own vision (never rely on
+  DOM checks or text summaries alone), checking errors, spacing, bottom-anchoring,
+  and accessibility/focus behavior against the intended warm light UI.
 
 Maintain a ledger with ID, area, expected/observed behavior, reproducible steps,
 revision, evidence paths, impact/severity and test authenticity. Distinguish bugs

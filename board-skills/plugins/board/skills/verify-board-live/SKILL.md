@@ -22,12 +22,14 @@ restart a shared owner's instance without authorization.
    intermediate state and completed action. Exercise navigation, thread lifecycle,
    settings persistence, permission handling and every affected flow supported
    by the current revision, including loading/error/empty states where applicable.
-3. Perform vision-critic inspection: open and visually inspect every relevant
-   capture and review the recorded interactions, using a vision-capable reviewer
-   when available. Check clipping, hierarchy, density, contrast, focus and mobile
-   usability against Board's warm editorial light design and approved sketches.
-   Record concrete image/time references and findings. If visual review tooling
-   is unavailable, mark the visual gate blocked rather than claiming inspection.
+3. Perform mandatory direct vision inspection: open and visually inspect every
+   relevant screenshot PNG (via your vision/image-reading capability) and review
+   the recorded interactions yourself—never rely solely on DOM assertions or
+   subagent text summaries. Check clipping, hierarchy, density, composer/button
+   spacing, contrast, focus, bottom-anchoring and mobile usability against Board's
+   warm editorial light design and approved sketches. Record concrete image/time
+   references and findings. If visual inspection cannot be performed directly,
+   mark the visual gate blocked rather than claiming pass.
 4. Check real API responses against browser state and disk. Change isolated state,
    restart the actual process, then verify settings/thread continuity and absence
    of duplicate execution. Exercise the real dispatch/merge queue's success and
