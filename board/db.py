@@ -70,7 +70,7 @@ class FinishedMessageConflict(ValueError):
 # They live in a separate projection so the finished message row stays unchanged.
 MESSAGE_VIEW_FIELDS = frozenset({"title", "subtitle", "summary", "summarizing", "summaryError",
                                  "buttons", "options", "live", "retried", "dropped", "now", "notifyOrch",
-                                 "ownershipChecked", "mergeAsked"})
+                                 "ownershipChecked", "mergeAsked", "winVerifyAsked"})
 
 
 def message_content(item: dict[str, Any]) -> dict[str, Any]:
