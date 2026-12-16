@@ -16,15 +16,22 @@ class DecisionAdmission(HTTPBoard):
     def prepare_environment(self, env):
         self.calls = self.data / 'provider/calls.jsonl'
         self.prompts = self.data / 'decision-prompts.jsonl'
+        self.reply_file = self.data / 'decision-replies.json'
+        self.reply_file.write_text(json.dumps([REPLY]), encoding='utf-8')
         control = self.data / 'provider.json'
         control.write_text(json.dumps({'dir': str(self.calls.parent)}), encoding='utf-8')
         (self.data / 'settings.json').write_text(json.dumps({'agents': 'claude', 'continuity': {}}), encoding='utf-8')
         script = self.data / 'provider.py'
-        script.write_text(f'''import json,runpy,sys
+        script.write_text(f'''import json,pathlib,runpy,sys
 if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format')+1]=='json':
     text=sys.stdin.read()
     with open({str(self.prompts)!r},'a',encoding='utf-8') as f:f.write(json.dumps({{'text':text,'argv':sys.argv[1:]}})+'\\n')
-    print(json.dumps({{'result':{REPLY!r},'is_error':False,'total_cost_usd':0.001}}),flush=True)
+    replies=pathlib.Path({str(self.reply_file)!r})
+    queue=json.loads(replies.read_text(encoding='utf-8'))
+    if not queue:raise RuntimeError('external model reply queue exhausted')
+    reply=queue.pop(0)
+    replies.write_text(json.dumps(queue),encoding='utf-8')
+    print(json.dumps({{'result':reply,'is_error':False,'total_cost_usd':0.001}}),flush=True)
 else:
     runpy.run_path({str(FAKE)!r},run_name='__main__')
 ''', encoding='utf-8')

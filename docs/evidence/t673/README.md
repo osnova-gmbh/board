@@ -497,3 +497,31 @@ The new security file plus caller checks passed: 14 tests and 5 subtests in
 33.87 seconds. Combined remaining wave2b and new HTTP cases passed: 19 tests in
 10.14 seconds. Ruff passed. The subprocess protocol now supports actual GETs
 with response headers, and the HTTP client supports raw upload bytes.
+
+### Policy dispatch replacement
+
+Seven new `test_policy_decisions_real.py` cases exercise actual external decider
+processes, real continuation child processes and canonical SQLite state. They
+cover explicit/implicit merge grants, historical mentions versus orders, absent
+grants for undeclared/unraised steps, fenced untrusted reports, a production
+instruction held as one user question followed by actual HTTP consent, and a
+mixed publish/local instruction returned to the decider before only local work
+launches. External model replies come from a disk queue; no internal decisions,
+grants, policy, enqueue, persistence or launch functions are replaced. Each
+actual launched child is cancelled through HTTP. The seven cases plus the two
+existing real admission cases passed in 14.87 seconds. Eight matched synthetic
+`EngineUnderPolicy` cases were removed after those passes; the explicit-class
+pair is consolidated into one behavioral case. Remaining policy scenarios are
+retained pending replacement.
+
+The first production-question attempt supplied only one external reply although
+production legitimately asks the classifier again before showing the card. That
+attempt exhausted the reply queue and failed. Supplying the two explicit
+external replies exercises the real retry/hold path; the corrected case passed
+in 1.45 seconds and in the complete nine-case run.
+
+At `85a17111`, removing the actual button-drop decision-log write caused the
+newly unmocked button case to fail with `[] != ['button-dropped',
+'button-dropped']`. Receipt: `button-mutations/decision-log.log`. The mutation
+was restored, the detached worktree diff verified empty, and the worktree removed
+before committing this evidence. No production mutation is retained.
