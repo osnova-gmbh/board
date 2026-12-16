@@ -322,19 +322,31 @@ HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec"
 
 def ensure_orch() -> bool:
     """A fresh board has no threads: the orchestrator's row (ORCH) is made at start, so the page has somewhere to send
-    the first task. It runs in the board's own folder. Returns True when it was made."""
+    the first task. It runs in the board's own folder (local or cloud per orch_where). Returns True when it was made."""
     with store.lock:
         if "ORCH" in store.state["threads"]:
             return False
-        engine = agents.agents_engine()
-        store.state["threads"]["ORCH"] = {
-            "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
-            "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
-            "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
-            "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
-            "model": "", "effort": "high", "tier": "ultrafast",
-            "steering": True, "created": store.now(),
-        }
+    engine = agents.agents_engine()
+    orch_t: dict[str, Any] = {
+        "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
+        "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
+        "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
+        "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
+        "model": "", "effort": "high", "tier": "ultrafast",
+        "steering": True, "created": store.now(),
+    }
+    from . import cloud
+    if cloud.orch_where() == "cloud":
+        use_cloud, why = cloud.orch_place(orch_t)
+        if use_cloud:
+            orch_t["cloud"] = True
+            orch_t["cloudProvider"] = engines.engine_of(orch_t)
+        elif why:
+            orch_t["localWhy"] = why
+    with store.lock:
+        if "ORCH" in store.state["threads"]:
+            return False
+        store.state["threads"]["ORCH"] = orch_t
     return True
 
 
