@@ -115,7 +115,7 @@ class Queue(unittest.TestCase):
             return self.info
         if "/compare/" in args[1]:
             return {"behind_by": 0}
-        return {"default_branch": "main"}
+        return {"default_branch": "main", "protected": True}
 
     def gh_run(self, args: list[str], cwd: str) -> tuple[int, str]:
         self.calls.append(args)

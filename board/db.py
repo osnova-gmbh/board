@@ -6,7 +6,7 @@ Connections live for one operation so Windows never needs to replace an open dat
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -250,6 +250,19 @@ class SqliteBoardStore:
                         (seq, scope, principal_id, op, key, digest, "settled", encoded, canonical(receipt), utc_stamp(),
                          (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z"), envelope.get("expires_at")))
             return receipt
+
+    @staticmethod
+    @contextmanager
+    def recovery_database(root: Path):
+        root.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(root / "pr-recovery.sqlite3")) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("""CREATE TABLE IF NOT EXISTS prs(
+                repo TEXT, pr INTEGER, tid TEXT, branch TEXT, base TEXT, due REAL,
+                attempts INTEGER DEFAULT 0, retry REAL DEFAULT 0, ejected TEXT DEFAULT '',
+                reviewed TEXT DEFAULT '', escalated INTEGER DEFAULT 0, PRIMARY KEY(repo,pr))""")
+            db.execute("CREATE INDEX IF NOT EXISTS schedule ON prs(due)")
+            yield db
 
     @staticmethod
     def _verify_cloud_receipt_fence(con: sqlite3.Connection, fence_path: Path) -> None:

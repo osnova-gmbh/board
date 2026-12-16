@@ -3,10 +3,9 @@ import hashlib
 import hmac
 import json
 import re
-import sqlite3
 import threading
 import time
-from contextlib import closing, contextmanager
+from .db import SqliteBoardStore
 
 from . import config, events, ghcalls, ownbranches, policy, reviewgate, store, threads
 
@@ -16,17 +15,8 @@ _lock = threading.Lock()
 _next = 0.0
 
 
-@contextmanager
 def database():
-    config.DATA.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(config.DATA / "pr-recovery.sqlite3")) as db, db:
-        db.row_factory = sqlite3.Row
-        db.execute("""CREATE TABLE IF NOT EXISTS prs(
-            repo TEXT, pr INTEGER, tid TEXT, branch TEXT, base TEXT, due REAL,
-            attempts INTEGER DEFAULT 0, retry REAL DEFAULT 0, ejected TEXT DEFAULT '',
-            reviewed TEXT DEFAULT '', escalated INTEGER DEFAULT 0, PRIMARY KEY(repo,pr))""")
-        db.execute("CREATE INDEX IF NOT EXISTS schedule ON prs(due)")
-        yield db
+    return SqliteBoardStore.recovery_database(config.DATA)
 
 
 def track(repo, pr, tid, branch, base):
@@ -81,7 +71,7 @@ def webhook(raw, headers):
 def due(now):
     with database() as db:
         db.execute("BEGIN IMMEDIATE")
-        rows = db.execute("SELECT * FROM prs WHERE due<=? ORDER BY due,rowid LIMIT ?", (now, BATCH)).fetchall()
+        rows = db.execute("SELECT * FROM prs WHERE due<=? ORDER BY due,repo,pr LIMIT ?", (now, BATCH)).fetchall()
         db.executemany("UPDATE prs SET due=? WHERE repo=? AND pr=?", [(now+600, r["repo"], r["pr"]) for r in rows])
         return rows
 

@@ -66,7 +66,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     cwd = str(t.get("cwd") or "")
     pol = policy.load()
     rules = [r for r in policy.rules_for(cwd, repo, pol) if "admin-merge" in r["allow"]]
-    if policy.repo_identity(cwd) != repo.lower():
+    if not rules and policy.repo_identity(cwd) != repo.lower():
         return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
                 "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
     info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
@@ -107,6 +107,8 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     ordinary = isinstance(protection, dict) and protection.get("protected") is False
     state, base = policy.pr_check(str(pr), repo, cwd, sha)
     mode = mergequeue.mode_for(repo, pr_info=info)
+    if mode == "direct" and rules and not ordinary and (not isinstance(protection, dict) or protection.get("protected") is not True):
+        return "the board could not verify branch protection", ""
     if not rules and (not ordinary or mode == "trunk-direct"):
         return f"{repo} has no admin-merge rule and ordinary landing eligibility was not verified", ""
     if pr_info is not None:

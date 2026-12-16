@@ -59,7 +59,7 @@ class Base(unittest.TestCase):
         self.checks = "green"
         self.ran: list[list[str]] = []
         policy.PR_STATE = lambda sel, repo, cwd, head: self.checks
-        self.meta = {"default_branch": "main"}
+        self.meta = {"default_branch": "main", "protected": True}
         cloudmerge.VIEW = lambda args, cwd: self.meta if args[:1] == ["api"] else self.pr
         cloudmerge.RUN = lambda args, cwd: (self.ran.append(args) or (0, "merged"))
 
