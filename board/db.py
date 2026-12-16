@@ -589,6 +589,24 @@ class SqliteBoardStore:
             return [json.loads(r[0]) for r in con.execute(
                 "SELECT recovery_json FROM inbox WHERE state IN ('receiving','pending') AND recovery_json IS NOT NULL ORDER BY seq")]
 
+    def pending_recovery_entries(self, limit: int = 32) -> list[dict[str, Any]]:
+        """Read bounded settled-admission pending inbox recovery rows without touching in-flight 'receiving' rows."""
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT seq, message_id, recovery_json FROM inbox "
+                "WHERE state='pending' AND recovery_json IS NOT NULL ORDER BY seq LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for seq, message_id, raw in rows:
+                try:
+                    entry = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    out.append({"seq": int(seq), "message_id": str(message_id or ""), "entry": entry})
+            return out
+
     def event(self, thread: str, principal: str, kind: str, correlation: str, cause: str,
               ext: dict[str, Any], effective: str | None = None) -> dict[str, Any]:
         event = dict(event_id=str(uuid.uuid4()), actor_principal_id=principal, effective_principal_id=effective or principal,
@@ -733,6 +751,23 @@ class SqliteBoardStore:
                 "SELECT 1 FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
                 (thread_hash,),
             ).fetchone() is not None
+
+    def list_active_cloud_guards(self, limit: int = 32) -> list[dict[str, Any]]:
+        """Return bounded active cloud guards ordered oldest-updated first for watchdog inspection."""
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT id, thread_id, thread_hash, run_id, message_id, state, rev, created_at, updated_at, payload_json "
+                "FROM runs WHERE kind='guard' AND state='active' ORDER BY updated_at ASC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [
+                {
+                    "id": row[0], "thread_id": row[1], "thread_hash": row[2], "run_id": row[3],
+                    "message_id": row[4], "state": row[5], "rev": row[6], "created_at": row[7],
+                    "updated_at": row[8], "payload_json": row[9],
+                }
+                for row in rows
+            ]
 
     def cloud_message_seen(self, thread_hash: str, msg_hash: str) -> bool:
         with self._connection() as con:
