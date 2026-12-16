@@ -1,84 +1,20 @@
-name: T800 isolated Windows runtime evidence
+name: Nightly Windows tests
+
 on:
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  evidence:
+  tests:
+    name: tests (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: 3d7d34599ad4e707eea7b355d763ceac8ebbfedb
       - uses: astral-sh/setup-uv@v6
-      - name: Verify immutable tested source
-        shell: pwsh
-        run: |
-          $actual = (git rev-parse HEAD).Trim()
-          Write-Host "T800_TESTED_SOURCE=$actual"
-          if ($actual -ne '3d7d34599ad4e707eea7b355d763ceac8ebbfedb') { throw 'Wrong tested source' }
-          git status --porcelain
-          Get-FileHash pi_gate.py,board/fence.py,board/permissions.py,board/steps.py,tests/test_readable_tool_boundary.py | Format-Table -AutoSize
-      - name: Isolated actual gate HTTP approval paths
-        shell: pwsh
-        run: |
-          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I tests/test_readable_tool_boundary.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-gate.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Native receipt and gate compatibility
-        if: always()
-        shell: pwsh
-        run: |
-          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I tests/test_codex_gate.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-receipts.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Isolated observed full-run cleanup failure with exception observation
-        if: always()
-        shell: pwsh
-        run: |
-          @'
-          import json, os, pathlib, sys, time, traceback
-          import pytest
-          root = pathlib.Path.cwd()
-          records = []
-          def observe(frame, event, arg):
-              if event == 'exception':
-                  kind, error, tb = arg
-                  if isinstance(error, (OSError, AssertionError)):
-                      records.append({'file': frame.f_code.co_filename, 'line': frame.f_lineno,
-                                      'function': frame.f_code.co_name, 'type': kind.__name__, 'message': str(error),
-                                      'winerror': getattr(error, 'winerror', None), 'filename': getattr(error, 'filename', None),
-                                      'traceback': ''.join(traceback.format_exception(kind, error, tb))})
-              return observe
-          def dispatch(frame, event, arg):
-              name = frame.f_code.co_filename.replace('\\', '/').lower()
-              if event == 'call' and (name.endswith('/board/cleanup.py') or name.endswith('/shutil.py') or name.endswith('/tests/test_self_cleanup.py')):
-                  return observe
-              return None
-          class Observe:
-              @pytest.hookimpl(hookwrapper=True)
-              def pytest_runtest_call(self, item):
-                  old = sys.gettrace()
-                  sys.settrace(dispatch)
-                  try:
-                      yield
-                  finally:
-                      sys.settrace(old)
-          code = pytest.main([str(root/'tests/test_self_cleanup.py')+'::TestBoards::test_a_server_whose_launcher_has_ended_is_still_stopped_and_its_folder_kept_while_it_runs', '-vs', '--tb=long', '-p', 'no:cacheprovider'], plugins=[Observe()])
-          output = {'tested_head': os.popen('git rev-parse HEAD').read().strip(), 'pytest_exit': int(code), 'observed_exceptions': records}
-          path = pathlib.Path(os.environ['RUNNER_TEMP'])/'t800-cleanup-trace.json'
-          path.write_text(json.dumps(output, indent=2), encoding='utf-8')
-          print('T800_CLEANUP_TRACE='+json.dumps(output))
-          sys.exit(code)
-          '@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/t800_cleanup_observe.py"
-          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I "$env:RUNNER_TEMP/t800_cleanup_observe.py" 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-cleanup.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Preserve runtime evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: t800-windows-isolated-evidence
-          path: |
-            ${{ runner.temp }}/t800-gate.log
-            ${{ runner.temp }}/t800-receipts.log
-            ${{ runner.temp }}/t800-cleanup.log
-            ${{ runner.temp }}/t800-cleanup-trace.json
+      - name: tests
+        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
