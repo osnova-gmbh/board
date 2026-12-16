@@ -525,3 +525,23 @@ newly unmocked button case to fail with `[] != ['button-dropped',
 'button-dropped']`. Receipt: `button-mutations/decision-log.log`. The mutation
 was restored, the detached worktree diff verified empty, and the worktree removed
 before committing this evidence. No production mutation is retained.
+
+### Real review measurements and isolated guard computations
+
+Moved 20 parser/rights/shell-boundary cases from the decision-engine module's
+stubbed Base to fresh actual production modules under temporary BOARD_DATA.
+Their distinct security input boundaries remain, including real Git config and
+file-extension computations; there are no internal flow substitutes. Combined
+new and remaining decision-engine cases passed: 157 tests, 16 subtests in 41.01s.
+
+Replaced the 15 `Assess` cases and five matched `OpenReviewItems` cases in the
+review-gate module with `test_review_assessment_real.py`. All measurements now
+come from actual owned Git worktrees and actual file contents, report history
+and canonical DB persistence. Cases cover measured size overriding claimed size,
+code-only thresholds, docs/tests/data, check evidence, every risk category,
+benign lookalikes, gate exclusions and actual settings-file disablement. No
+`diff_of`, ownership, CI, settings or launch function is substituted. The initial
+15 cases and nine subtests passed in 6.78 seconds. Combined remaining review,
+decision and new computation suites passed before the five added risk/report
+replacements; expanded assessment results are retained in the local run log.
+Workflow dispatch/review lifecycle scenarios in the old module remain pending.
