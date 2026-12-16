@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -218,13 +219,43 @@ class Routes(unittest.TestCase):
         self.assertEqual(self.req("GET", "/api/file?thread=T2&path=" + str(FOLDER / "board/drivers.py"))[0], 404)
 
     def test_swap_after_discovery(self):
-        path = write("swap.md", "safe")
-        self.assertIn("swap.md", self.req("POST", "/api/files/check", {"thread":"T1", "paths":["swap.md"]})[1]["found"])
-        path.unlink()
-        path.symlink_to(SECRET_OUT)
-        CALLS.clear()
-        self.assertEqual(self.req("GET", "/api/file?thread=T1&path=swap.md")[0], 404)
-        self.assertEqual(CALLS, [])
+        with tempfile.TemporaryDirectory(dir=FOLDER, prefix="swap-") as inside, \
+                tempfile.TemporaryDirectory(dir=OUT, prefix="swap-") as outside:
+            workspace, target_dir = pathlib.Path(inside).resolve(), pathlib.Path(outside).resolve()
+            self.assertEqual(workspace.parent, FOLDER)
+            self.assertEqual(target_dir.parent, OUT)
+            path = write("artifact/swap.md", "safe", workspace)
+            target = write("swap.md", "outside the permitted root", target_dir)
+            rel = path.relative_to(FOLDER).as_posix()
+            self.assertFalse(target.is_relative_to(FOLDER))
+            status, result = self.req("POST", "/api/files/check", {"thread": "T1", "paths": [rel]})
+            self.assertEqual(status, 200)
+            self.assertIn(rel, result["found"])
+            self.assertEqual(self.req("GET", "/api/file?thread=T1&path=" + rel)[1]["text"], "safe")
+            path.unlink()
+            if os.name == "nt":
+                # Junctions need no symlink privilege: replace the file's parent with a real escape.
+                alias = path.parent
+                alias.rmdir()
+                subprocess.run(["cmd", "/c", "mklink", "/J", str(alias), str(target_dir)],
+                               check=True, capture_output=True, timeout=10)
+            else:
+                alias = path
+                alias.symlink_to(target)
+            try:
+                self.assertEqual(path.resolve(strict=True), target)
+                CALLS.clear()
+                self.assertEqual(self.req("GET", "/api/file?thread=T1&path=" + rel)[0], 404)
+                self.assertEqual(CALLS, [])
+            finally:
+                # Remove only this fixture's link, non-recursively, before cleaning either owned tree.
+                self.assertTrue(alias.is_relative_to(workspace))
+                self.assertEqual(alias.parent.resolve(), workspace if os.name == "nt" else workspace / "artifact")
+                if os.name == "nt":
+                    alias.rmdir()
+                else:
+                    alias.unlink()
+            self.assertEqual(target.read_text(encoding="utf-8"), "outside the permitted root")
 
     def test_size_and_binary(self):
         write("big.txt", "a" * (filelinks.MAX_BYTES + 2))
