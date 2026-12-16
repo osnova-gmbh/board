@@ -23,6 +23,41 @@ from scale_state_500 import INTERNAL, PARENT, build
 OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
+def _update_manifest(updater):
+    """Cross-process locked, atomic read-modify-write for OUT/manifest.json under pytest-xdist."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    lock_path = OUT / ".manifest.lock"
+    manifest_path = OUT / "manifest.json"
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+            updater(manifest)
+            tmp = OUT / f"manifest.{os.getpid()}.tmp"
+            tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            os.replace(tmp, manifest_path)
+            return manifest
+        finally:
+            if os.name == "nt":
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _merge_manifest_media(manifest, screenshots=(), videos=()):
+    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
+    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
+    if videos:
+        manifest["videos"] = sorted(set([*manifest.get("videos", []), *videos]))
+
+
 @contextmanager
 def server(data, reset=True, *, settings=None, overrides=None, claude=None):
     with socket.socket() as sock:
@@ -473,14 +508,13 @@ def test_board(tmp_path):
     assert any(e["metric"] == "ssePayloadKB" and e["value"] > 0 for e in events)
     assert any(e["metric"] == "statsLatencyMs" and e["phase"] == "warm" for e in events)
     (OUT / "cold-load.jsonl").write_text("".join(json.dumps(s)+"\n" for s in samples), encoding="utf-8")
-    manifest = {
-        "screenshots": sorted(screenshots, key=lambda shot: shot["path"]),
-        "videos": videos,
-        "timings_ms": {"cold_load_samples": timings, "cold_load_median": median, "stats_warm": warm},
-        "payload_bytes": {"state_gzip": state_size, "initial_sse": size},
-        "errors": errors,
-    }
-    (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    def _save_board_manifest(manifest):
+        _merge_manifest_media(manifest, screenshots=screenshots, videos=videos)
+        manifest["timings_ms"] = {"cold_load_samples": timings, "cold_load_median": median, "stats_warm": warm}
+        manifest["payload_bytes"] = {"state_gzip": state_size, "initial_sse": size}
+        manifest["errors"] = errors
+
+    _update_manifest(_save_board_manifest)
 
 
 @pytest.mark.parametrize("damage", ["readable", "torn", "empty"])
@@ -681,17 +715,19 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert Path(video).is_file()
         browser.close()
 
-    manifest_path = OUT / "manifest.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
-    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
-    manifest["videos"] = sorted(set([*manifest.get("videos", []), Path(video).relative_to(OUT.resolve()).as_posix()]))
     from board import config
     revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    manifest.setdefault("settings_verification", {})[str(viewport_width)] = {"revision": revision, "url": url,
-        "settings_file": str(tmp_path / "settings.json"), "policy_file": str(tmp_path / "policy.json"),
-        "browser_errors": errors, "video": Path(video).relative_to(OUT.resolve()).as_posix()}
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
+
+    def _save_settings_manifest(manifest):
+        _merge_manifest_media(manifest, screenshots=screenshots, videos=(video_rel,))
+        manifest.setdefault("settings_verification", {})[str(viewport_width)] = {
+            "revision": revision, "url": url,
+            "settings_file": str(tmp_path / "settings.json"), "policy_file": str(tmp_path / "policy.json"),
+            "browser_errors": errors, "video": video_rel,
+        }
+
+    _update_manifest(_save_settings_manifest)
 
     # A fresh Board process must read the same settings and policy from disk.
     with server(tmp_path, reset=False) as (restarted_url, _), sync_playwright() as pw:
@@ -707,8 +743,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         browser.close()
 
-    manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _update_manifest(lambda m: m.setdefault("settings_verification", {}).setdefault(str(viewport_width), {}).update(restart_persistence="pass"))
 
 
 @pytest.mark.parametrize("viewport_width", [1440, 390])
@@ -920,11 +955,7 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
         assert response.value.status == 200
         assert page.request.get(url + "/api/state").json()["threads"]["T505"]["status"] == "done"
         browser.close()
-    manifest_path = OUT / "manifest.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
-    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots=screenshots))
 
 
 def test_orch_lost_receipt(tmp_path):
@@ -1386,11 +1417,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         assert not errors, errors
         context.close()
         browser.close()
-    manifest_path = OUT / "manifest.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
-    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots=screenshots))
 
 
 @pytest.mark.parametrize("viewport", [(1440, 900), (390, 844), (1440, 600)])
