@@ -124,3 +124,12 @@ and reap descendants even on errors. The legacy scenario now uses unique message
 identities; the production immutable-history guard remains unchanged. Full CI
 uses two workers to bound process contention and first runs the replacement
 modules separately for quicker diagnostic feedback. No failing cases are skipped.
+
+At head `939bcd6a`, the Windows diagnostic step confirmed that the run/process
+and cleanup replacements passed, but five card scenarios still stalled. Stack
+dumps showed production Git reads waiting in Windows subprocess pipe-reader
+joins while the fixture's main thread waited on its stdin control pipe. Raising
+deadlines did not resolve that failure. The fixture now uses atomic files for
+setup/control traffic and starts the server with `stdin=DEVNULL`, matching a
+headless Board launch and keeping the control pipe out of Git descendants.
+Production HTTP, Git, permission logic and persistence remain unchanged.

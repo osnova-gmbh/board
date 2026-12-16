@@ -11,16 +11,18 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = r'''
-import faulthandler, importlib, json, os, sys, threading
+import faulthandler, importlib, json, os, pathlib, sys, threading, time
 from http.server import ThreadingHTTPServer
 sys.path.insert(0, sys.argv[1])
 faulthandler.dump_traceback_later(30, repeat=True)
 from board import config, quiet, runs, store, web
 store.state.clear()
-store.state.update(json.loads(sys.stdin.readline()))
+control = pathlib.Path(sys.argv[2])
+store.state.update(json.loads((control / "seed.json").read_text(encoding="utf-8")))
 store.flush()
 with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
     port = server.server_port
@@ -31,15 +33,18 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
     worker.start()
     print(json.dumps({"port": port}), flush=True)
     try:
-        for line in sys.stdin:
-            command = json.loads(line)
-            if command["op"] == "register":
-                with store.lock:
-                    store.state["threads"][command["thread"]].update(pid=command["pid"], run="running")
-            elif command["op"] != "flush":
-                raise ValueError(command)
-            store.flush()
-            print(json.dumps({"ok": True}), flush=True)
+        while not (control / "stop").exists():
+            for path in sorted(control.glob("command-*.json")):
+                command = json.loads(path.read_text(encoding="utf-8"))
+                if command["op"] == "register":
+                    with store.lock:
+                        store.state["threads"][command["thread"]].update(pid=command["pid"], run="running")
+                elif command["op"] != "flush":
+                    raise ValueError(command)
+                store.flush()
+                path.unlink()
+                print(json.dumps({"ok": True}), flush=True)
+            time.sleep(0.01)
     finally:
         quiet.RESTARTING.set()
         server.shutdown()
@@ -74,14 +79,15 @@ class HTTPBoard(unittest.TestCase):
                         BOARD_AUTHORITY=str(self.data / "authority.md"), BOARD_POLICY="strict", BOARD_PORT="0")
         self.prepare_environment(self.env)
         self.log = self.enterContext((self.data / "server.log").open("w+", encoding="utf-8"))
-        self.proc = self.process(SERVER, str(ROOT))
         seed = {"threads": {tid: {"id": tid, "title": title, "goal": "g", "status": "need", "run": "idle",
                                 "driver": "board", "cwd": str(self.data), "hold": {"by": "user", "why": "test hold"}}
                             for tid, title in (("ORCH", "orchestrator"), ("T5", "the work"), ("T6", "other work"))},
                 "messages": [], "permissions": []}
         self.prepare_seed(seed)
-        self.proc.stdin.write(json.dumps(seed) + "\n")
-        self.proc.stdin.flush()
+        self.control = self.data / "fixture-control"
+        self.control.mkdir()
+        (self.control / "seed.json").write_text(json.dumps(seed), encoding="utf-8")
+        self.proc = self.process(SERVER, str(ROOT), str(self.control), control=self.control)
         self.port = json.loads(self.line(self.proc))["port"]
         self.env["BOARD_PORT"] = str(self.port)
         self.origin = f"http://127.0.0.1:{self.port}"
@@ -94,7 +100,7 @@ class HTTPBoard(unittest.TestCase):
     def prepare_seed(self, seed):
         """Subclasses provide initial persisted scenario state before the server starts."""
 
-    def process(self, code, *args):
+    def process(self, code, *args, control=None):
         # Contain the whole fixture tree before it can create children. In particular,
         # killing a timed-out Windows server must also release provider executables.
         from browser_fixture import _WindowsBrowserJob
@@ -102,7 +108,7 @@ class HTTPBoard(unittest.TestCase):
         proc = None
         try:
             proc = subprocess.Popen([sys.executable, "-B", "-I", "-u", "-c", code, *args], env=self.env,
-                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8",
+                                    stdin=subprocess.DEVNULL if control else subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8",
                                     creationflags=(0x08000000 | 0x4) if job else 0, start_new_session=job is None)
             if job:
                 job.start(proc)
@@ -110,7 +116,8 @@ class HTTPBoard(unittest.TestCase):
             if proc is not None:
                 proc.kill()
                 proc.wait(timeout=5)
-                proc.stdin.close()
+                if proc.stdin:
+                    proc.stdin.close()
                 proc.stdout.close()
             if job:
                 job.close()
@@ -131,7 +138,10 @@ class HTTPBoard(unittest.TestCase):
             timed_out = False
             try:
                 try:
-                    proc.stdin.close()
+                    if control:
+                        (control / "stop").touch()
+                    elif proc.stdin:
+                        proc.stdin.close()
                 except OSError:
                     # A failed caller can already have closed its pipe. Its nonzero
                     # return code below remains a test failure; still reap the tree.
@@ -181,8 +191,10 @@ class HTTPBoard(unittest.TestCase):
         return line
 
     def command(self, **body):
-        self.proc.stdin.write(json.dumps(body) + "\n")
-        self.proc.stdin.flush()
+        path = self.control / f"command-{uuid.uuid4().hex}.json"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(body), encoding="utf-8")
+        temporary.replace(path)
         self.assertEqual(json.loads(self.line(self.proc)), {"ok": True})
 
     def caller(self, tid=None):
