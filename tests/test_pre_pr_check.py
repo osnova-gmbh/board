@@ -193,6 +193,18 @@ def test_ensure_hooks_configures_git_repo_and_is_non_fatal_elsewhere(tmp_path: p
     assert cloud.ensure_hooks(str(wt_path)) is True
     assert _git(wt_path, "config", "--local", "--get", "core.hooksPath").stdout.strip() == ".githooks"
 
+    # Preserves an existing custom core.hooksPath without overwriting it.
+    _git(local, "config", "--local", "core.hooksPath", ".husky")
+    assert cloud.ensure_hooks(str(local)) is False
+    assert _git(local, "config", "--local", "--get", "core.hooksPath").stdout.strip() == ".husky"
+
+    # Preserves existing non-sample hooks inside .git/hooks/ when core.hooksPath is unset.
+    _origin2, custom_hooks_repo = _setup_mini_repo(tmp_path / "with-custom-dot-git-hook")
+    custom_hook = custom_hooks_repo / ".git" / "hooks" / "pre-commit"
+    custom_hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    assert cloud.ensure_hooks(str(custom_hooks_repo)) is False
+    assert _git(custom_hooks_repo, "config", "--local", "--get", "core.hooksPath", check=False).stdout.strip() == ""
+
 
 def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_deletes(tmp_path: pathlib.Path) -> None:
     origin, local = _setup_mini_repo(tmp_path)

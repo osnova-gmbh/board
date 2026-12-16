@@ -109,6 +109,10 @@ def test_file_reader_survives_redraw_and_out_of_order_responses(tmp_path, monkey
     store.state["threads"]["T624"] = {"id": "T624", "title": "Reader", "driver": "board", "status": "need",
                                       "cwd": str(tmp_path), "cloudRepos": ["o/r"]}
     answer = "See docs/local.md:100 and `docs/remote.md`. Missing docs/missing.md."
+    for idx in range(1, 4):
+        store.state["messages"].append({"thread": "T624", "id": f"prev{idx}", "text": f"older {idx}",
+                                        "state": "answered", "answer": f"Earlier reply {idx}", "summary": f"Earlier {idx}",
+                                        "at": store.now()})
     store.state["messages"].append({"thread": "T624", "id": "a", "text": "read", "state": "answered", "answer": answer,
                                     "summaryError": "offline", "at": store.now()})
 

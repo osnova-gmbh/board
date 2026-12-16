@@ -162,43 +162,44 @@ def check_waiting_tabs(page, screenshots, data):
     assert "T512" in expected["need"]
     assert "T513" in expected["need"]
     assert "T514" in expected["waiting"]
-    resume = page.get_by_role("button", name="resume held", exact=True)
-    expect(resume).to_be_visible()
-    expect(page.locator(".toolbar #resume-held")).to_have_count(0)
+    expect(page.locator("table #resume-held")).to_have_count(0)
+    expect(page.locator("#waiting-actions")).to_have_count(0)
     assert expected["waiting"]
     assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
     for key, tids in expected.items():
-        page.locator(f'[data-f="{key}"]').click()
+        if key in ("done",):
+            with page.expect_response("**/api/threads?tab=done"):
+                page.locator(f'[data-f="{key}"]').click()
+        else:
+            page.locator(f'[data-f="{key}"]').click()
         rows = page.locator("#rows tr[data-t]")
         assert rows.first.get_attribute("data-t") == "ORCH"
         assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
         expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
         if key == "waiting":
-            expect(resume).to_be_hidden()
             capture(page, screenshots, "11_desktop_1440_waiting.png", "waiting")
             desktop_viewport = page.viewport_size
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.locator('[data-f="waiting"]')).to_have_attribute("aria-selected", "true")
             assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
-            expect(resume).to_be_hidden()
             capture(page, screenshots, "12_mobile_390_waiting.png", "waiting mobile")
             page.set_viewport_size(desktop_viewport)
-        elif key == "need":
-            expect(resume).to_be_visible()
-        else:
-            expect(resume).to_be_hidden()
     total = sum(len(tids) for tids in expected.values())
     expect(page.locator("#n-all")).to_have_text(str(total))
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
     page.locator('[data-f="need"]').click()
-    with page.expect_response(lambda response: response.url.endswith("/api/send") and response.request.method == "POST") as sent:
+    page.locator("#menu-btn").click()
+    page.get_by_role("menuitem", name="Settings", exact=True).click()
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+    resume = page.get_by_role("button", name=re.compile(r"^Resume all held"))
+    expect(resume).to_be_visible()
+    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST") as sent:
         resume.click()
     response = sent.value
     assert response.ok, response.text()
-    assert response.request.post_data_json == {"thread": "T512", "text": "The hold is lifted: continue where you stopped."}
-    admitted = response.json()["id"]
-    expect(resume).to_be_hidden()
+    assert response.json()["resumed"] == ["T512"]
+    page.locator("#who-x").click()
     state = page.request.get("/api/state").json()
     assert "hold" not in state["threads"]["T512"]
     assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
@@ -209,7 +210,7 @@ def check_waiting_tabs(page, screenshots, data):
         saved = SqliteBoardStore(data / "board.db").read_state()
         calls = data / "provider/calls.jsonl"
         runs = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
-        if (saved["threads"]["T512"].get("runId") and any(m["id"] == admitted for m in saved["messages"])
+        if (saved["threads"]["T512"].get("runId")
                 and any(call["kind"] == "run" and "The hold is lifted" in call["text"] for call in runs)):
             break
         time.sleep(0.05)
@@ -407,7 +408,11 @@ def check_push(page, url):
     expect(row).to_be_visible()
     origin = page.evaluate("performance.timeOrigin")
     page.evaluate("""() => boardStream.addEventListener('message', e => {
-        if (JSON.parse(e.data).threads?.set?.T509?.status === 'done') window.receivedStatus = true;
+        const msg = JSON.parse(e.data);
+        if (msg.threads?.set?.T509?.status === 'done'
+            || (msg.threads?.del?.includes('T509') && msg.tabCounts?.done === 501)) {
+            window.receivedStatus = true;
+        }
     })""")
     response = page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T509", "status": "done"})
     assert response.status == 200
@@ -668,7 +673,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             page.on("request", read_policy)
             page.locator("#menu-btn").click()
             expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
-            expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
+            expect(page.get_by_role("menuitem", name="restart board (same code)", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
             expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
@@ -693,6 +698,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         page.get_by_label("Pi per-thread cap (USD)", exact=True).fill("6")
         page.get_by_label("Pi per-day cap (USD)", exact=True).fill("21")
+        page.get_by_label("Low-disk warning threshold (GB)", exact=True).fill("20")
+        page.get_by_label("Merged worktree cleanup age (hours)", exact=True).fill("36")
         page.locator('[data-preset=".env*"]').click()
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
         expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
@@ -739,6 +746,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert saved["continuity"]["order"]["work"][0] == "antigravity"
         assert saved["local_runs_max"] == 7
         assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
+        assert saved["storage"]["warn_free_gb"] == 20
+        assert saved["storage"]["worktree_min_age_hours"] == 36
         assert saved["review_routing"]["matrix"]["claude"] == "codex"
         policy = json.loads((tmp_path / "policy.json").read_text())
         assert "t669-production" in policy["production_names"]
@@ -757,19 +766,38 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         for width in (viewport_width,):
             page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
+            boxes = []
             for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
                 page.get_by_role("tab", name=tab, exact=True).click()
                 page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
                 assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+                box = page.locator("#who").bounding_box()
+                assert box is not None
+                boxes.append((tab, box["y"], box["x"], box["x"] + box["width"]))
+                assert page.locator(f"#who [data-settings-tab='{tab}']").evaluate("el => getComputedStyle(el).fontFamily").startswith('"DM Sans"')
+                if slug == "limits":
+                    for h3_font in page.locator("#who .settings-card h3").evaluate_all("els => els.map(e => getComputedStyle(e).fontFamily)"):
+                        assert "Newsreader" not in h3_font and h3_font.startswith('"DM Sans"')
                 capture(page, screenshots, f"settings-{width}-{slug}.png", f"Settings: {tab}")
                 if slug == "limits":
                     page.locator("#settings-paths").scroll_into_view_if_needed()
                     capture(page, screenshots, f"settings-{width}-paths.png", "Settings: Never Touch Paths")
+            base_y, base_x, base_r = boxes[0][1], boxes[0][2], boxes[0][3]
+            for tab_name, ty, tx, tr in boxes[1:]:
+                assert abs(ty - base_y) <= 1.5, f"{tab_name} top shifted: {ty} vs {base_y}"
+                assert abs(tx - base_x) <= 1.5, f"{tab_name} left shifted: {tx} vs {base_x}"
+                assert abs(tr - base_r) <= 1.5, f"{tab_name} right shifted: {tr} vs {base_r}"
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
         expect(page.locator("#settings-path-result")).to_have_text("No matching rule")
         assert page.request.get(url + "/api/usage").json() == page.request.get(url + "/api/stats").json()["usage"]
+        storage_resp = page.request.get(url + "/api/storage?categories=temp_dirs")
+        assert storage_resp.ok
+        storage_body = storage_resp.json()
+        assert storage_body["dryRun"] is True
+        assert storage_body["policy"]["warnFreeGb"] == 20
+        assert storage_body["policy"]["worktreeMinAgeHours"] == 36
         assert not errors, errors
         video = page.video.path()
         context.close()
@@ -2021,6 +2049,11 @@ def test_proposal_buttons_and_left_hand_shortcuts(tmp_path):
         press_and_verify_send("T915", "x", "T915: run fifth action")
         press_and_verify_send("T916", "c", "T916: run sixth action")
         press_and_verify_send("T917", "a", "T917: run primary action")
+        # Pressing A after focusing #scr-feed must never draw a focus-visible outline around the card deck.
+        page.locator("#scr-feed").focus()
+        page.wait_for_timeout(80)
+        assert page.locator("#scr-feed").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+        capture(page, [], "proposal-shortcuts-after-a.png", "screens")
 
         # Complete thread in Screens: Accept is slot 0 (A) and fits cleanly; pressing A marks it done.
         open_card("T918")
@@ -2048,6 +2081,8 @@ def test_proposal_buttons_and_left_hand_shortcuts(tmp_path):
             page.keyboard.press("a")
         assert resp.value.status == 200
         assert page.request.get("/api/state").json()["threads"]["T919"]["status"] == "done"
+        page.locator("#conv").focus()
+        assert page.locator("#conv").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
         browser.close()
 
 

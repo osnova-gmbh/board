@@ -625,6 +625,70 @@ class SqliteBoardStore:
             row = con.execute("SELECT body_json FROM messages WHERE id=?", (row_id,)).fetchone()
             return json.loads(row[0]) if row else None
 
+    def read_recent_messages(
+        self, limits_by_thread: dict[str, int], *, active_states: tuple[str, ...] = ()
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]]:
+        """Read non-deleted message counts and up to N recent (+ active) messages per thread on one connection."""
+        by_tid: dict[str, list[dict[str, Any]]] = {}
+        counts: dict[str, int] = {}
+        with self._connection() as con:
+            for tid, cnt in con.execute(
+                "SELECT thread_id, COUNT(*) FROM messages WHERE thread_id IS NOT NULL "
+                "AND (state IS NULL OR state != 'deleted') GROUP BY thread_id"
+            ):
+                counts[str(tid)] = int(cnt)
+            want = [(tid, lim) for tid, lim in limits_by_thread.items() if lim > 0]
+            if not want:
+                return by_tid, counts
+            legacy_row = con.execute("SELECT value_json FROM kv WHERE key='@message_views'").fetchone()
+            legacy_proj = json.loads(legacy_row[0]) if legacy_row else None
+            legacy_meta = legacy_proj.get("metadata") or {} if isinstance(legacy_proj, dict) else {}
+            legacy_order = {rid: idx for idx, rid in enumerate(legacy_proj.get("order") or [])} if isinstance(legacy_proj, dict) else {}
+            active_sql = (
+                "SELECT id, seq, body_json FROM messages WHERE thread_id=? AND state IN ("  # noqa: S608
+                + ",".join("?" for _ in active_states) + ")"
+            ) if active_states else ""
+            raw_by_tid: dict[str, dict[str, tuple[int, dict[str, Any]]]] = {}
+            all_rids: list[str] = []
+            for tid, lim in want:
+                rows_map: dict[str, tuple[int, dict[str, Any]]] = {}
+                for rid, seq, body in con.execute(
+                    "SELECT id, seq, body_json FROM messages WHERE thread_id=? "
+                    "AND (state IS NULL OR state != 'deleted') ORDER BY seq DESC LIMIT ?",
+                    (tid, lim),
+                ):
+                    rows_map[str(rid)] = (int(seq), json.loads(body))
+                if active_sql:
+                    for rid, seq, body in con.execute(active_sql, (tid, *active_states)):
+                        if str(rid) not in rows_map:
+                            rows_map[str(rid)] = (int(seq), json.loads(body))
+                if rows_map:
+                    raw_by_tid[tid] = rows_map
+                    all_rids.extend(rows_map.keys())
+            view_overrides: dict[str, tuple[int, dict[str, Any]]] = {}
+            for i in range(0, len(all_rids), 400):
+                chunk = all_rids[i:i + 400]
+                keys = [f"@view:{rid}" for rid in chunk]
+                placeholders = ",".join("?" for _ in keys)
+                for key, value in con.execute(
+                    f"SELECT key, value_json FROM kv WHERE key IN ({placeholders})", keys  # noqa: S608
+                ):
+                    vseq, meta = json.loads(value)
+                    view_overrides[key.removeprefix("@view:")] = (int(vseq), meta)
+            for tid, rows_map in raw_by_tid.items():
+                merged: list[tuple[int, dict[str, Any]]] = []
+                for rid, (seq, item) in rows_map.items():
+                    if rid in legacy_meta:
+                        item = {**message_content(item), **legacy_meta[rid]}
+                        seq = legacy_order.get(rid, seq)
+                    if rid in view_overrides:
+                        seq, meta = view_overrides[rid]
+                        item = {**message_content(item), **meta}
+                    merged.append((seq, item))
+                merged.sort(key=lambda pair: pair[0])
+                by_tid[tid] = [item for _, item in merged]
+        return by_tid, counts
+
     def put_thread(self, thread_id: str, body: dict[str, Any], expected_rev: int) -> int:
         encoded = canonical(body)
         with self._transaction() as con:
@@ -1004,17 +1068,37 @@ class SqliteBoardStore:
             )
             return record
 
-    def complete_cloud_guard(self, thread_hash: str) -> dict[str, Any]:
+    @staticmethod
+    def guard_row_version(row_id: str, rev: int, state: str, payload_json: str) -> str:
+        """Deterministic digest of a single active guard row and revision."""
+        return hashlib.sha256(canonical([row_id, rev, state, payload_json]).encode()).hexdigest()
+
+    def complete_cloud_guard(
+        self,
+        thread_hash: str,
+        *,
+        expected_run: str | None = None,
+        expected_version: str | None = None,
+    ) -> dict[str, Any] | None:
         with self._transaction() as con:
             row = con.execute(
-                "SELECT id, payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
+                "SELECT id, rev, state, run_id, payload_json FROM runs "
+                "WHERE thread_hash=? AND kind='guard' AND state='active'",
                 (thread_hash,),
             ).fetchone()
             if not row:
+                if expected_run is not None or expected_version is not None:
+                    return None
                 raise FileNotFoundError("no active cloud guard")
-            record = json.loads(row[1])
+            if expected_version is not None:
+                if self.guard_row_version(row[0], row[1], row[2], row[4]) != expected_version:
+                    return None
+            record = json.loads(row[4])
             if not isinstance(record, dict):
                 raise ValueError("active cloud guard payload is damaged")
+            guard_run = str(record.get("run") or row[3] or "")
+            if expected_run is not None and guard_run != expected_run:
+                return None
             message = str(record["message"])
             record["status"] = "completed"
             stamp = utc_stamp()
@@ -1029,8 +1113,9 @@ class SqliteBoardStore:
                  stamp, stamp, stamp, encoded),
             )
             con.execute(
-                "UPDATE runs SET state='completed', rev=rev+1, updated_at=?, released_at=?, payload_json=? WHERE id=?",
-                (stamp, stamp, encoded, row[0]),
+                "UPDATE runs SET state='completed', rev=rev+1, updated_at=?, released_at=?, payload_json=? "
+                "WHERE id=? AND rev=?",
+                (stamp, stamp, encoded, row[0], row[1]),
             )
             return record
 
@@ -1136,16 +1221,21 @@ class SqliteBoardStore:
         audit_extra: dict[str, Any] | None = None,
         require_pre_receipt: bool = False,
         expected_run: str | None = None,
+        expected_version: str | None = None,
     ) -> bool:
         with self._transaction() as con:
             guard_row = con.execute(
-                "SELECT id, payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
+                "SELECT id, rev, state, run_id, payload_json FROM runs "
+                "WHERE thread_hash=? AND kind='guard' AND state='active'",
                 (thread_hash,),
             ).fetchone()
             if not guard_row:
                 return require_pre_receipt
+            if expected_version is not None:
+                if self.guard_row_version(guard_row[0], guard_row[1], guard_row[2], guard_row[4]) != expected_version:
+                    return False
             try:
-                record = json.loads(guard_row[1])
+                record = json.loads(guard_row[4])
             except ValueError:
                 if require_pre_receipt:
                     return False
@@ -1154,30 +1244,34 @@ class SqliteBoardStore:
                 if require_pre_receipt:
                     return False
                 record = {}
-            if require_pre_receipt:
-                if (expected_run is not None and record.get("run") != expected_run) or record.get("turn") or record.get("client_message"):
+            guard_run = str(record.get("run") or guard_row[3] or "")
+            if expected_run is not None:
+                if guard_run != expected_run:
                     return False
+            elif guard_run and run_id and not (state == "dismissed" and run_id == "done") and guard_run != run_id:
+                return False
+            if require_pre_receipt and (record.get("turn") or record.get("client_message")):
+                return False
             stamp = utc_stamp()
-            effective_run = str(record.get("run") or run_id or "")
+            effective_run = guard_run or run_id or ""
             effective_run_hash = run_hash if effective_run == run_id else hashlib.sha256(effective_run.encode()).hexdigest()
             audit = {**record, "thread": record.get("thread") or thread_id, "run": effective_run,
                      "status": state, "reason": reason, "at": stamp, **(audit_extra or {})}
             encoded_audit = canonical(audit)
             provider = str(audit.get("provider") or "codex")
-            for rh in dict.fromkeys((run_hash, effective_run_hash)):
-                con.execute(
-                    "INSERT INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
-                    "rev, created_at, updated_at, released_at, payload_json) "
-                    "VALUES (?, ?, ?, ?, ?, 'run', ?, ?, 1, ?, ?, ?, ?) "
-                    "ON CONFLICT(id) DO UPDATE SET state=excluded.state, rev=runs.rev+1, "
-                    "updated_at=excluded.updated_at, released_at=COALESCE(runs.released_at, excluded.released_at), "
-                    "payload_json=excluded.payload_json",
-                    (f"run:{thread_hash}-{rh}", thread_id, thread_hash, effective_run,
-                     str(audit.get("message") or ""), state, provider, stamp, stamp, stamp, encoded_audit),
-                )
             con.execute(
-                "UPDATE runs SET state=?, rev=rev+1, updated_at=?, released_at=? WHERE id=?",
-                (state, stamp, stamp, guard_row[0]),
+                "INSERT INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
+                "rev, created_at, updated_at, released_at, payload_json) "
+                "VALUES (?, ?, ?, ?, ?, 'run', ?, ?, 1, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET state=excluded.state, rev=runs.rev+1, "
+                "updated_at=excluded.updated_at, released_at=COALESCE(runs.released_at, excluded.released_at), "
+                "payload_json=excluded.payload_json",
+                (f"run:{thread_hash}-{effective_run_hash}", thread_id, thread_hash, effective_run,
+                 str(audit.get("message") or ""), state, provider, stamp, stamp, stamp, encoded_audit),
+            )
+            con.execute(
+                "UPDATE runs SET state=?, rev=rev+1, updated_at=?, released_at=? WHERE id=? AND rev=?",
+                (state, stamp, stamp, guard_row[0], guard_row[1]),
             )
             return True
 
@@ -1203,7 +1297,8 @@ class SqliteBoardStore:
         """Atomically migrate legacy cloud-requests files/index rows into the runs table.
 
         Returns a per-row boolean indicating whether the row is safely durable in board.db
-        (inserted now or already identically present) so the caller may unlink the legacy file.
+        (inserted now, already identically present, or already retired/completed) so the caller
+        may unlink clean legacy files without reimporting completed guards.
         """
         if not rows:
             return []
@@ -1225,7 +1320,17 @@ class SqliteBoardStore:
                             compacted = 1
                     except ValueError:
                         pass
+                row_id = str(item["id"])
+                run_id = str(item.get("run_id") or "")
+                message_id = str(item.get("message_id") or "")
                 if kind == "guard" and state == "active":
+                    by_id = con.execute(
+                        "SELECT state, payload_json FROM runs WHERE id=?",
+                        (row_id,),
+                    ).fetchone()
+                    if by_id is not None:
+                        safe.append(by_id[0] != "active" or by_id[1] == payload_json)
+                        continue
                     existing = con.execute(
                         "SELECT payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
                         (thread_hash,),
@@ -1233,13 +1338,40 @@ class SqliteBoardStore:
                     if existing is not None:
                         safe.append(existing[0] == payload_json)
                         continue
-                row_id = str(item["id"])
+                    if message_id:
+                        msg_hash = hashlib.sha256(message_id.encode()).hexdigest()
+                        if con.execute(
+                            "SELECT 1 FROM runs WHERE id=? AND kind='message'",
+                            (f"msg:{thread_hash}-{msg_hash}",),
+                        ).fetchone() is not None:
+                            safe.append(True)
+                            continue
+                    if run_id:
+                        run_hash = hashlib.sha256(run_id.encode()).hexdigest()
+                        if con.execute(
+                            "SELECT 1 FROM runs WHERE id=? AND kind='run' AND released_at IS NOT NULL",
+                            (f"run:{thread_hash}-{run_hash}",),
+                        ).fetchone() is not None:
+                            safe.append(True)
+                            continue
+                    if run_id and con.execute(
+                        "SELECT 1 FROM runs WHERE thread_hash=? AND kind='guard' AND state<>'active' AND run_id=?",
+                        (thread_hash, run_id),
+                    ).fetchone() is not None:
+                        safe.append(True)
+                        continue
+                    if message_id and con.execute(
+                        "SELECT 1 FROM runs WHERE thread_hash=? AND kind='guard' AND state<>'active' AND message_id=?",
+                        (thread_hash, message_id),
+                    ).fetchone() is not None:
+                        safe.append(True)
+                        continue
                 cur = con.execute(
                     "INSERT OR IGNORE INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
                     "rev, created_at, updated_at, released_at, payload_json, compacted) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
-                    (row_id, str(item.get("thread_id") or ""), thread_hash, str(item.get("run_id") or ""),
-                     str(item.get("message_id") or ""), kind, state, str(item.get("provider") or "codex"),
+                    (row_id, str(item.get("thread_id") or ""), thread_hash, run_id,
+                     message_id, kind, state, str(item.get("provider") or "codex"),
                      created, stamp, released, payload_json, compacted),
                 )
                 if cur.rowcount == 1:
@@ -1264,6 +1396,8 @@ class SqliteBoardStore:
                 "WHERE compacted = 0 "
                 "AND state IN ('completed', 'abandoned', 'released', 'dismissed', 'reconciled') "
                 "AND released_at IS NOT NULL AND updated_at <= ? "
+                "AND CASE WHEN json_valid(payload_json) AND json_type(payload_json) = 'object' "
+                "THEN COALESCE(json_extract(payload_json, '$._compact'), 0) ELSE 1 END != 1 "
                 "ORDER BY updated_at, id LIMIT ?",
                 (cutoff_iso, batch),
             ).fetchall()

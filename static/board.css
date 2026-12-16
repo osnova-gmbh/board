@@ -407,7 +407,7 @@ body.in-screens .brand{margin-bottom:8px}
 .screens[hidden]{display:none}
 .scr-feed{flex:1;min-height:0;position:relative;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none}
 .scr-feed::-webkit-scrollbar{display:none}
-.scr-feed:focus-visible{outline:2px solid var(--green-dark);outline-offset:-2px}
+.scr-feed:focus,.scr-feed:focus-visible,.conversation:focus,.conversation:focus-visible{outline:none}
 .scr{flex:0 0 100%;width:100%;min-width:0;height:100%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;flex-direction:column;gap:10px;padding:4px 0 6px;box-sizing:border-box}
 .scr-c{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
 .scr-top{display:flex;align-items:center;gap:8px;min-width:0;font:400 11px var(--mono);color:var(--muted)}
@@ -578,10 +578,14 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .grants{font-size:.85em;opacity:.7}
 
 /* Option A settings sheet: reuses toolbar .tabs/.tab component and Board CSS theme variables. */
-#who {width:min(900px, calc(100vw - 32px)); max-height:90dvh; padding:24px; background:var(--paper); color:var(--ink);}
+#who {top:5dvh; bottom:auto; left:0; right:0; margin:0 auto; width:min(900px, calc(100vw - 32px)); max-height:90dvh; padding:24px; background:var(--paper); color:var(--ink);}
 .settings-tabs {flex:none; border-bottom:1px solid var(--rule); margin:14px 0 12px; padding-bottom:3px;}
-.settings-content {overflow:auto; min-height:0; padding:0 4px;}
+#who .settings-tabs .tab {font-family:var(--sans); font-size:14px; padding:10px 16px 12px;}
+#who .settings-tabs .tab[aria-selected="true"] {font-size:14px; font-weight:600; padding:10px 16px 12px;}
+.settings-content {flex:1 1 auto; overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable; min-height:0; padding:0 4px;}
 #who .who-body {overflow:visible;}
+#who h1, #who h2, #who h3, .settings-card h3 {font-family:var(--sans); font-weight:600;}
+.settings-actions {display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; align-items:center;}
 .settings-field {display:grid; grid-template-columns:1fr 1.1fr; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid var(--row);}
 .settings-field input,.settings-field select,.settings-field textarea,#settings-paths input {box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid var(--btn-line); border-radius:4px; background:var(--field); color:var(--ink); font:inherit;}
 .settings-field input[type="checkbox"] {width:18px; height:18px; padding:0; justify-self:start; accent-color:var(--green); cursor:pointer;}
@@ -593,11 +597,11 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .decisions-preset[aria-pressed="true"] {background:var(--green); border-color:var(--green); color:var(--paper);}
 .decisions-preset[aria-pressed="true"] span {opacity:.92;}
 .settings-card {background:var(--field); border:1px solid var(--line); padding:18px; border-radius:6px; margin:16px 0;}
-.settings-card h3 {margin-top:0; font-family:Newsreader,serif; font-size:23px; font-weight:500;}
+.settings-card h3 {margin-top:0; font-family:var(--sans); font-size:17px; font-weight:600;}
 .settings-card p,.settings-reviews p {line-height:1.55;}
 .usage-engine {display:grid; gap:4px; padding:10px 0; border-bottom:1px solid var(--line);}
 .usage-engine small {color:var(--muted);}
-.settings-footer {display:flex; justify-content:space-between; gap:12px; align-items:center; padding-top:16px; border-top:1px solid var(--line); margin-top:8px;}
+.settings-footer {flex:none; display:flex; justify-content:space-between; gap:12px; align-items:center; padding-top:16px; border-top:1px solid var(--line); margin-top:8px;}
 .settings-footer .button {flex:none; white-space:nowrap; background:var(--green); border-color:var(--green-dark); color:var(--paper);}
 .settings-footer .button:hover {background:var(--green-dark);}
 .settings-route {display:flex; align-items:center; gap:8px; margin:6px 0;}
@@ -607,7 +611,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .settings-inline input {flex:1;width:auto;}
 .settings-inline .button {flex:none;white-space:nowrap;}
 #settings-paths label {display:block;margin:20px 0 8px;}
-@media(max-width:600px) {#who {width:calc(100vw - 16px);padding:16px;max-height:94dvh;} .settings-field {grid-template-columns:1fr;gap:6px;} .decisions-presets {grid-template-columns:1fr;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
+@media(max-width:600px) {#who {top:3dvh; width:calc(100vw - 16px); padding:16px; max-height:94dvh;} #who .settings-tabs .tab, #who .settings-tabs .tab[aria-selected="true"] {padding:8px 10px 10px; font-size:13px;} .settings-field {grid-template-columns:1fr;gap:6px;} .decisions-presets {grid-template-columns:1fr;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
 /* Only the toolbar's bulk accept is orange (Academy terracotta). It has exactly the size, shape and hover of its
    siblings (stats, new thread): no lift, no shadow. Every per-row, chat and Screens accept stays the standard green
    primary button; .accept-button there is only a marker. */
@@ -709,7 +713,7 @@ dialog.fv::backdrop{background:#292d2766}
 .md-code{max-width:100%;overflow-wrap:normal}.md-code code{font:inherit}
 .md-tw{max-width:100%}.md-t .md-align-left{text-align:left}.md-t .md-align-center{text-align:center}.md-t .md-align-right{text-align:right}
 .sum-body,.scr-body,.scr-fulltext{white-space:normal;min-width:0;overflow-wrap:anywhere}
-.scr-body{max-height:17em;overflow:hidden;font-size:15px;line-height:1.55}
+.scr-body{font-size:15px;line-height:1.55}
 .scr-fulltext a{color:var(--green)}
 .sum-body>:first-child,.scr-body>:first-child,.scr-fulltext>:first-child{margin-top:0}
 

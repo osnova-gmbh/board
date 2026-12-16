@@ -620,10 +620,16 @@ class H(BaseHTTPRequestHandler):
             # the page's script and style; only these names, never a path from the request
             name, ctype = STATIC[self.path.split("?", 1)[0]]
             body = pagefiles.read("static/" + name)      # as of the last commit: a half-saved edit never reaches the page
+            use_gzip = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=4)
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -747,12 +753,48 @@ class H(BaseHTTPRequestHandler):
             self._json(200, selfupdate.view())
         elif url.path == "/api/health":
             self._json(200, selfupdate.health_info())
-        elif self.path == "/api/state":
-            # what the page shows (board/payload.py), not the whole state.json
+        elif url.path == "/api/storage":
+            from . import storage
+            pq = parse_qs(url.query)
+            raw_cats: list[str] = []
+            for key in ("category", "categories"):
+                for item in pq.get(key) or []:
+                    raw_cats.extend(part.strip() for part in item.split(",") if part.strip())
+            invalid = [c for c in raw_cats if c not in storage.CATEGORIES]
+            if invalid:
+                return self._json(400, {"error": "unknown storage category: " + ", ".join(invalid)})
+            pressure_q = (pq.get("pressure") or [""])[0].strip().lower() or None
+            if pressure_q is not None and pressure_q not in ("ok", "warn", "critical"):
+                return self._json(400, {"error": "pressure must be ok, warn, or critical"})
+            try:
+                report = storage.inventory(categories=raw_cats or None, pressure_override=pressure_q)
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't inspect storage: {type(e).__name__}"})
+            self._json(200, report)
+        elif url.path == "/api/state":
+            # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
+            lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
             with store.lock:
                 store.clear_expired_snoozes()
-                page = payload.page_state(store.state)
+                page = payload.page_state(store.state, lazy=lazy, use_db=lazy)
             self._json(200, page)
+        elif url.path == "/api/threads":
+            pq = parse_qs(url.query)
+            tid = (pq.get("thread") or [""])[0]
+            tab = (pq.get("tab") or [""])[0]
+            if tid:
+                with store.lock:
+                    if tid not in store.state["threads"]:
+                        return self._json(404, {"error": "no such thread"})
+                    store.clear_expired_snoozes()
+                    out = payload.page_state(store.state, only_tid=tid, use_db=True)
+                return self._json(200, out)
+            if tab not in ("done", "all", "waiting"):
+                return self._json(400, {"error": "tab must be done, all, or waiting"})
+            with store.lock:
+                store.clear_expired_snoozes()
+                out = payload.page_state(store.state, tabs={tab}, use_db=True)
+            return self._json(200, out)
         elif url.path == "/api/threads/cloud-request":
             from . import cloudturns
             tid = (parse_qs(url.query).get("thread") or [""])[0]
@@ -908,7 +950,7 @@ class H(BaseHTTPRequestHandler):
                              "your goal and report.")
         if dismiss_guard is not None:
             from . import delivery
-            delivery.release_dismissed_guard(*dismiss_guard)
+            delivery.release_dismissed_guard(*dismiss_guard, require_done=True)
         store.save_and_push()
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
@@ -1288,6 +1330,31 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/run-settings":
             why = runsettings.save(body.get("key"), body.get("value"), body.get("reset") is True)
             return self._json(400 if why else 200, {"error": why} if why else runsettings.describe())
+        if self.path == "/api/storage/cleanup":
+            from . import storage
+            raw_dry = body.get("dry_run", True)
+            if not isinstance(raw_dry, bool):
+                return self._json(400, {"error": "dry_run must be a boolean"})
+            raw_cats = body.get("categories")
+            cats: list[str] | None = None
+            if raw_cats is not None:
+                if not isinstance(raw_cats, list) or not all(isinstance(c, str) for c in raw_cats):
+                    return self._json(400, {"error": "categories must be a list of category names"})
+                cats = [c.strip() for c in raw_cats if c.strip()]
+                invalid = [c for c in cats if c not in storage.CATEGORIES]
+                if invalid:
+                    return self._json(400, {"error": "unknown storage category: " + ", ".join(invalid)})
+            raw_pressure = body.get("pressure")
+            pressure_arg: str | None = None
+            if raw_pressure is not None and raw_pressure != "":
+                if not isinstance(raw_pressure, str) or raw_pressure.strip().lower() not in ("ok", "warn", "critical"):
+                    return self._json(400, {"error": "pressure must be ok, warn, or critical"})
+                pressure_arg = raw_pressure.strip().lower()
+            try:
+                report = storage.prune(dry_run=raw_dry, categories=cats, pressure_override=pressure_arg)
+            except Exception as e:
+                return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
+            return self._json(200, report)
         if self.path == "/api/decision-preset":
             before = policy.signature()
             why = runsettings.apply_decision_preset(body.get("preset"))
@@ -2222,6 +2289,37 @@ class H(BaseHTTPRequestHandler):
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
+        if self.path == "/api/resume-held":        # Settings -> Runs: resume all user-held non-done threads
+            to_resume: list[tuple[str, str, Any]] = []
+            with store.lock:
+                for tid, t in list(store.state["threads"].items()):
+                    if tid == "ORCH" or t.get("status") == "done" or t.get("driver") != "board":
+                        continue
+                    h = holds.hold_of(t)
+                    is_user_hold = bool(h and h.get("by") == "user")
+                    if not (is_user_hold or t.get("held")):
+                        continue
+                    if is_user_hold:
+                        self._lift_hold(tid, t)
+                    queued_msg = next((m for m in store.state["messages"]
+                                       if m.get("thread") == tid and m.get("state") == "queued"), None)
+                    prompt = ("Board: start this thread." if t.get("held")
+                              else "The hold is lifted: continue where you stopped.")
+                    to_resume.append((tid, prompt, queued_msg))
+            store.save_and_push()
+            resumed: list[str] = []
+            errors: list[str] = []
+            for tid, prompt, queued_msg in to_resume:
+                if queued_msg is not None:
+                    resumed.append(tid)
+                    _after_send(tid, queued_msg)
+                    continue
+                msg = threads.enqueue(tid, prompt, principal="user", via="button")
+                if msg is not None:
+                    resumed.append(tid)
+                else:
+                    errors.append(tid)
+            return self._json(200, {"ok": True, "resumed": resumed, "errors": errors})
         if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
             selfupdate.seen()
             return self._json(200, {"ok": True})

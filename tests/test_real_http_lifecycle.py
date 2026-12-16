@@ -241,7 +241,8 @@ class Lifecycle(BoardCase):
 
             initial = reader.submit(frame).result(timeout=6)
             self.assertIs(initial["full"], True)
-            self.assertEqual(initial["threads"]["T"]["status"], "done")
+            self.assertNotIn("T", initial["threads"])
+            self.assertEqual(initial["tabCounts"]["done"], 1)
             self.assertEqual(initial["messages"], [])
             self.assertEqual(initial["permissions"], [])
             self.assertEqual(initial["alwaysAllowed"], {})
@@ -252,7 +253,7 @@ class Lifecycle(BoardCase):
             self.assertNotIn("full", diff)
             self.assertEqual(diff["seq"], initial["seq"] + 1)
             self.assertEqual(diff["threads"]["set"]["T"]["status"], "need")
-            self.assertEqual(diff["messages"]["set"], self.history[-1:])
+            self.assertEqual(diff["messages"]["set"], self.history[-2:])
         client.close()
         # A FIN can take two writes to surface. Wake the handler without waiting for heartbeats.
         deadline = time.monotonic() + 3

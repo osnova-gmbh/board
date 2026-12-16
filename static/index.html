@@ -63,9 +63,8 @@
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
         <div role="menu" id="board-menu" hidden>
           <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
-          <button role="menuitem" data-menu="rounds" title="the orchestrator looks over the threads that need attention and acts on them">review round: every 15 min</button>
-          <button role="menuitem" data-menu="restart">restart board</button>
-          <button role="menuitem" data-menu="update" id="menu-update" hidden>update now</button>
+          <button role="menuitem" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
+          <button role="menuitem" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
           <button role="menuitem" data-menu="stop-all">stop all agents</button>
           <div class="menu-note" id="menu-note" hidden></div>
           <div class="menu-ver" id="menu-ver" hidden></div>
@@ -77,7 +76,6 @@
     <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
     <div class="table-container">
       <table>
-        <caption id="waiting-actions" hidden><button class="qb" id="resume-held" type="button">resume held</button></caption>
         <thead><tr><th>thread</th><th><span class="goal-heading">goal · where it stands<button id="group-batches" type="button" aria-pressed="false" aria-label="Group multi-thread batches" title="Group multi-thread batches"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h8"/></svg></button></span></th><th>next</th><th>action</th><th>updated</th></tr></thead>
         <tbody id="rows"><tr><td colspan="5"><div class="empty"><strong>loading the threads</strong><p>the orchestrator keeps this list current. it appears here as soon as the store answers.</p></div></td></tr></tbody>
       </table>
