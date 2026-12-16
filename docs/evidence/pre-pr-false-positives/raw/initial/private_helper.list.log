@@ -1,0 +1,19 @@
+Base: origin/main (merge-base 768541c5c294)
+Changed files (1): board/payload.py
+Discovered tests (15):
+  - tests/test_antigravity_approval_boundary.py (imports board.payload)
+  - tests/test_approval_metadata_boundary.py (imports board.payload)
+  - tests/test_durability_wave3a.py (imports board.payload)
+  - tests/test_frontend_wave5a.py (imports board.payload)
+  - tests/test_fuzz_invariants.py (imports board.payload)
+  - tests/test_page_payload.py (imports board.payload; symbol thread_view)
+  - tests/test_queued_message_and_card.py (imports board.payload)
+  - tests/test_real_http_lifecycle.py (imports board.payload)
+  - tests/test_review_rounds.py (imports board.payload)
+  - tests/test_stagnant_waiting_surface.py (imports board.payload)
+  - tests/test_state_size.py (imports board.payload; path board/payload.py; file payload.py)
+  - tests/test_stats.py (imports board.payload)
+  - tests/test_stop_projection.py (imports board.payload)
+  - tests/test_trunk_webhooks.py (imports board.payload)
+  - tests/test_cloud_reviews_t625.py (path board/payload.py; file payload.py)
+Browser tests (9): tests/browser/test_answer_controls.py, tests/browser/test_concurrency_steering_ui.py, tests/browser/test_file_reader.py, tests/browser/test_local_worktree.py, tests/browser/test_markdown.py, tests/browser/test_relay_provenance.py, tests/browser/test_rename.py, tests/browser/test_senders.py, tests/browser/test_ui_e2e.py

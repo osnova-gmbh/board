@@ -1,0 +1,1048 @@
+[pre-pr-check] Comparing HEAD (768541c5c294) vs origin/main (merge-base 768541c5c294): 1 changed file(s), 60 affected test file(s).
+[pre-pr-check]   * tests/test_agent_boundaries.py (imports board.web; route /api/policy)
+[pre-pr-check]   * tests/test_batches.py (imports board.web)
+[pre-pr-check]   * tests/test_board_menu.py (imports board.web; route /api/policy; route /api/run-settings)
+[pre-pr-check]   * tests/test_board_own_routes.py (imports board.web; route /api/policy; path board/web.py)
+[pre-pr-check]   * tests/test_board_skills_marketplace.py (route /api/engines; route /api/update)
+[pre-pr-check]   * tests/test_bridge_restart.py (imports board.web)
+[pre-pr-check]   * tests/test_cards_say_something.py (imports board.web)
+[pre-pr-check]   * tests/test_close_in_words.py (imports board.web)
+[pre-pr-check]   * tests/test_cloud_default.py (imports board.web)
+[pre-pr-check]   * tests/test_cloud_skills.py (imports board.web)
+[pre-pr-check]   * tests/test_cloud_threads.py (imports board.web)
+[pre-pr-check]   * tests/test_cloud_turn_reconnect.py (imports board.web)
+[pre-pr-check]   * tests/test_codex_local_work.py (imports board.web)
+[pre-pr-check]   * tests/test_decision_engine.py (imports board.web)
+[pre-pr-check]   * tests/test_decisions_presets_and_env.py (route /api/run-settings)
+[pre-pr-check]   * tests/test_dual_environment_workflow.py (references board.web; route /api/health)
+[pre-pr-check]   * tests/test_durability_wave3a.py (imports board.web)
+[pre-pr-check]   * tests/test_engine_per_thread.py (imports board.web; route /api/engines; route /api/folders)
+[pre-pr-check]   * tests/test_fewer_questions.py (imports board.web)
+[pre-pr-check]   * tests/test_file_links.py (imports board.web; route /api/file)
+[pre-pr-check]   * tests/test_followups.py (imports board.web)
+[pre-pr-check]   * tests/test_fuzz_invariants.py (imports board.web)
+[pre-pr-check]   * tests/test_gh_calls.py (imports board.web; route /api/github)
+[pre-pr-check]   * tests/test_hold.py (imports board.web)
+[pre-pr-check]   * tests/test_index_ui.py (route /api/policy; route /api/stats; route /api/stats/compare)
+[pre-pr-check]   * tests/test_local_worktree.py (imports board.web)
+[pre-pr-check]   * tests/test_message_via.py (imports board.web)
+[pre-pr-check]   * tests/test_mobile_auth.py (imports board.web; route /api/policy; route /api/run-settings)
+[pre-pr-check]   * tests/test_never_touch.py (imports board.web; route /api/policy)
+[pre-pr-check]   * tests/test_orch_discard.py (imports board.web)
+[pre-pr-check]   * tests/test_orch_intake.py (imports board.web)
+[pre-pr-check]   * tests/test_order_ids.py (imports board.web)
+[pre-pr-check]   * tests/test_page_payload.py (imports board.web)
+[pre-pr-check]   * tests/test_periods.py (imports board.web; route /api/stats; route /api/stats/baselines)
+[pre-pr-check]   * tests/test_policy_flow.py (imports board.web)
+[pre-pr-check]   * tests/test_queue_delivery.py (imports board.web)
+[pre-pr-check]   * tests/test_queued_compact.py (imports board.web)
+[pre-pr-check]   * tests/test_queued_message_and_card.py (imports board.web)
+[pre-pr-check]   * tests/test_real_http_lifecycle.py (imports board.web)
+[pre-pr-check]   * tests/test_relay_http.py (route /api/policy)
+[pre-pr-check]   * tests/test_remote_delivery.py (imports board.web)
+[pre-pr-check]   * tests/test_repo_rules.py (imports board.web; route /api/policy)
+[pre-pr-check]   * tests/test_review_limit.py (imports board.web)
+[pre-pr-check]   * tests/test_review_rounds.py (imports board.web)
+[pre-pr-check]   * tests/test_save_when_state_is_held.py (route /api/update)
+[pre-pr-check]   * tests/test_scorecard.py (imports board.web; route /api/stats; route /api/stats/quality)
+[pre-pr-check]   * tests/test_security.py (imports board.web; route /api/history; route /api/safe)
+[pre-pr-check]   * tests/test_security_http.py (route /api/history; route /api/policy; route /api/stats)
+[pre-pr-check]   * tests/test_self_update.py (imports board.web)
+[pre-pr-check]   * tests/test_signals_telemetry_review_wave5b.py (imports board.web; route /api/stats; route /api/stats/quality)
+[pre-pr-check]   * tests/test_stagnant_waiting_surface.py (imports board.web)
+[pre-pr-check]   * tests/test_start_when.py (imports board.web)
+[pre-pr-check]   * tests/test_stats.py (imports board.web; route /api/stats)
+[pre-pr-check]   * tests/test_status_and_routing.py (imports board.web)
+[pre-pr-check]   * tests/test_steering.py (imports board.web)
+[pre-pr-check]   * tests/test_structural_watchdog.py (route /api/update)
+[pre-pr-check]   * tests/test_t908_orch_autosteer_and_closing_format.py (imports board.web)
+[pre-pr-check]   * tests/test_token_counts.py (imports board.web; route /api/stats; route /api/stats/tokens)
+[pre-pr-check]   * tests/test_trunk_webhooks.py (imports board.web)
+[pre-pr-check]   * tests/test_unanswered_cards.py (imports board.web)
+[pre-pr-check]   (capped 12 lower-priority file(s) via --max-tests=60)
+[pre-pr-check] ==> ruff: ruff check .
+All checks passed!
+[pre-pr-check] ==> mypy==2.5.0: uvx --with pydantic mypy==2.5.0
+Success: no issues found in 123 source files
+[pre-pr-check] ==> mypy==2.5.0 --platform win32: uvx --with pydantic mypy==2.5.0 --platform win32
+Success: no issues found in 123 source files
+[pre-pr-check] ==> node --check static/board.js: node --check static/board.js
+[pre-pr-check] ==> check_encoding.py: /workspace/osnova-gmbh/board/.venv/bin/python -I scripts/check_encoding.py
+[pre-pr-check] ==> check_test_quality.py: /workspace/osnova-gmbh/board/.venv/bin/python -I scripts/check_test_quality.py origin/main HEAD
+Tests: total=0, pure source-grep=0, FakeRequest=0, real HTTP/subprocess/browser=0
+Production lines changed: 0. Added assertions: 0 (0 source greps).
+[pre-pr-check] ==> strict telemetry (wave5b): /workspace/osnova-gmbh/board/.venv/bin/python -I tests/test_signals_telemetry_review_wave5b.py
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 1.072s
+
+OK
+[pre-pr-check] ==> pytest batch 1/1 (60 files): /workspace/osnova-gmbh/board/.venv/bin/python -m pytest tests/test_agent_boundaries.py tests/test_batches.py tests/test_board_menu.py tests/test_board_own_routes.py tests/test_board_skills_marketplace.py tests/test_bridge_restart.py tests/test_cards_say_something.py tests/test_close_in_words.py tests/test_cloud_default.py tests/test_cloud_skills.py tests/test_cloud_threads.py tests/test_cloud_turn_reconnect.py tests/test_codex_local_work.py tests/test_decision_engine.py tests/test_decisions_presets_and_env.py tests/test_dual_environment_workflow.py tests/test_durability_wave3a.py tests/test_engine_per_thread.py tests/test_fewer_questions.py tests/test_file_links.py tests/test_followups.py tests/test_fuzz_invariants.py tests/test_gh_calls.py tests/test_hold.py tests/test_index_ui.py tests/test_local_worktree.py tests/test_message_via.py tests/test_mobile_auth.py tests/test_never_touch.py tests/test_orch_discard.py tests/test_orch_intake.py tests/test_order_ids.py tests/test_page_payload.py tests/test_periods.py tests/test_policy_flow.py tests/test_queue_delivery.py tests/test_queued_compact.py tests/test_queued_message_and_card.py tests/test_real_http_lifecycle.py tests/test_relay_http.py tests/test_remote_delivery.py tests/test_repo_rules.py tests/test_review_limit.py tests/test_review_rounds.py tests/test_save_when_state_is_held.py tests/test_scorecard.py tests/test_security.py tests/test_security_http.py tests/test_self_update.py tests/test_signals_telemetry_review_wave5b.py tests/test_stagnant_waiting_surface.py tests/test_start_when.py tests/test_stats.py tests/test_status_and_routing.py tests/test_steering.py tests/test_structural_watchdog.py tests/test_t908_orch_autosteer_and_closing_format.py tests/test_token_counts.py tests/test_trunk_webhooks.py tests/test_unanswered_cards.py -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [  3%]
+.....................................uuuuuuuuuu.uuuuuu.................. [  6%]
+........................................................................ [ 10%]
+......................................uuuuuuuuu.uuuu..uuuuuuuuuuuuuu.... [ 12%]
+.........................uuuu........................................... [ 16%]
+.............uuu.uuuuuuuuuuuuuuuuuuuu.uu.uuuuuuu........................ [ 18%]
+........................................................................ [ 22%]
+....................uuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu...uuu.. [ 23%]
+.uuu..................................................................uu [ 27%]
+.uu................................uuuu........uu.uu.u.u.....uuuu...uu.. [ 30%]
+.uuuuu.................................................................. [ 33%]
+........................................................................ [ 37%]
+........................................................................ [ 41%]
+....uuuuu.............uu........................uuuuu...uuu..uuuuuuuuu.. [ 43%]
+........................................................................ [ 47%]
+........................................................................ [ 51%]
+........................................................................ [ 55%]
+........................................................................ [ 59%]
+........................................................................ [ 62%]
+........................................................................ [ 66%]
+........................................................................ [ 70%]
+..uuuuuuuu.uuuuuuuu..uu.....u.uuuu...............................uuuuuuu [ 72%]
+....................uuuuuu.uuuuuuuu.uuuuuu.uuuuuuu.uuuuuu.uuu........... [ 74%]
+...........uuu.uuuu..uu..uuuuuuuuuuuuu.uuuuuu.uuuuuuuuu.uuuuuuu...uuuuu. [ 75%]
+uuuuuuu..............uuu.uuuuuuu..........uuu.uuuuuuu.uuuu.uuu........uu [ 77%]
+uu........................uuuuu..uuuuuuuuuuuu.uuuuuuuuuuu.uuuuuu........ [ 79%]
+....uuuuuu......................uuu..................................... [ 83%]
+........................................................................ [ 86%]
+...............................uuuuuuuuuu............................... [ 90%]
+..uu................uu..........................uuuuuuu.uuuuuuuuuuuuuuuu [ 92%]
+uuuuuuuu...uuuuu..uu..uu..uuuuuuu..u...u.....uuuu....................... [ 94%]
+.................uuuu.....uuuuuuu....................................... [ 97%]
+..................uu..........uu.uu.u...uuuuuuu.uuuuuu...uuuuuuuuuuuu.   [100%]
+1891 passed, 483 subtests passed in 185.63s (0:03:05)
+[pre-pr-check] ==> browser tests (9 files): /workspace/osnova-gmbh/board/.venv/bin/python -m pytest tests/browser/test_answer_controls.py tests/browser/test_concurrency_steering_ui.py tests/browser/test_file_reader.py tests/browser/test_local_worktree.py tests/browser/test_markdown.py tests/browser/test_relay_provenance.py tests/browser/test_rename.py tests/browser/test_senders.py tests/browser/test_ui_e2e.py -q -p no:cacheprovider
+......FF...FF.....FFFF..................FF..................F.....F      [100%]
+=================================== FAILURES ===================================
+___________________________ test_live_markdown[1440] ___________________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_live_markdown_1440_0')
+width = 1440
+
+    @pytest.mark.parametrize('width', [1440, 390])
+    def test_live_markdown(tmp_path, width):
+        data = tmp_path / 'data'
+        build(data)
+        source = tmp_path / 'board' / 'web.py'
+        source.parent.mkdir()
+        source.write_text(''.join(f'# source line {n}\n' for n in range(1, 81)))
+        path = data / 'state.json'
+        state = json.loads(path.read_text())
+        state['threads'] = {k: v for k, v in state['threads'].items() if k in ('ORCH', 'T509')}
+        state['permissions'] = []
+        state['messages'] = [dict(id='markdown', thread='T509', state='answered', at='2026-01-01T00:00:00Z',
+                                  answeredAt='2026-01-01T00:01:00Z', text='# Request\n\n- Render this report', title='Markdown report',
+                                  summary=MARKDOWN, answer=MARKDOWN),
+                             dict(id='reply', thread='T509', state='steered', at='2026-01-01T00:02:00Z',
+                                  text='A follow-up', reply=MARKDOWN)]
+        state['threads']['T509'].update(title='Markdown verification', needs='Review the formatted answer', run='idle', cwd=str(tmp_path))
+        path.write_text(json.dumps(state))
+        OUT.mkdir(parents=True, exist_ok=True)
+        with server(data) as (url, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            context = browser.new_context(base_url=url, viewport={'width': width, 'height': 1000},
+                                          record_video_dir=OUT / 'markdown-videos')
+>           page = context.new_page()
+                   ^^^^^^^^^^^^^^^^^^
+
+tests/browser/test_markdown.py:123: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad8541a00>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad83e0ae0>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:46419
+___________________________ test_live_markdown[390] ____________________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_live_markdown_390_0')
+width = 390
+
+    @pytest.mark.parametrize('width', [1440, 390])
+    def test_live_markdown(tmp_path, width):
+        data = tmp_path / 'data'
+        build(data)
+        source = tmp_path / 'board' / 'web.py'
+        source.parent.mkdir()
+        source.write_text(''.join(f'# source line {n}\n' for n in range(1, 81)))
+        path = data / 'state.json'
+        state = json.loads(path.read_text())
+        state['threads'] = {k: v for k, v in state['threads'].items() if k in ('ORCH', 'T509')}
+        state['permissions'] = []
+        state['messages'] = [dict(id='markdown', thread='T509', state='answered', at='2026-01-01T00:00:00Z',
+                                  answeredAt='2026-01-01T00:01:00Z', text='# Request\n\n- Render this report', title='Markdown report',
+                                  summary=MARKDOWN, answer=MARKDOWN),
+                             dict(id='reply', thread='T509', state='steered', at='2026-01-01T00:02:00Z',
+                                  text='A follow-up', reply=MARKDOWN)]
+        state['threads']['T509'].update(title='Markdown verification', needs='Review the formatted answer', run='idle', cwd=str(tmp_path))
+        path.write_text(json.dumps(state))
+        OUT.mkdir(parents=True, exist_ok=True)
+        with server(data) as (url, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            context = browser.new_context(base_url=url, viewport={'width': width, 'height': 1000},
+                                          record_video_dir=OUT / 'markdown-videos')
+>           page = context.new_page()
+                   ^^^^^^^^^^^^^^^^^^
+
+tests/browser/test_markdown.py:123: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad861b9e0>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad8383060>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:48055
+______________________________ test_senders[1440] ______________________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_senders_1440_0')
+width = 1440
+
+    @pytest.mark.parametrize("width", [1440, 390])
+    def test_senders(tmp_path, width):
+        db = SqliteBoardStore(tmp_path / "board.db")
+        note = "From T832 (a thread's note, not the user's words): Batch note correction"
+        threads = {tid: dict(id=tid, title=tid, engine="claude", driver="board", cwd=str(tmp_path), status="need",
+                             needs="Check the notes", run="idle", updated="2026-01-01T00:00:00Z") for tid in ("ORCH", "T832")}
+        threads["ORCH"]["kind"] = "orch"
+        db.write_state(dict(threads=threads, permissions=[], messages=[
+            dict(id="order", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:30:00Z", text="Check orders",
+                 decider="orchestrator", ref="abcd", summary="OK.", answer="OK."),
+            dict(id="engine", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:31:00Z", text="Check decisions",
+                 decider="engine", by_orch=True, ref="efgh", summary="OK.", answer="OK."),
+            dict(id="old", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:35:00Z", text=note, summary="Recorded.", answer="Recorded."),
+            dict(id="lost", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:36:00Z", text="Unmarked", summary="OK.", answer="OK.")]))
+        with server(tmp_path, claude=tmp_path / "absent") as (url, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            ctx = browser.new_context(base_url=url, viewport={"width": width, "height": 900}, record_video_dir=OUT / "sender-videos")
+>           page = ctx.new_page()
+                   ^^^^^^^^^^^^^^
+
+tests/browser/test_senders.py:43: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad8443680>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad443f4c0>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:46465
+______________________________ test_senders[390] _______________________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_senders_390_0')
+width = 390
+
+    @pytest.mark.parametrize("width", [1440, 390])
+    def test_senders(tmp_path, width):
+        db = SqliteBoardStore(tmp_path / "board.db")
+        note = "From T832 (a thread's note, not the user's words): Batch note correction"
+        threads = {tid: dict(id=tid, title=tid, engine="claude", driver="board", cwd=str(tmp_path), status="need",
+                             needs="Check the notes", run="idle", updated="2026-01-01T00:00:00Z") for tid in ("ORCH", "T832")}
+        threads["ORCH"]["kind"] = "orch"
+        db.write_state(dict(threads=threads, permissions=[], messages=[
+            dict(id="order", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:30:00Z", text="Check orders",
+                 decider="orchestrator", ref="abcd", summary="OK.", answer="OK."),
+            dict(id="engine", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:31:00Z", text="Check decisions",
+                 decider="engine", by_orch=True, ref="efgh", summary="OK.", answer="OK."),
+            dict(id="old", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:35:00Z", text=note, summary="Recorded.", answer="Recorded."),
+            dict(id="lost", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:36:00Z", text="Unmarked", summary="OK.", answer="OK.")]))
+        with server(tmp_path, claude=tmp_path / "absent") as (url, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            ctx = browser.new_context(base_url=url, viewport={"width": width, "height": 900}, record_video_dir=OUT / "sender-videos")
+>           page = ctx.new_page()
+                   ^^^^^^^^^^^^^^
+
+tests/browser/test_senders.py:43: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad83fcef0>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad4470d60>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:37345
+____________________ test_settings_four_tabs_persist[1440] _____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_settings_four_tabs_persis0')
+viewport_width = 1440
+
+    @pytest.mark.parametrize("viewport_width", [1440, 390])
+    def test_settings_four_tabs_persist(tmp_path, viewport_width):
+        OUT.mkdir(parents=True, exist_ok=True)
+        screenshots = []
+        with server(tmp_path) as (url, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            context = browser.new_context(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844},
+                                          record_video_dir=OUT / "settings-videos")
+>           page = context.new_page()
+                   ^^^^^^^^^^^^^^^^^^
+
+tests/browser/test_ui_e2e.py:659: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad8a1d1f0>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad8383740>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:40937
+_____________________ test_settings_four_tabs_persist[390] _____________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_settings_four_tabs_persis1')
+viewport_width = 390
+
+    @pytest.mark.parametrize("viewport_width", [1440, 390])
+    def test_settings_four_tabs_persist(tmp_path, viewport_width):
+        OUT.mkdir(parents=True, exist_ok=True)
+        screenshots = []
+        with server(tmp_path) as (url, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            context = browser.new_context(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844},
+                                          record_video_dir=OUT / "settings-videos")
+>           page = context.new_page()
+                   ^^^^^^^^^^^^^^^^^^
+
+tests/browser/test_ui_e2e.py:659: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad8a48500>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad82d9440>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:59899
+_________________ test_stop_projection_http_and_restart[1440] __________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_stop_projection_http_and_0')
+viewport_width = 1440
+
+    @pytest.mark.parametrize("viewport_width", [1440, 390])
+    def test_stop_projection_http_and_restart(tmp_path, viewport_width):
+        """The real state endpoint adds observations without persisting or releasing legacy stops."""
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        future = "2099-01-01T00:00:00Z"
+        patches = {
+            "T1": {"hold": {"by": "user", "why": "keep stopped", "at": stamp}},
+            "T2": {"hold": {"by": "orchestrator", "why": "judge", "at": stamp}},
+            "T3": {"handoff": {"item": "route work", "why": "external access", "at": stamp}},
+            "T4": {"waitFor": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+            "T5": {"startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+            "T6": {"snoozeUntil": future},
+            "T7": {"held": True},
+            "T8": {"parked": {"on": "outside", "note": "external report", "at": stamp}},
+            "T9": {"hold": {"by": "user", "why": "chain", "at": stamp},
+                   "startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp},
+                   "waitFor": {"text": "external report", "conds": [{"at": future}], "set": stamp},
+                   "parked": {"on": "outside", "note": "report", "at": stamp}},
+        }
+        patches.update({
+            "T10": {"waitingReview": "T12", "complete": True, "needs": "old question",
+                    "parked": {"on": "you", "note": "old park", "at": stamp}},
+            "T11": {"waitingProbe": "T13", "needs": "waiting for probe T13"},
+        })
+        expected = {"T1": ("hold", "user"), "T2": ("hold", "orchestrator"), "T3": ("needs", "orchestrator"),
+                    "T4": ("wait", "board"), "T5": ("wait", "board"), "T6": ("hold", "user"),
+                    "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
+        expected.update({"T10": ("wait", "board"), "T11": ("wait", "board")})
+        threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
+                         "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+        for child, kind in (("T12", "review"), ("T13", "probe")):
+            threads[child] = {"id": child, "kind": kind, "status": "need", "driver": "board", "run": "idle",
+                              "hold": {"by": "user", "why": "isolated child", "at": stamp}}
+        # Keep the real event loop running without launching an unrelated provider.
+        threads["ORCH"] = {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
+                           "hold": {"by": "user", "why": "isolated projection trial", "at": stamp}}
+        messages = [{"id": f"m{tid}", "thread": tid, "text": "waiting turn", "state": state}
+                    for tid, state in (("T4", "pending"), ("T5", "queued"), ("T7", "queued"), ("T9", "queued"))]
+        path = tmp_path / "state.json"
+        path.write_text(json.dumps({"threads": threads, "messages": messages, "permissions": []}), encoding="utf-8")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            for restart in range(2):
+                with server(tmp_path, reset=restart == 0) as (url, _):
+                    OUT.mkdir(parents=True, exist_ok=True)
+                    baseline = json.loads(path.read_text(encoding="utf-8"))
+                    ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
+                                              record_video_dir=OUT / "projection-videos")
+>                   page = ctx.new_page()
+                           ^^^^^^^^^^^^^^
+
+tests/browser/test_ui_e2e.py:857: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad8a45be0>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad88e4040>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:34913
+__________________ test_stop_projection_http_and_restart[390] __________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_stop_projection_http_and_1')
+viewport_width = 390
+
+    @pytest.mark.parametrize("viewport_width", [1440, 390])
+    def test_stop_projection_http_and_restart(tmp_path, viewport_width):
+        """The real state endpoint adds observations without persisting or releasing legacy stops."""
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        future = "2099-01-01T00:00:00Z"
+        patches = {
+            "T1": {"hold": {"by": "user", "why": "keep stopped", "at": stamp}},
+            "T2": {"hold": {"by": "orchestrator", "why": "judge", "at": stamp}},
+            "T3": {"handoff": {"item": "route work", "why": "external access", "at": stamp}},
+            "T4": {"waitFor": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+            "T5": {"startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp}},
+            "T6": {"snoozeUntil": future},
+            "T7": {"held": True},
+            "T8": {"parked": {"on": "outside", "note": "external report", "at": stamp}},
+            "T9": {"hold": {"by": "user", "why": "chain", "at": stamp},
+                   "startWhen": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp},
+                   "waitFor": {"text": "external report", "conds": [{"at": future}], "set": stamp},
+                   "parked": {"on": "outside", "note": "report", "at": stamp}},
+        }
+        patches.update({
+            "T10": {"waitingReview": "T12", "complete": True, "needs": "old question",
+                    "parked": {"on": "you", "note": "old park", "at": stamp}},
+            "T11": {"waitingProbe": "T13", "needs": "waiting for probe T13"},
+        })
+        expected = {"T1": ("hold", "user"), "T2": ("hold", "orchestrator"), "T3": ("needs", "orchestrator"),
+                    "T4": ("wait", "board"), "T5": ("wait", "board"), "T6": ("hold", "user"),
+                    "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
+        expected.update({"T10": ("wait", "board"), "T11": ("wait", "board")})
+        threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
+                         "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+        for child, kind in (("T12", "review"), ("T13", "probe")):
+            threads[child] = {"id": child, "kind": kind, "status": "need", "driver": "board", "run": "idle",
+                              "hold": {"by": "user", "why": "isolated child", "at": stamp}}
+        # Keep the real event loop running without launching an unrelated provider.
+        threads["ORCH"] = {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
+                           "hold": {"by": "user", "why": "isolated projection trial", "at": stamp}}
+        messages = [{"id": f"m{tid}", "thread": tid, "text": "waiting turn", "state": state}
+                    for tid, state in (("T4", "pending"), ("T5", "queued"), ("T7", "queued"), ("T9", "queued"))]
+        path = tmp_path / "state.json"
+        path.write_text(json.dumps({"threads": threads, "messages": messages, "permissions": []}), encoding="utf-8")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            for restart in range(2):
+                with server(tmp_path, reset=restart == 0) as (url, _):
+                    OUT.mkdir(parents=True, exist_ok=True)
+                    baseline = json.loads(path.read_text(encoding="utf-8"))
+                    ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
+                                              record_video_dir=OUT / "projection-videos")
+>                   page = ctx.new_page()
+                           ^^^^^^^^^^^^^^
+
+tests/browser/test_ui_e2e.py:857: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad8bc8080>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad8899940>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:36555
+________________ test_theme_surfaces_and_persistence[1440-900] _________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_theme_surfaces_and_persis0')
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7f4ad8b70980>, _basetemp=PosixPath('/tmp/pytest-of-agent/pytest-21'), _retention_count=3, _retention_policy='all')
+width = 1440, height = 900
+
+    @pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+    def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, height):
+        OUT.mkdir(parents=True, exist_ok=True)
+        build(tmp_path)
+        path = tmp_path / "state.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        state["threads"]["T503"]["title"] = "Review customer export permissions"
+        work = tmp_path_factory.mktemp(f"theme-work-{width}")
+        state["threads"]["T503"]["cwd"] = str(work)
+        (work / "theme-notes.md").write_text("# Export review\n\nReady for review.\n\n```python\nprint('verified')\n```\n", encoding="utf-8")
+        state["batches"] = {"theme-batch": {"id": "theme-batch", "topic": "Evening review"}}
+        for tid in ("T507", "T509"):
+            state["threads"][tid]["batch"] = "theme-batch"
+        state["threads"]["T508"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
+        state["messages"].append({"id": "theme-code", "thread": "T503", "state": "answered", "at": state["threads"]["T503"]["updated"],
+                                  "answeredAt": state["threads"]["T503"]["updated"],
+                                  "text": "Inspect the export", "answer": "Export verified. See `theme-notes.md`.\n\n```python\nprint('ready for review')\n```"})
+        path.write_text(json.dumps(state), encoding="utf-8")
+        screenshots, contrasts, errors = [], [], []
+        with theme_permission_run(tmp_path, state), server(tmp_path) as (url, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            context = browser.new_context(base_url=url, viewport={"width": width, "height": height},
+                                          record_video_dir=OUT / "theme-videos")
+>           page = context.new_page()
+                   ^^^^^^^^^^^^^^^^^^
+
+tests/browser/test_ui_e2e.py:1251: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad83fc920>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad8393060>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:54961
+_________________ test_theme_surfaces_and_persistence[390-844] _________________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_theme_surfaces_and_persis1')
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x7f4ad8b70980>, _basetemp=PosixPath('/tmp/pytest-of-agent/pytest-21'), _retention_count=3, _retention_policy='all')
+width = 390, height = 844
+
+    @pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+    def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, height):
+        OUT.mkdir(parents=True, exist_ok=True)
+        build(tmp_path)
+        path = tmp_path / "state.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        state["threads"]["T503"]["title"] = "Review customer export permissions"
+        work = tmp_path_factory.mktemp(f"theme-work-{width}")
+        state["threads"]["T503"]["cwd"] = str(work)
+        (work / "theme-notes.md").write_text("# Export review\n\nReady for review.\n\n```python\nprint('verified')\n```\n", encoding="utf-8")
+        state["batches"] = {"theme-batch": {"id": "theme-batch", "topic": "Evening review"}}
+        for tid in ("T507", "T509"):
+            state["threads"][tid]["batch"] = "theme-batch"
+        state["threads"]["T508"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
+        state["messages"].append({"id": "theme-code", "thread": "T503", "state": "answered", "at": state["threads"]["T503"]["updated"],
+                                  "answeredAt": state["threads"]["T503"]["updated"],
+                                  "text": "Inspect the export", "answer": "Export verified. See `theme-notes.md`.\n\n```python\nprint('ready for review')\n```"})
+        path.write_text(json.dumps(state), encoding="utf-8")
+        screenshots, contrasts, errors = [], [], []
+        with theme_permission_run(tmp_path, state), server(tmp_path) as (url, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            context = browser.new_context(base_url=url, viewport={"width": width, "height": height},
+                                          record_video_dir=OUT / "theme-videos")
+>           page = context.new_page()
+                   ^^^^^^^^^^^^^^^^^^
+
+tests/browser/test_ui_e2e.py:1251: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad857e540>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad83834c0>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /home/agent/.cache/ms-playwright/ffmpeg-1013/ffmpeg-linux
+E           ╔═════════════════════════════════════════════════════════════════╗
+E           ║ Video rendering requires ffmpeg binary.                         ║
+E           ║ Downloading it will not affect any of the system-wide settings. ║
+E           ║ Please run the following command:                               ║
+E           ║                                                                 ║
+E           ║     playwright install ffmpeg                                   ║
+E           ║                                                                 ║
+E           ║ <3 Playwright Team                                              ║
+E           ╚═════════════════════════════════════════════════════════════════╝
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: Error
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+_ SendTimeout.test_unresponsive_board_preserves_input_and_replays_once_after_recovery _
+
+self = <test_ui_e2e.SendTimeout testMethod=test_unresponsive_board_preserves_input_and_replays_once_after_recovery>
+
+    def test_unresponsive_board_preserves_input_and_replays_once_after_recovery(self):
+        initial = 'Keep the actual run busy. FAKE-SLOW 120'
+        code, output = self.call('send', 'T5', initial)
+        self.assertEqual(code, 0, output)
+        self.addCleanup(self.request, '/api/threads/hold', {'thread': 'T5', 'why': 'test cleanup', 'stop': True})
+        text = 'Retain this follow-up through an actual HTTP timeout'
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                expect(page.locator('#msg')).to_be_enabled()
+                # Verify the real interpreter PID is this fixture's process (a
+                # Windows venv launcher may itself have a different PID).
+                self.assertTrue(self.evaluate('from board import peers; '
+                                             'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                             self.proc.pid, self.server_pid))
+                page.locator('#msg').fill(text)
+                with suspended_process(self.server_pid):
+                    with page.expect_request('**/api/send') as sent:
+                        page.locator('#msg').press('Enter')
+                    body = sent.value.post_data_json
+                    request_id = body['request_id']
+                    page.wait_for_function("""() => {
+                        const out = JSON.parse(localStorage.getItem('board.outbox') || '[]');
+                        return out.length === 1;
+                    }""", timeout=25000)
+                    outbox = page.evaluate("JSON.parse(localStorage.getItem('board.outbox'))")
+                    self.assertEqual((outbox[0]['text'], outbox[0]['request_id']), (text, request_id))
+                    expect(page.locator('#msg')).to_be_enabled()
+                    expect(page.locator('#orb')).to_be_enabled()
+                    OUT.mkdir(parents=True, exist_ok=True)
+>                   capture(page, [], 'send-timeout-970.png', 'Actual send timeout')
+
+tests/browser/test_ui_e2e.py:2174: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/browser/test_ui_e2e.py:153: in capture
+    page.screenshot(path=OUT / filename, animations="disabled")
+../../../.venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:20506: in screenshot
+    self._sync(
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/page.py:1058: in screenshot
+    result = await self._channel.screenshot(
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <playwright._impl.utils.zones.Zone object at 0x7f4ad8619910>
+func = <function ChannelOwner._wrap_api_call.<locals>.finish.<locals>.<lambda> at 0x7f4ad88b6c00>
+
+    async def run_async(self, func: Callable[[], Awaitable[R]]) -> R:
+        # Python: run() of an async function. The coroutine runs when it is awaited,
+        # so the zone must be current while it is awaited, not while it is created.
+        token = _async_local_storage.set(self)
+        try:
+>           return await func()
+                   ^^^^^^^^^^^^
+E           playwright._impl._errors.TimeoutError: Page.screenshot: Timeout 30000ms exceeded.
+E           Call log:
+E             - taking page screenshot
+E               - disabled all CSS animations
+E             - waiting for fonts to load...
+
+../../../.venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: TimeoutError
+______________ test_late_send_receipt_preserves_streamed_message _______________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-21/test_late_send_receipt_preserv0')
+
+    def test_late_send_receipt_preserves_streamed_message(tmp_path):
+        from continuity.stand_in import make_claude
+        ctl = tmp_path / "provider.json"
+        ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
+        thread = dict(id="T10", title="Delayed receipt", cwd=str(tmp_path), engine="claude",
+                      driver="board", status="working", run="idle", updated="2026-01-01T00:00:00Z")
+        SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[]))
+        with server(tmp_path, claude=make_claude(tmp_path / "bin"),
+                    overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            page = browser.new_page(base_url=url)
+            # Delay only the receipt. The real server, runner and SSE connection keep working.
+            page.add_init_script("""localStorage.setItem('board.view','chat');
+                const originalFetch = window.fetch;
+                window.fetch = async (...args) => {
+                    const response = await originalFetch(...args);
+                    if (args[0] === '/api/send') await new Promise(resolve => window.releaseReceipt = resolve);
+                    return response;
+                };""")
+            page.goto("/#T10")
+            page.locator("#msg").fill("Check receipt ordering")
+            with page.expect_response("**/api/send") as response:
+                page.locator("#orb").click()
+            receipt = response.value.json()["message"]
+            assert receipt["state"] == "queued"
+            question = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="q"]')
+            answer = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="a"]')
+>           expect(answer).to_be_attached(timeout=12000)
+E           AssertionError: Locator expected to be attached
+E           Actual value: None
+E           Error: element(s) not found 
+E           Call log:
+E             - Expect "to_be_attached" locator("#conv [data-copy=\"b61c17e93f\"][data-kind=\"a\"]") with timeout 12000ms
+E             - waiting for locator("#conv [data-copy=\"b61c17e93f\"][data-kind=\"a\"]")
+E           
+E           Aria snapshot:
+E           - complementary "conversation with the selected thread":
+E             - strong: board
+E             - button "screens"
+E             - button "clean this thread's history"
+E             - button "compact the conversation"
+E             - 'button "run: continue where it left off"'
+E             - paragraph: "New: the screens show each question as one small card; the switch beside the panel's title shows the chat again."
+E             - log:
+E               - text: 🚀 welcome to T10 Delayed receipt
+E               - paragraph: "hi, i'm T10's agent 🤖 – i work on: Delayed receipt"
+E               - paragraph: "where it stands: Done."
+E               - text: 👉 >> write a message, type / for a skill, or pick an action below you · 08:31 PM
+E               - button "copy message": copy
+E               - text: Check receipt ordering answered 08:31 PM · $0.00 agent (claude) · summarizing… Done.
+E             - text: message
+E             - textbox "message":
+E               - /placeholder: write to T10 · Delayed receipt
+E               - text: Check receipt ordering
+E             - button "send" [disabled]
+E           - main:
+E             - tablist "filter threads":
+E               - tab "needs you0" [selected]
+E               - tab "working1"
+E               - tab "waiting0"
+E               - tab "done0"
+E               - tab "all1"
+E               - button "stats"
+E               - button "new thread"
+E               - button "accept" [disabled]
+E             - button "Switch to dark version"
+E             - button "board settings": ⚙
+E             - table "resume held":
+E               - rowgroup:
+E                 - row "thread drag to resize · double-click to reset goal · where it stands Group multi-thread batches drag to resize · double-click to reset next drag to resize · double-click to reset action drag to resize · double-click to reset updated":
+E                   - columnheader "thread drag to resize · double-click to reset": thread
+E                   - columnheader "goal · where it stands Group multi-thread batches drag to resize · double-click to reset":
+E                     - text: goal · where it stands
+E                     - button "Group multi-thread batches"
+E                   - columnheader "next drag to resize · double-click to reset": next
+E                   - columnheader "action drag to resize · double-click to reset": action
+E                   - columnheader "updated"
+E               - rowgroup:
+E                 - row "ORCH orchestrator working clone codex working now… — stop just now":
+E                   - cell "ORCH"
+E                   - cell "orchestrator working clone codex working now…"
+E                   - cell "—"
+E                   - cell "stop":
+E                     - button "stop"
+E                   - cell "just now"
+E             - text: enter sends · shift+enter new line
+
+tests/browser/test_ui_e2e.py:2441: AssertionError
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:50847
+=========================== short test summary info ============================
+FAILED tests/browser/test_markdown.py::test_live_markdown[1440] - playwright....
+FAILED tests/browser/test_markdown.py::test_live_markdown[390] - playwright._...
+FAILED tests/browser/test_senders.py::test_senders[1440] - playwright._impl._...
+FAILED tests/browser/test_senders.py::test_senders[390] - playwright._impl._e...
+FAILED tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440] - ...
+FAILED tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390] - p...
+FAILED tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[1440]
+FAILED tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[390]
+FAILED tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[1440-900]
+FAILED tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844]
+FAILED tests/browser/test_ui_e2e.py::SendTimeout::test_unresponsive_board_preserves_input_and_replays_once_after_recovery
+FAILED tests/browser/test_ui_e2e.py::test_late_send_receipt_preserves_streamed_message
+12 failed, 55 passed in 456.22s (0:07:36)
+[pre-pr-check] FAILED (1): browser tests (9 files)
