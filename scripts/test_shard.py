@@ -41,6 +41,7 @@ WINDOWS_SMOKE_FILES: tuple[str, ...] = (
     "tests/test_self_cleanup.py",
     "tests/test_processes_skills_wave3b.py",
     "tests/test_save_when_state_is_held.py",
+    "tests/test_board_db.py",
     "tests/test_durability_wave3a.py",
     "tests/test_cloud_transport_encoding.py",
     "tests/test_hook_runtime_imports.py",
