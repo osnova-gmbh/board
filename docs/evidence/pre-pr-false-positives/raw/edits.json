@@ -96,6 +96,6 @@
     "path": "board/web.py",
     "before_sha256": "c5c83dad42250ec604a6f7afbfa58ad69bdb4b2575822e704a6fc54bee18432d",
     "after_sha256": "b890b70515aaff9f56ae2dd4cbec51ff85ed18adc93c09e437e13556e4236369",
-    "diff": "recheck/route_comment.diff"
+    "diff": "long-ui/route_comment.diff"
   }
 }

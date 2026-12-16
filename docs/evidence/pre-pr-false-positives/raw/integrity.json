@@ -9,7 +9,6 @@
   "completion_pending": [
     "payload_docstring",
     "private_helper",
-    "static_comment",
-    "route_comment"
+    "static_comment"
   ]
 }
