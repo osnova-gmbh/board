@@ -1150,8 +1150,12 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             contrast(".nt-form label,.nt-form input,.nt-form textarea,.nt-form select")
             page.keyboard.press("Escape")
             page.locator("#dash-open").click()
-            expect(page.locator(".st-row")).to_be_visible()
+            expect(page.locator(".sc-grid > details")).to_have_count(4)
+            page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
             shot("stats")
+            contrast(".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label")
+            page.locator('[data-evidence="runs"] > summary').click()
+            expect(page.locator(".st-row")).to_be_visible()
             contrast(".st-label,.st-val,.st-sub,.dash-chip,.dash-note")
             page.locator(".dash-svg").scroll_into_view_if_needed()
             if theme == "dark" and width == 390:

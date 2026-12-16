@@ -5,8 +5,8 @@ body{margin:0}
 
 /* layout: two-pane frame — sticky chat panel left (the selected thread), thread table right. light by default, with an explicit evening theme. */
 :root{
-  --table:#faf9f5; --paper:#f3f1ea; --ink:#181a18; --muted:#595c53; --line:#d9d9cd; --row:#e0e3d6; --head:#555f49; --rule:#939d84;
-  --green:#2f4f3e; --green-dark:#263f32; --wash:#e7ecdf; --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277;
+  --table:#f4f2eb; --paper:#fbfaf5; --ink:#292d27; --muted:#595c53; --line:#d9d9cd; --row:#e0e3d6; --head:#555f49; --rule:#939d84;
+  --green:#3b5948; --green-dark:#2f493a; --wash:#e7ecdf; --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277;
   --orange:#ad5c3a; --orange-dark:#8f4527; --warn-bg:#f5e8df; --warn-line:#d9b29e; --warn-ink:#87432c; --mark:#565c4b; --field:#f4f3ed; --user:#5c6653;
   --sans:"DM Sans",system-ui,sans-serif; --mono:"JetBrains Mono",monospace; --brandf:"JetBrains Mono",monospace;
   color-scheme:light;
@@ -788,3 +788,9 @@ html.dark .cmp-tab th,html.dark .cmp-tab td{overflow-wrap:normal}
 html.dark .dash-tab{table-layout:auto}
 html.dark .dash-tab th:first-child{width:auto}
 html.dark .dash-tab th,html.dark .dash-tab td{overflow-wrap:normal}
+
+/* The newly merged scorecard uses its own light surfaces; map those only in dark mode. */
+html.dark .sc-grid>details{background:var(--paper);color:var(--ink);border-color:var(--line)}
+html.dark .sc-grid strong{color:var(--green)}
+html.dark .sc-grid small{color:var(--muted)}
+html.dark .settings-field input[type="checkbox"]{accent-color:var(--green)}
