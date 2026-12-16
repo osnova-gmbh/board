@@ -12,7 +12,7 @@ import sys
 import threading
 import urllib.request
 
-BASE=Path('/tmp/t667-local-evidence-xffgfmhv')
+BASE=Path(os.environ.get('T667_AUDIT_DIR','/tmp/t667-local-evidence-xffgfmhv'))
 OUT=BASE/'attempt-2'
 with socket.socket() as sock:
     sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]
@@ -20,7 +20,7 @@ for key in list(os.environ):
     if key.startswith('BOARD_'):os.environ.pop(key)
 os.environ.update(BOARD_DATA=str(OUT/'data'),BOARD_PORT=str(port),BOARD_SETTINGS=str(OUT/'data/settings.json'),
                   BOARD_AUTHORITY=str(OUT/'data/authority.md'),BOARD_SELF_UPDATE='0',BOARD_POLICY='strict')
-sys.path.insert(0,str(BASE/'source'))
+sys.path.insert(0,os.environ.get('T667_SOURCE_ROOT',str(BASE/'source')))
 from board import app,ownbranches,selfupdate,store,web
 selfupdate.mark_start()
 server=app.Server(('127.0.0.1',port),web.H)

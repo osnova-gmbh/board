@@ -18,10 +18,10 @@ import threading
 import time
 import urllib.request
 
-BASE = Path('/tmp/t667-local-evidence-xffgfmhv')
+BASE = Path(os.environ.get('T667_AUDIT_DIR','/tmp/t667-local-evidence-xffgfmhv'))
 OUT = BASE/'attempt-2'
 OUT.mkdir(exist_ok=True)
-SOURCE = BASE/'source'
+SOURCE = Path(os.environ.get('T667_SOURCE_ROOT',str(BASE/'source')))
 DATA = OUT/'data'
 WORK = OUT/'work'
 BARE = OUT/'origin.git'
@@ -52,7 +52,7 @@ old_branch,new_branch = 'fix/t66721-existing','fix/t66722-fresh'
 git('init','--initial-branch=main')
 git('config','user.name','T667 local verification')
 git('config','user.email','t667@example.invalid')
-(WORK/'app.py').write_text(Path('/tmp/t667-live-completion/work/app.py').read_text())
+(WORK/'app.py').write_text('import json, sys\nfrom pathlib import Path\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\nclass H(BaseHTTPRequestHandler):\n def do_GET(self):\n  payload = json.dumps({"status":"ok", **json.loads(Path(__file__).with_name("config.json").read_text())}).encode()\n  self.send_response(200); self.send_header("Content-Type","application/json"); self.end_headers(); self.wfile.write(payload)\n  with Path(__file__).with_name("access.jsonl").open("a") as log: log.write(json.dumps({"path":self.path,"response":payload.decode()})+"\\n")\nHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()\n')
 (WORK/'config.json').write_text(json.dumps({'feature':'old'}))
 git('add','app.py','config.json'); git('commit','-m','Initial local service')
 git('init','--bare',str(BARE)); git('config','core.logAllRefUpdates','always',cwd=BARE)
