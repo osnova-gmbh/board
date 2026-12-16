@@ -799,14 +799,15 @@ def theme_permission_run(data, state):
 
 
 @pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
-def test_theme_surfaces_and_persistence(tmp_path, width, height):
+def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, height):
     OUT.mkdir(parents=True, exist_ok=True)
     build(tmp_path)
     path = tmp_path / "state.json"
     state = json.loads(path.read_text(encoding="utf-8"))
     state["threads"]["T503"]["title"] = "Review customer export permissions"
-    state["threads"]["T503"]["cwd"] = str(tmp_path)
-    (tmp_path / "theme-notes.md").write_text("# Export review\n\nReady for review.\n\n```python\nprint('verified')\n```\n", encoding="utf-8")
+    work = tmp_path_factory.mktemp(f"theme-work-{width}")
+    state["threads"]["T503"]["cwd"] = str(work)
+    (work / "theme-notes.md").write_text("# Export review\n\nReady for review.\n\n```python\nprint('verified')\n```\n", encoding="utf-8")
     state["batches"] = {"theme-batch": {"id": "theme-batch", "topic": "Evening review"}}
     for tid in ("T507", "T509"):
         state["threads"][tid]["batch"] = "theme-batch"
