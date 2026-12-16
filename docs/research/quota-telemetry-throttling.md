@@ -6,489 +6,268 @@
 
 ## Executive Summary
 
-**Can Board reliably inspect real remaining subscription quota across all 4 engines without violating ToS or scraping credentials?**
+**Can Board reliably inspect real remaining subscription allowance across all 4 engines without violating ToS or scraping credentials?**
 
-**Yes for 3.5 of 4 engines via official, zero-credential-scraping interfaces — with clear, plan-dependent fallback rules where a provider exposes no numeric percentage:**
+**Yes across documented, zero-credential-scraping interfaces for all 4 engines — subject to explicit plan-tier limits where a provider omits numeric percentages, and pending live PC capture (Appendix A) to confirm exact field shapes on the user's installed Windows CLIs:**
 
-| Engine | Primary ToS-Safe Direct Source | Real % / Remaining + Reset? | Extra API/Token Cost | Key Caveat |
-|---|---|---|---|---|
-| **Antigravity (`agy` + Cloud)** | `agy usage --json` (CLI v1.5.22+; Board already requires >= 1.5.30) | **Yes** on Personal Pro/Ultra (`remaining_fraction`, `reset_time` per pool: `gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`) | **0 tokens** (subprocess ~2.5s; poll every 5–10m) | Workspace Team/PAYG accounts have no 5h/weekly countdown bars (informational summary only); BYOK API keys unsupported; Cloud also has a separate 5-env concurrency cap |
-| **Codex (`codex` + Cloud)** | 1) `account/rateLimits/updated` push in `codex_runner.py` (`app-server`)<br>2) `~/.codex/sessions/**/rollout-*.jsonl` `token_count.rate_limits`<br>3) `account/rateLimits/read` RPC when idle/stale | **Yes** (`primary`/`secondary` with `usedPercent`, `windowDurationMins`, `resetsAt`, `credits.balance`, `planType`) | **0 tokens** (push & disk read are free; idle RPC ~3–5s) | Pro plans may omit the 5h bucket (`primary=10080m`, `secondary=null`) — always key by `windowDurationMins`; `codex exec --cloud --json` omits `rate_limits` in stdout, so Cloud relies on the shared ChatGPT account's `app-server` read |
-| **Claude (`claude` + Cloud)** | Passive capture of `rate_limit_event` frames already emitted by `claude -p --output-format stream-json` (local `steer_runner.py` **and** `cloud_runner.py`'s `RemoteTrigger` helper!) | **Yes** during/after runs (`rate_limit_info.unifiedWindows.{five_hour,seven_day}.{utilization,resetsAt}` + top-level `status`/`utilization`/`resetsAt`) | **0 tokens** (piggybacks on existing runs & 45s cloud polls!) | No documented zero-token idle CLI probe; `statusLine` JSON does not run in headless `claude -p`; some builds/orgs omit `unifiedWindows` below warning threshold; **never** scrape OAuth tokens to call private `/api/oauth/usage` |
-| **Pi (OpenRouter / multi-provider)** | 1) Local `usage.jsonl` vs `continuity.cost_caps_usd.pi` (already measured via `usage.cost.total`)<br>2) OpenRouter `GET /api/v1/key` (`limit`, `limit_remaining`, `limit_reset`, `usage_daily/weekly/monthly`)<br>3) Optional `GET /api/v1/credits` (Management key only: `total_credits - total_usage`) | **Yes** (exact USD remaining vs key cap, account credits, and Board daily/thread USD caps) | **0 tokens** (lightweight HTTPS GET, cached >= 60s) | Standard OpenRouter key cannot call `/api/v1/credits` (HTTP 403); if Pi routes through a ChatGPT/Claude OAuth provider instead of OpenRouter, map its account to `codex`/`claude` rather than scraping Pi OAuth tokens |
+| Engine | Primary ToS-Safe Direct Source | Verification Grade | Real Allowance / Remaining + Reset? | Extra Token Cost | Key Caveat / Unavailable Capability |
+|---|---|---|---|---|---|
+| **Antigravity (`agy` + Cloud)** | `agy usage --json` (CLI `>= 1.5.22`; Board requires `>= 1.5.30` for Cloud) | Command **primary-doc verified** (`antigravity.google/docs/cli/commands/usage/`); JSON key paths **secondary / pending PC capture** | **Personal Pro/Ultra:** yes (per-group 5h & weekly remaining + reset). **Workspace Team/PAYG:** no 5h/weekly countdown bars (`unknown`). **Gemini API key:** unavailable. | **0 tokens** (subprocess) | Exact JSON field paths (`remaining_fraction`, `reset_time`) are not printed on the official docs page and must be confirmed via live PC capture; ACP `session/prompt` omits plan quota (`antigravity-cli#1045`); Cloud has a separate running-environment concurrency cap (`resource_exhausted:`). |
+| **Codex (`codex` + Cloud)** | 1) `account/rateLimits/updated` push in `codex app-server` (`codex_runner.py`)<br>2) `account/rateLimits/read` RPC (`GetAccountRateLimitsResponse`)<br>3) `~/.codex/sessions/**/rollout-*.jsonl` `token_count` | App-server RPC & notification **primary-schema verified** (`openai/codex` JSON Schema); rollout JSONL snake_case **secondary / pending PC capture** | **Yes:** `primary`/`secondary` (`usedPercent`, `windowDurationMins`, `resetsAt`), `ordinaryUsageAllowed`, `credits`, `individualLimit`, `rateLimitReachedType`, `planType`. | **0 tokens** (push & disk read free; idle RPC subprocess) | Pro tiers may omit 5h (`primary=10080m`, `secondary=null`) — always key by `windowDurationMins`. `codex exec --cloud --json` emits 0 tokens and no `rate_limits` frames (`docs/subscription-cloud.md:31`), so Cloud must rely on the shared ChatGPT account's `app-server` read. |
+| **Claude (`claude` + Cloud)** | Passive capture of `rate_limit_event` frames emitted by `claude -p --output-format stream-json` (local `steer_runner.py` **and** `cloud_runner.py` `RemoteTrigger` helper) | `RateLimitEvent` / `RateLimitInfo` **primary-SDK verified** (`claude-agent-sdk-python`); `unifiedWindows` sub-object **secondary / pending PC capture** | **During/after runs:** `status` (`allowed` \| `allowed_warning` \| `rejected`), `rateLimitType`, `resetsAt`, `utilization` (`0..1`), plus `unifiedWindows` on newer CLIs. **Idle:** no documented zero-token CLI probe. | **0 tokens** (piggybacks on runs & 45s cloud polls) | `statusLine` JSON (`rate_limits.{five_hour,seven_day}.{used_percentage,resets_at}`) is **primary-doc verified** (`code.claude.com/docs/en/statusline`) but does **not** run in headless `claude -p`. Never scrape OAuth tokens to call undocumented `/api/oauth/usage`. |
+| **Pi (OpenRouter / multi-provider)** | 1) Local `usage.jsonl` vs `continuity.cost_caps_usd.pi` (already measured via `usage.cost.total`)<br>2) OpenRouter `GET /api/v1/key`<br>3) Optional `GET /api/v1/credits` (Account Management key or org-admin/owner personal key) | Local ledger **repo-verified**; OpenRouter endpoints **primary-doc verified** (`OpenRouterTeam/docs/api_reference/limits.mdx`) | **Yes (metered USD):** `limit`, `limit_remaining`, `limit_reset`, `effective_budget`, `usage_daily/weekly/monthly` via `/key`; `total_credits - total_usage` via `/credits`. | **0 tokens** (HTTPS GET, cached `>= 60s`) | `/api/v1/key` does **not** return total account balance; `/api/v1/credits` returns HTTP `403` for non-admin inference keys and workspace-scoped management keys. If Pi uses a subscription OAuth provider (`openai-codex/*`, `anthropic/*`), map its account to `codex`/`claude`. |
 
-**Recommendation:** Deliver this as a **research report only** in this PR (no speculative production parser code while this cloud VM lacks live `agy`/`codex`/`claude`/`pi` binaries to capture real payloads), followed by a **5-phase rollout** starting with shadow-mode passive telemetry (`board/quota.py` + `GET /api/quota`) verified against live captures from the user's Windows PC, then active probers, Code Yellow dispatch/review gating, Code Red turn-boundary commit-push + handover/takeover, and finally minimal UI indicators gated by `design-board`.
-
----
-
-## 0. Verification Scope & Source Provenance
-
-To keep directly observed facts strictly separate from external documentation:
-
-- **Directly verified in `osnova-gmbh/board` (`768541c`):** All file paths, line numbers, data shapes, runner protocols, SQLite tables, and continuity/review/cloud behaviors cited below were read directly from the repository.
-- **Remote VM environment check:** `which agy codex claude pi` confirmed none of the four agent CLIs are installed in this cloud Linux VM, and no user subscription credentials are present. Live CLI probes therefore could not be executed here.
-- **External CLI & API evidence:** Verified from bundled Antigravity skill references (`/opt/antigravity/builtin/skills/antigravity_guide/references/{plans-and-billing.md,cli.md}`), official OpenRouter API documentation (`openrouter.ai/docs/api_reference/limits`), official Antigravity CLI docs (`antigravity.google/docs/cli/commands/usage/`, `statusline/`), official Claude Code docs (`code.claude.com/docs/en/statusline`), and dated late-2026 upstream engineering issues (`openai/codex` #22054, #24080, #32707, #36432, #43136, #56370, #59690; `anthropics/claude-code` #20636, #31021, #31637, #50518, #113447; `google-antigravity/antigravity-cli` #1045; `pingdotgg/t3code` #30310, #43343; `stablyai/orca` #5494, #35497).
-- **Pre-implementation requirement:** Before enabling enforcement in Phase 1/2, capture one real fixture per CLI on the user's Windows PC using the read-only commands in [Appendix A](#appendix-a-pc-side-live-schema-capture-checklist).
+**Status of PC Telemetry Capture (Important Scope Boundary):**
+This thread ran in a remote Linux cloud environment without access to the user's Windows PC. None of `agy`, `codex`, `claude`, or `pi`, nor `~/.codex/sessions`, `data/logs/*.jsonl`, or `$env:OPENROUTER_API_KEY`, exist in this VM. Every claim below is explicitly tagged by verification grade, and **live PC capture of Appendix A remains required on the Windows PC** before this report can record observed PC outputs or serve as a verified fixture baseline. The five implementation phases in Section 7 are **non-blocking follow-up recommendations**, not deliverables of this research thread.
 
 ---
 
-## 1. Where Board Stands Today (Codebase Baseline)
+## 0. Verification Scope & Provenance Legend
 
-Board already has a mature **reactive** continuity and token-ledger subsystem, but zero **proactive** subscription-headroom telemetry:
+Every technical fact in this report is classified into one of four provenance tiers:
 
-| Capability | Current Location | What It Does Today | Gap for Yellow/Red Throttling |
+1. **`[Repo-verified]`** — Read directly from `osnova-gmbh/board` commit `768541c` (exact file paths and line ranges cited).
+2. **`[Primary-verified]`** — Fetched and verified directly in this session (16 Dec 2026) from official provider docs, generated protocol schemas, official SDK source, or bundled Antigravity reference docs (all cited in [Section 8](#8-source-citations)).
+3. **`[Secondary / unverified on this PC]`** — Derived from upstream GitHub issue discussions or community captures where the official doc does not publish the exact JSON key hierarchy. Must be confirmed on the user's PC via Appendix A before writing parsers.
+4. **`[Blocked on PC access]`** — Live CLI invocation and local log inspection on the user's Windows PC (`which agy codex claude pi` all empty in this cloud Linux VM; `/home/antigravity/.{codex,claude,pi}` absent; `C:\...` unreachable from the cloud sandbox).
+
+---
+
+## 1. Three Distinct Cost/Quota Bases (Never Conflate Them)
+
+A central requirement of reliable quota protection is separating **subscription allowance**, **API list-price spend estimates**, and **actual metered USD spend**. Board already documents part of this separation in [`docs/stats-evidence.md`](../stats-evidence.md) (L70–78) and [`board/usage.py`](../../board/usage.py) (L1156–1157):
+
+| Basis | What It Measures | Where It Applies in Board | Can Drive Yellow/Red Throttling? |
 |---|---|---|---|
-| **Account outage tracking** | [`board/continuity.py`](../board/continuity.py) (`mark_out`, `is_out`, `clear`, L233–266) | Binary board-wide `store.state["accounts"][eng] = {kind, until, at, when}`. Marks an engine **out** only *after* a run fails with a limit/quota/auth/model notice. | No utilization %, no remaining headroom, no multi-window tracking (`5h` vs `7d`), no Yellow warning state, no proactive Red handover. |
-| **Error & trailing-banner classification** | [`board/engines/wording.py`](../board/engines/wording.py) (L20–75), [`board/continuity.py`](../board/continuity.py) (L86–169), [`board/limits.py`](../board/limits.py) (L41–95) | Regex signatures per engine for post-failure notices, Codex `error`/`turn.failed` log events, and Antigravity's `is_error=False` trailing `Individual quota reached` banner. | Purely reactive (fires at 100% exhaustion, after a turn is already cut off or rejected). |
-| **Token & API-list-price ledger** | [`board/usage.py`](../board/usage.py) (`TokenCount`, L599–717), [`board/tokenstats.py`](../board/tokenstats.py) | Records per-run tokens (`in`, `cw`, `out`, `cr`) and estimated API list-price USD (`spend`) in `data/usage.jsonl`. | Measures token volume / list-price estimates, **not** remaining subscription allowance. Codex Cloud reports zero tokens (`docs/subscription-cloud.md:31`). |
-| **Paid engine USD caps** | [`board/continuity.py`](../board/continuity.py) (`spent`, `over_cap`, L269–307), [`board/engines/caps.py`](../board/engines/caps.py) (L19, L33) | Enforces `continuity.cost_caps_usd.pi.{per_thread, per_day}` (`$5` / `$20` defaults) before starting a Pi run. | Hard 100% cliff only; no Yellow warning threshold, no OpenRouter remote balance sync, and not applicable to flat-rate subscriptions (`paid=False`). |
-| **Claude stream-json logs** | [`steer_runner.py`](../steer_runner.py) (`ClaudeAdapter.on_line`, L137–170), [`cloud_runner.py`](../cloud_runner.py) (`remote`, L199–233), [`board/runs.py`](../board/runs.py) (L1198–1310) | `steer_runner.py` already writes every Claude `stream-json` line verbatim to `data/logs/<tid>-<run>.jsonl`; `cloud_runner.py` invokes a `claude -p --output-format stream-json` helper every ~45s poll. | **Both drop `rate_limit_event` frames!** `board/engines/events.py` and `board/runs.py` ignore `type == "rate_limit_event"`, and `cloud_runner.py` only inspects `result` and `tool_use`/`tool_result`. |
-| **Codex app-server & rollout logs** | [`codex_runner.py`](../codex_runner.py) (`read_messages`, L396–479), [`board/usage.py`](../board/usage.py) (`codex_reported`, L541–564) | `codex_runner.py` already runs `codex app-server` JSON-RPC; `usage.py` already parses `~/.codex/sessions` JSONL for `turn_context`. | `codex_runner.py` never handles `account/rateLimits/updated` and never calls `account/rateLimits/read`; `codex_reported()` ignores `event_msg` `token_count.rate_limits`. |
-| **Antigravity CLI & Cloud** | [`board/engines/antigravity.py`](../board/engines/antigravity.py), [`board/engines/antigravity_cloud.py`](../board/engines/antigravity_cloud.py) (L17–28), [`antigravity_cloud_runner.py`](../antigravity_cloud_runner.py) | Already requires `agy >= 1.5.30` for Remote Agents; reads `transcript_full.jsonl` for model/effort (`usage.py:513-538`). | Never calls `agy usage --json` (available since `agy 1.5.22`). |
-| **Work & review routing** | [`board/threads.py`](../board/threads.py) (`new_thread`, L451–516), [`board/web.py`](../board/web.py) (L1930–2005), [`board/reviews.py`](../board/reviews.py) (`review_candidates`, `reviewer_engine`, L72–145) | Work threads default to `agents.threads_engine()`; reviews skip `continuity.is_out(e)` and prefer independent subscription engines before paid Pi. | Neither checks quota pressure (Yellow/Red); new work threads keep launching on an 85%-full engine until it hits 100%. |
-| **Handover, WIP commit & DB persistence** | [`board/continuity.py`](../board/continuity.py) (`wip_commit`, `record_turn`, `handover_note`, `failover`, L428–682), [`board/db.py`](../board/db.py), [`board/cloud.py`](../board/cloud.py) (`PUSH_RULE`, L460–462) | Durable SQLite state (`board.db`), portable transcripts (`data/transcripts/<tid>.jsonl`), local `wip_commit` on own branches, cloud `PUSH_RULE`, and `failover` preserving cloud-only safety boundary. | `failover()` only runs on post-error `msg["limit"]`/`msg["account"]`; local `wip_commit` does not push; cloud failover does not verify/run a bounded push handover step before switching. |
+| **1. Subscription Allowance** *(entitlement utilization % + reset window)* | Provider-computed share consumed of an opaque rolling entitlement window (`5h`, `7d`, model-group pool), e.g., `usedPercent` / `utilization` / `1 - remaining_fraction` plus `resetsAt`. | Flat-rate subscriptions: **Claude Pro/Max/Ultra/Team**, **Codex Plus/Pro/Business**, **Antigravity Personal Pro/Ultra** (and existing `quota` metric in `board/statsimport.py:145` & `board/cycle.py:266-286`). | **Yes — authoritative.** Non-linear provider weighting (model tier, thinking/effort, cache hit rate, custom-agent multipliers) means token counts **cannot** be converted into subscription % (`docs/stats-evidence.md:78`: *"No credentials or token-to-entitlement conversions"*). |
+| **2. API List-Price Spend Estimates** *(diagnostic proxy only)* | Client-side token counts multiplied by public API list prices: `board/usage.py:569` (`PRICES`), `cloud_runner.py:80-81`, `board/tokenstats.py:7-8` (`knownUSD`), Claude Code `cost.total_cost_usd` (`code.claude.com/docs/en/statusline`: *"computed client-side at list price... May differ from your actual bill"*), and Antigravity statusLine estimated session cost. | Local/Cloud Claude runs, diagnostic comparisons across threads/models in `GET /api/stats/tokens`. **Not** a subscription invoice (`board/usage.py:1157`, `docs/stats-evidence.md:70-71`). | **No — never as a hard Yellow/Red trigger for subscriptions.** Useful only for relative workload ranking and (when combined with >= 2 authoritative allowance readings in the same reset window) estimating local burn velocity. |
+| **3. Actual Metered / Prepaid Spend** *(billed USD vs. cap/balance)* | Real provider-billed USD (`message_end` `usage.cost.total` in `steer_runner.py:267-271` & `oneshot.py:34-36`), OpenRouter per-key `limit_remaining` (`GET /api/v1/key`), OpenRouter account credits (`GET /api/v1/credits`), and Board's local `continuity.cost_caps_usd.pi.{per_thread, per_day}`. | **Pi via OpenRouter** (`paid=True` in `board/engines/caps.py:33`), or any future pay-as-you-go API backend. | **Yes — authoritative for paid/metered engines**, because USD spend *is* the real budget denominator. |
+
+**Anti-fabrication invariant:** When a provider plan has no numeric allowance bar (e.g., Antigravity Google Workspace Team/PAYG, Codex/Claude API-key mode without spend limit, or an uncapped OpenRouter key without a management key), Board must record `confidence: "unknown"` (or `"budget_cap"` for Pi's local USD cap) — **never** `0% used`, **never** a guessed reset clock, and **never** a fabricated token-to-subscription-% conversion.
 
 ---
 
-## 2. Per-Engine Quota Telemetry Investigation
+## 2. Where Board Stands Today (Codebase Baseline `[Repo-verified]`)
 
-Every mechanism below is evaluated against two strict criteria: **(1) reliability of remaining-allowance & reset-window data**, and **(2) auth/ToS safety** (no credential theft, no private undocumented HTTP endpoints, no MITM/proxying of subscription traffic, no access-control bypasses).
-
-### 2.1 Antigravity (`agy` CLI & Antigravity Cloud / ACP)
-
-#### A. CLI Status Commands
-- **Official subcommand (`agy >= 1.5.22`): `agy usage --json`** (also accepts `--output-format json|stream-json|text`; equivalent to `agy -p "/usage" --output-format json`).
-  - Board already enforces `agy >= 1.5.30` in `board/engines/antigravity_cloud.py:26`.
-  - **Zero quota consumption:** Fetches the signed-in account's quota summary directly through the official `agy` binary without sending a model prompt, consuming tokens, or creating a conversation.
-  - **Observed JSON structure** (from `antigravity.google/docs/cli/commands/usage/`, `google-antigravity/antigravity-cli#1045`, and public CLI captures):
-    ```json
-    {
-      "command": {
-        "data": {
-          "groups": [
-            {
-              "name": "Gemini Models",
-              "buckets": [
-                {
-                  "id": "gemini-5h",
-                  "window": "five_hour",
-                  "remaining_fraction": 0.8245,
-                  "reset_time": "2026-12-16T23:10:00Z"
-                },
-                {
-                  "id": "gemini-weekly",
-                  "window": "weekly",
-                  "remaining_fraction": 0.6120,
-                  "reset_time": "2026-12-21T14:00:00Z"
-                }
-              ]
-            },
-            {
-              "name": "Claude and GPT Models",
-              "buckets": [
-                { "id": "3p-5h", "window": "five_hour", "remaining_fraction": 1.0, "reset_time": "..." },
-                { "id": "3p-weekly", "window": "weekly", "remaining_fraction": 1.0, "reset_time": "..." }
-              ]
-            }
-          ]
-        }
-      }
-    }
-    ```
-  - **Unit conversion warning:** `agy` reports **`remaining_fraction`** (`0.0..1.0`, higher = more headroom), the **inverse** of Codex's `usedPercent` and Claude's `utilization`! Board must normalize immediately: `used_pct = round((1.0 - remaining_fraction) * 100.0, 2)`. Also guard against sentinel timestamps like `"1970-01-01T00:00:00Z"` when a bucket is untouched (`remaining_fraction == 1.0`).
-  - **Invocation hygiene:** Always pass `AGY_CLI_DISABLE_AUTO_UPDATE=1` in the subprocess environment (prevents background self-updates during probes), pass `--log-file <temp_or_null>` so probes don't spam default log directories, enforce a 20s timeout, and **never** invoke `/credits` unconditionally (exits non-zero when no consumer AI credits exist, and is invalid for Google Workspace accounts).
-
-#### B. Plan-Type Differences (Critical Operational Guardrail)
-Per bundled `antigravity_guide/references/plans-and-billing.md`:
-- **Personal Google Accounts (Google AI Pro / AI Ultra):** Expose real 5-hour and weekly buckets per model group (Free / AI Plus expose weekly only). Optional Google One AI Credit overages (`useG1Credits` in `~/.gemini/antigravity-cli/settings.json`, off by default) draw credits after baseline quota exhaustion.
-- **Google Workspace Team Standard / Team Premium / Workspace PAYG:** Do **not** use consumer 5-hour or weekly reset buckets. `/usage` returns an informational Team quota or Workspace AI Credits summary without numeric 5h/weekly countdown bars. Board's parser must treat absent numeric `remaining_fraction` buckets as `availability: "unknown"` (never `0%` or `100%`).
-- **BYOK (`modelProvider: "gemini"` + `GEMINI_API_KEY`) and GCP Vertex PAYG:** `agy usage` is unavailable; usage is billed per token in AI Studio / Cloud Billing.
-
-#### C. JSONL / Stream-JSON / ACP Event Fields & Local Caches
-- **Local `agy --output-format stream-json`** (`steer_runner.py:422-437`): `result.usage` reports `input_tokens`, `cache_read_tokens`, `output_tokens`, `thinking_tokens` (and `num_turns`), **not** plan quota percentages.
-- **Antigravity Cloud via ACP (`agy acp --stdio`, `antigravity_cloud_runner.py:314-317`):** `session/prompt` response carries `usage` (`inputTokens`, `outputTokens`, `cachedReadTokens`, `thoughtTokens`), **not** plan quota (upstream feature request `google-antigravity/antigravity-cli#1045`). However, Remote Agents share the same signed-in Google subscription as `agy usage --json`, so polling `agy usage --json` reflects cloud consumption too.
-- **Antigravity Cloud Concurrency Limit (separate from token quota):** Verified live in `docs/subscription-cloud.md:63` and `antigravity_cloud_runner.py:120-121`: accounts have a hard cap on concurrent running cloud environments (e.g. max 5), returning `resource_exhausted:` on bootstrap even when token quota is plentiful. Track this separately from Yellow/Red token quota so a 5-environment cap does not falsely mark the entire Antigravity subscription Red for local threads.
-- **Local files:** `~/.gemini/antigravity-cli/brain/<sid>/.system_generated/logs/transcript_full.jsonl` (already read by `board/engines/antigravity.py:106-112`) contains model/turn history, not quota bars. Internal SQLite files under `~/.gemini/antigravity-cli/conversations/` are undocumented internals and must not be parsed.
-- **Status line payload (interactive only):** Since `agy 1.5.28`, custom `statusLine` receives `remaining_fraction` per bucket and estimated list-price session cost — interactive TUI only, not emitted in `-p` print mode.
-
-#### D. Auth / ToS Safety Boundary
-- **Safe & Supported:** `agy usage --json` via the official signed-in `agy` binary + stream-json/ACP token usage + reactive `wording.py` signatures (including `TRAILING_SIGNATURES` for `Individual quota reached` on `is_error=False`).
-- **Forbidden:** Directly calling internal Google RPC endpoints (`cloudcode-pa.googleapis.com` / `v1internal:retrieveUserQuotaSummary`), reading OS keyring OAuth tokens, or routing `agy` traffic through a MITM/LiteLLM proxy (explicitly flagged as a ToS violation on Google AI Developers Forum).
-
----
-
-### 2.2 Codex (`codex` CLI, `codex app-server`, & Codex Cloud)
-
-#### A. JSON-RPC App-Server Protocol (Best Direct Signal)
-Board already drives steerable Codex runs via `codex app-server` in [`codex_runner.py`](../codex_runner.py) and already performs one-shot `app-server` calls in `Codex.set_title()` (`board/engines/codex.py:71-114`). The official Codex app-server protocol (`codex-rs/app-server-protocol/src/protocol/v2/account.rs`) exposes two read-only rate-limit interfaces:
-
-1. **Server push notification: `account/rateLimits/updated`**
-   - Emitted automatically on every `EventMsg::TokenCount` during any active `codex app-server` turn (`openai/codex#22054`) — **zero extra subprocess, zero extra API calls**.
-   - `codex_runner.py:read_messages()` currently ignores this method; forwarding it as `{"type": "board.quota", "engine": "codex", "source": "codex_app_server", "raw": p}` gives Board real-time per-turn quota telemetry on every steerable Codex run.
-2. **Read-only RPC request: `account/rateLimits/read`**
-   - Can be called once right after `initialized` inside `codex_runner.py` (piggybacking on the already-running server at ~0ms extra process cost) **and** from a cached standalone probe (like `Codex.set_title()`) when Codex is idle or a reset timestamp has just passed (~3–5s cold start; cache >= 5 minutes).
-   - **Documented response shape** (`openai/codex` #24080, #32707, #36432):
-     ```json
-     {
-       "rateLimits": {
-         "limitId": "codex",
-         "planType": "plus",
-         "primary": {
-           "usedPercent": 42.0,
-           "windowDurationMins": 300,
-           "resetsAt": 1797450000
-         },
-         "secondary": {
-           "usedPercent": 28.0,
-           "windowDurationMins": 10080,
-           "resetsAt": 1797950000
-         },
-         "credits": {
-           "hasCredits": true,
-           "unlimited": false,
-           "balance": "12.50"
-         }
-       },
-       "rateLimitsByLimitId": {
-         "codex": { "...": "..." },
-         "codex_bengalfox": { "...": "..." }
-       }
-     }
-     ```
-
-#### B. Local Session Rollout Logs (Zero-Cost Passive Signal for `codex exec`)
-- Every local Codex invocation (`codex exec` and `codex app-server`) writes `event_msg` records into `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` containing `payload.type == "token_count"` with `payload.rate_limits` (`primary.{used_percent, window_minutes, resets_at}`, `secondary.*`, `plan_type`, `credits`, `limit_id`).
-- Board **already locates and parses these exact files** in `board/usage.py:541-564` (`codex_reported(sid)`). Extending that tail-scan (or adding `quota.codex_from_session(sid)`) captures real quota snapshots after every `codex exec` run (decider, reviews, probes, non-steerable work) with **zero subprocess cost**.
-
-#### C. Critical Codex Quirks & Edge Cases (Must Handle in Parser)
-1. **`usedPercent` vs remaining:** The API reports **percent used** (`0..100`), whereas Codex's TUI displays `100 - usedPercent` remaining (`openai/codex#24080`). Board should store both `used_pct` and `remaining_pct = max(0.0, 100.0 - used_pct)`.
-2. **Never hardcode `primary == 5h`:** On ChatGPT Pro tiers, OpenAI may collapse the two windows into a single weekly bucket (`primary.windowDurationMins == 10080`, `secondary: null`; `openai/codex#32707`). Always classify windows by `windowDurationMins` (e.g., `<= 360 -> "5h"`, `<= 1500 -> "1d"`, `<= 11520 -> "7d"`, else `f"{mins}m"`).
-3. **Sparse rolling updates:** `account/rateLimits/updated` is a sparse update — omitted/null nullable metadata must not erase previously observed fields, and values freeze when idle until the next prompt or `account/rateLimits/read` poll. Once `now > resetsAt`, Board must treat the window as expired/stale and trigger an active `account/rateLimits/read` refresh rather than keeping Codex locked in Yellow/Red.
-4. **Model-specific bucket quirk (`limit_id`):** `openai/codex#43136` documented cases where a session emitted an inactive model-specific bucket (e.g., `codex_bengalfox`) showing `used_percent: 0.0` with a drifting `resets_at` alongside the real `codex` bucket. Board should prefer the primary `"codex"` bucket (or track per-`limit_id` buckets and ignore buckets whose `used_percent == 0` while `resets_at` advances on every call when another bucket is active).
-5. **Banked resets:** Newer Codex CLI versions expose banked/available resets (`openai/codex` / `orca#5494`). Board should **never** auto-redeem a banked reset (that consumes a one-time user benefit); surface availability in telemetry only.
-
-#### D. Codex Cloud (`exec --cloud --json`)
-- Verified in `docs/subscription-cloud.md:31`: live `codex exec --cloud --json` streams commentary and final answers only, omits tool steps, reports `0` tokens, and does **not** emit `rate_limits` events on stdout.
-- However, Codex Cloud tasks draw from the **same ChatGPT subscription quota** as local Codex. Therefore, Board tracks Codex Cloud quota accurately by running a single read-only `account/rateLimits/read` via local `codex app-server` on completion of Codex Cloud turns (and on `quota.tick` cadence), plus passive ingestion from any local Codex decider/review runs sharing the account.
-
-#### E. Auth / ToS Safety Boundary
-- **Safe & Supported:** `codex app-server` `account/rateLimits/read` and `account/rateLimits/updated` + reading local `~/.codex/sessions/**/*.jsonl` + reactive `wording.py` signatures.
-- **Forbidden:** Reading OAuth tokens out of `~/.codex/auth.json` to call undocumented `chatgpt.com/backend-api/wham/usage` directly (violates `codex_runner.py:15` "The runner never touches credentials" and risks auth breakage/ToS issues).
-
----
-
-### 2.3 Claude (`claude` CLI & Claude Code Cloud)
-
-#### A. Stream-JSON `rate_limit_event` (Primary ToS-Safe Signal — Already in Board's Logs!)
-Every local Claude Code run driven by [`steer_runner.py`](../steer_runner.py) already passes `--output-format stream-json --verbose` (`board/engines/claude.py:191`), and `ClaudeAdapter.on_line()` already writes every line verbatim to `data/logs/<tid>-<run>.jsonl`.
-
-On Claude Pro / Max / Team subscription logins, Claude Code emits a `rate_limit_event` frame on stdout after API responses:
-```json
-{
-  "type": "rate_limit_event",
-  "rate_limit_info": {
-    "status": "allowed",
-    "resetsAt": 1793736600,
-    "rateLimitType": "five_hour",
-    "overageStatus": "rejected",
-    "overageDisabledReason": "org_level_disabled",
-    "isUsingOverage": false,
-    "unifiedWindows": {
-      "five_hour": { "utilization": 0.49, "resetsAt": 1793736600 },
-      "seven_day": { "utilization": 0.11, "resetsAt": 1793768400 }
-    }
-  }
-}
-```
-**Critical schema nuances (verified across `t3code#30310`, `orca#35497`, `claude-code#50518`, `claude-code#113447`):**
-1. **Read `unifiedWindows` first, then flat fields:** In Claude Code >= 2.1.306, normal `"status": "allowed"` events place `0.0..1.0` utilization fractions inside `rate_limit_info.unifiedWindows.{five_hour, seven_day, seven_day_opus, seven_day_sonnet}` and **omit** top-level `utilization`. Top-level `utilization` is often populated only once a warning or rejection threshold is crossed (`allowed_warning` / `rejected`). Parsers that check only top-level `utilization` will miss all below-warning readings!
-2. **Scale normalization:** `utilization` is a `0.0..1.0` fraction (`0.49` = `49%`), whereas `statusLine` JSON uses `used_percentage` (`0..100`). Normalize explicitly (`<= 1.0` fraction vs `0..100` percentage by field name, never by guessing!).
-3. **Graceful handling of partial windows:** Some headless CLI builds or org-managed configs (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) emit only `seven_day` or omit numeric utilization when `status == "allowed"` (`claude-code#113447`). Treat `status == "allowed_warning"` as an automatic **Yellow** signal even if `utilization` is missing, and `status == "rejected"` as immediate `100%` **Out**.
-4. **One-shot `claude.ask()` (`board/engines/claude.py:81-84`):** Currently uses `--output-format json`, which emits only the final `result` JSON object and drops `rate_limit_event` frames. Switching `ask()` (or keeping `stream-json` for decider calls if low-risk) lets decider/summary calls also refresh Claude's quota snapshot.
-
-#### B. Claude Code Cloud (`cloud_runner.py`) — High-Leverage Piggyback
-In [`cloud_runner.py`](../cloud_runner.py) (L199–233), every `RemoteTrigger` poll (`get_run_log` every ~45s) spawns a short `claude -p ... --model claude-haiku-5-5 --output-format stream-json --verbose` helper on the user's PC using the **same Claude subscription**.
-- Today, `cloud_runner.py:210-230` ignores `rate_limit_event` lines on that helper's stdout.
-- Forwarding `rate_limit_event` from `remote()` as `{"type": "board.quota", "engine": "claude", "source": "claude_cloud_helper", "raw": ev["rate_limit_info"]}` gives Board **live, every-45-second 5-hour and 7-day subscription telemetry throughout every Claude Cloud run at zero extra API cost!**
-
-#### C. What Does *Not* Work (or Is Forbidden) for Claude
-- **Interactive `statusLine` JSON (`code.claude.com/docs/en/statusline`):** Officially exposes `rate_limits.{five_hour, seven_day, spend_limit}.{used_percentage, resets_at}`, **but `claude -p` headless mode does not execute `statusLine` scripts**. (Optional bonus: if the user already runs interactive Claude Code on the same PC, an opt-in user-installed statusLine script could drop snapshots into a local file Board reads, but Board must not depend on it.)
-- **No documented zero-token idle CLI probe:** Unlike `agy usage --json` or Codex `account/rateLimits/read`, Claude Code has no documented zero-token standalone CLI command returning JSON quota; the internal `get_usage` control request frequently returns `rate_limits: null` on headless/managed builds (`t3code#30310`), and sending a throwaway `claude -p "ok"` prompt burns quota and should **never** be polled in a loop.
-  - **Consequence for idle recovery after reset:** When a Claude window's `resetsAt` passes, Board marks the expired window `probation` (eligible for 1 normal turn/helper call), and the very first API response immediately streams a fresh `rate_limit_event`.
-- **FORBIDDEN — Direct `GET https://api.anthropic.com/api/oauth/usage`:** Community tools extract `~/.claude/.credentials.json` / Keychain OAuth tokens and spoof `User-Agent: claude-code/...` + `anthropic-beta: oauth-2025-04-20` to hit Anthropic's private `/api/oauth/usage` endpoint. Board MUST NOT do this:
-  1. It is undocumented, bypasses CLI auth ownership, and reads raw OAuth credentials.
-  2. Anthropic aggressively rate-limits it (~5 requests per access token -> persistent HTTP 429; `anthropics/claude-code#31021`, `#31637`).
-  3. It breaks completely on `claude setup-token` (`user:inference`-scoped) sessions (`orca#35497`), whereas `rate_limit_event` still works!
-
----
-
-### 2.4 Pi (`@mariozechner/pi-coding-agent` / OpenRouter & Multi-Provider)
-
-Pi is a **multi-provider client** (`provider/model` in `config.pi_model()`). In Board's default configuration, Pi runs metered models via **OpenRouter** (`paid=True` in `board/engines/caps.py:33`), though a user may also sign Pi into a subscription provider (`openai-codex/*`, `anthropic/*`).
-
-#### A. OpenRouter Documented Endpoints (Primary Metered Path)
-OpenRouter explicitly documents two read-only quota/credit endpoints (`openrouter.ai/docs/api_reference/limits`):
-
-1. **`GET https://openrouter.ai/api/v1/key`** (works with **any standard `OPENROUTER_API_KEY`**):
-   ```json
-   {
-     "data": {
-       "label": "board-key",
-       "limit": 50.0,
-       "limit_remaining": 11.42,
-       "limit_reset": "monthly",
-       "usage": 38.58,
-       "usage_daily": 4.15,
-       "usage_weekly": 18.90,
-       "usage_monthly": 38.58,
-       "is_free_tier": false,
-       "free_model_daily_requests": 0
-     }
-   }
-   ```
-   - Gives exact per-key spend cap utilization: `used_pct = ((limit - limit_remaining) / limit) * 100` whenever `limit` is non-null, plus `usage_daily` / `usage_weekly` / `usage_monthly` and org `budgets` / `effective_budget`.
-   - Does **not** return account-wide prepaid balance if `limit` is `null`.
-
-2. **`GET https://openrouter.ai/api/v1/credits`** (requires an **OpenRouter Management / Provisioning key**; standard inference keys return HTTP `403`):
-   ```json
-   {
-     "data": {
-       "total_credits": 100.0,
-       "total_usage": 84.20
-     }
-   }
-   ```
-   - Gives exact account-wide prepaid remaining USD: `remaining_usd = total_credits - total_usage`.
-   - Should be **strictly opt-in** (only polled if the user explicitly configures a management key via env var e.g. `BOARD_OPENROUTER_MANAGEMENT_KEY`, never logged or persisted in `state.json`).
-
-#### B. Local Ledger + Pi RPC Telemetry (Already Live in Board!)
-- `steer_runner.py` (`PiAdapter._usage`, L260–273) and `board/engines/oneshot.py` (L34–36) already capture exact provider-billed `usage.cost.total` on every assistant message and append it to `data/usage.jsonl`.
-- `board/continuity.py:272-307` (`spent()`, `over_cap()`) already sums rolling 24h and per-thread USD spend against `continuity.cost_caps_usd.pi.{per_day, per_thread}`.
-- **Immediate win:** Even with zero OpenRouter HTTP calls (e.g. uncapped key + no management key), Board already has an exact denominator for Yellow/Red on Pi: `used_pct = max(day_usd / per_day_cap, thread_usd / per_thread_cap) * 100`!
-- When `GET /api/v1/key` (and optionally `/credits`) *is* available, Board computes the **most constraining ratio** across:
-  1. Board's local `per_day` USD cap,
-  2. OpenRouter key `limit` / `limit_remaining` (if configured),
-  3. OpenRouter account prepaid credit floor (if management key configured, e.g., Yellow when remaining < `$5` or 20% of threshold, Red when remaining < `$1`).
-
-#### C. HTTP Headers & Non-OpenRouter Pi Providers
-- **HTTP Headers:** OpenRouter returns `X-RateLimit-Remaining` / `X-RateLimit-Reset` / `Retry-After` only on `:free` model and key-management 429 errors, not on standard paid inference responses; Pi's `--mode rpc` does not surface raw HTTP headers to stdout anyway.
-- **Pi with Subscription Providers (`openai-codex/*`, `anthropic/*`):** If `config.pi_model()` points at a subscription provider rather than OpenRouter, Pi's RPC emits tokens and `429`/limit errors (`wording.py:41`), not subscription percentages. Board should map that provider to the corresponding subscription account (`codex` or `claude`) and reuse its telemetry — **never** read `~/.pi/agent/auth.json` OAuth tokens to call private vendor endpoints.
-
----
-
-## 3. Directly Measurable vs. Reactive/Estimated Matrix
-
-| Engine & Mode | (a) Directly Measurable Right Now (Authoritative) | (b) Reactive / Estimated Only | Honest-Unknown Cases (Never Fabricate %) |
+| Capability | Repo Location | Current Behavior | Gap for Yellow/Red Throttling |
 |---|---|---|---|
-| **Antigravity Local (`agy`)** | `agy usage --json` -> `remaining_fraction`, `reset_time` per pool (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`). Per-turn tokens in `stream-json` `result.usage`. | Intra-interval burn estimate between polls (`delta_pct / delta_tokens` calibrated from prior readings); reactive error strings in `wording.py:49-74`. | Google Workspace Team/PAYG (no 5h/7d % bars); BYOK `GEMINI_API_KEY`; GCP Vertex PAYG. Report `unknown` and rely on reactive `continuity.py`. |
-| **Antigravity Cloud (ACP)** | Same subscription pool measured via `agy usage --json`; per-turn tokens via ACP `session/prompt` `usage`. | ACP `session/prompt` omits plan quota (`antigravity-cli#1045`); 5-env concurrency cap (`resource_exhausted:`) is reactive unless Board tracks active Board-owned cloud env count. | Same Workspace/PAYG caveats as local; external non-Board cloud envs can still trigger `resource_exhausted:`. |
-| **Codex Local (`app-server` & `exec`)** | Live `account/rateLimits/updated` push in `codex_runner.py`; `account/rateLimits/read` RPC; trailing `token_count.rate_limits` in `~/.codex/sessions/**/rollout-*.jsonl` (`usedPercent`, `windowDurationMins`, `resetsAt`, `credits.balance`, `planType`). | Burn-rate projection (`pct_per_1m_tokens` / `est_turns_remaining`); reactive `wording.py:29-38` and `CODEX_TRY_AGAIN` regex. | API-key mode (`OPENAI_API_KEY`, not used by Board subscription flows); plans where backend omits a window (`secondary: null`). |
-| **Codex Cloud (`exec --cloud --json`)** | Account-level quota via local `codex app-server` `account/rateLimits/read` (shared ChatGPT subscription). | `exec --cloud --json` stdout emits 0 tokens and no `rate_limits` frames (`docs/subscription-cloud.md:31`); per-turn attribution on Cloud is reactive/estimated from before/after `account/rateLimits/read` deltas. | If local `codex` CLI is missing or signed into a different account than `codex-exec`, report `unknown`. |
-| **Claude Local (`claude -p`)** | `rate_limit_event` in `stream-json` stdout (`rate_limit_info.unifiedWindows.{five_hour,seven_day}.{utilization,resetsAt}` + flat `status`/`utilization`/`resetsAt`). Exact per-turn tokens & API-list-price USD via `model_usage_since_last_result`. | Idle recovery (no zero-token idle probe — relies on `resetsAt` expiry + first-turn refresh); velocity estimate (`% per $1 list-price` calibrated from observed `rate_limit_event` deltas); reactive `wording.py:21-28`. | API-key billing without spend limit; CLI builds/org policies (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) that omit `unifiedWindows` while `status == "allowed"` (falls back to `allowed_warning` = Yellow, `rejected` = Out). |
-| **Claude Cloud (`cloud_runner.py`)** | `rate_limit_event` piggybacked on every ~45s `RemoteTrigger` `claude -p --output-format stream-json` helper call! Per-turn tokens via `BOARD_USAGE` script (`cloud_runner.py:83-100`). | If the cloud session stalls/errors before a helper poll returns `rate_limit_event`, falls back to `ACCOUNT_OUT` (`cloud_runner.py:70-73`). | Same as local Claude when `unifiedWindows` is omitted by org policy. |
-| **Pi (OpenRouter)** | Exact per-call USD in `message_end` -> `usage.jsonl` vs `continuity.cost_caps_usd.pi`; OpenRouter `GET /api/v1/key` (`limit_remaining`, `usage_daily/weekly/monthly`, `limit_reset`); optional `GET /api/v1/credits` (management key). | Rate-limit burst 429s (`X-RateLimit-*` on `:free` models); in-flight estimated spend before `message_end` completes; reactive `402:`/`401:`/`404:` in `wording.py:40-47`. | Uncapped OpenRouter key (`limit: null`) with no management key -> cannot see remote account balance; enforce Board's local `cost_caps_usd.pi` only (`confidence: "budget_cap"`). |
+| **Account outage tracking** | [`board/continuity.py`](../../board/continuity.py) (`mark_out`, `is_out`, `clear`, L233–266) | Binary `store.state["accounts"][eng] = {kind, until, at, when}`. Marks an engine **out** only *after* a run fails with a limit/quota/auth/model notice. | No utilization %, no multi-window tracking (`5h` vs `7d`), no Yellow state, no proactive Red handover. |
+| **Post-failure & trailing-banner detection** | [`board/engines/wording.py`](../../board/engines/wording.py) (L20–75), [`board/continuity.py`](../../board/continuity.py) (L86–169), [`board/limits.py`](../../board/limits.py) (L41–95) | Per-engine regexes + Codex log `error`/`turn.failed` parser + Antigravity `TRAILING_SIGNATURES` (`Individual quota reached` closing with `is_error=False`; real PC fixtures in `tests/fixtures/continuity/antigravity-limit-individual*.json`). | Purely reactive — fires at 100% exhaustion after a turn is already rejected or cut off. |
+| **Existing scorecard `quota` evidence metric** | [`board/statsimport.py`](../../board/statsimport.py) (L142–154), [`board/cycle.py`](../../board/cycle.py) (L266–286), [`docs/stats-evidence.md`](../stats-evidence.md) (L43, L72–78) | Accepts imported `{"metric":"quota","provider":"Claude|Codex|Gemini","pool":...,"family":...,"start":...,"reset":...,"used":0..1}` and computes elapsed burn rate within a single reset window (`cycle.py:284`). | Manual import only (`python -m board.statsimport`); not fed by live runners and not wired into routing/throttling. |
+| **Token & API list-price ledger** | [`board/usage.py`](../../board/usage.py) (`TokenCount`, L599–717), [`board/tokenstats.py`](../../board/tokenstats.py) | Records per-run tokens and API list-price USD estimates in `data/usage.jsonl`. Explicitly notes *"subscription · no enforced USD tracking"* for non-Pi engines (`usage.py:1156`). | Measures token volume / list-price estimates, **not** subscription allowance. Codex Cloud reports 0 tokens (`docs/subscription-cloud.md:31`). |
+| **Paid engine USD caps** | [`board/continuity.py`](../../board/continuity.py) (`spent`, `over_cap`, L269–307), [`board/engines/caps.py`](../../board/engines/caps.py) (L19, L33) | Enforces `continuity.cost_caps_usd.pi.{per_thread, per_day}` (`$5` / `$20` defaults) before starting a Pi run. | Hard 100% cliff only; no Yellow threshold, no OpenRouter `/api/v1/key` sync. |
+| **Claude stream-json logs** | [`steer_runner.py`](../../steer_runner.py) (`ClaudeAdapter.on_line`, L137–170), [`cloud_runner.py`](../../cloud_runner.py) (`remote`, L199–233), [`board/runs.py`](../../board/runs.py) (L1198–1310) | `steer_runner.py` already writes every Claude `stream-json` line verbatim into `data/logs/<tid>-<run>.jsonl`; `cloud_runner.py` spawns a `claude -p --output-format stream-json` helper every ~45s poll. | Both ignore `type == "rate_limit_event"`; `board/engines/events.py` does not parse it. |
+| **Codex app-server & rollout logs** | [`codex_runner.py`](../../codex_runner.py) (`read_messages`, L396–479), [`board/usage.py`](../../board/usage.py) (`codex_reported`, L541–564) | `codex_runner.py` runs `codex app-server` JSON-RPC; `usage.py` reads `~/.codex/sessions` JSONL for `turn_context`; `Codex.set_title` (`board/engines/codex.py:71-114`) already demonstrates bounded one-shot `app-server` RPC. | `codex_runner.py` ignores `account/rateLimits/updated` and never calls `account/rateLimits/read`; `codex_reported()` ignores `event_msg` `token_count`. |
+| **Antigravity CLI & Cloud** | [`board/engines/antigravity.py`](../../board/engines/antigravity.py), [`board/engines/antigravity_cloud.py`](../../board/engines/antigravity_cloud.py) (L17–28), [`antigravity_cloud_runner.py`](../../antigravity_cloud_runner.py) | Enforces `agy >= 1.5.30` for Cloud; reads `transcript_full.jsonl` for model/effort (`usage.py:513-538`). | Never calls `agy usage --json`. |
+| **Work & review routing** | [`board/threads.py`](../../board/threads.py) (L451–516), [`board/web.py`](../../board/web.py) (L1930–2005), [`board/reviews.py`](../../board/reviews.py) (L72–145) | Work threads default to `agents.threads_engine()`; reviews skip `continuity.is_out(e)` and prefer independent subscription engines before paid Pi. | No quota-pressure awareness (Yellow/Red). |
+| **Handover, WIP commit & DB persistence** | [`board/continuity.py`](../../board/continuity.py) (`wip_commit`, `record_turn`, `handover_note`, `failover`, L428–682), [`board/db.py`](../../board/db.py), [`board/cloud.py`](../../board/cloud.py) (`PUSH_RULE`, L460–462) | Durable SQLite `board.db`, portable transcripts (`data/transcripts/<tid>.jsonl`), local `wip_commit` on `ownbranches.of(tid)`, cloud `PUSH_RULE`, and `cloud_only` failover safety boundary. | `failover()` runs only on post-error failures; local `wip_commit` does not push; cloud handover has no turn-boundary Red check. |
 
 ---
 
-## 4. Two-Threshold Throttling Controller Design (Yellow / Red)
+## 3. Per-Engine Quota Telemetry Investigation
 
-### 4.1 Account State Machine & Hysteresis
+Each engine is analyzed across: (i) CLI status commands, (ii) local config/usage caches, (iii) JSONL / stream-json / RPC events, (iv) HTTP/provider headers & documented endpoints, (v) local vs. cloud parity, and (vi) Auth/ToS boundaries.
 
-Each **account** (`claude`, `codex`, `antigravity`, `pi` — resolved via `continuity.account(engine)` so `cloud:claude` shares `claude`, `cloud:codex` shares `codex`, `cloud:antigravity` shares `antigravity`) has one computed throttle level:
+### 3.1 Antigravity (`agy` CLI & Antigravity Cloud / ACP)
 
-```text
-  GREEN (< 80%)  ──[used >= yellow_pct (80%) or allowed_warning]──▶  YELLOW (80%..96.9%)
-      ▲                                                                 │       ▲
-      │  [used <= yellow_exit_pct (75%) or window reset verified]       │       │ [used <= red_exit_pct (90%) or reset]
-      └─────────────────────────────────────────────────────────────────┘       │
-                                                                                │
-                                  [used >= red_pct (97%)] ──────────────────────▼
-                                                                           RED (97%..99.9%)
-                                                                                │
-                                                 [used >= 100% or status == "rejected" or continuity.mark_out()]
-                                                                                ▼
-                                                                           OUT (100% / blocked)
-```
-
-**Core evaluation rules:**
-1. **Multi-window max severity:** An account's `effective_used_pct` is the maximum `used_pct` across all **active, non-expired** quota windows (e.g. `5h` and `7d`). The window achieving that maximum is recorded as `limiting_window` (with its `resets_at`).
-2. **Hysteresis (anti-flap):** Separate enter/exit thresholds (`yellow_enter: 80%`, `yellow_exit: 75%`; `red_enter: 97%`, `red_exit: 90%`) prevent oscillating between states when minor provider accounting corrections happen (as observed in `openai/codex#58128`).
-3. **Overage protection:** If a provider reports `isUsingOverage: true` (Claude) or paid credit overage drawdown (Antigravity `useG1Credits` / Codex credits after 100% base quota), configurable flag `treat_overage_as_red: true` (default) treats overage entry as **RED** so Board does not silently spend paid overage credits without consent.
-4. **Window reset expiry & probation:** When `now >= window.resets_at + MARGIN_SECS (90s)`:
-   - That window is marked `expired_awaiting_refresh` and **no longer holds the account in Yellow/Red**.
-   - For engines with active zero-token probes (`antigravity`, `codex`, `pi/openrouter`), `quota.tick` runs one bounded refresh immediately (outside `store.lock`).
-   - For passive-only `claude`, the expired window transitions to `probation` (treated as **GREEN** with `stale: true`), allowing the next normal turn/helper call to stream a fresh `rate_limit_event`.
-5. **Unknown confidence never falsely blocks:** If an account's telemetry is `unknown` (e.g. Antigravity Workspace Team plan without % bars, or probe failed transiently), its throttle level is `unknown` (behaves as **GREEN** for routing, while existing reactive `continuity.py` + `limits.py` still protect on hard 100% limits). Never fail-closed on a missing quota probe!
+- **CLI status command — `[Primary-verified]` (`https://antigravity.google/docs/cli/commands/usage/`, retrieved 16 Dec 2026):**
+  - Verbatim from Google's official Antigravity CLI docs:
+    > *"In Antigravity CLI v1.5.22 and later, run `agy usage` to check your quota without starting an interactive session. It prints one row per quota limit, showing the model group, the limit, how much is left (a percentage or a count), and when it resets: `agy usage`. For scripts, add `--json` or `--output-format` (`text`, `json`, or `stream-json`): `agy usage --json`. This produces the same output as `agy -p "/usage"`. The `agy usage` command isn't available when you sign in with a Gemini API key. Check your key's usage in Google AI Studio instead."*
+  - Board already requires `agy >= 1.5.30` for Remote Agents (`board/engines/antigravity_cloud.py:26`).
+  - **What is `[Secondary / unverified on this PC]`:** The official docs page does **not** publish the exact JSON key names. Upstream issue `google-antigravity/antigravity-cli#1045` and community captures report `command.data.groups[].buckets[]` with `{id, window, remaining_fraction, reset_time}` (where `remaining_fraction` is `0.0..1.0` *remaining*, i.e., `used_pct = (1.0 - remaining_fraction) * 100`, and untouched buckets may emit `"1970-01-01T00:00:00Z"`). **Exact JSON keys must be confirmed on the user's PC via Appendix A before implementing the parser.**
+  - **Invocation guardrails:** Set `AGY_CLI_DISABLE_AUTO_UPDATE=1`, pass `--log-file <temp_path>`, bound timeout to `20s`, and **never** invoke `/credits` unconditionally (fails when consumer AI credits are absent and is invalid for Workspace accounts).
+- **Plan-tier constraints — `[Primary-verified]` (bundled `antigravity_guide/references/plans-and-billing.md`):**
+  - **Personal Google Accounts (AI Pro / AI Ultra):** Per-user 5-hour and weekly quotas per model group (Free / AI Plus: weekly only). Optional Google One AI credit overages (`useG1Credits` in `~/.gemini/antigravity-cli/settings.json`).
+  - **Google Workspace Team Standard / Team Premium / Workspace PAYG:** Consumer 5-hour and weekly reset buckets **do not apply** (`plans-and-billing.md:101-112`). `/usage` displays an informational Team quota or Workspace AI Credits summary rather than countdown bars — Board must treat non-numeric responses as `confidence: "unknown"`.
+  - **BYOK (`modelProvider: "gemini"` + `GEMINI_API_KEY`) and GCP Vertex PAYG:** `agy usage` is unavailable; usage is billed per token in AI Studio / Cloud Billing.
+- **Stream-JSON, ACP & Cloud parity — `[Repo-verified]` + `[Secondary]`:**
+  - Local `agy --output-format stream-json` (`steer_runner.py:422-437`) emits per-turn token counts (`input_tokens`, `cache_read_tokens`, `output_tokens`, `thinking_tokens`), **not** plan quota %.
+  - Antigravity Cloud ACP (`antigravity_cloud_runner.py:314-317`) returns `usage` (`inputTokens`, `outputTokens`, `cachedReadTokens`), **not** plan quota (open upstream request `google-antigravity/antigravity-cli#1045`). Because Remote Agents share the signed-in Google subscription, `agy usage --json` reflects cloud consumption too.
+  - **Separate Cloud concurrency cap `[Repo-verified]`:** `docs/subscription-cloud.md:63` and `antigravity_cloud_runner.py:120-121` confirm a running-environment concurrency limit (observed as 5 environments -> `resource_exhausted:`). Track this separately from token/model quota so an environment cap does not mark Antigravity Red for local threads.
+  - **Local files:** `~/.gemini/antigravity-cli/brain/<sid>/.system_generated/logs/transcript_full.jsonl` (`board/engines/antigravity.py:106-112`) holds model/turn transcripts, not quota bars. Internal SQLite conversation DBs are undocumented and must not be parsed.
+- **Auth / ToS safety boundary:**
+  - **Allowed:** Official `agy usage --json` CLI subcommand + per-turn tokens + reactive `wording.py:49-74` (including `TRAILING_SIGNATURES` verified against real 15 Dec 2026 ACP runs in `tests/fixtures/continuity/antigravity-limit-individual*.json`).
+  - **Forbidden:** Calling internal Google RPCs (`cloudcode-pa.googleapis.com` / `v1internal:retrieveUserQuotaSummary`) directly, extracting OS keyring tokens, or proxying/MITM-ing `agy` traffic (flagged as ToS violation on Google AI Developers Forum).
 
 ---
 
-### 4.2 Code Yellow Behavior (Default: `>= 80%` used)
+### 3.2 Codex (`codex` CLI, `codex app-server`, & Codex Cloud)
 
-**Goal:** Protect the last ~20% of the subscription window for in-flight work and prevent starting fresh multi-turn threads that will crash into 100%, **without leaving usable capacity stranded on the table**.
+- **Official `codex app-server` JSON-RPC schema — `[Primary-verified]` (`openai/codex` `GetAccountRateLimitsResponse.json` & `AccountRateLimitsUpdatedNotification.json`, fetched 16 Dec 2026):**
+  Board already runs `codex app-server` in [`codex_runner.py`](../../codex_runner.py) and one-shot `app-server` calls in `Codex.set_title` (`board/engines/codex.py:71-114`). Two official protocol surfaces exist:
+  1. **Push notification `account/rateLimits/updated`:** Emitted during active `app-server` runs (`codex_runner.py:read_messages()` currently ignores it). Schema description: *"Sparse rolling rate-limit update. Clients should merge available values into the most recent `account/rateLimits/read` response or refetch that snapshot. Nullable account metadata may be unavailable in a rolling update and does not clear a previously observed value."*
+  2. **Read-only RPC `account/rateLimits/read`:** Returns `GetAccountRateLimitsResponse`:
+     - `rateLimits` (`RateLimitSnapshot`, required) and `rateLimitsByLimitId` (`map<string, RateLimitSnapshot> | null`, multi-bucket view keyed by metered `limit_id`, e.g., `"codex"`).
+     - `ordinaryUsageAllowed` (`boolean | null`): *"Backend permission for ordinary included usage, validated against the active account. Null means unavailable; clients must not infer recovery from percentages or reset times."*
+     - `accountId` (`string | null`), `rateLimitResetCredits` (`{availableCount, credits[]}` — **never** auto-redeem user banked resets).
+     - Inside each `RateLimitSnapshot`:
+       - `primary`, `secondary`: `RateLimitWindow = {usedPercent: int32 (required), windowDurationMins: int64|null, resetsAt: int64|null}` (Unix epoch seconds).
+       - `limitId`, `limitName`, `normalModelSlug`, `planType` (`free|go|plus|pro|prolite|promax|team|business|enterprise|...`).
+       - `credits`: `{hasCredits: bool, unlimited: bool, balance: string|null}`.
+       - `individualLimit`: `{limit: string ("unlimited" or decimal), used: string, remainingPercent: int32, resetsAt: int64, unit: "credit"|"usd"}` (*ignore `remainingPercent` when `limit == "unlimited"`*).
+       - `rateLimitReachedType`: `"rate_limit_reached" | "workspace_owner_credits_depleted" | "workspace_member_credits_depleted" | "workspace_owner_usage_limit_reached" | "workspace_member_usage_limit_reached" | null`.
+       - `spendControlReached`: `boolean | null` (*`null` is unavailable, not sparse-update recovery*).
+- **Local rollout logs — `[Secondary / unverified on this PC]`:**
+  - Local `codex exec` and `codex app-server` sessions write `event_msg` lines (`payload.type == "token_count"`) with `payload.rate_limits` (`primary.{used_percent, window_minutes, resets_at}`, `secondary.*`, `plan_type`, `credits`, `limit_id`) into `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (`openai/codex` #28879, #43136, #59690).
+  - Board already reads these files for `turn_context` in `board/usage.py:541-564` (`codex_reported`). Confirming one real `token_count` line on the PC (Appendix A) unlocks zero-cost passive telemetry for non-steerable `codex exec` runs (decider, reviews, probes).
+- **Codex Cloud (`exec --cloud --json`) — `[Repo-verified]`:**
+  - `docs/subscription-cloud.md:31` verifies that live `codex exec --cloud --json` emits commentary and final answer only, reports `0` tokens, and omits `rate_limits` frames. Because Codex Cloud shares the signed-in ChatGPT subscription quota, Board tracks it via bounded `account/rateLimits/read` calls on local `codex app-server` (and passive ingestion from concurrent local Codex runs).
+- **Critical parser rules:**
+  - **`usedPercent` is percent USED (0–100):** Compute `remaining_pct = max(0, 100 - usedPercent)` (Codex TUI displays remaining, API sends used; `openai/codex#24080`).
+  - **Key windows by `windowDurationMins`, never by slot name:** Pro tiers can collapse to a single weekly window (`primary.windowDurationMins == 10080`, `secondary: null`; `openai/codex#32707`).
+  - **Respect `ordinaryUsageAllowed` and `spendControlReached`:** Per the official schema, `ordinaryUsageAllowed == false` or non-null `rateLimitReachedType` overrides percentage checks as **OUT**; `null` never clears a prior outage on its own.
+  - **Guard against inactive model-specific buckets:** Prefer `rateLimitsByLimitId["codex"]` (or default `rateLimits`) and ignore auxiliary buckets pinned at `usedPercent == 0` with advancing `resetsAt` (`openai/codex#43136`).
+- **Auth / ToS safety boundary:**
+  - **Allowed:** `codex app-server` `account/rateLimits/read` & `account/rateLimits/updated` + local `~/.codex/sessions/**/*.jsonl` + reactive `wording.py:29-38`.
+  - **Forbidden:** Extracting OAuth tokens from `~/.codex/auth.json` to call undocumented `chatgpt.com/backend-api/wham/usage` (violates `codex_runner.py:15`: *"The runner never touches credentials"*).
 
-| Surface | Behavior on a YELLOW Account | Rationale & Edge Cases |
+---
+
+### 3.3 Claude (`claude` CLI & Claude Code Cloud)
+
+- **Stream-JSON `rate_limit_event` — `[Primary-verified]` (`anthropics/claude-agent-sdk-python` `types.py:2041-2084`, fetched 16 Dec 2026) + `[Secondary]` for `unifiedWindows`:**
+  - Official Python Agent SDK models `RateLimitEvent` (`type == "rate_limit_event"`) carrying `RateLimitInfo`:
+    - `status`: `"allowed" | "allowed_warning" | "rejected"`
+    - `resets_at` (`resetsAt`): `int | None` (Unix epoch seconds)
+    - `rate_limit_type` (`rateLimitType`): `"five_hour" | "seven_day" | "seven_day_opus" | "seven_day_sonnet" | "overage" | None`
+    - `utilization`: `float | None` (`0.0..1.0` fraction)
+    - `overage_status`, `overage_resets_at`, `overage_disabled_reason`, plus `raw: dict[str, Any]` for additional CLI fields.
+  - **Important `[Secondary / unverified on this PC]` nuance (`pingdotgg/t3code#30310`, `stablyai/orca#35497`, `anthropics/claude-code#50518`, `#113447`):** On Claude Code `>= 2.1.306`, below-warning `"status": "allowed"` events may omit top-level `utilization` and instead place continuous `0.0..1.0` fractions in `rate_limit_info.unifiedWindows.{five_hour,seven_day}.{utilization,resetsAt}`, while some headless builds/managed orgs (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) omit `five_hour` or `unifiedWindows` until a warning threshold is crossed.
+    - **Parser rule:** Read `unifiedWindows` first if present, then merge top-level `{rateLimitType, utilization, resetsAt, status}`; treat `status == "allowed_warning"` as an automatic **Yellow** floor even without numeric `utilization`, and `status == "rejected"` as **Out**. Confirm exact observed lines in `data\logs\*.jsonl` on the user's PC (Appendix A).
+- **Local & Claude Cloud piggyback — `[Repo-verified]`:**
+  - Local `steer_runner.py` (`board/engines/claude.py:191`) already runs `claude -p --output-format stream-json --verbose` and writes every frame to `data/logs/<tid>-<run>.jsonl`.
+  - [`cloud_runner.py`](../../cloud_runner.py) (`remote()`, L206–208) already spawns `claude -p ... --model claude-haiku-5-5 --output-format stream-json --verbose` on the user's PC for every ~45s `RemoteTrigger` poll. Forwarding `rate_limit_event` from `remote()` yields **live subscription telemetry throughout every Claude Cloud run at zero extra API cost**.
+  - Note: one-shot `Claude.ask()` (`board/engines/claude.py:81-84`) currently passes `--output-format json` (returning only the final `result` object, omitting `rate_limit_event`).
+- **Official `statusLine` JSON & unavailable headless capabilities — `[Primary-verified]` (`https://code.claude.com/docs/en/statusline`, retrieved 16 Dec 2026):**
+  - Claude Code's interactive `statusLine` officially documents `rate_limits.five_hour.{used_percentage (0..100), resets_at}`, `rate_limits.seven_day.{used_percentage, resets_at}`, and gateway `rate_limits.spend_limit.{used_percentage, resets_at, used_usd, limit_usd, period}` (noting `used_usd` is a token-derived estimate and `cost.total_cost_usd` is a client-side list-price estimate).
+  - **Unavailable in Board's headless path:** `claude -p` does **not** run `statusLine` scripts, and Claude Code provides **no documented zero-token standalone CLI command** to poll remaining subscription quota while idle (`get_usage` control requests return `rate_limits: null` on headless/managed setups per `t3code#30310`; sending dummy prompts burns quota and must never be polled). When `resetsAt` passes while idle, Board moves the expired window to `probation` so the next real turn refreshes it.
+- **Auth / ToS safety boundary:**
+  - **Allowed:** Capturing `rate_limit_event` from `claude -p --output-format stream-json` (local + `cloud_runner.py`), optional user-installed interactive `statusLine` mirror file, and reactive `wording.py:21-28`.
+  - **Forbidden:** Reading `~/.claude/.credentials.json` or OS Keychain OAuth tokens to poll Anthropic's undocumented `GET https://api.anthropic.com/api/oauth/usage` (bypasses CLI auth ownership, hits aggressive ~5-req/token HTTP 429 limits per `claude-code#31021` & `#31637`, and fails on `setup-token` logins per `orca#35497`).
+
+---
+
+### 3.4 Pi (`@mariozechner/pi-coding-agent` / OpenRouter & Multi-Provider)
+
+- **Documented OpenRouter endpoints — `[Primary-verified]` (`OpenRouterTeam/docs/api_reference/limits.mdx`, fetched 16 Dec 2026):**
+  1. **`GET https://openrouter.ai/api/v1/key`** *(any standard API key; `$1 USD = 1 credit`)*:
+     - Returns `data.limit` (per-key USD cap or `null`), `data.limit_remaining` (USD remaining in the active `limit_reset` window: `"daily" | "weekly" | "monthly" | null`), `data.budgets`, `data.effective_budget` (`{scope, limit_usd, spend_usd, remaining_usd, reset_interval, resets_at, include_byok}`), `data.usage`, `data.usage_daily`, `data.usage_weekly`, `data.usage_monthly`, `data.byok_usage*`, `data.is_free_tier`, and `data.free_model_daily_requests`.
+     - **Explicitly unavailable here:** Does **not** return total account credit balance (`limits.mdx` table).
+  2. **`GET https://openrouter.ai/api/v1/credits`** *(requires Account-level Management API key OR org-admin/owner-created personal key; returns HTTP `403` for workspace-scoped management keys and non-admin inference keys)*:
+     - Returns `data.total_credits` and `data.total_usage` -> exact account remaining balance `total_credits - total_usage` in USD. Strictly opt-in via a dedicated env var (never stored in `state.json` or logs).
+- **Local real-spend ledger — `[Repo-verified]`:**
+  - `steer_runner.py:260-273` (`PiAdapter._usage`) and `board/engines/oneshot.py:34-36` already parse actual provider-billed `usage.cost.total` on every assistant message into `data/usage.jsonl`.
+  - `board/continuity.py:272-307` (`spent`, `over_cap`) already enforces `continuity.cost_caps_usd.pi.{per_thread, per_day}` (`$5` / `$20` defaults).
+  - For Yellow/Red on Pi, Board takes the **most constraining utilization** across: (a) local `per_day` / `per_thread` cap, (b) `effective_budget` / `limit_remaining` from `GET /api/v1/key` when non-null, and (c) opt-in account balance floor from `GET /api/v1/credits`.
+- **HTTP headers & non-OpenRouter Pi providers:**
+  - OpenRouter emits `X-RateLimit-*` only on `:free`-model and key-management 429 responses (not paid inference balance), and Pi's `--mode rpc` does not surface raw HTTP headers.
+  - If `config.pi_model()` routes through a subscription OAuth provider (`openai-codex/*`, `anthropic/*`), map that provider to the corresponding subscription account (`codex`/`claude`) rather than scraping `~/.pi/agent/auth.json` tokens.
+
+---
+
+## 4. Directly Measurable vs. Reactive / Estimated Matrix
+
+| Engine & Mode | (a) Directly Measurable Allowance / Budget (Authoritative) | (b) Reactive / Estimated Only | Honest-Unknown Cases |
+|---|---|---|---|
+| **Antigravity Local (`agy`)** | `agy usage --json` *(command primary-verified; exact JSON field layout pending PC capture)* -> per-group remaining + reset on Personal Pro/Ultra. | Intra-poll burn estimate; per-turn token counts (`result.usage`); reactive `wording.py:49-74`. | Workspace Team/PAYG (no 5h/7d % bars); BYOK `GEMINI_API_KEY`; GCP Vertex PAYG. |
+| **Antigravity Cloud (ACP)** | Shared subscription via `agy usage --json`. | ACP omits plan quota (`antigravity-cli#1045`); 5-env concurrency cap (`resource_exhausted:`); trailing `Individual quota reached` (`is_error=False`). | Same Workspace/PAYG limits; non-Board cloud environments consuming concurrency slots. |
+| **Codex Local (`app-server` & `exec`)** | `account/rateLimits/updated` push & `account/rateLimits/read` RPC *(primary-schema verified)*: `usedPercent`, `windowDurationMins`, `resetsAt`, `ordinaryUsageAllowed`, `credits`, `individualLimit`; rollout JSONL `token_count.rate_limits` *(pending PC capture)*. | Burn velocity (`pct/hr` within same window); reactive `wording.py:29-38` & `CODEX_TRY_AGAIN`. | API-key mode; plans returning `secondary: null` or `ordinaryUsageAllowed: null`. |
+| **Codex Cloud (`exec --cloud --json`)** | Shared ChatGPT account via local `codex app-server` `account/rateLimits/read`. | Cloud stdout emits 0 tokens and no `rate_limits` (`docs/subscription-cloud.md:31`); per-turn attribution estimated from before/after RPC deltas. | Local `codex` missing or signed into a different account than `codex-exec`. |
+| **Claude Local (`claude -p`)** | `rate_limit_event` in `stream-json` (`status`, `rateLimitType`, `resetsAt`, `utilization` *primary-SDK verified*; `unifiedWindows` *pending PC capture*). | No zero-token idle CLI probe (`statusLine` does not run in `-p`); post-reset `probation`; list-price `cost.total_cost_usd` / `usage.py` `PRICES` (diagnostic only); reactive `wording.py:21-28`. | API-key billing without spend limit; managed orgs omitting `unifiedWindows` below warning threshold. |
+| **Claude Cloud (`cloud_runner.py`)** | `rate_limit_event` piggybacked on every ~45s `RemoteTrigger` `claude -p --output-format stream-json` helper call. | `BOARD_USAGE` token counts + list-price estimate (not subscription %); reactive `ACCOUNT_OUT` (`cloud_runner.py:70-73`). | Same as local Claude when `unifiedWindows` is absent. |
+| **Pi (OpenRouter)** | Exact billed USD in `usage.jsonl` vs `continuity.cost_caps_usd.pi`; `GET /api/v1/key` (`limit_remaining`, `effective_budget`, `usage_*`); opt-in `GET /api/v1/credits` (`total_credits - total_usage`) *(all primary-verified)*. | `:free` model 429 `X-RateLimit-*` headers; in-flight unbilled request cost; reactive `402:`/`401:`/`404:` in `wording.py:40-47`. | Uncapped key (`limit: null`) with no management key -> enforce local `cost_caps_usd.pi` (`confidence: "budget_cap"`). |
+
+---
+
+## 5. Two-Threshold Throttling Controller Design (Yellow / Red)
+
+### 5.1 State Machine, Hysteresis & Reset Handling
+
+Each **account** (`claude`, `codex`, `antigravity`, `pi`, resolved via `continuity.account(engine)` so cloud providers share their subscription account) evaluates to one of 5 states: `green`, `yellow`, `red`, `out`, or `unknown`:
+
+- **Thresholds with hysteresis (preventing oscillation around boundaries):**
+  - **Enter YELLOW:** `effective_used_pct >= yellow_pct` (default `80%`) OR Claude `status == "allowed_warning"`.
+  - **Exit YELLOW -> GREEN:** `effective_used_pct <= yellow_exit_pct` (default `75%`) OR limiting window reset verified.
+  - **Enter RED:** `effective_used_pct >= red_pct` (default `97%`) OR `overageActive == True` (when `treat_overage_as_red: true`, default) OR Pi remaining USD `<= min_remaining_usd`.
+  - **Exit RED -> YELLOW/GREEN:** `effective_used_pct <= red_exit_pct` (default `90%`) OR limiting window reset verified.
+  - **OUT:** `effective_used_pct >= 100%` OR Claude `status == "rejected"` OR Codex `ordinaryUsageAllowed is False` / `rateLimitReachedType is not None` OR reactive `continuity.mark_out()`.
+- **Multi-window rule:** `effective_used_pct = max(w.used_pct for w in active_non_expired_windows)`; the maximizing window is recorded as `limiting_window`.
+- **Reset expiry & probation:** Once `now >= window.resets_at + MARGIN_SECS (90s)`, mark that window expired and do not hold the engine blocked forever: trigger one rate-limited refresh for active-probe engines (`agy`, `codex`, `openrouter`), or mark passive-only `claude` as `probation` (admits 1 normal turn/helper call to stream a fresh `rate_limit_event`). Note for Codex: per official schema, do not infer recovery if `ordinaryUsageAllowed is False` until a fresh `account/rateLimits/read` confirms `ordinaryUsageAllowed is True`.
+- **Fail-open on `unknown`:** If telemetry is unavailable (`confidence == "unknown"`), treat routing as `green` and let existing reactive `continuity.py` + `limits.py` handle hard limits.
+
+### 5.2 Code Yellow (~80% Used)
+
+| Surface | Behavior When Account Is YELLOW | Why |
 |---|---|---|
-| **New work threads (default / ORCH dispatch)** | **Block launch on the Yellow engine** and automatically route to the first **GREEN** eligible engine in `continuity.order.work` (respecting `cloud_only`, `read_only`, `model_unavailable`, `over_cap`). | Prevents launching new 10–30 turn tasks onto a nearly full window. If *all* subscription engines are Yellow (none Green), pick the Yellow engine with the **most remaining headroom** (or shortest time-to-reset) rather than prematurely spilling onto paid Pi! |
-| **New work threads (explicit user engine pin)** | If the user manually picks a Yellow engine on the web UI / API (`POST /api/threads` with explicit `engine`), return a non-blocking warning metadata field (`quotaWarning`) unless `yellow.block_explicit_user_pick: true` (default `false`). | Honors explicit user intent while keeping ORCH and default dispatches automatically protected. |
-| **New review threads (`reviews.py`)** | `reviews.review_candidates()` partitions subscription candidates into `[green_independent, green_own, yellow_independent, yellow_own, paid_pi]`. Reviews are always fresh conversations, so routing them away from Yellow engines is **zero-cost** and preserves Yellow headroom for active work threads. | Never forces paid Pi just because a subscription engine is Yellow; prefers any Green independent subscription engine first. |
-| **Already-running threads** | **Continue uninterrupted.** Never killed, never steered to stop, never moved mid-turn. | Lets work finish cleanly inside the remaining 80%→97% band so subscription capacity isn't wasted. |
-| **Idle existing threads receiving follow-ups** | **Allowed to continue** on their current engine while Yellow (`yellow.allow_continuations: true` default). | Moving an existing thread mid-task discards its native conversation cache and incurs a handover penalty; continuing uses the 80%→97% buffer productively. |
-| **Decider & summaries (`decider.py`, `summaries.py`)** | Reorder `order("decider")` dynamically to try Green engines before Yellow engines (skipping Red/Out). | Lightweight one-shot calls have no session affinity, so shifting them off Yellow is free. |
-| **Near-reset smart allowance** | If the *only* Yellow window is a short window (`<= 6h`) with `resets_at - now <= near_reset_minutes` (default `20m`) AND weekly window is Green (`< 80%`), mark `yellow_near_reset: true`: allow continuations and optionally short/small tasks, and surface `"84% (5h resets in 14m)"` in telemetry. | Avoids leaving 15–20% of an expiring 5-hour window unused right before it resets! |
-| **Telemetry surfacing** | Surface per-account `remaining_pct`, `used_pct`, `limiting_window`, `resets_at`, `reset_in_min`, and `est_turns_remaining` in `GET /api/quota`, SSE state, and `orch.notes()`. | Enables ORCH and the user to see exact remaining runway and burn unused capacity intentionally before reset. |
+| **New work threads (default / ORCH dispatch)** | Block launch on the Yellow engine; auto-route to the first **GREEN** eligible engine in `continuity.order.work` (respecting `cloud_only`, `read_only`, `model_unavailable`, `over_cap`). If all subscription engines are Yellow, pick the Yellow subscription with the most remaining headroom (never prematurely spill onto paid Pi). | Avoids starting fresh multi-turn work on a near-full window while preserving paid-engine budget. |
+| **New work threads (explicit user engine pick)** | Surface a `quotaWarning` payload without hard-blocking unless `yellow.block_explicit_user_pick: true` (default `false`). | Respects deliberate user overrides while protecting automated dispatch. |
+| **New review threads (`reviews.py`)** | `reviews.review_candidates()` orders candidates as `[green_independent, green_own, yellow_independent, yellow_own, paid_pi]`. | Reviews are fresh sessions with zero handover penalty, so routing them off Yellow is free. |
+| **Already-running threads & active continuations** | **Continue uninterrupted** (`yellow.allow_continuations: true` default). | Uses the 80%–97% band productively so subscription capacity isn't left wasted on the table. |
+| **Decider & summaries** | Prefer Green engines over Yellow in `continuity.order.decider` (skipping Red/Out). | One-shot calls have no conversation affinity. |
+| **Near-reset smart allowance** | If the *only* Yellow window is a short window (`<= 6h`) resetting within `near_reset_minutes` (default `20m`) and the weekly window is Green, flag `nearReset: true` and allow short continuations/tasks so expiring 5h capacity is utilized. | Prevents stranding 15–20% of an expiring 5h bucket. |
+| **Telemetry surfacing** | Expose `remainingPct`, `usedPct`, `limitingWindow`, `resetsAt`, `resetInMins`, and `estTurnsRemaining` in `GET /api/quota`, SSE payload, and `orch.notes()`. | Gives ORCH and the user clear visibility into usable runway. |
+
+### 5.3 Code Red (~97% Used)
+
+**Strict invariant:** Never kill a running turn mid-flight. Execute Code Red at the **turn boundary** in `board/runs.py` immediately after the active turn completes:
+
+1. **Durable Board DB & transcript save FIRST:**
+   - Complete `usage.record_end(run_id, msg, tokens)`, `continuity.record_turn(tid, msg, eng, run_id)` (`data/transcripts/<tid>.jsonl`), and `store.save_and_push()` (SQLite `board.db` commit). Finished messages remain immutable (`board/db.py:50-82`).
+2. **Eligibility check:**
+   - Skip closed threads (`status == "done"`), `hold`/`held`, `adoptedPr`, or cleanly completed threads with no pending work. Reviews simply mark the engine Red for future retries/reviews.
+3. **Optional bounded commit-and-push handover step (`red.handover_commit_push`, executed outside `store.lock`):**
+   - **Local threads (`cloud == False`):** Run deterministic, zero-token `continuity.wip_commit(tid, t, "quota red")` (own branch in `ownbranches.of(tid)` only, never protected branches). If `red.push_local_wip: true` AND `policy.command_verdict("git push -u origin <branch>", ...)` allows it (never bypassing user push policy), execute one bounded `["git", *config.GIT_SAFE, "-C", cwd, "push", "-u", "origin", branch]` (30s timeout, never `--force`).
+   - **Cloud threads (`cloud == True`):** Check `push_tracker` (`runs.py:1212`) + `ownbranches.pushed_newest(tid)`. If the turn already pushed (per `cloud.PUSH_RULE`), skip extra turns (0 tokens). Otherwise, only if `red.cloud_handover_turn: true`, writable (`not read_only`), `t.get("redPushAttemptedForRun") != run_id`, and account is `< 100%` (not `out`/`rejected`), enqueue **at most one** bounded, non-retrying turn (`handoverPushTurn=True`, `noRetry=True`, 180s timeout) instructing only `git status`, WIP commit on feature branch, `git push -u origin <branch>`, and reporting branch + SHA. Whether it succeeds or hits 100%, never loop — proceed straight to Step 4 (and if it hits 100%, `continuity.failover()` transfers with the last pushed branch rather than replaying the push prompt on the new engine).
+4. **Pause on exhausted engine & automatic transfer:**
+   - Mark the account `red`.
+   - Pick the next eligible engine via `continuity.next_engine(t, failed=E, kind=kind, tid=tid, cloud_only=from_cloud, available_cloud=cloud_ready)` preferring `green` then `yellow` (if `red.allow_transfer_to_yellow: true`), never `red`/`out`, strictly preserving the `cloud_only` boundary (subscription cloud never falls back to paid Pi or local PC) and `read_only` boundary.
+   - **If fallback engine `N` exists & `continuity.enabled()`:** Execute `continuity.proactive_handover()`: keep old session ID (`ccid`/`codex_sid`/`agy_sid`/`pi_sid`) for optional `return_due()`, clear `SIDS[N]`, update `engine`/`model`/`cloudProvider`, write `t["handoverNote"]` (goal, user messages, last 8 portable transcript turns, WIP commit SHA / pushed branch), record `movedFrom`/`failovers` (`kind: "quota_red"`), log `quota-red-handover`, emit one board-wide ORCH event per engine entering Red, and route the next queued/decided turn onto `N`.
+   - **If no fallback exists (or `wait_instead(resets_at)` holds):** Pause cleanly on `E` via `limits.hold(tid, t, msg, what="quota_red", when=resets_at)` so `limits.resume_due()` resumes automatically after reset.
 
 ---
 
-### 4.3 Code Red Behavior (Default: `>= 97%` used)
+## 6. Architecture, Data Schema & Settings Contract
 
-**Goal:** Guarantee zero lost work and seamless continuation across engines *before* the hard 100% cliff cuts a turn off mid-edit or locks out a cloud VM.
+### 6.1 Flat Module Layout (`board/quota.py`)
 
-**Strict invariant — Turn-boundary execution only:** Board **never** kills an in-flight turn upon crossing 97% (a running turn may be mid-patch, mid-test, or mid-commit). Instead, Code Red triggers deterministically at the **turn boundary** inside `runs.py` right after the current turn finishes.
+Keeping new modules flat in `board/` (per `AGENTS.md`):
+- **`board/quota.py`:** Pure per-engine parsers, unified `AccountQuota` state evaluator, burn-rate calculator (compatible with `board/cycle.py:266-286` `0..1` entitlement windows — never spanning a reset), lock-free single-flight active probers (`probe_agy`, `probe_codex`, `probe_openrouter`), `quota.tick` watch callback for `orch.WATCHES` (`board/app.py`), and routing helpers (`pick_work_engine`, `prefer_non_yellow`).
+- **Surgical hooks:** `codex_runner.py` (`account/rateLimits/updated` + initial `read`), `cloud_runner.py` (`rate_limit_event` relay), `board/runs.py` (passive event ingestion + `codex exec` rollout tail read + turn-boundary Red handover), `board/continuity.py` (`proactive_handover` + unified `is_out`), `board/reviews.py`, `board/decider.py`, `board/orch.py`, `board/web.py` (`GET /api/quota`, Yellow dispatch gate), `board/payload.py`, and `board/runsettings.py`.
 
-#### Step-by-Step Code Red Turn-Boundary Sequence
-
-```text
-Turn finishes on engine E (runs.py:read_run)
-  │
-  ├─ 1. Ingest final quota telemetry from run (stream rate_limit_event / codex rollout / agy usage)
-  │     Recompute account level(E). Is level(E) == RED (and not already handled for this turn)?
-  │
-  ├─ 2. DURABLE SAVE FIRST (mandatory before any handover):
-  │     • usage.record_end(run_id, msg, tokens)
-  │     • continuity.record_turn(tid, msg, eng, run_id)  ──▶ data/transcripts/<tid>.jsonl
-  │     • store.save_and_push()                          ──▶ SQLite board.db commit (committed finished row)
-  │
-  ├─ 3. Check eligibility for Red handover:
-  │     • Skip if thread is closed (`status == "done"`), on `hold`/`held`, `adoptedPr`,
-  │       or just cleanly completed (`complete == True`) with no queued follow-ups.
-  │     • For reviews/probes: reviews have no WIP to commit — simply mark engine RED so
-  │       any retry/next review uses a non-Red engine.
-  │
-  ├─ 4. OPTIONAL BOUNDED COMMIT-AND-PUSH HANDOVER STEP (`red.handover_commit_push`):
-  │     │
-  │     ├─ [Local thread: cloud == False]
-  │     │    • Outside store.lock: run deterministic `continuity.wip_commit(tid, t, "quota red")`
-  │     │      (stages only changed/untracked files on `ownbranches.of(tid)`, NEVER protected branches).
-  │     │    • If `red.push_local_wip` is enabled AND branch is in `ownbranches.of(tid)` AND
-  │     │      `policy.command_verdict("git push -u origin <branch>", ...)` is allowed (never bypasses
-  │     │      user push policy!): run ONE bounded `git push -u origin <branch>` (timeout 30s,
-  │     │      `["git", *config.GIT_SAFE, ...]`, never `--force`).
-  │     │    • Cost: 0 LLM tokens!
-  │     │
-  │     └─ [Cloud thread: cloud == True]
-  │          • Check `push_tracker` (runs.py:1212) + `ownbranches.pushed_newest(tid)`:
-  │            Did this turn ALREADY push its latest work to origin?
-  │            ├─ YES ──▶ Skip extra turn (0 tokens)! Record pushed branch for handover.
-  │            └─ NO  ──▶ Only if ALL hold:
-  │                       (a) `red.cloud_handover_turn` is true,
-  │                       (b) `not agents.read_only(t)`,
-  │                       (c) `not t.get("redPushAttemptedForRun") == run_id`,
-  │                       (d) account is RED (< 100%, not OUT/rejected):
-  │                       Enqueue ONE bounded handover turn (`handoverPushTurn=True`, `noRetry=True`,
-  │                       short timeout 180s):
-  │                       "Board Code Red handover: quota is >=97%. Do NOT make code edits or run tests.
-  │                        Run `git status`, commit any WIP on your feature branch, `git push -u origin <branch>`,
-  │                        and report the branch name and commit SHA."
-  │                       When that single turn finishes (whether pushed or 100%-failed),
-  │                       proceed immediately to Step 5 without ever looping!
-  │
-  ├─ 5. PAUSE ON EXHAUSTED ENGINE + AUTOMATIC TRANSFER:
-  │     • Account E stays marked RED (`accounts[E]` / `quota_snapshots[E]`).
-  │     • Probe next eligible engine via `continuity.next_engine(t, failed=E, kind=kind, tid=tid,
-  │       cloud_only=from_cloud, available_cloud=cloud_ready)` with quota filter:
-  │       prefer GREEN first, then YELLOW (if `red.allow_transfer_to_yellow: true`), NEVER RED/OUT.
-  │       Hard safety invariant preserved: subscription cloud threads NEVER fall back to paid Pi or local PC!
-  │     │
-  │     ├─ [Fallback engine N found AND continuity.enabled()]
-  │     │    • Execute `continuity.proactive_handover(tid, t, old=E, new=N, why="quota red (97%+)", wip=wip_sha, branch=branch)`:
-  │     │      - Keep old engine's session ID (`ccid` / `codex_sid` / `agy_sid` / `pi_sid`) for optional `return_due()`.
-  │     │      - Clear target engine's old session ID (`t.pop(SIDS[N], None)`) so it starts clean with full handover.
-  │     │      - Set `t["engine"] = N`, `t["model"] = default_model(N)`, update `cloudProvider = N` if cloud.
-  │     │      - Write `t["handoverNote"]` containing: goal, all user messages, last 8 portable transcript turns,
-  │     │        WIP commit SHA / pushed branch, and "quota red handover from E to N".
-  │     │      - Record `t["movedFrom"]`, append to `t["failovers"]` (`kind: "quota_red"`), log decision `quota-red-handover`.
-  │     │      - Emit ONE board-wide ORCH event when E enters RED (not per-thread spam).
-  │     │      - If the thread has a queued follow-up message, start it on N; otherwise let `decide_next`
-  │     │        run normally so any continuation goes straight to N (and if the user had just gotten an
-  │     │        answer with `LEFT:` open, the next continue runs cleanly on N!).
-  │     │
-  │     └─ [No eligible fallback engine OR continuity disabled OR `wait_instead(resets_at)` is true]
-  │          • Pause the thread cleanly on engine E via `limits.hold(tid, t, msg, what="quota_red", when=resets_at)`
-  │            with clear status `"paused: <engine> at 97%+ quota; resumes automatically at <reset>"`.
-  │          • `limits.resume_due()` wakes it automatically after `resets_at + MARGIN_SECS`.
-```
-
-#### Subtle Race Conditions Explicitly Prevented
-1. **Lock discipline (`store.lock`):** All `git` subprocesses (`wip_commit`, `git push`), `agy usage --json`, `codex app-server`, and OpenRouter HTTPS requests MUST run **outside** `store.lock` (matching Board's strict lock rule in `AGENTS.md`). Re-check thread state (`run`, `status`, `hold`, `decisionRevision`) after re-acquiring `store.lock`.
-2. **No double-handover loop:** Tag `t["redHandoverRun"] = run_id` and `t["redPushAttemptedForRun"] = run_id` so neither the bounded push turn nor the transfer can trigger twice for the same turn, and never bounce a thread back to an engine that is still in `t["failovers"]` with an unexpired `until`.
-3. **Committed finished-message immutability (`board/db.py:50-82`):** Because Code Red runs *after* a successful turn finishes (unlike reactive failover where a failed message is retried), the finished message `msg` is **never** mutated or reverted to `"queued"`. It stays permanently committed in `board.db`; only the thread's engine/provider and `handoverNote` change for the *next* turn!
-4. **ORCH safety:** When `ORCH`'s own engine hits Red, ORCH transfers via `continuity.order.orch` after its current turn saves, and automatically fails back via `continuity.return_due()` once its primary engine resets (preserving ORCH's existing return invariant in `continuity.py:724`).
-5. **Cloud threads where `cloud_handover_turn` fails with 100%:** If that 1 bounded push turn hits 100% (`is_error=True` or trailing quota banner), `continuity.failover()` recognizes `handoverPushTurn=True` and transfers using the last previously pushed branch (`_cloud_branch(tid, t)`) rather than retrying the push prompt on the new engine!
-
----
-
-## 5. Architecture, Data Schema & API Contract
-
-### 5.1 Module Architecture (Flat in `board/`)
-
-Following Board's convention ("Keep new application modules flat in `board/`"):
-
-- **`board/quota.py`** (new module, ~350–450 lines across Phases 1–4):
-  - **Normalizers (pure functions, unit-tested against real fixtures):**
-    - `parse_claude_rate_limit(info: dict) -> list[QuotaWindow]` (handles both `unifiedWindows` and flat `utilization`/`status`).
-    - `parse_codex_rate_limits(payload: dict) -> tuple[list[QuotaWindow], dict | None]` (handles both camelCase `app-server` RPC and snake_case `rollout-*.jsonl`, keying by `windowDurationMins`/`window_minutes`, filtering inactive `0%` drifting buckets).
-    - `parse_agy_usage(payload: dict) -> list[QuotaWindow]` (converts `remaining_fraction -> used_pct`, handles Workspace non-numeric summaries cleanly as `unknown`).
-    - `parse_openrouter_key(payload: dict)` and `parse_openrouter_credits(payload: dict)`.
-  - **State & Policy Evaluator:**
-    - `ingest(account: str, source: str, windows: list[QuotaWindow], ...)` — updates `store.state["quota"][account]` and persists snapshot to SQLite `quota_snapshots`.
-    - `evaluate(account: str, now: float | None = None) -> AccountQuota` — computes `level` (`green` | `yellow` | `red` | `out` | `unknown`) with hysteresis, reset expiry, near-reset check, and Pi local USD cap integration.
-    - `pick_work_engine(requested: str, *, explicit: bool, cloud_only: bool, read_only: bool, available_cloud: ...) -> tuple[str, str]` — implements Yellow work-thread routing.
-    - `prefer_non_yellow(candidates: list[str]) -> list[str]` — plug-in filter for `reviews.review_candidates()` and `decider.ask_engine()`.
-  - **Bounded Active Probers (run strictly outside `store.lock`, single-flight per engine):**
-    - `probe_agy()`, `probe_codex()`, `probe_openrouter()` — cached by `poll_interval_s` (default 300s), triggered on `quota.tick` (wired into `orch.WATCHES` in `board/app.py:331`) or on demand when an expired `resets_at` boundary passes.
-- **Minimal surgical hooks in existing modules:**
-  - `codex_runner.py`: forward `account/rateLimits/updated` as `{"type": "board.quota", ...}` + 1 `account/rateLimits/read` after `initialized`.
-  - `cloud_runner.py`: forward `rate_limit_event` from `remote()` as `{"type": "board.quota", ...}`.
-  - `board/runs.py`: ingest `rate_limit_event` / `board.quota` in `read_run()`; tail-read `~/.codex/sessions` `token_count.rate_limits` after `codex exec`; invoke `quota.on_turn_complete(tid, t, msg, run_id, ...)` after `store.save_and_push()` for Code Red handover.
-  - `board/continuity.py`: unify `is_out()` with `quota.level(e) in ("out", "red")`; add `proactive_handover()` reusing `handover_note()`, `wip_commit()`, and `next_engine()`.
-  - `board/reviews.py` & `board/decider.py`: prefer Green over Yellow, skip Red/Out.
-  - `board/orch.py`: append a compact 1-line-per-engine quota summary to `orch.notes()` when quota telemetry is available.
-  - `board/web.py` & `board/payload.py`: expose `GET /api/quota` and include compact per-account quota status in SSE updates; apply Yellow routing in `POST /api/threads`.
-
-### 5.2 Data Schema
-
-#### A. Normalized Account Snapshot (`store.state["quota"][account]` & `GET /api/quota`)
+### 6.2 Normalized Snapshot Schema (`store.state["quota"][account]` & `GET /api/quota`)
 
 ```json
 {
-  "account": "claude",
+  "account": "codex",
   "level": "yellow",
   "previousLevel": "green",
   "confidence": "measured",
-  "source": "claude_stream",
+  "basis": "subscription_allowance",
+  "source": "codex_app_server",
   "observedAt": "2026-12-16T19:40:12Z",
   "staleAfterSecs": 900,
   "stale": false,
-  "planType": "max",
+  "planType": "plus",
+  "ordinaryUsageAllowed": true,
   "overageActive": false,
-  "limitingWindow": "five_hour",
-  "effectiveUsedPct": 82.4,
-  "effectiveRemainingPct": 17.6,
+  "limitingWindow": "5h",
+  "effectiveUsedPct": 82.0,
+  "effectiveRemainingPct": 18.0,
   "nearReset": false,
   "windows": [
     {
-      "id": "five_hour",
-      "pool": "default",
+      "id": "5h",
+      "pool": "codex",
       "durationMins": 300,
-      "usedPct": 82.4,
-      "remainingPct": 17.6,
+      "usedPct": 82.0,
+      "remainingPct": 18.0,
       "resetsAt": "2026-12-16T22:15:00Z",
       "status": "allowed_warning",
       "expired": false
     },
     {
-      "id": "seven_day",
-      "pool": "default",
+      "id": "7d",
+      "pool": "codex",
       "durationMins": 10080,
       "usedPct": 34.0,
       "remainingPct": 66.0,
@@ -505,32 +284,31 @@ Following Board's convention ("Keep new application modules flat in `board/`"):
     "resetPeriod": null
   },
   "burnRate": {
-    "windowId": "five_hour",
+    "windowId": "5h",
     "pctPerHour": 18.5,
-    "pctPer1mTokens": 1.42,
-    "estMinutesToRed": 47,
+    "estMinutesToRed": 48,
     "estTurnsRemaining": 6
   },
   "lastError": ""
 }
 ```
 
-#### B. SQLite Schema Additions (`board/db.py`)
+### 6.3 SQLite Storage (`board/db.py`) & Scorecard Compatibility
 
-Keep `board.db` additive and compatible with `export_json` / `rollback_json` (`board/db.py:238-242`):
-- Mirror the latest per-account summary in `kv` (via `store.state["quota"]`), so existing state snapshots and JSON rollback remain lossless.
-- Add one rolling telemetry table for historical burn-rate calibration and dashboard charts (pruned to 14 days during cleanup):
+- Persist latest per-account snapshots inside `store.state["quota"]` (stored via existing `kv` / state snapshot path so `export_json` and `rollback_json` remain lossless).
+- Add one additive rolling table (pruned to 14 days) that can also project directly into Board's existing `quota` scorecard format (`board/cycle.py:266-286`, `used` in `0..1`):
 
 ```sql
 CREATE TABLE IF NOT EXISTS quota_samples (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     account         TEXT    NOT NULL,          -- 'claude' | 'codex' | 'antigravity' | 'pi'
+    basis           TEXT    NOT NULL,          -- 'subscription_allowance' | 'metered_usd'
     source          TEXT    NOT NULL,          -- 'claude_stream' | 'codex_app_server' | 'codex_rollout' | 'agy_usage' | 'openrouter_key' | 'local_cap'
-    window_id       TEXT    NOT NULL,          -- 'five_hour' | 'seven_day' | 'gemini-5h' | 'daily_usd' | ...
+    window_id       TEXT    NOT NULL,          -- '5h' | '7d' | 'gemini-5h' | 'daily_usd' | ...
     pool            TEXT    NOT NULL DEFAULT 'default',
     duration_mins   INTEGER,
-    used_pct        REAL,                      -- NULL when unknown/unmeasured
-    remaining_usd   REAL,                      -- populated for Pi/OpenRouter or credit balances
+    used_pct        REAL,                      -- 0..100 or NULL when unknown
+    remaining_usd   REAL,                      -- populated for metered_usd / credits
     resets_at       TEXT,                      -- RFC 3339 UTC timestamp or NULL
     level           TEXT    NOT NULL,          -- 'green' | 'yellow' | 'red' | 'out' | 'unknown'
     observed_at     TEXT    NOT NULL           -- RFC 3339 UTC timestamp
@@ -539,9 +317,9 @@ CREATE INDEX IF NOT EXISTS idx_quota_samples_account_time
     ON quota_samples(account, window_id, observed_at DESC);
 ```
 
-#### C. Configuration Schema (`board-settings.json` & `board/runsettings.py`)
+### 6.4 Settings Schema (`board-settings.json` & `board/runsettings.py`)
 
-Ships **observe-only (`enforce: false`) by default** so users can validate real readings on their PC before turning on automatic Yellow gating and Red transfers:
+Ships **observe-only (`enforce: false`) by default** until live PC readings are validated:
 
 ```json
 "quota": {
@@ -584,58 +362,53 @@ Ships **observe-only (`enforce: false`) by default** so users can validate real 
 
 ---
 
-## 6. Why This PR Is Research-Only (No Speculative Helper Yet)
+## 7. Recommended Follow-Up Implementation Phases (Non-Blocking Recommendations)
 
-The task specified: *"research report only unless a clear bounded telemetry helper is warranted"*. Writing a production parser/prober module inside this PR was intentionally deferred for two concrete reasons:
-1. **No live CLI binaries in this cloud VM:** None of `agy`, `codex`, `claude`, or `pi` exist in this Linux sandbox, so any prober/parser written here could only be tested against synthesized JSON rather than observed payloads from the user's Windows PC (`agy 1.5.30`, `codex 0.177.x`, `claude 2.1.3xx`).
-2. **Real-world schema drift risk:** As documented in Sections 2.1–2.3, small CLI version differences materially affect exact field names (`unifiedWindows` vs flat `utilization`, `remaining_fraction` vs `usedPercent`, Workspace vs Personal Antigravity responses, Codex `rateLimitsByLimitId` bucket IDs). Running the 4-command capture in Appendix A on the PC first guarantees Phase 1 ships with real, verified fixtures in `tests/fixtures/quota/` (mirroring `tests/fixtures/continuity/`).
+*Per thread scope, these five phases are future recommendations — not outstanding work for research thread T968:*
 
----
-
-## 7. Recommended Follow-Up Implementation Plan
-
-1. **Phase 1 — Passive Telemetry Ingestion & `GET /api/quota` (small, observe-only):**
-   - Capture real PC fixtures (`tests/fixtures/quota/`) via Appendix A.
-   - Add `board/quota.py` with pure parsers + `quota_samples` table + `GET /api/quota`.
-   - Forward `rate_limit_event` in `runs.py` & `cloud_runner.py`, forward `account/rateLimits/updated` (+ initial `account/rateLimits/read`) in `codex_runner.py`, and read trailing `token_count.rate_limits` from `~/.codex/sessions` after `codex exec`.
-   - Ship with `quota.enforce: false` (zero behavioral risk; lets user verify accuracy on real runs).
-2. **Phase 2 — Bounded Active Probers & Burn-Rate Calibration (small):**
-   - Add `probe_agy()` (`agy usage --json` with `AGY_CLI_DISABLE_AUTO_UPDATE=1`), idle `probe_codex()` (`app-server` `account/rateLimits/read`), and opt-in `probe_openrouter()` (`GET /api/v1/key`, optional `/credits`).
-   - Wire single-flight `quota.tick` into `orch.WATCHES` (`board/app.py`) with staleness and `resets_at` expiry/probation handling.
-3. **Phase 3 — Code Yellow Controller (medium):**
-   - Add Yellow work-thread gating/rerouting (`board/web.py`, `board/threads.py`), review preference (`board/reviews.py`), decider preference (`board/decider.py`), near-reset allowance, `orch.notes()` quota header, and validated settings in `board/runsettings.py`.
-   - Behavioral tests via live HTTP + temporary `BOARD_DATA` proving: new work threads reroute off Yellow, reviews avoid Yellow, running threads finish uninterrupted, and `unknown` confidence never blocks.
-4. **Phase 4 — Code Red Controller & Bounded Handover (medium):**
-   - Implement turn-boundary Red handling in `board/runs.py` + `continuity.proactive_handover()`: durable DB/transcript save -> local `wip_commit` + policy-checked `git push` -> cloud `push_tracker` check + at-most-one bounded handover push turn -> pause on exhausted engine + automatic transfer along `continuity.order` (preserving `cloud_only` and `read_only` safety boundaries).
-   - Concurrency & race tests (including `handoverPushTurn` hitting 100%, lock-free git/subprocess execution, no double-handover loops, and committed-finished row immutability).
-5. **Phase 5 — Minimal UI & Mobile Visibility (small, gated by `design-board`):**
-   - Run `design-board` (three SVG/HTML options + owner selection) for compact quota badges/runway display in Board web UI (`static/`) and `board-app` Settings, plus Playwright desktop/mobile screenshot verification.
+1. **Phase 1 — Passive Telemetry Ingestion & `GET /api/quota` (small, observe-only):** Commit sanitized PC fixtures under `tests/fixtures/quota/`, add `board/quota.py` parsers + `quota_samples` table + `GET /api/quota`, forward `rate_limit_event` in `runs.py`/`cloud_runner.py` and `account/rateLimits/updated` (+ initial `read`) in `codex_runner.py`, and tail-read `~/.codex/sessions` `token_count` after `codex exec`. Ship with `enforce: false`.
+2. **Phase 2 — Bounded Active Probers & Burn-Rate Watch (small):** Add lock-free `probe_agy()`, idle `probe_codex()`, and opt-in `probe_openrouter()`; wire single-flight `quota.tick` into `orch.WATCHES` with reset-expiry probation and same-window burn-rate calculation.
+3. **Phase 3 — Code Yellow Controller (medium):** Enforce Yellow dispatch gating/rerouting (`web.py`, `threads.py`), review/decider preference (`reviews.py`, `decider.py`), near-reset allowance, `orch.notes()` summary, and `runsettings.py` entries with live-HTTP behavioral tests.
+4. **Phase 4 — Code Red Controller & Bounded Handover (medium):** Implement turn-boundary Red handling in `runs.py` + `continuity.proactive_handover()` (durable DB/transcript save -> local `wip_commit` + policy-checked push or single guarded cloud handover push turn -> transfer along `continuity.order` or pause-until-reset) with concurrency/race tests.
+5. **Phase 5 — Minimal UI & Mobile Visibility (small, requires `design-board`):** Run `design-board` (3 SVG/HTML options + owner pick) before adding compact quota runway pills to `static/` and `board-app` Settings, verified via Playwright desktop/mobile screenshots.
 
 ---
 
-## Appendix A: PC-Side Live Schema Capture Checklist (Read-Only, 0 Tokens)
+## 8. Source Citations
 
-Run these 4 read-only checks once on the Windows PC before starting Phase 1, redact account emails/IDs, and commit the sanitized samples to `tests/fixtures/quota/`:
+All external sources retrieved / verified on **16 Dec 2026**:
 
-1. **Antigravity (`agy >= 1.5.22`):**
-   ```powershell
-   $env:AGY_CLI_DISABLE_AUTO_UPDATE = "1"
-   agy usage --json
-   ```
-   Confirm whether your account returns `groups[].buckets[].{id, window, remaining_fraction, reset_time}` (Personal) or an informational Workspace summary.
+### Primary Official Documentation & Protocol Schemas
+1. **Google Antigravity CLI `/usage` & `agy usage --json` docs:** `https://antigravity.google/docs/cli/commands/usage/` (verified verbatim via direct page retrieval).
+2. **Google Antigravity Plans, Workspace & Billing reference:** Bundled `/opt/antigravity/builtin/skills/antigravity_guide/references/plans-and-billing.md` (L21–32, L97–138, L177–192) and `cli.md`.
+3. **OpenAI Codex App-Server `account/rateLimits/read` JSON Schema:** `https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/json/v2/GetAccountRateLimitsResponse.json` (fetched directly via GitHub API).
+4. **OpenAI Codex App-Server `account/rateLimits/updated` JSON Schema:** `https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/json/v2/AccountRateLimitsUpdatedNotification.json` (fetched directly via GitHub API).
+5. **Anthropic Claude Agent SDK (Python) `RateLimitEvent` & `RateLimitInfo`:** `https://github.com/anthropics/claude-agent-sdk-python/blob/main/src/claude_agent_sdk/types.py` (L2041–2084, fetched directly via GitHub API).
+6. **Anthropic Claude Code Status Line Docs (`rate_limits` & client-side list-price `cost.total_cost_usd`):** `https://code.claude.com/docs/en/statusline` (verified verbatim via direct page retrieval).
+7. **OpenRouter Official Credit & Rate Limits Docs (`/api/v1/key`, `/api/v1/credits`, `X-RateLimit-*`):** `https://github.com/OpenRouterTeam/docs/blob/main/api_reference/limits.mdx` (fetched directly via GitHub API; mirrors `https://openrouter.ai/docs/api_reference/limits`).
 
-2. **Codex (`codex app-server`):**
-   Send `initialize`, `initialized`, and `{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}` to `codex app-server` (same transport as `Codex.set_title` in `board/engines/codex.py:71-114`), and inspect one recent `~/.codex/sessions/**/rollout-*.jsonl` line matching `"token_count"`. Confirm `primary`/`secondary` `windowDurationMins` and active `limitId`.
+### Secondary / Upstream Issue Reports (Marked Pending PC Confirmation Where Used)
+8. **Antigravity ACP quota gap & `agy --print /usage --output-format json` structure:** `https://github.com/google-antigravity/antigravity-cli/issues/1045` (open issue, verified via GitHub API).
+9. **Codex `usedPercent` vs remaining, single-window Pro collapse, rollout `token_count.rate_limits`, and inactive `limit_id` bucket quirk:** `https://github.com/openai/codex/issues/24080`, `#22054`, `#28879`, `#32707`, `#36432`, `#43136`, `#56370`, `#58128`, `#59690`.
+10. **Claude Code `rate_limit_event` `unifiedWindows`, headless `five_hour` omission, and `/api/oauth/usage` 429 limits:** `https://github.com/anthropics/claude-code/issues/20636`, `#31021`, `#31637`, `#50518`, `#113447`; `https://github.com/pingdotgg/t3code/issues/30310`; `https://github.com/stablyai/orca/issues/35497`.
 
-3. **Claude (`data/logs/` — zero commands needed!):**
-   Search existing Board logs on the PC for `"rate_limit_event"`:
-   ```powershell
-   rg -m 5 '"rate_limit_event"' data\logs\*.jsonl
-   ```
-   Confirm whether your installed `claude --version` populates `rate_limit_info.unifiedWindows.{five_hour,seven_day}` on `"status": "allowed"` events.
+### Repository References (`osnova-gmbh/board` @ `768541c`)
+- [`board/continuity.py`](../../board/continuity.py), [`board/limits.py`](../../board/limits.py), [`board/usage.py`](../../board/usage.py), [`board/tokenstats.py`](../../board/tokenstats.py), [`board/statsimport.py`](../../board/statsimport.py), [`board/cycle.py`](../../board/cycle.py), [`board/runs.py`](../../board/runs.py), [`board/reviews.py`](../../board/reviews.py), [`board/threads.py`](../../board/threads.py), [`board/cloud.py`](../../board/cloud.py), [`board/db.py`](../../board/db.py), [`board/runsettings.py`](../../board/runsettings.py)
+- [`board/engines/antigravity.py`](../../board/engines/antigravity.py), [`board/engines/antigravity_cloud.py`](../../board/engines/antigravity_cloud.py), [`board/engines/codex.py`](../../board/engines/codex.py), [`board/engines/codex_cloud.py`](../../board/engines/codex_cloud.py), [`board/engines/claude.py`](../../board/engines/claude.py), [`board/engines/pi.py`](../../board/engines/pi.py), [`board/engines/wording.py`](../../board/engines/wording.py), [`board/engines/events.py`](../../board/engines/events.py), [`board/engines/caps.py`](../../board/engines/caps.py), [`board/engines/oneshot.py`](../../board/engines/oneshot.py)
+- [`steer_runner.py`](../../steer_runner.py), [`codex_runner.py`](../../codex_runner.py), [`cloud_runner.py`](../../cloud_runner.py), [`codex_cloud_runner.py`](../../codex_cloud_runner.py), [`antigravity_cloud_runner.py`](../../antigravity_cloud_runner.py)
+- [`docs/continuity.md`](../continuity.md), [`docs/subscription-cloud.md`](../subscription-cloud.md), [`docs/stats-evidence.md`](../stats-evidence.md), [`tests/fixtures/continuity/`](../../tests/fixtures/continuity/)
 
-4. **Pi / OpenRouter (optional, standard API key):**
-   ```powershell
-   curl.exe -s -H "Authorization: Bearer $env:OPENROUTER_API_KEY" https://openrouter.ai/api/v1/key
-   ```
-   Confirm whether your key has a numeric `limit` / `limit_remaining` or `limit: null`.
+---
+
+## Appendix A: PC Telemetry Evidence Record (Read-Only, 0 Tokens)
+
+**Cloud environment status (`2026-12-16`):** Executed `which agy codex claude pi` and checked `~/.{codex,claude,pi,gemini}` in this remote Linux VM -> **all four CLIs and local PC directories are absent (`[Blocked on PC access]`)**. No live PC telemetry was fabricated or simulated.
+
+Run these four read-only commands on the user's Windows PC (redacting emails, account IDs, and API keys) and record the observed outputs in the table below before merging PR #914:
+
+| Engine | Exact Read-Only Command (Windows PC) | Status in Cloud VM | Expected / Observed Fields to Record | Unavailable Capabilities |
+|---|---|---|---|---|
+| **1. Antigravity (`agy`)** | `$env:AGY_CLI_DISABLE_AUTO_UPDATE="1"; agy --version; agy usage --json` | **PENDING (blocked on PC access)** | Installed `agy` version; exact top-level & bucket JSON keys (confirm whether `remaining_fraction`, `reset_time`, pool IDs appear vs. Workspace informational summary). | Unavailable with Gemini API key; no 5h/weekly countdown bars on Workspace Team/PAYG; ACP `session/prompt` omits plan quota. |
+| **2. Codex (`codex`)** | One-shot `codex --version` + JSON-RPC `initialize` -> `initialized` -> `account/rateLimits/read` to `codex app-server`; plus `rg -m 2 '"token_count"' "$env:USERPROFILE\.codex\sessions\**\*.jsonl"` | **PENDING (blocked on PC access)** | Installed `codex` version; `rateLimits` / `rateLimitsByLimitId` keys, `primary`/`secondary` `windowDurationMins`, `usedPercent`, `resetsAt`, `ordinaryUsageAllowed`, `planType`, `credits`; rollout JSONL `token_count.rate_limits` field names. | `codex exec --cloud --json` emits 0 tokens and no `rate_limits` frames; Pro plans may omit 5h bucket (`secondary: null`). |
+| **3. Claude (`claude`)** | `claude --version; rg -m 5 '"rate_limit_event"' data\logs\*.jsonl` | **PENDING (blocked on PC access)** | Installed `claude` version; whether `rate_limit_event` appears in Board's existing `data\logs\*.jsonl`, and exact fields (`status`, `rateLimitType`, `resetsAt`, `utilization`, `unifiedWindows`, `overageStatus`). | No zero-token idle CLI probe; `statusLine` JSON does not run in headless `claude -p`; `/api/oauth/usage` is undocumented/forbidden. |
+| **4. Pi / OpenRouter** | `pi --version` (if installed) + `curl.exe -s -H "Authorization: Bearer $env:OPENROUTER_API_KEY" https://openrouter.ai/api/v1/key` (redacted; omit `label`/org/user IDs) | **PENDING (blocked on PC access)** | Installed `pi` version & active `pi_model` provider; from `/api/v1/key`: whether `limit`, `limit_remaining`, `limit_reset`, `effective_budget`, `usage_daily/weekly/monthly` are populated or `limit: null`. | `/api/v1/key` omits total account prepaid credit balance; `/api/v1/credits` requires Account Management key or org-admin/owner personal key (403 otherwise); Pi RPC omits raw HTTP headers. |
