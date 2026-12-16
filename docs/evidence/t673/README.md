@@ -25,6 +25,10 @@ execution evidence.
   reads. Credential, mixed-command, changed/staged/CRLF and unsafe Git config
   boundaries are retained. The test only describes commands; it never executes
   credential reads or remote mutations.
+- `test_cloud_merge.py`: real temporary Git repository and bare remote, actual
+  ownership records, repository policy, head/check evaluation, worker dispatch,
+  durable outcome queue and HTTP lock-availability check. Only GitHub reads and
+  mutations are doubled at their external transport boundaries.
 - `test_one_run_per_thread.py`: actual simultaneous HTTP requests, real spawned
   provider-boundary processes, queued work, request replay, cancellation and
   reloaded PID/run identity. The existing external Claude stand-in is the only
@@ -61,8 +65,8 @@ reverted before commits. These checks cover the listed replacements only.
 ## Remaining task scope
 
 This is a work-in-progress subset, not completion of the 131 fragile-module
-plan. Remaining work includes the large decision/policy/review flows, merge and
-webhook ownership/dispatch, broader security/relay routes, intake, restart and
+plan. Remaining work includes the large decision/policy/review flows, remaining merge
+and webhook ownership/dispatch, broader security/relay routes, intake, restart and
 handoff lifecycle, remaining synthetic HTTP modules, UI/source-contract pruning,
 and reconciliation of tests added since the audit pin. Retain all demonstrated
 R/E coverage and keep doubles at paid-provider/remote-GitHub boundaries.
