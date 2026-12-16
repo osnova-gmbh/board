@@ -197,6 +197,7 @@ def engine_fallback(
         rt.update(cloud=True, cloudProvider=new)
     rt["engine"], rt["model"], rt["effort"], rt["run"] = new, pick["model"], pick["effort"], "idle"
     why = continuity.WHY.get(str((sig or {}).get("kind")), "run failed")
+    store.preserve_finished(msg, carry_authority=True)
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
         msg.pop(key, None)
     msg.update(state="queued", now=True, failoverFrom=old)
@@ -396,6 +397,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             rt["reviewVerdict"] = verdict
             rt["reviewDone"] = True
         if pm:
+            store.preserve_finished(pm)
             pm["answer"] = (f"{rtid} ({kind} review) " + ("broke off without a verdict." if failed else "reported:\n\n" + answer))
             pm["answeredAt"] = store.now()
         if pt.get("waitingReview") == rtid:

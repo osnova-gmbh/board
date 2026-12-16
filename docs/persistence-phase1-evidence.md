@@ -1,5 +1,10 @@
 # T640 Phase 1 requirement evidence
 
+This is the historical baseline assessment. The subsequent
+[finished-message fix](persistence-finished-messages.md) closes the retained-content
+overwrite limitation described below; the original findings and evidence remain
+here with their original revision scope.
+
 Audited baseline: merged `main` at `d750ca08e983d66f97c86e190078d253d299b943` (PRs #581 and #696). Scope: persistence settings, backend/state, and authenticity of their tests. Experiments use temporary `BOARD_DATA`; they do not inspect or migrate a user's live board. This ledger distinguishes executable code from documentation and prompts.
 
 | Requirement | Executable source and relevant quotation | Behavioral evidence / assessment |

@@ -111,6 +111,31 @@ class Reconnect(unittest.TestCase):
         self.assertTrue(cloudturns.reason(self.tid, self.thread, "m1"))
         self.assertFalse(cloudturns.reason(self.tid, self.thread, "next"))
 
+    def test_recovered_result_preserves_failed_history_and_replays_without_duplicates(self):
+        self.legacy()
+        self.msg.update(state="failed", answer="local watcher ended", answeredAt=store.now())
+        store.flush()
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, turn="original")
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "original", "status": "completed"}, "items": [
+                {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "finished"}}]}]}
+        # Only the external history response and guard-retirement fault are
+        # injected. Snapshot writes, reloads and receipt files remain real.
+        with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)):
+            with mock.patch.object(cloudturns, "completed", side_effect=RuntimeError("retirement interrupted")):
+                with self.assertRaisesRegex(RuntimeError, "retirement interrupted"):
+                    cloudobserve.observe(self.tid, "client")
+            before = store.board_store().read_state()
+            self.assertEqual(len(before["messages"]), 2)
+            self.assertEqual(before["messages"][0]["id"], "m1")
+            self.assertEqual(before["messages"][0]["answer"], "local watcher ended")
+            self.assertEqual(before["messages"][1]["answer"], "finished")
+            cloudobserve.observe(self.tid, "client")
+        self.assertEqual(store.load()["messages"], before["messages"])
+        self.assertFalse(path.exists())
+
     def test_observe_never_claims_an_unrelated_active_turn(self):
         record = {"session": "remote", "client_message": "mine"}
         items = [{"turnId": "a", "item": {"type": "userMessage", "clientId": "other"}},

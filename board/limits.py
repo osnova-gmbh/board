@@ -323,6 +323,7 @@ def resume_due(now: str | None = None) -> list[str]:
                 continue
             t.pop("limit", None)
             if lim.get("what") == "run":
+                store.preserve_finished(msg, carry_authority=True)
                 for key in ("limit", "answer", "answeredAt", "cost", "live"):
                     msg.pop(key, None)
                 msg["state"] = "queued"
