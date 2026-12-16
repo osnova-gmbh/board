@@ -24,7 +24,13 @@ Always prefer a configured remote Board before falling back to localhost:
      `7820`.
    - Use `http://127.0.0.1:<port>`.
 
-## 2. Acquire the session cookie and verify readiness
+## 2. Authenticate the supervisor and verify readiness
+
+Use a distinct relay credential for every assistant. Configure `BOARD_RELAY_VIA`
+and its `BOARD_RELAY_DRIVER_KEY` from `scripts/relay.py driver-key <via>` on
+the Board host. Keep the key private. The cookie below is for reads only.
+Never use a mobile user token for dispatch. A remote gateway must forward
+signed requests to Board on loopback and handle its own gateway credentials.
 
 1. Request `GET <base_url>/` with a cookie jar so Board's `303` redirect sets
    the `board_session_<port>` cookie (`HttpOnly; SameSite=Strict`).
@@ -54,7 +60,7 @@ Send `POST <base_url>/api/threads/new` with:
 - Headers:
   - `Origin: <base_url>` (required on every `POST`; Board rejects mismatches)
   - `Content-Type: application/json`
-  - Session cookie `board_session_<port>` (sent automatically by the cookie jar)
+  - Signed `X-Board-Relay` header for the exact body and path
 - JSON payload:
   - `first_message` (required): complete, self-contained task prompt. Require
     real live verification (observable HTTP, disk, CLI, or browser checks rather
@@ -64,7 +70,7 @@ Send `POST <base_url>/api/threads/new` with:
     its own line.
   - `title` (optional): short thread title (inferred from `first_message` if omitted).
   - `goal` (optional): concise success summary (inferred if omitted).
-  - `cwd` (optional with user session cookie; defaults to Board's default folder):
+  - `cwd` (optional with signed relay; defaults to Board's default folder):
     existing folder path on the Board host when targeting a specific repo.
   - `cloud`: `true` by default (run in the cloud; supported on `claude`, `codex`,
     `antigravity`); set `false` only when the task explicitly requires local PC access.
@@ -92,7 +98,7 @@ Board returns `{"ok": true, "thread": "T...", "where": "cloud", ...}` (plus
 - **Status**: `GET <base_url>/api/state` returns the live page state including
   each thread's `status`, `run`, `cloud`, `done`, `needs`, and `waiting` fields.
 - **Follow-up**: `POST <base_url>/api/send` with `Origin: <base_url>`,
-  `Content-Type: application/json`, the session cookie, and payload
+  `Content-Type: application/json`, a fresh relay signature, and payload
   `{"thread": "T123", "text": "Your follow-up instructions"}`.
 
 ## 5. Cross-platform stdlib-only Python helper (Windows & Linux)
@@ -101,6 +107,10 @@ Use Python's standard library so the exact same code runs identically on
 Windows (PowerShell/cmd) and Linux/macOS without shell-quoting issues:
 
 ```python
+import hashlib
+import hmac
+import secrets
+import time
 import http.cookiejar
 import json
 import os
@@ -195,7 +205,14 @@ def api_post(
         **(extra_headers or {}),
     }
     data = json.dumps(payload).encode("utf-8")
+    via = os.environ["BOARD_RELAY_VIA"]
+    key = os.environ["BOARD_RELAY_DRIVER_KEY"]
+    stamp, nonce = str(int(time.time())), secrets.token_hex(8)
+    signed = "\n".join(["v1", via, stamp, nonce, "POST", path, hashlib.sha256(data).hexdigest()])
+    mac = hmac.new(key.encode(), signed.encode(), hashlib.sha256).hexdigest()
+    headers["X-Board-Relay"] = f"v1.{via}.{stamp}.{nonce}.{mac}"
     req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method="POST")
+    opener = urllib.request.build_opener()  # never send the page cookie on writes
     with opener.open(req, timeout=30) as resp:
         body: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
         return body

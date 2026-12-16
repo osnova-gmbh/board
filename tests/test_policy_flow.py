@@ -81,7 +81,7 @@ class Base(unittest.TestCase):
         return (self.replies.pop(0) if self.replies else self.reply), {"secs": 0.1, "cost_usd": 0.01}
 
     def said(self, text, tid="T1", **kw):
-        m = {"id": f"u{len(store.state['messages'])}", "thread": tid, "text": text, "at": stamp(30), "state": "answered", **kw}
+        m = {"principal": "user", "id": f"u{len(store.state['messages'])}", "thread": tid, "text": text, "at": stamp(30), "state": "answered", **kw}
         store.state["messages"].append(m)
         return m
 
@@ -1064,7 +1064,7 @@ class ParkGrounds(Base):
         self.assertEqual(self.run_decide(self.answered()), "continue")
         self.ran()
         time.sleep(1.1)
-        store.state["messages"].append({"id": "u9", "thread": "T1", "text": "also add a --verbose flag", "at": stamp(),
+        store.state["messages"].append({"principal": "user", "id": "u9", "thread": "T1", "text": "also add a --verbose flag", "at": stamp(),
                                         "state": "answered"})
         time.sleep(1.1)                              # the engine is asked after their message, not in the same second
         self.replies = [park, park]
@@ -1218,7 +1218,7 @@ class OrchSeesTheBoardsStates(Base):
         self.assertTrue(seen["ORCH"].endswith("Scheduled check-in: one line per open thread."))
         self.assertIn("- T1: NOT finished; it waits and asks nothing.", seen["ORCH"])
         self.assertNotIn("The board's note", seen["T8"])       # a thread gets no note, only the message itself
-        self.assertIn("\n\nScheduled check-in: one line per open thread.\n\n", seen["T8"])
+        self.assertTrue(seen["T8"].startswith("Scheduled check-in: one line per open thread.\n\n"))
 
     def test_no_open_thread_no_note(self):
         for k in [k for k in store.state["threads"] if k != "ORCH"]:
@@ -1259,6 +1259,12 @@ class ParkStrict(Base):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
+    def _agent(self):
+        return ""
+
     def __init__(self, path, body):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)

@@ -227,14 +227,22 @@ class Brakes(Base):
         self.assertIsNone(brakes.brakes("T1", store.state["messages"], self.decisions(), time.time()))
 
     def test_continue_streak_and_user_reset(self):
-        store.state["messages"].append({"id": "u", "thread": "T1", "text": "hi", "at": stamp(3000), "state": "answered"})
+        store.state["messages"].append({"principal": "user", "id": "u", "thread": "T1", "text": "hi", "at": stamp(3000), "state": "answered"})
         for i in range(config.CONTINUE_LIMIT):
             self.log(decision="continue", ago=2000 - i)
         hit = brakes.brakes("T1", store.state["messages"], self.decisions(), time.time())
         self.assertEqual(hit[0], "rest")
         self.assertIn("5 automatic continues", hit[1])
         self.assertAlmostEqual(brakes.free_at(hit[1], self.decisions(), time.time()) - time.time(), config.STREAK_REST_SECS, delta=5)
-        store.state["messages"].append({"id": "u2", "thread": "T1", "text": "go on", "at": stamp(10), "state": "answered"})
+        since = brakes.user_spoke_at("T1", store.state["messages"])
+        for sender in ("supervisor:codex", "agent:claude", "thread:T832", "orchestrator", "decision-engine", "unknown", "board", None):
+            note = {"id": str(sender), "thread": "T1", "text": "yes", "at": stamp(15), "state": "answered"}
+            if sender:
+                note["principal"] = sender
+            store.state["messages"].append(note)
+            self.assertEqual(brakes.user_spoke_at("T1", store.state["messages"]), since)
+            self.assertEqual(len(brakes.streak_decisions("T1", store.state["messages"], self.decisions())), config.CONTINUE_LIMIT)
+        store.state["messages"].append({"principal": "user", "id": "u2", "thread": "T1", "text": "go on", "at": stamp(10), "state": "answered"})
         self.assertIsNone(brakes.brakes("T1", store.state["messages"], self.decisions(), time.time()))
 
     def test_fix_rounds_have_no_cap(self):
@@ -1653,7 +1661,7 @@ class HttpBoundary(unittest.TestCase):
         self.assertEqual(self.req("POST", "/api/send", {"thread": "T7", "text": "Push the branch now."}, token=token)[0], 200,
                          "the user, on the board page, may ask for anything")
         mine = [x for x in store.state["messages"] if x["thread"] == "T7"][-1]
-        self.assertFalse(mine.get("from_agent"))
+        self.assertEqual(mine["principal"], "unknown", "a script with a copied cookie is not the page")
         self.assertNotIn("pinned", store.state["threads"]["T7"], "an agent can't pin")
         self.assertEqual(self.req("POST", "/api/pin", {"thread": "T7", "on": True}, token=token)[0], 200)
         self.assertTrue(store.state["threads"]["T7"].get("pinned"))
@@ -1989,7 +1997,7 @@ class RunLiveOption(Base):
         return f"{prose}\nDONE: {done}\nLEFT: {left}\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none"
 
     def user_asks(self, text="you should do a live run"):
-        store.state["messages"].append({"id": "u1", "thread": "T1", "text": text, "at": stamp(600), "state": "answered"})
+        store.state["messages"].append({"principal": "user", "id": "u1", "thread": "T1", "text": text, "at": stamp(600), "state": "answered"})
 
     def complete(self, answer):
         self.reply = "DECISION: complete\nREASON: the report says the goal is reached and the tests pass"

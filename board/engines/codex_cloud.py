@@ -141,7 +141,7 @@ def plan_run(ctx: RunContext) -> RunPlan:
         # Only put the user's own task in plain text. A row can also be named by an agent.
         task = threads.title_from(ctx.message.get("text", ""))
         title = threads.title_from(thread.get("title", ""))
-        external = ctx.tid == "ORCH" or any(ctx.message.get(k) for k in ("from_agent", "by_orch", "review", "auto"))
+        external = ctx.message.get("principal") != "user" or ctx.tid == "ORCH" or any(ctx.message.get(k) for k in ("from_agent", "by_orch", "review", "auto"))
         heading = ctx.tid if external else task or ctx.tid
         if title and title != heading:
             text = fence.block("Thread title", title, fence.new_marker()) + "\n\n" + text
