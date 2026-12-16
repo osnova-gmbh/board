@@ -797,6 +797,7 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
         state["threads"][tid]["batch"] = "theme-batch"
     state["threads"]["T508"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
     state["messages"].append({"id": "theme-code", "thread": "T503", "state": "answered", "at": state["threads"]["T503"]["updated"],
+                              "answeredAt": state["threads"]["T503"]["updated"],
                               "text": "Inspect the export", "answer": "Export verified.\n\n```python\nprint('ready for review')\n```"})
     path.write_text(json.dumps(state), encoding="utf-8")
     screenshots, contrasts, errors = [], [], []
@@ -925,9 +926,14 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
                 expect(page.locator("html")).not_to_have_class("dark")
                 assert page.evaluate("localStorage.getItem('theme')") == "light"
         context.close()
-        video = str(Path(page.video.path()).resolve())
+        video = Path(page.video.path()).resolve().relative_to(OUT.resolve()).as_posix()
+        browser_version = browser.version
         browser.close()
     assert not errors
+    from board import config
+    revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     (OUT / f"theme-manifest-{width}.json").write_text(json.dumps({
+        "revision": revision, "url": url, "browser": browser_version, "data": str(tmp_path),
+        "settings": json.loads((tmp_path / "settings.json").read_text()), "policy": "strict",
         "screenshots": screenshots, "contrasts": contrasts, "video": video, "errors": errors,
     }, indent=2), encoding="utf-8")
