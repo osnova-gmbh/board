@@ -225,24 +225,26 @@ def clocks(history: list[Row], rows: list[Row], lo: float, hi: float) -> Row:
         )
     created = [e for e in history if lo <= e["created"] < hi]
     metrics["completionShare"] = rate(lo, hi, "creation cohort", sum(e.get("done", hi) < hi for e in created), len(created))
-    times: Counter[str] = Counter()
+    times: dict[str, float] = {}
     rework = tagged = 0.0
     for e in history:
         if e.get("inactive") and not (e.get("done") or e.get("closed")):
             continue
         stop = min(hi, e.get("done", hi), e.get("closed", hi))
         points = [(e["created"], "unknown"), *e["states"], (stop, "end")]
-        for (start, reason), (end, _) in pairwise(points):
-            a, b = max(start, lo), min(stop, end)
+        for (seg_start, reason), (seg_end, _) in pairwise(points):
+            a, b = max(seg_start, lo), min(stop, seg_end)
             if a >= b:
                 continue
-            times[reason] += b - a
+            times[reason] = times.get(reason, 0.0) + (b - a)
             if reason == "running":
                 spans = [(max(a, r["at"]), min(b, r.get("end", b)), r.get("runPurpose")) for r in e["work"]]
                 tagged += union((x, y) for x, y, k in spans if k in ("work", "rework"))
                 rework += union((x, y) for x, y, k in spans if k == "rework")
-    metrics["activeShare"] = rate(lo, hi, "state seconds", times["running"], sum(times.values()) - times["unknown"], times["unknown"])
-    metrics["reworkTimeShare"] = rate(lo, hi, "active seconds", rework, tagged, max(0, times["running"] - tagged))
+    running = times.get("running", 0.0)
+    unknown = times.get("unknown", 0.0)
+    metrics["activeShare"] = rate(lo, hi, "state seconds", running, sum(times.values()) - unknown, unknown)
+    metrics["reworkTimeShare"] = rate(lo, hi, "active seconds", rework, tagged, max(0.0, running - tagged))
     merges = sorted({(r.get("repo"), r.get("pr")): r["at"] for r in rows if r["metric"] == "merge" and r["at"] < hi}.values())
     gaps = [(b - a) / 60 for a, b in pairwise(merges) if b >= lo]
     metrics["mergeGap"] = metric(lo, hi, "min", "GitHub", len(gaps), percentile(gaps, 0.5), p90=percentile(gaps, 0.9))
