@@ -1,0 +1,22 @@
+static/board.css base/head bytes identical; reported hash: CRLF match
+static/board.js base/head bytes identical; reported hash: CRLF match
+static/index.html base/head bytes identical; reported hash: CRLF match
+tests/browser_fixture.py base/head bytes identical; reported hash: CRLF match
+tests/conftest.py base/head bytes identical; reported hash: CRLF match
+tests/page_replay.py base/head bytes identical; reported hash: CRLF match
+tests/test_answer_button_row.py base/head bytes identical; reported hash: CRLF match
+tests/test_file_links.py base/head bytes identical; reported hash: CRLF match
+tests/test_idle_working_rows.py base/head bytes identical; reported hash: CRLF match
+tests/test_open_questions.py base/head bytes identical; reported hash: CRLF match
+tests/test_orch_lands_at_bottom.py base/head bytes identical; reported hash: CRLF match
+tests/test_screen_card_fits.py base/head bytes identical; reported hash: CRLF match
+tests/test_screen_snap.py base/head bytes identical; reported hash: CRLF match
+tests/test_screens_end.py base/head bytes identical; reported hash: CRLF match
+tests/test_settings.py base/head bytes identical; reported hash: CRLF match
+tests/test_truncated_titles.py base/head bytes identical; reported hash: CRLF match
+base serial {'passed': 17, 'failed': 3} exit 1
+head serial {'passed': 18, 'failed': 2} exit 1
+head four workers, loadfile {'failed': 3, 'passed': 17} exit 1
+base four workers, loadfile {'passed': 16, 'failed': 4} exit 1
+80 outcomes / 20 unique cases; all four invocations cover identical case sets: True
+Code/prompt/test delta: EMPTY

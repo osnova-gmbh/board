@@ -1,0 +1,708 @@
+diff --git a/docs/readable-review-boundary.md b/docs/readable-review-boundary.md
+index c1c24d36..3e203dcd 100644
+--- a/docs/readable-review-boundary.md
++++ b/docs/readable-review-boundary.md
+@@ -224,6 +224,9 @@ routing, card state, answer retrieval and the hook response are exercised.
+ 
+ No live model or original blocked review is run. Existing gate, process-identity,
+ go-ahead and remembered-refusal regressions cover the unchanged approval paths.
++The [Windows baseline comparison](readable-review-windows-triage.md) records paired
++base/head runs of all 20 cases reported by the complete Windows suite, including
++reproduced baseline failures, unreproduced outcomes and existing portability owners.
+ Board's running process is not reloaded: `board/agents.py` states that runtime code
+ is "read once per board process". These changes take effect after the next normal
+ Board restart, not in the currently running process.
+diff --git a/docs/readable-review-windows-triage.json b/docs/readable-review-windows-triage.json
+new file mode 100644
+index 00000000..744642fd
+--- /dev/null
++++ b/docs/readable-review-windows-triage.json
+@@ -0,0 +1,574 @@
++{
++  "base": "91032655ddfe62443f433927eaecee20fc926b2b",
++  "head": "3d7d34599ad4e707eea7b355d763ceac8ebbfedb",
++  "python": "3.11.14",
++  "platform": "Windows",
++  "isolation": "Each run has its own BOARD_DATA, BOARD_SETTINGS, BOARD_AUTHORITY, TEMP and TMP; strict policy; equal-length base/head source and data paths. No live Board or real model invocation.",
++  "runs": [
++    {
++      "label": "base",
++      "attempt": 1,
++      "mode": "serial",
++      "exit_code": 1,
++      "elapsed_seconds": 50.92,
++      "command": [
++        "<PYTHON>",
++        "-I",
++        "-m",
++        "pytest",
++        "tests/test_idle_working_rows.py::RowLine::test_no_review_line_when_the_review_is_closed",
++        "tests/test_idle_working_rows.py::RowLine::test_the_page_shows_in_review_by",
++        "tests/test_screen_card_fits.py::CardFits::test_desktop_width",
++        "tests/test_screen_card_fits.py::CardFits::test_phone_width",
++        "tests/test_answer_button_row.py::ButtonRowInABrowser::test_not_now_keeps_its_width",
++        "tests/test_file_links.py::Routes::test_swap_after_discovery",
++        "tests/test_open_questions.py::CountInAChat::test_count_and_order",
++        "tests/test_orch_lands_at_bottom.py::OrchLandsAtBottom::test_landing",
++        "tests/test_screens_end.py::ScreensEndClamp::test_past_the_last_card_stays_in_screens",
++        "tests/test_settings.py::Rules::test_the_orchestrators_command_line_fits_windows",
++        "tests/test_screen_snap.py::EachScreenLiesExactlyInPlace",
++        "tests/test_truncated_titles.py::CutTextShowsInFullOnHover",
++        "-q",
++        "--tb=short",
++        "-p",
++        "no:cacheprovider",
++        "--junitxml=<RUN>/results.xml"
++      ],
++      "cases": [
++        {
++          "test": "test_answer_button_row.ButtonRowInABrowser::test_not_now_keeps_its_width",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_file_links.Routes::test_swap_after_discovery",
++          "outcome": "failed",
++          "failure": "WinError 1314: symlink privilege unavailable"
++        },
++        {
++          "test": "test_idle_working_rows.RowLine::test_no_review_line_when_the_review_is_closed",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_idle_working_rows.RowLine::test_the_page_shows_in_review_by",
++          "outcome": "failed",
++          "failure": "WinError 32: browser-profile file still in use"
++        },
++        {
++          "test": "test_open_questions.CountInAChat::test_count_and_order",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_orch_lands_at_bottom.OrchLandsAtBottom::test_landing",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_card_fits.CardFits::test_desktop_width",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_card_fits.CardFits::test_phone_width",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_far_card_too",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_finger_on_the_strip_is_not_fought_and_it_settles_when_let_go",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_leftover_offset_after_a_swipe_is_put_back",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_narrower_or_fractional_or_much_narrower_strip_follows",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_it_starts_in_place",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screens_end.ScreensEndClamp::test_past_the_last_card_stays_in_screens",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_settings.Rules::test_the_orchestrators_command_line_fits_windows",
++          "outcome": "failed",
++          "failure": "14001 not less than 12000"
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_clamped_text_shows_all_of_it",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_title_the_page_wrote_is_left_alone",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_text_that_fits_gets_no_tooltip",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_header_that_is_cut_shows_its_whole_title",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_tooltip_follows_the_text",
++          "outcome": "passed",
++          "failure": null
++        }
++      ]
++    },
++    {
++      "label": "head",
++      "attempt": 1,
++      "mode": "serial",
++      "exit_code": 1,
++      "elapsed_seconds": 40.3,
++      "command": [
++        "<PYTHON>",
++        "-I",
++        "-m",
++        "pytest",
++        "tests/test_idle_working_rows.py::RowLine::test_no_review_line_when_the_review_is_closed",
++        "tests/test_idle_working_rows.py::RowLine::test_the_page_shows_in_review_by",
++        "tests/test_screen_card_fits.py::CardFits::test_desktop_width",
++        "tests/test_screen_card_fits.py::CardFits::test_phone_width",
++        "tests/test_answer_button_row.py::ButtonRowInABrowser::test_not_now_keeps_its_width",
++        "tests/test_file_links.py::Routes::test_swap_after_discovery",
++        "tests/test_open_questions.py::CountInAChat::test_count_and_order",
++        "tests/test_orch_lands_at_bottom.py::OrchLandsAtBottom::test_landing",
++        "tests/test_screens_end.py::ScreensEndClamp::test_past_the_last_card_stays_in_screens",
++        "tests/test_settings.py::Rules::test_the_orchestrators_command_line_fits_windows",
++        "tests/test_screen_snap.py::EachScreenLiesExactlyInPlace",
++        "tests/test_truncated_titles.py::CutTextShowsInFullOnHover",
++        "-q",
++        "--tb=short",
++        "-p",
++        "no:cacheprovider",
++        "--junitxml=<RUN>/results.xml"
++      ],
++      "cases": [
++        {
++          "test": "test_answer_button_row.ButtonRowInABrowser::test_not_now_keeps_its_width",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_file_links.Routes::test_swap_after_discovery",
++          "outcome": "failed",
++          "failure": "WinError 1314: symlink privilege unavailable"
++        },
++        {
++          "test": "test_idle_working_rows.RowLine::test_no_review_line_when_the_review_is_closed",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_idle_working_rows.RowLine::test_the_page_shows_in_review_by",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_open_questions.CountInAChat::test_count_and_order",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_orch_lands_at_bottom.OrchLandsAtBottom::test_landing",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_card_fits.CardFits::test_desktop_width",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_card_fits.CardFits::test_phone_width",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_far_card_too",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_finger_on_the_strip_is_not_fought_and_it_settles_when_let_go",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_leftover_offset_after_a_swipe_is_put_back",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_narrower_or_fractional_or_much_narrower_strip_follows",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_it_starts_in_place",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screens_end.ScreensEndClamp::test_past_the_last_card_stays_in_screens",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_settings.Rules::test_the_orchestrators_command_line_fits_windows",
++          "outcome": "failed",
++          "failure": "14001 not less than 12000"
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_clamped_text_shows_all_of_it",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_title_the_page_wrote_is_left_alone",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_text_that_fits_gets_no_tooltip",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_header_that_is_cut_shows_its_whole_title",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_tooltip_follows_the_text",
++          "outcome": "passed",
++          "failure": null
++        }
++      ]
++    },
++    {
++      "label": "head",
++      "attempt": 2,
++      "mode": "four workers, loadfile",
++      "exit_code": 1,
++      "elapsed_seconds": 18.3,
++      "command": [
++        "<PYTHON>",
++        "-I",
++        "-m",
++        "pytest",
++        "tests/test_idle_working_rows.py::RowLine::test_no_review_line_when_the_review_is_closed",
++        "tests/test_idle_working_rows.py::RowLine::test_the_page_shows_in_review_by",
++        "tests/test_screen_card_fits.py::CardFits::test_desktop_width",
++        "tests/test_screen_card_fits.py::CardFits::test_phone_width",
++        "tests/test_answer_button_row.py::ButtonRowInABrowser::test_not_now_keeps_its_width",
++        "tests/test_file_links.py::Routes::test_swap_after_discovery",
++        "tests/test_open_questions.py::CountInAChat::test_count_and_order",
++        "tests/test_orch_lands_at_bottom.py::OrchLandsAtBottom::test_landing",
++        "tests/test_screens_end.py::ScreensEndClamp::test_past_the_last_card_stays_in_screens",
++        "tests/test_settings.py::Rules::test_the_orchestrators_command_line_fits_windows",
++        "tests/test_screen_snap.py::EachScreenLiesExactlyInPlace",
++        "tests/test_truncated_titles.py::CutTextShowsInFullOnHover",
++        "-q",
++        "--tb=short",
++        "-p",
++        "no:cacheprovider",
++        "--junitxml=<RUN>/results.xml",
++        "-n",
++        "4",
++        "--dist",
++        "loadfile",
++        "--junitxml=<RUN>/results.xml",
++        "--no-loadscope-reorder"
++      ],
++      "cases": [
++        {
++          "test": "test_answer_button_row.ButtonRowInABrowser::test_not_now_keeps_its_width",
++          "outcome": "failed",
++          "failure": "WinError 32: browser-profile file still in use"
++        },
++        {
++          "test": "test_file_links.Routes::test_swap_after_discovery",
++          "outcome": "failed",
++          "failure": "WinError 1314: symlink privilege unavailable"
++        },
++        {
++          "test": "test_idle_working_rows.RowLine::test_no_review_line_when_the_review_is_closed",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_idle_working_rows.RowLine::test_the_page_shows_in_review_by",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_open_questions.CountInAChat::test_count_and_order",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_orch_lands_at_bottom.OrchLandsAtBottom::test_landing",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_card_fits.CardFits::test_desktop_width",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_card_fits.CardFits::test_phone_width",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_far_card_too",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_finger_on_the_strip_is_not_fought_and_it_settles_when_let_go",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_leftover_offset_after_a_swipe_is_put_back",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_narrower_or_fractional_or_much_narrower_strip_follows",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_it_starts_in_place",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screens_end.ScreensEndClamp::test_past_the_last_card_stays_in_screens",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_settings.Rules::test_the_orchestrators_command_line_fits_windows",
++          "outcome": "failed",
++          "failure": "14001 not less than 12000"
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_clamped_text_shows_all_of_it",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_title_the_page_wrote_is_left_alone",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_text_that_fits_gets_no_tooltip",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_header_that_is_cut_shows_its_whole_title",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_tooltip_follows_the_text",
++          "outcome": "passed",
++          "failure": null
++        }
++      ]
++    },
++    {
++      "label": "base",
++      "attempt": 2,
++      "mode": "four workers, loadfile",
++      "exit_code": 1,
++      "elapsed_seconds": 25.01,
++      "command": [
++        "<PYTHON>",
++        "-I",
++        "-m",
++        "pytest",
++        "tests/test_idle_working_rows.py::RowLine::test_no_review_line_when_the_review_is_closed",
++        "tests/test_idle_working_rows.py::RowLine::test_the_page_shows_in_review_by",
++        "tests/test_screen_card_fits.py::CardFits::test_desktop_width",
++        "tests/test_screen_card_fits.py::CardFits::test_phone_width",
++        "tests/test_answer_button_row.py::ButtonRowInABrowser::test_not_now_keeps_its_width",
++        "tests/test_file_links.py::Routes::test_swap_after_discovery",
++        "tests/test_open_questions.py::CountInAChat::test_count_and_order",
++        "tests/test_orch_lands_at_bottom.py::OrchLandsAtBottom::test_landing",
++        "tests/test_screens_end.py::ScreensEndClamp::test_past_the_last_card_stays_in_screens",
++        "tests/test_settings.py::Rules::test_the_orchestrators_command_line_fits_windows",
++        "tests/test_screen_snap.py::EachScreenLiesExactlyInPlace",
++        "tests/test_truncated_titles.py::CutTextShowsInFullOnHover",
++        "-q",
++        "--tb=short",
++        "-p",
++        "no:cacheprovider",
++        "--junitxml=<RUN>/results.xml",
++        "-n",
++        "4",
++        "--dist",
++        "loadfile",
++        "--junitxml=<RUN>/results.xml",
++        "--no-loadscope-reorder"
++      ],
++      "cases": [
++        {
++          "test": "test_answer_button_row.ButtonRowInABrowser::test_not_now_keeps_its_width",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_file_links.Routes::test_swap_after_discovery",
++          "outcome": "failed",
++          "failure": "WinError 1314: symlink privilege unavailable"
++        },
++        {
++          "test": "test_idle_working_rows.RowLine::test_no_review_line_when_the_review_is_closed",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_idle_working_rows.RowLine::test_the_page_shows_in_review_by",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_open_questions.CountInAChat::test_count_and_order",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_orch_lands_at_bottom.OrchLandsAtBottom::test_landing",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_card_fits.CardFits::test_desktop_width",
++          "outcome": "failed",
++          "failure": "WinError 32: browser-profile file still in use"
++        },
++        {
++          "test": "test_screen_card_fits.CardFits::test_phone_width",
++          "outcome": "failed",
++          "failure": "WinError 32: browser-profile file still in use"
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_far_card_too",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_finger_on_the_strip_is_not_fought_and_it_settles_when_let_go",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_leftover_offset_after_a_swipe_is_put_back",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_a_narrower_or_fractional_or_much_narrower_strip_follows",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screen_snap.EachScreenLiesExactlyInPlace::test_it_starts_in_place",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_screens_end.ScreensEndClamp::test_past_the_last_card_stays_in_screens",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_settings.Rules::test_the_orchestrators_command_line_fits_windows",
++          "outcome": "failed",
++          "failure": "14001 not less than 12000"
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_clamped_text_shows_all_of_it",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_a_title_the_page_wrote_is_left_alone",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_text_that_fits_gets_no_tooltip",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_header_that_is_cut_shows_its_whole_title",
++          "outcome": "passed",
++          "failure": null
++        },
++        {
++          "test": "test_truncated_titles.CutTextShowsInFullOnHover::test_the_tooltip_follows_the_text",
++          "outcome": "passed",
++          "failure": null
++        }
++      ]
++    }
++  ],
++  "identical_fixture_sha256": {
++    "static/board.css": "2e51255e991c86cf72e4ce7296271a7f687efaea2449c5bfa8c8b1ec166ff15a",
++    "static/board.js": "ad179dc2517bb4f3441a986bbe274793e7cc58b4fadd782a83223d26bdb6d0ec",
++    "static/index.html": "0fea1255a725f4ffdc196145dfa927c31665167ab34c4020a1d8e5fddb4bda25",
++    "tests/browser_fixture.py": "17131674f2fd84892b542e3372890a81df3dafbac04a7aae74a45e78e2174e10",
++    "tests/conftest.py": "91d8e82bd19dbdc3f07835811f65c70ec7425efe79198a7d666c694c864246ac",
++    "tests/page_replay.py": "9d2e20c6d453a398ee11008bbdf578db063b8c44d13a1a586c9c6392d91bfe49",
++    "tests/test_answer_button_row.py": "b32bcfae6fce26d36debcda29ee027c85b23a8635e95261d7ad1eb35c9256886",
++    "tests/test_file_links.py": "66d3c42b1dd8577eb2a41756ba6904b205e855768b3ddf6291c3e54282361f4a",
++    "tests/test_idle_working_rows.py": "9d7b5e2e3d2a81092b44e64dfc8eb08a9650cc21c72928f5bc627f0e784e04d9",
++    "tests/test_open_questions.py": "d521f773b8e523f561e5b000f75062ae52181692b0e307b4720ea5bcf9688354",
++    "tests/test_orch_lands_at_bottom.py": "66bbb4ddcba826c0d2c2b4fd312fb8e65214975996117166b0ecd128483414e6",
++    "tests/test_screen_card_fits.py": "8bb2be541076464d9886f92c3d8b1c8905009c51e339b69fe7a2d00843b53a89",
++    "tests/test_screen_snap.py": "bc963138fb3b7cb85f64f37e139b2b71c9fc691ab30d0e30887db3913ba1ee40",
++    "tests/test_screens_end.py": "5d803dd808480a91a4f9010b308ec2fe420002b3d9a19cdb5fcedc9244ad4339",
++    "tests/test_settings.py": "c57f3e9d9c3bcd0a9a92e45f7143d0f1f7362b1d0ee96de18ad0482b417d6536",
++    "tests/test_truncated_titles.py": "0c005d5402e8a2a78d6ac8795bccaf12e6395132677a6fef756095ee28bb99bf"
++  },
++  "limits": [
++    "No clean full Windows backend run is claimed.",
++    "The original two queue.Empty outcomes did not recur; do not identify their underlying cause from these results.",
++    "All ten original setup-error cases passed in every paired run; the exact setup failures were not reproduced.",
++    "Browser-profile locks reproduced on base and head, with different individual cases affected between runs.",
++    "Only harmless synthetic tests were run. Captured reviewer inputs were not executed and no refused action was retried."
++  ]
++}
+diff --git a/docs/readable-review-windows-triage.md b/docs/readable-review-windows-triage.md
+new file mode 100644
+index 00000000..3bcdf5c1
+--- /dev/null
++++ b/docs/readable-review-windows-triage.md
+@@ -0,0 +1,108 @@
++# Windows baseline comparison for complete approval input
++
++## Scope and result
++
++No regression caused by the approval-input correction was reproduced. This is a
++**documentation/evidence change only**: no application code, generated decision
++prompt, permission rule, receipt matcher or test assertion changed during this
++triage. The underlying PR changes both application code and generated approval
++prompts as described in [the boundary diagnosis](readable-review-boundary.md).
++
++The original complete Windows run had 3832 passes, 10 failures and 10 setup
++errors. All 20 affected cases were then run on both PR 721's exact queried base,
++`91032655ddfe62443f433927eaecee20fc926b2b`, and implementation head,
++`3d7d34599ad4e707eea7b355d763ceac8ebbfedb`. The original branch point is
++`3ce7851884277ed4ce7ea4115a2e7b4589d8e750`; none of the compared failing tests or
++their browser fixtures changed between that point and the queried base.
++
++The [structured evidence](readable-review-windows-triage.json) retains all 80
++case outcomes, exact pytest node selections/switches, revisions, elapsed times
++and hashes of 16 byte-identical test/UI fixture files. It contains synthetic
++outcomes, no host paths, private captured requests or original identifying data.
++Keep these two evidence documents for independent review. Raw temporary test
++data and inert source exports are local scratch material, not PR contents.
++
++## Reproduction controls
++
++- Python 3.11.14 on Windows; the same task-local Python/dependencies and installed
++  Chrome were used for both revisions. No global installation or PC change.
++- `git archive` source exports, not clones or additional worktrees, occupied
++  equal-length `base` and `head` paths under the assigned worktree. No export
++  contained live Board data. Tests were unmodified.
++- Every invocation had separate `BOARD_DATA`, `BOARD_SETTINGS`, `BOARD_AUTHORITY`,
++  `TEMP` and `TMP`, with `BOARD_POLICY=strict`. The tests' own fresh-state
++  assertions and real loopback/browser behavior remained enabled.
++- First pair: base then head, serial. Second pair: head then base, using the
++  repository CI switches `-n 4 --dist loadfile --no-loadscope-reorder`.
++  Every command also used `-I -m pytest`, `-q --tb=short -p no:cacheprovider`
++  and JUnit output. The JSON lists the 12 node selections expanding to 20 cases.
++- No model call, original reviewer task, opaque-input decoder, refused launch,
++  alternate review route, live Board restart or host state mutation occurred.
++
++| Source / mode | Passed | Failed | Setup errors | Skipped |
++| --- | ---: | ---: | ---: | ---: |
++| Base / serial | 17 | 3 | 0 | 0 |
++| Head / serial | 18 | 2 | 0 | 0 |
++| Head / four workers | 17 | 3 | 0 | 0 |
++| Base / four workers | 16 | 4 | 0 | 0 |
++
++## Each original failure and setup group
++
++P means passed; L means `WinError 32` during browser-profile removal; S means
++`WinError 1314` at symlink creation; C means the command-length assertion.
++
++| Original case(s) | Base serial | Head serial | Head four | Base four | Assessment / existing owner |
++| --- | --- | --- | --- | --- | --- |
++| `RowLine.test_no_review_line_when_the_review_is_closed` | P | P | P | P | Original `_queue.Empty` not reproduced; browser fixture boundary, T803 |
++| `RowLine.test_the_page_shows_in_review_by` | L | P | P | P | Base profile lock reproduced; original `_queue.Empty` cause remains unproven, T803 |
++| `CardFits.test_desktop_width`, `test_phone_width` | P / P | P / P | P / P | L / L | Both base profile-lock failures reproduced, T803 |
++| `ButtonRowInABrowser.test_not_now_keeps_its_width` | P | P | L | P | Intermittent head profile lock; same fixture and baseline lock category, T803 |
++| `Routes.test_swap_after_discovery` | S | S | S | S | Deterministic pre-existing privilege requirement, T798; independent review T804 |
++| `CountInAChat.test_count_and_order`, `OrchLandsAtBottom.test_landing`, `ScreensEndClamp.test_past_the_last_card_stays_in_screens` | P / P / P | P / P / P | P / P / P | P / P / P | Original exact profile-lock failures not reproduced in these cases, T803 |
++| Five `EachScreenLiesExactlyInPlace` setup-error cases | 5 P | 5 P | 5 P | 5 P | Original shared setup cleanup failure not reproduced, T803 |
++| Five `CutTextShowsInFullOnHover` setup-error cases | 5 P | 5 P | 5 P | 5 P | Original shared setup cleanup failure not reproduced, T803 |
++| `Rules.test_the_orchestrators_command_line_fits_windows` | C | C | C | C | Both sources measure 14001 against 12000; pre-existing path sensitivity, T799; review T805 |
++
++The baseline evidence establishes pre-existing symlink and command-budget
++failures, and intermittent profile-lock failures on unchanged fixture code. It
++does **not** establish a baseline reproduction of every original individual lock
++failure, either original `_queue.Empty`, or either original class-setup failure.
++No clean full Windows backend run is claimed, and a passing isolated case does
++not erase its earlier failure. No failure was skipped, suppressed or given a
++looser threshold.
++
++## Source trace and ownership limits
++
++`tests/browser_fixture.py:69` starts the real browser and discards stdout/stderr.
++At lines 82–85, an exited parent with an empty result queue raises `_queue.Empty`.
++Its cleanup at lines 87–94 terminates and waits for that parent process:
++`if browser.poll() is None: browser.terminate()`. It does not wait for the full
++profile-owning child tree. The base and head contain identical bytes here.
++Observed `WinError 32` occurs later when the caller's `TemporaryDirectory`
++removes the profile: `tests/page_replay.py:100` / `:121`,
++`tests/test_screen_snap.py:65`, `tests/test_truncated_titles.py:48`, and the other
++browser tests' equivalent context managers. This identifies the shared browser
++lifecycle boundary; it does not prove why the original parent exited without a
++result. T803 already owns Windows test browser-profile cleanup in
++`tests/browser_fixture.py`; its worktree was inspected read-only. No duplicate
++implementation or overlapping fix was made here.
++
++`tests/test_file_links.py:224` calls `path.symlink_to(SECRET_OUT)` without a
++restricted-Windows alternative; both sources fail before the subsequent 404
++security assertion. T798's separate file-swap test work owns this portability
++case. This triage does not remove or weaken the protected-file checks.
++
++`tests/test_settings.py:114` asserts
++`self.assertLess(sum(len(a) + 3 for a in args), 12000)`. Both equal-length
++source/data layouts produce exactly 14001. The original worktree run produced
++12244: the absolute test/source paths differ, so that number is not comparable
++as a source regression. The test constructs arguments through
++`board/agents.py:555` and `board/engines/claude.py:173`; it does not launch a
++model. T799 owns fixture-path stabilization, with T805 reviewing it. No shell
++limit, production policy or command check changed here.
++
++T619's approval-receipt matching remains separate and unchanged. T764's refused
++review, commit, upload and separate Git-hook permission card remain unresolved.
++The required independent quality/security rechecks and PR landing are still
++open. Board has not been restarted; this triage adds evidence and cannot change
++the running process or restore upstream opaque reviewer plaintext.
