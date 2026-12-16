@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import threading
@@ -16,7 +17,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
-from board import config, cycle, measurements as m, quality, statscache, statsimport, store, tokenstats, usage, web
+from board import config, cycle, measurements as m, quality, scorecard, statscache, statsimport, store, tokenstats, usage, web
 
 assert config.DATA == DATA
 
@@ -169,12 +170,16 @@ def test_both_http_routes_from_disk():
     store.log_decision(dict(thread="T1", decision="review-result", must_count=1, **{"from": "T2"}))
     store.log_decision(dict(thread="T3", decision="review-result", must_count=1, **{"from": "T4"}))
     statscache.build(force=True)
-    with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
+    class PersistentHandler(web.H):
+        protocol_version = "HTTP/1.1"
+
+    before = len(live_rows(DATA))
+    with ThreadingHTTPServer(("127.0.0.1", 0), PersistentHandler) as server:
         worker = threading.Thread(target=server.serve_forever, args=(0.01,))
         worker.start()
         try:
+            conn = http.client.HTTPConnection(*server.server_address, timeout=10)
             for path in ("/api/stats", "/api/stats/quality"):
-                conn = http.client.HTTPConnection(*server.server_address, timeout=10)
                 conn.request(
                     "GET",
                     path + "?period=day&scorecard=1",
@@ -183,7 +188,6 @@ def test_both_http_routes_from_disk():
                 response = conn.getresponse()
                 assert response.status == 200
                 result = json.load(response)
-                conn.close()
                 if path.endswith("quality"):
                     assert result["mutationKillRate"] == 0.5
                 data = result["scorecard"]["current"]
@@ -192,7 +196,10 @@ def test_both_http_routes_from_disk():
                 assert data["metrics"]["mutationKillRate"]["denominator"] == 4
                 assert data["metrics"]["reworkShare"]["value"] == 1
                 assert data["generations"] == [dict(gen="abc", runs=1, details=None)]
+            m._pending.join()
+            assert len(live_rows(DATA)) == before + 1
         finally:
+            conn.close()
             server.shutdown()
             worker.join()
 
@@ -217,3 +224,87 @@ def test_backtest_uses_preceding_histories():
     result = cycle.backtest(history, 33*m.DAY)
     assert {r["quantile"] for r in result} == {"p50","p90"}
     assert all(r["n"] == 2 and r["maeSeconds"] == 0 and r["coverage"] == 1 for r in result)
+
+
+def live_rows(folder):
+    return [json.loads(line) for path in (folder / "stats-live").glob("*.jsonl") for line in path.read_text().splitlines()]
+
+
+def test_live_events_refresh_without_invalidating_or_growing_quality(tmp_path, monkeypatch):
+    m._pending.join()
+    ledger = tmp_path / "quality.jsonl"
+    monkeypatch.setattr(quality, "LEDGER", ledger)
+    now = time.time()
+    oldest = m.live_files(ledger, now)[0]
+    oldest.parent.mkdir()
+    expired = oldest.with_name(f"{int(oldest.stem) - 1}.jsonl")
+    expired.write_text("{}\n")
+    oldest.write_text("")
+    snapshot = statscache.build(force=True)
+    for n in range(10):
+        m.emit("ssePayloadKB", value=n, fixture="live")
+    m._pending.join()
+    assert not expired.exists() and oldest.exists()
+    assert not ledger.exists() and len(live_rows(tmp_path)) == 10
+    assert statscache.build() is snapshot
+    refreshed = statscache.build(force=True)["cards"][1]["current"]["metrics"]["ssePayloadKB"]
+    assert refreshed["samples"] == 10 and refreshed["value"] == 4.5
+    quality.record(coldLoadMs=123)
+    assert statscache.build()["legacy"]["coldLoadMs"] == 123
+
+
+def test_generation_change_only_blocks_saved_baseline_and_filters_are_windowed():
+    now = 20 * m.DAY
+    runs = [
+        dict(at=now-m.DAY-1, thread="old", kind="work", gen="before"),
+        dict(at=now-20, thread="active", kind="work", gen="after", model=""),
+        dict(at=now-10, thread="active", kind="work", gen="other", model="x"),
+        dict(at=now, thread="future", kind="work", gen="future"),
+    ]
+    rows = [row("coldLoadMs", tid, now-1, thread=tid, value=n) for n,tid in enumerate(("old","active","future"))]
+    facts = dict(at=now, runList=runs, runs={}, quality=rows, gens={}, decisions=[], stats=dict(events=[], answers=[]), baselines={})
+    scorecard.prepare(facts, {}, [], [])
+    pair = scorecard.report(facts, 1, {}, "")
+    assert pair["comparable"] and pair["reference"]["generations"][0]["gen"] == "before"
+    facts["baselines"]["old"] = dict(scorecard=pair["reference"])
+    assert scorecard.report(facts, 1, {}, "old")["reference"] is None
+    facts["baselines"]["same"] = dict(scorecard=pair["current"])
+    assert scorecard.report(facts, 1, {}, "same")["comparable"]
+    filtered = scorecard.report(facts, 1, {"model": ["(unknown)"]}, "")["current"]
+    assert filtered["metrics"]["coldLoadMs"]["samples"] == 1
+    assert filtered["metrics"]["coldLoadMs"]["value"] == 1
+    assert filtered["generations"] == [dict(gen="after", runs=1, details=None)]
+
+
+def test_red_gap_uses_same_half_open_overlap_as_duration():
+    rows = [row("ciRedMinutes", str(start), start, end=end, gap=True) for start,end in [(1,10),(20,21),(5,5)]]
+    rows.append(row("ciRedMinutes", "current", 12, lastObserved=18))
+    result = m.audit(rows, 10, 20)["ciRedMinutes"]
+    assert result["samples"] == 1 and result["status"] == "measured" and result["value"] == .1
+    assert m.audit(rows, 9, 20)["ciRedMinutes"]["coverage"]["missing"] == 1
+
+
+def test_eta_counts_cohort_endpoints_and_landmark_survivors_separately():
+    def case(start=1, **fields):
+        return dict(created=start, launch=start, dimensions=["small","pi","local","o/r"],
+                    states=[(start,"running")], reopened=False, **fields)
+
+    def estimate(history):
+        return cycle.estimate(case(900), history, "pr", 1000)
+
+    early = [case(pr=90) for _ in range(20)]
+    survivors = [case(pr=201) for _ in range(10)]
+    result = estimate(early + survivors + [case(closed=50), case(closed=300)])
+    assert result["competing"] == 1 and result["atRisk"] == 10 and result["p50"] == 100
+    future = estimate(early + survivors + [case(pr=1500), case(closed=1100)])
+    assert future["competing"] == 0 and future["censored"] == 2
+    assert estimate(early[:-1]+survivors)["p50"] is None
+    assert estimate(early+early[:1]+survivors[:-1])["p50"] is None
+    assert estimate(early[:10]+survivors[:-1]+[case() for _ in range(11)])["p50"] is None
+
+
+def test_import_ignores_blank_lines_but_keeps_both_records(tmp_path):
+    lines = [json.dumps(dict(metric="coldLoadMs", eventId=str(n), at=12, source="fixture", value=n)) for n in (1,2)]
+    subprocess.run([sys.executable, "-m", "board.statsimport"], input="\n"+lines[0]+"\n  \n"+lines[1]+"\n\n",
+                   text=True, env=dict(os.environ, BOARD_DATA=str(tmp_path)), check=True)
+    assert [json.loads(line)["value"] for line in (tmp_path/"quality.jsonl").read_text().splitlines()] == [1,2]

@@ -2102,7 +2102,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const c=d.scorecard, now=c.current, metrics=now.metrics, ref=c.reference?.metrics||{};
     const date=t=>new Date(t*1000).toISOString().slice(0,16).replace("T"," ");
     const num=x=>x==null?"—":Number(x).toLocaleString("en",{maximumFractionDigits:2});
-    const fmt=(v,u)=>v==null?"—":u==="fraction"?num(100*v)+"%":u==="USD"?"$"+v.toFixed(2):u==="ms"&&v>=60000?num(v/60000)+" min":num(v)+" "+u;
+    const fmt=(v,u)=>v==null?"—":u==="fraction"?num(100*v)+"%":u==="USD"?(v<0?"-$":"$")+Math.abs(v).toFixed(2):u==="ms"&&Math.abs(v)>=60000?num(v/60000)+" min":num(v)+" "+u;
     const duration=v=>v==null?"—":num(v/60)+" min";
     const labels={costPerCleanMergedPR:"Cost per clean merged PR",firstPassGreenRate:"First-pass green",decisionsPerThread:"Decisions per thread",reworkShare:"Rework share",
       mutationKillRate:"Mutation kill rate",realVsMockTestRatio:"Real-boundary tests",reviewMustFixCatchRate:"Reviews finding must-fix issues",uiScopeCreepRejectionRate:"UI scope rejections",visualRegressionFailRate:"Visual regressions",coldLoadMs:"Cold load · p50",ssePayloadKB:"SSE payload · mean",statsLatencyMs:"Warm Stats · p50",
@@ -2118,7 +2118,7 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       return (v>0?"+":"")+(a.unit==="fraction"?num(v*100)+" pp":fmt(v,a.unit))+" vs "+(q.baseline?"baseline":"previous");};
     const extras={p90:"p90",p95:"p95",pending:"pending",censored:"censored",closed:"closed",verifiedFixed:"verified fixes",knownUSD:"known USD",unassignedWeight:"unassigned weight"};
     const detail=m=>m?`<p>${esc(m.sourceVersion)} · ${esc(m.status)} · n = ${num(m.samples)}${m.denominator!=null?` · ${num(m.numerator)} / ${num(m.denominator)}`:""} · missing ${num(m.coverage.missing)}
-      ${Object.keys(extras).filter(x=>m[x]!=null).map(x=>` · ${extras[x]} ${x.startsWith("p9")?fmt(m[x],m.unit):num(m[x])}` ).join("")}
+      ${Object.keys(extras).filter(x=>m[x]!=null).map(x=>` · ${extras[x]} ${x.startsWith("p9")?fmt(m[x],m.unit):x==="knownUSD"?fmt(m[x],"USD"):num(m[x])}` ).join("")}
       ${Object.entries(m.excluded||{}).map(([k,v])=>` · excluded ${esc(k)} ${num(v)}`).join("")}
       ${m.observedAt?" · observed "+date(m.observedAt)+" UTC":""}
       ${m.daily?"<br>Daily UTC counts · "+Object.values(m.daily).map(num).join(" / "):""}
@@ -2131,11 +2131,12 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const tokens=c.tokens.map(t=>`<h4>${t.label} · ${num(t.totals.tokens)} tokens</h4>
         <p>${t.runsWithoutFigures} runs without figures · ${t.helpersWithoutFigures} helpers without matched figures</p>`
         +table(["Engine / model","Input","Writes","Output","Reads","API USD"],[...t.rows,...t.helpers,{...t.totals,engine:"Total"}].map(r=>[esc([r.kind,r.engine,r.model].filter(Boolean).join(" · ")),num(r.new),num(r.cacheWrite),num(r.output),num(r.cacheRead),fmt(r.spend,"USD")]))).join("");
-    const eta=e=>`<span>${esc(e.status)} · ${duration(e.p50)} / ${duration(e.p90)}</span><br>${esc((e.dimensions||[]).join(" · "))} ${esc(e.tier||"")} · n ${num(e.samples)} · ${num(e.censored)} censored`;
-    const cycle=group(keys.slice(15))+section("states","Time in state",table(["Primary state","Current","Reference"],Object.keys({...c.reference?.seconds,...now.seconds}).map(k=>[esc(k),duration(now.seconds[k]),duration(c.reference?.seconds[k])]))+"<p>Elapsed time summed across threads. Paused, human, upstream, review and CI waits take precedence over running and idle.</p>")
+    const displayName=s=>({ci:"CI",pr:"PR",api:"API",sse:"SSE",usd:"USD",github:"GitHub"}[s]||s);
+    const eta=e=>`<span>${esc(e.status)} · ${duration(e.p50)} / ${duration(e.p90)}</span><br>${esc((e.dimensions||[]).join(" · "))} ${esc(e.tier||"")} · cohort ${num(e.samples)} · ${num(e.events)} endpoints · ${num(e.atRisk)} at risk · ${num(e.censored)} censored · ${num(e.competing)} competing`;
+    const cycle=group(keys.slice(15))+section("states","Time in state",table(["Primary state","Current","Reference"],Object.keys({...c.reference?.seconds,...now.seconds}).map(k=>[esc(displayName(k)),duration(now.seconds[k]),duration(c.reference?.seconds[k])]))+"<p>Elapsed time summed across threads. Paused, human, upstream, review and CI waits take precedence over running and idle.</p>")
       +section("reopened","Reopened episodes",group(keys.slice(15,20),now.reopened.metrics,c.reference?.reopened.metrics||{}))
-      +section("wip","Work in progress & estimates",`<p>All open work at ${date(c.asOf)} UTC · experimental remaining p50 / p90, based on the last 60 days. Human acceptance depends on the user.</p>`+table(["Thread","Age","Last progress","To first PR","To accepted done"],c.wip.map(w=>[esc(w.thread)+" · "+esc(w.phase),duration(w.age)+" · "+esc(w.bucket),duration(w.stalledAge)+(w.stalledAge>=3600?" · stalled":""),eta(w.eta.pr),eta(w.eta.done)])))
-      +section("calibration","ETA backtests",c.calibration.length?table(["Cohort","Endpoint","Quantile","Observed","Coverage","Mean absolute error"],c.calibration.map(r=>[esc(r.dimensions.join(" · ")),esc(r.endpoint),esc(r.quantile),num(r.n),fmt(r.coverage,"fraction"),duration(r.maeSeconds)])):"<p>No eligible historical predictions at the five-minute landmark.</p>")
+      +section("wip","Work in progress & estimates",`<p>All open work at ${date(c.asOf)} UTC · experimental remaining p50 / p90, based on the last 60 days. Human acceptance depends on the user.</p>`+table(["Thread","Age","Last progress","To first PR","To accepted done"],c.wip.map(w=>[esc(w.thread)+" · "+esc(displayName(w.phase)),duration(w.age)+" · "+esc(w.bucket),duration(w.stalledAge)+(w.stalledAge>=3600?" · stalled":""),eta(w.eta.pr),eta(w.eta.done)])))
+      +section("calibration","ETA backtests",c.calibration.length?table(["Cohort","Endpoint","Quantile","Observed","Coverage","Mean absolute error"],c.calibration.map(r=>[esc(r.dimensions.join(" · ")),esc(displayName(r.endpoint)),esc(r.quantile),num(r.n),fmt(r.coverage,"fraction"),duration(r.maeSeconds)])):"<p>No eligible historical predictions at the five-minute landmark.</p>")
       +section("quota","Subscription quota pacing",Object.entries(c.quota).map(([name,pools])=>`<p>${esc(name)} · ${pools.map(p=>` ${esc(p.pool)} · ${fmt(p.used,"fraction")} used · observed ${date(p.observedAt)} UTC · ${num(p.pace)}% expected · ${num(p.burn)} pp/day · target ${num(p.target)} · projected exhaustion ${p.exhaustion?date(p.exhaustion):"—"} · reset ${date(p.reset)} UTC`).join(" / ")||"Unavailable"}</p>` ).join(""));
     return `<div class="sc"><div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>
       <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>

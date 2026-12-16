@@ -3,6 +3,8 @@ import ast
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import threading
+import os
+import sqlite3
 import json
 from pathlib import Path
 import subprocess
@@ -166,5 +168,71 @@ def test_sqlite_dialect_is_encapsulated():
             for child in ast.walk(node):
                 if isinstance(child, ast.Import):
                     assert all(alias.name != "sqlite3" or path.name == "db.py" for alias in child.names), path
+                if isinstance(child, ast.ImportFrom):
+                    assert child.module != "sqlite3" or path.name == "db.py", path
                 if isinstance(child, ast.Constant) and isinstance(child.value, str):
                     assert not any(token in child.value.upper() for token in forbidden), (path, child.lineno)
+
+
+@pytest.mark.parametrize("include_messages", [False, True])
+def test_compact_cache_import_preserves_existing_database(tmp_path, include_messages):
+    store = SqliteBoardStore(tmp_path / "board.db")
+    original = {"threads": {"T": {}}, "messages": [{"id": "m", "thread": "T", "text": "keep"}], "permissions": []}
+    store.write_state(original)
+    cache = {"threads": {}, "boardStore": "sqlite-v1"}
+    if include_messages:
+        cache["messages"] = []
+    source = tmp_path / "cache.json"
+    source.write_text(json.dumps(cache), encoding="utf-8")
+    with pytest.raises(ValueError, match="compact"):
+        import_json(store, source)
+    assert SqliteBoardStore(store.path).read_state() == original
+
+
+def test_cli_round_trip_verify_and_rejected_cache(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    path, source, target = tmp_path / "board.db", tmp_path / "full.json", tmp_path / "export.json"
+    state = {"threads": {}, "messages": [{"id": "m", "text": "é🙂"}], "permissions": [], "extra": [None, True]}
+    source.write_text(json.dumps(state), encoding="utf-8")
+
+    def cli(operation, file):
+        return subprocess.run([sys.executable, "-m", "board.db", operation, str(path), str(file)],
+                              cwd=root, env={**os.environ, "BOARD_DATA": str(tmp_path)}, capture_output=True, text=True, check=False)
+
+    assert cli("import", source).returncode == 0
+    assert cli("export", target).returncode == 0
+    assert json.loads(target.read_text(encoding="utf-8")) == state
+    assert cli("verify", target).returncode == 0
+    source.write_text(json.dumps({"threads": {}, "boardStore": "sqlite-v1"}), encoding="utf-8")
+    rejected = cli("import", source)
+    assert rejected.returncode != 0 and "compact" in rejected.stderr
+    assert SqliteBoardStore(path).read_state() == state
+    target.write_text("{}", encoding="utf-8")
+    assert cli("verify", target).returncode != 0
+
+
+def test_newer_schema_is_rejected_without_changing_records(tmp_path):
+    path = tmp_path / "board.db"
+    store = SqliteBoardStore(path)
+    store.write_state({"threads": {}, "messages": []})
+    with sqlite3.connect(path) as con:
+        con.execute("PRAGMA user_version=2")
+    with pytest.raises(ValueError, match="Unsupported Board database schema 2"):
+        SqliteBoardStore(path)
+    with sqlite3.connect(path) as con:
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert con.execute("SELECT COUNT(*) FROM kv").fetchone()[0] > 0
+
+
+def test_inbox_receipt_survives_snapshot_replacement(tmp_path):
+    path = tmp_path / "board.db"
+    store = SqliteBoardStore(path)
+    envelope, receipt = {"op": "send"}, {"accepted": True}
+    store.accept("target", "principal", "send", "key", envelope, receipt)
+    for state in ({"threads": {"T": {}}, "messages": []}, {"threads": {}, "messages": [], "extra": True}):
+        store.write_state(state)
+        assert store.read_state() == state
+    reopened = SqliteBoardStore(path)
+    assert reopened.accept("target", "principal", "send", "key", envelope, {"accepted": False}) == receipt
+    with pytest.raises(IdempotencyConflict):
+        reopened.accept("target", "principal", "send", "key", {"op": "changed"}, {})
