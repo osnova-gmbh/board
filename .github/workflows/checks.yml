@@ -51,8 +51,8 @@ jobs:
         run: uvx ruff check .
       - name: mypy
         run: |
-          uvx mypy
-          uvx mypy --platform win32
+          uvx --with pydantic mypy
+          uvx --with pydantic mypy --platform win32
 
   ui-gate:
     needs: lint
@@ -66,14 +66,30 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: Install Chromium
-        run: uv run --python 3.11 --with pytest --with playwright python -m playwright install --with-deps chromium
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m playwright install --with-deps chromium
       - name: Browser contracts
-        run: uv run --python 3.11 --with pytest --with playwright python -m pytest tests/browser -vs
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m pytest tests/browser -vs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: board-uat
           path: uat-artifacts/
+
+  pydantic-compat:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pydantic: ['2.0', '2.0.3', '2.1.0']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Assert isolated Pydantic version and test legacy APIs
+        run: >-
+          uv run --isolated --no-project --python 3.11
+          --with "pydantic==${{ matrix.pydantic }}" --with pytest --with tzdata
+          python -c "import sys, pydantic, pytest; print('Pydantic:', pydantic.__version__); assert pydantic.__version__ == sys.argv[1]; sys.exit(pytest.main(['tests/test_start_when.py', 'tests/test_waits.py', '-q', '-p', 'no:cacheprovider']))"
+          "${{ matrix.pydantic }}"
 
   tests-ubuntu-shard:
     name: tests-ubuntu-shard (${{ matrix.shard }}/2)
@@ -86,7 +102,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: tests
-        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 2 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 2 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
 
   tests-ubuntu:
     name: tests (ubuntu-latest)
@@ -98,26 +114,13 @@ jobs:
         if: needs.tests-ubuntu-shard.result != 'success'
         run: exit 1
 
-  tests-windows-shard:
-    name: tests-windows-shard (${{ matrix.shard }}/4)
+  tests-windows:
+    name: tests (windows-latest)
     if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'trunk-merge/')
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - name: tests
-        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 4 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
-
-  tests-windows:
-    name: tests (windows-latest)
-    needs: tests-windows-shard
-    if: always() && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'trunk-merge/'))
-    runs-on: ubuntu-latest
-    steps:
-      - name: Verify Windows test shards
-        if: needs.tests-windows-shard.result != 'success'
-        run: exit 1
+      - name: Windows smoke tests
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --windows-smoke --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider

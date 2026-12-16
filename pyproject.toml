@@ -3,7 +3,7 @@ name = "board"
 version = "0.1.0"
 description = "A local control panel for coding agents: threads, permission cards and an orchestrator."
 requires-python = ">=3.11"
-dependencies = ["pywinpty>=3.0.2,<4; sys_platform == 'win32'"]
+dependencies = ["pydantic>=2.0,<3", "tzdata; sys_platform == 'win32'", "pywinpty>=3.0.2,<4; sys_platform == 'win32'"]
 license = "MIT"
 
 [tool.ruff]

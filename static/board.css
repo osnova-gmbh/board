@@ -578,6 +578,14 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 #who .who-body {overflow:visible;}
 .settings-field {display:grid; grid-template-columns:1fr 1.1fr; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid #e6e3d9;}
 .settings-field input,.settings-field select,.settings-field textarea,#settings-paths input {box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid #d4d1c6; border-radius:4px; background:#fffefa; color:#181a18; font:inherit;}
+.settings-field input[type="checkbox"] {width:18px; height:18px; padding:0; justify-self:start; accent-color:#2f4f3e; cursor:pointer;}
+.decisions-presets {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:4px 0 16px;}
+.decisions-preset {text-align:left; background:#f3f1ea; color:#181a18; border:1px solid #d4d1c6; border-radius:6px; padding:12px 14px; font:inherit; font-size:12px; line-height:1.45; cursor:pointer; min-width:0;}
+.decisions-preset:hover {background:#eae6dc;}
+.decisions-preset b {display:block; font-size:14px; font-weight:600; margin-bottom:4px;}
+.decisions-preset span {display:block; opacity:.85;}
+.decisions-preset[aria-pressed="true"] {background:#2f4f3e; border-color:#2f4f3e; color:#faf9f5;}
+.decisions-preset[aria-pressed="true"] span {opacity:.92;}
 .settings-card {background:#f3f1ea; padding:18px; border-radius:6px; margin:16px 0;}
 .settings-card h3 {margin-top:0; font-family:Newsreader,serif; font-size:23px; font-weight:500;}
 .settings-card p,.settings-reviews p {line-height:1.55;}
@@ -590,7 +598,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .rule-chips {display:flex; flex-wrap:wrap; gap:8px; margin:12px 0;}
 .settings-inline {display:flex;gap:8px;}
 #settings-paths label {display:block;margin:20px 0 8px;}
-@media(max-width:600px) {#who {width:calc(100vw - 16px);padding:16px;max-height:94dvh;} .settings-tabs {gap:0;} .settings-tabs button {font-size:12px;padding:12px 3px;} .settings-field {grid-template-columns:1fr;gap:6px;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
+@media(max-width:600px) {#who {width:calc(100vw - 16px);padding:16px;max-height:94dvh;} .settings-tabs {gap:0;} .settings-tabs button {font-size:12px;padding:12px 3px;} .settings-field {grid-template-columns:1fr;gap:6px;} .decisions-presets {grid-template-columns:1fr;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
 /* Shared reward for accepting completed work; unrelated primary actions stay green. */
 button.accept-button.accept-button{
   flex:none;align-self:center;min-height:48px;max-width:100%;padding:12px 28px;
@@ -620,6 +628,41 @@ button.act.accept-button{padding-inline:8px}
   .toolbar .tab{padding-inline:2px}
   .toolbar .tab[aria-selected="true"]{padding-inline:4px}
   .toolbar .tab .n{margin-left:2px}
+}
+
+/* file links (board/filelinks.py): a path in an answer that is a file of the thread; tapped, it opens in the reader */
+.flink{color:var(--green);text-decoration:underline dotted;text-underline-offset:2px;cursor:pointer;overflow-wrap:anywhere}
+.flink:hover,.flink:focus-visible{text-decoration-style:solid}
+/* the reader: a sheet over the page, the whole screen on a phone; back returns to the same card or message */
+dialog.fv{position:fixed;inset:0;margin:auto;width:min(860px,calc(100vw - 24px));max-width:none;height:calc(100dvh - 24px);max-height:none;padding:0;background:var(--paper);color:var(--ink);border:1.7px solid var(--mark);border-radius:10px;overflow:hidden;text-transform:none;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+dialog.fv[open]{display:flex;flex-direction:column}
+dialog.fv::backdrop{background:#292d2766}
+.fv-head{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--paper);min-width:0}
+.fv-btn{flex:none;white-space:nowrap;min-height:36px;padding:4px 10px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);font-size:13px;text-transform:none}
+.fv-btn[hidden]{display:none}
+.fv-tl{flex:1;min-width:0;display:flex;flex-direction:column}
+.fv-tl strong{font:500 13px var(--mono);overflow-wrap:anywhere;text-transform:none}
+.fv-where{font-size:11px;color:var(--muted);text-transform:none}
+.fv-body{flex:1;overflow:auto;overscroll-behavior:contain;padding:14px 18px 40px;-webkit-overflow-scrolling:touch}
+.fv-md{font-size:14px;line-height:1.6;overflow-wrap:anywhere;max-width:72ch}
+.fv-md p{margin:0 0 10px;white-space:normal}
+.fv-md .fv-h{line-height:1.3;margin:18px 0 8px;font-weight:600}
+.fv-md h2.fv-h{font-size:21px}.fv-md h3.fv-h{font-size:17px}.fv-md h4.fv-h{font-size:15px}.fv-md h5.fv-h,.fv-md h6.fv-h{font-size:14px}
+.fv-md ul,.fv-md ol{margin:0 0 10px;padding-left:22px}
+.fv-md li{margin:2px 0}
+.fv-md blockquote{margin:0 0 10px;padding:2px 12px;border-left:3px solid var(--line);color:var(--muted)}
+.fv-md hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+.fv-md .md-code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.fv-md .md-t{font-size:12px}
+.fv-text{font:400 12px/1.55 var(--mono)}
+.fv-l{display:flex;gap:10px}
+.fv-n{flex:none;min-width:3.2ch;text-align:right;color:var(--muted);user-select:none}
+.fv-t{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.fv-hit{background:var(--wash);outline:1px solid var(--btn-line)}
+@media (max-width:640px){
+  dialog.fv{inset:0;width:auto;height:auto;margin:0;border:0;border-radius:0}
+  .fv-body{padding:12px 14px 40px}
+  .fv-md{font-size:15px}
 }
 
 /* Academy-style compact theme control beside Settings. Sibling rules supply height and hover. */
@@ -695,3 +738,9 @@ html.dark button.accept-button.accept-button:active:not(:disabled){box-shadow:0 
 /* Make room for the second global icon on narrow desktops, including wide fallback fonts.
    Phones retain Board's existing scrollable filter strip; desktop/phone light palettes are unchanged. */
 @media (min-width:821px) and (max-width:1120px){.toolbar>.tabs{flex-wrap:wrap;overflow-x:visible}}
+
+/* Settings presets and file reader introduced on main while this theme was in review. */
+html.dark .decisions-preset{background:var(--field);color:var(--ink);border-color:var(--btn-line)}
+html.dark .decisions-preset:hover{background:var(--btn-hover)}
+html.dark .decisions-preset[aria-pressed="true"]{background:var(--green);color:var(--paper);border-color:var(--green)}
+html.dark dialog.fv::backdrop{background:#0009}

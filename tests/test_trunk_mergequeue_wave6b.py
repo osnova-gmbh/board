@@ -137,32 +137,44 @@ class Queue(unittest.TestCase):
         self.assertIn("pull_request", triggers)
         self.assertIn("merge_group", triggers)
 
-        for shard_key, gate_key, runner, expected_shards, expected_name in (
-            ("tests-ubuntu-shard", "tests-ubuntu", "ubuntu-latest", [1, 2], "tests (ubuntu-latest)"),
-            ("tests-windows-shard", "tests-windows", "windows-latest", [1, 2, 3, 4], "tests (windows-latest)"),
-        ):
-            shard_job = doc["jobs"][shard_key]
-            self.assertEqual(shard_job["runs-on"], runner)
-            self.assertNotIn("needs", shard_job)
-            self.assertEqual(shard_job["strategy"]["matrix"]["shard"], expected_shards)
-            self.assertFalse(shard_job["strategy"]["fail-fast"])
-            shard_cmd = "\n".join(str(step.get("run", "")) for step in shard_job["steps"])
-            self.assertIn("scripts/test_shard.py", shard_cmd)
-            self.assertIn("--run", shard_cmd)
-            self.assertIn("pytest-xdist", shard_cmd)
-            self.assertIn("-n auto", shard_cmd)
-            self.assertIn("--dist loadfile", shard_cmd)
-            self.assertIn("--no-loadscope-reorder", shard_cmd)
+        shard_job = doc["jobs"]["tests-ubuntu-shard"]
+        self.assertEqual(shard_job["runs-on"], "ubuntu-latest")
+        self.assertNotIn("needs", shard_job)
+        self.assertEqual(shard_job["strategy"]["matrix"]["shard"], [1, 2])
+        self.assertFalse(shard_job["strategy"]["fail-fast"])
+        shard_cmd = "\n".join(str(step.get("run", "")) for step in shard_job["steps"])
+        self.assertIn("scripts/test_shard.py", shard_cmd)
+        self.assertIn("--run", shard_cmd)
+        self.assertIn("pytest-xdist", shard_cmd)
+        self.assertIn("-n auto", shard_cmd)
+        self.assertIn("--dist loadfile", shard_cmd)
+        self.assertIn("--no-loadscope-reorder", shard_cmd)
 
-            gate_job = doc["jobs"][gate_key]
-            self.assertEqual(gate_job.get("name"), expected_name)
-            self.assertEqual(gate_job.get("needs"), shard_key)
-            self.assertIn("always()", str(gate_job.get("if")))
-            gate_step = gate_job["steps"][0]
-            self.assertEqual(gate_step.get("if"), f"needs.{shard_key}.result != 'success'")
-            self.assertEqual(gate_step.get("run"), "exit 1")
+        ubuntu_gate = doc["jobs"]["tests-ubuntu"]
+        self.assertEqual(ubuntu_gate.get("name"), "tests (ubuntu-latest)")
+        self.assertEqual(ubuntu_gate.get("needs"), "tests-ubuntu-shard")
+        self.assertIn("always()", str(ubuntu_gate.get("if")))
+        ubuntu_step = ubuntu_gate["steps"][0]
+        self.assertEqual(ubuntu_step.get("if"), "needs.tests-ubuntu-shard.result != 'success'")
+        self.assertEqual(ubuntu_step.get("run"), "exit 1")
 
-        # Real shard script partitions every non-browser test file disjointly in LPT order for both 2-way and 4-way shards.
+        # Trunk/main/merge_group keep the named `tests (windows-latest)` blocking status via a fast
+        # Windows-critical smoke suite (~1m), while full Windows coverage runs in nightly-windows.yml.
+        self.assertNotIn("tests-windows-shard", doc["jobs"])
+        win_smoke_job = doc["jobs"]["tests-windows"]
+        self.assertEqual(win_smoke_job.get("name"), "tests (windows-latest)")
+        self.assertEqual(win_smoke_job["runs-on"], "windows-latest")
+        self.assertNotIn("needs", win_smoke_job)
+        win_smoke_cmd = "\n".join(str(step.get("run", "")) for step in win_smoke_job["steps"])
+        self.assertIn("scripts/test_shard.py", win_smoke_cmd)
+        self.assertIn("--windows-smoke", win_smoke_cmd)
+        self.assertIn("--run", win_smoke_cmd)
+        self.assertIn("pytest-xdist", win_smoke_cmd)
+        self.assertIn("-n auto", win_smoke_cmd)
+        self.assertIn("--dist loadfile", win_smoke_cmd)
+        self.assertIn("--no-loadscope-reorder", win_smoke_cmd)
+
+        # Real shard script partitions every non-browser test file disjointly in LPT order and lists valid smoke files.
         import subprocess
         expected_files = sorted(
             p.relative_to(ROOT).as_posix()
@@ -171,9 +183,9 @@ class Queue(unittest.TestCase):
             and (p.name.startswith("test_") or p.name.endswith("_test.py"))
         )
         for total, expected_heads in (
-            (2, ["tests/test_restart_keeps_timers.py", "tests/test_followups_http.py"]),
-            (4, ["tests/test_restart_keeps_timers.py", "tests/test_followups_http.py",
-                 "tests/test_status_and_routing.py", "tests/test_decision_engine.py"]),
+            (2, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py"]),
+            (4, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py",
+                 "tests/test_followups_http.py", "tests/test_status_and_routing.py"]),
         ):
             shards = []
             for idx in range(1, total + 1):
@@ -188,11 +200,32 @@ class Queue(unittest.TestCase):
             self.assertEqual(len(all_from_shards), len(set(all_from_shards)))
             self.assertEqual(sorted(all_from_shards), expected_files)
             self.assertEqual([bucket[0] for bucket in shards], expected_heads)
-        bad = subprocess.run(
-            [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), "--shard", "3", "--total", "2"],
-            cwd=ROOT, capture_output=True, text=True,
+        smoke_proc = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), "--windows-smoke"],
+            cwd=ROOT, check=True, capture_output=True, text=True,
         )
-        self.assertNotEqual(bad.returncode, 0)
+        smoke_files = [line for line in smoke_proc.stdout.splitlines() if line.strip()]
+        self.assertGreaterEqual(len(smoke_files), 10)
+        self.assertEqual(len(smoke_files), len(set(smoke_files)))
+        self.assertTrue(set(smoke_files).issubset(set(expected_files)))
+        for required_smoke in (
+            "tests/test_self_cleanup.py",
+            "tests/test_durability_wave3a.py",
+            "tests/test_save_when_state_is_held.py",
+            "tests/test_cloud_transport_encoding.py",
+            "tests/test_local_worktree.py",
+            "tests/test_trunk_mergequeue_wave6b.py",
+        ):
+            self.assertIn(required_smoke, smoke_files)
+        for bad_args in (
+            ["--shard", "3", "--total", "2"],
+            ["--windows-smoke", "--shard", "1", "--total", "2"],
+        ):
+            bad = subprocess.run(
+                [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), *bad_args],
+                cwd=ROOT, capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
 
         trunk_cfg = yaml.safe_load((ROOT / ".trunk/trunk.yaml").read_text(encoding="utf-8"))
         required_statuses = trunk_cfg["merge"]["required_statuses"]

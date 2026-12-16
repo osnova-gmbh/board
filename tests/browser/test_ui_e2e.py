@@ -209,7 +209,7 @@ def check_threads(page, zombie, screenshots):
     assert rows.locator(".pill").filter(has_text="complete").count() == 0
     assert "stale text" not in rows.text_content()
     assert rows.locator("tr:not(.orch) .row-wait").filter(has_text="you").count() == 0
-    with page.expect_response("**/api/messages?thread=T1") as history:
+    with page.expect_response("**/api/history?thread=T1") as history:
         rows.locator('[data-t="T1"] .row-name').click()
     assert history.value.status == 200 and history.value.request.method == "GET"
     conv = page.locator("#conv")
@@ -527,11 +527,20 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                "waitFor": {"text": "external report", "conds": [{"at": future}], "set": stamp},
                "parked": {"on": "outside", "note": "report", "at": stamp}},
     }
+    patches.update({
+        "T10": {"waitingReview": "T12", "complete": True, "needs": "old question",
+                "parked": {"on": "you", "note": "old park", "at": stamp}},
+        "T11": {"waitingProbe": "T13", "needs": "waiting for probe T13"},
+    })
     expected = {"T1": ("hold", "user"), "T2": ("hold", "orchestrator"), "T3": ("needs", "orchestrator"),
                 "T4": ("wait", "board"), "T5": ("wait", "board"), "T6": ("hold", "user"),
                 "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
+    expected.update({"T10": ("wait", "board"), "T11": ("wait", "board")})
     threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
                      "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+    for child, kind in (("T12", "review"), ("T13", "probe")):
+        threads[child] = {"id": child, "kind": kind, "status": "need", "driver": "board", "run": "idle",
+                          "hold": {"by": "user", "why": "isolated child", "at": stamp}}
     # Keep the real event loop running without launching an unrelated provider.
     threads["ORCH"] = {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
                        "hold": {"by": "user", "why": "isolated projection trial", "at": stamp}}
@@ -563,6 +572,9 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                     assert state["threads"][tid]["tab"] == "waiting"
                     for key in patches[tid]:
                         assert stable(state["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
+                for tid, kind, child in (("T10", "review", "T12"), ("T11", "probe", "T13")):
+                    assert state["threads"][tid]["effective"]["kind"] == kind
+                    assert child in state["threads"][tid]["effective"]["why"]
                 disk = json.loads(path.read_text(encoding="utf-8"))
                 assert all("effective" not in t for t in disk["threads"].values())
                 for tid, patch in patches.items():
@@ -617,7 +629,8 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
             page.add_style_tag(content=':root{--sans:"DejaVu Sans",sans-serif}')
         row = page.locator('#rows [data-t="T510"]')
         button = row.locator(".accept-button")
-        button.scroll_into_view_if_needed()
+        # Trial clicks re-resolve detached rows during SSE redraws; a scroll handle does not.
+        button.click(trial=True)
         capture(page, screenshots, f"accept-row-{capture_width}.png", "row accept")
         assert_accept_text_fits(button)
         expect(button).to_have_text("accept")
@@ -634,7 +647,7 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
         button = card.locator(".accept-button")
         expect(button).to_have_count(1)
         expect(button).to_contain_text("ReconcileInvoiceTotalsAfterRefunds")
-        button.scroll_into_view_if_needed()
+        button.click(trial=True)
         capture(page, screenshots, f"accept-orchestrator-{capture_width}.png", "orchestrator accept")
         if width == 970:
             bulk = page.locator("#accept-done")
@@ -937,3 +950,161 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
         "settings": json.loads((tmp_path / "settings.json").read_text()), "policy": "strict",
         "screenshots": screenshots, "contrasts": contrasts, "video": video, "errors": errors,
     }, indent=2), encoding="utf-8")
+
+
+def test_full_history_phone(tmp_path):
+    build(tmp_path)
+    state = json.loads((tmp_path / "state.json").read_text())
+    tid = 'T509'
+    state['messages'] = [m for m in state['messages'] if m.get('thread') != tid]
+    messages = [{'id': f'h{i:03}', 'thread': tid, 'at': f'2026-12-15T12:{i:02}:00Z',
+                 'state': 'answered', 'text': f'History question {i}',
+                 'answer': f'History answer {i} ' + ('long paragraph. ' * 500) + f' END-{i}'} for i in range(55)]
+    state['messages'].extend(messages[30:])
+    (tmp_path / 'archive').mkdir()
+    (tmp_path / 'archive' / 'clean.json').write_text(json.dumps({'thread': tid, 'messages': messages[:30]}))
+    (tmp_path / 'state.json').write_text(json.dumps(state))
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM') or None)
+        context = browser.new_context(base_url=url, viewport={'width': 390, 'height': 844})
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.add_init_script("if(!localStorage.getItem('board.view')) localStorage.setItem('board.view', 'chat')")
+        page.goto('/#' + tid)
+        expect(page.locator('#conv')).to_contain_text('History question 54')
+        # Real wheel interaction at the top loads pages and keeps the reading position.
+        for _ in range(12):
+            if page.locator('#conv .message.user').filter(has_text='History question 0').count():
+                break
+            page.locator('#conv').evaluate('(el) => { el.scrollTop=0; el.dispatchEvent(new Event("scroll")); }')
+            page.locator('#conv').hover()
+            page.mouse.wheel(0, -900)
+            page.wait_for_timeout(200)
+        expect(page.locator('#conv')).to_contain_text('History question 0')
+        expect(page.locator('#conv')).to_contain_text('END-0')
+        assert page.locator('#conv .message.user').filter(has_text='History question 0').count() == 1
+        page.evaluate("localStorage.setItem('board.view', 'screens')")
+        page.goto('/#' + tid)
+        page.reload()
+        timeline = page.locator(f'[data-history="{tid}"]').first
+        expect(timeline).to_contain_text('History question 54')
+        for _ in range(8):
+            if timeline.locator('[data-history-id="h000"]').count():
+                break
+            sc = timeline.locator('..')
+            sc.evaluate('(el) => { el.scrollTop=el.scrollHeight; el.dispatchEvent(new Event("scroll")); }')
+            page.wait_for_timeout(200)
+        expect(timeline).to_contain_text('History question 0')
+        expect(timeline).to_contain_text('END-0')
+        assert timeline.locator('[data-history-id]').count() == 55
+        page.screenshot(path=str(tmp_path / 'history-phone.png'))
+        assert not errors
+        browser.close()
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844})
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+        def open_settings():
+            page.locator("#menu-btn").click()
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+
+        page.goto(url)
+        open_settings()
+
+        # 1. Separate ORCH location vs Work threads location in Settings -> Runs.
+        work_loc = page.get_by_label("Work threads location", exact=True)
+        orch_loc = page.get_by_label("Orchestrator (ORCH) location", exact=True)
+        expect(work_loc).to_have_value("cloud")
+        expect(orch_loc).to_have_value("local")
+        work_loc.select_option("local")
+        orch_loc.select_option("cloud")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+
+        # Reload and confirm both persisted independently.
+        page.reload()
+        open_settings()
+        expect(page.get_by_label("Work threads location", exact=True)).to_have_value("local")
+        expect(page.get_by_label("Orchestrator (ORCH) location", exact=True)).to_have_value("cloud")
+
+        # 2. Decisions tab: 3-button preset selector switches granular settings and persists across reload.
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        restrict_btn = page.locator('[data-decision-preset="restrict"]')
+        approve_btn = page.locator('[data-decision-preset="approve"]')
+        yolo_btn = page.locator('[data-decision-preset="yolo"]')
+        expect(restrict_btn).to_be_visible()
+        expect(approve_btn).to_be_visible()
+        expect(yolo_btn).to_be_visible()
+        assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+
+        # Switch to "Approve for me"
+        approve_btn.click()
+        expect(approve_btn).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#setting-auto_accept_complete")).not_to_be_checked()
+        expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("0")
+        expect(page.locator('input[name="who-merge-pr"][value="orchestrator"]')).to_be_checked()
+        expect(page.locator('input[name="who-close-thread"][value="user"]')).to_be_checked()
+        capture(page, screenshots, f"decisions-presets-{viewport_width}-approve.png", "Decisions presets: Approve for me")
+
+        page.reload()
+        open_settings()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator('input[name="who-merge-pr"][value="orchestrator"]')).to_be_checked()
+
+        # Switch to "YOLO / Turbo"
+        page.locator('[data-decision-preset="yolo"]').click()
+        expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#setting-auto_accept_complete")).to_be_checked()
+        expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("0")
+        expect(page.locator('input[name="who-close-thread"][value="orchestrator"]')).to_be_checked()
+        capture(page, screenshots, f"decisions-presets-{viewport_width}-yolo.png", "Decisions presets: YOLO / Turbo")
+
+        # Granular edit on top of YOLO persists independently across reload.
+        page.locator("#setting-auto_accept_complete_after_minutes").fill("60")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+
+        page.reload()
+        open_settings()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator("#setting-auto_accept_complete")).to_be_checked()
+        expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("60")
+
+        # Switch to "Restrict everything"
+        page.locator('[data-decision-preset="restrict"]').click()
+        expect(page.locator('[data-decision-preset="restrict"]')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#setting-auto_accept_complete")).not_to_be_checked()
+        expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("0")
+        expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("300")
+        expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+        assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+
+        page.reload()
+        open_settings()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator('[data-decision-preset="restrict"]')).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#setting-auto_accept_complete")).not_to_be_checked()
+        expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("300")
+        expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+
+        assert not errors, errors
+        context.close()
+        browser.close()
+    manifest_path = OUT / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
+    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
+    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
