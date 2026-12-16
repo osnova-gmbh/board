@@ -774,6 +774,9 @@ def test_inventory_redacts_credential_labels_and_rejects_ambiguous_denied_reads(
     # 2. Denied AND ambiguous reads MUST fail closed (exit 1).
     denied_mutations = [
         ("redacted_org_plan", lambda c: c["orgs/osnova-gmbh"].update({"plan": None, "owned_private_repos": None})),
+        ("incomplete_groups", lambda c: c["orgs/osnova-gmbh/actions/runner-groups"].update(total_count=3)),
+        ("redacted_group", lambda c: c["orgs/osnova-gmbh/actions/runner-groups"]["runner_groups"][0].pop("allows_public_repositories")),
+        ("redacted_billing", lambda c: c["orgs/osnova-gmbh/settings/billing/actions"].pop("included_minutes")),
         ("runner_groups_403", lambda c: c.__setitem__("orgs/osnova-gmbh/actions/runner-groups", {"__http_error__": 403})),
         ("billing_403", lambda c: c.__setitem__("orgs/osnova-gmbh/settings/billing/actions", {"__http_error__": 403})),
         (

@@ -151,6 +151,17 @@ check_directory() {
     { echo "ACCESS_ERROR: invalid or incomplete directory listing" >&2; exit 1; }
 }
 
+# Require parent evidence for a masked 404, including the Trunk path.
+verify_absence() {
+  local parent="$1" child="$2"
+  if jq -e --arg dir "$parent" 'any(.[]; .name == $dir)' "${TMPDIR_INV}/root.json" >/dev/null; then
+    gh_api_checked "$base/contents/$parent" || exit 1
+    check_directory
+    jq -e --arg name "$child" 'all(.[]; .name != $name)' "$out" >/dev/null ||
+      { echo "ACCESS_ERROR: inconsistent directory response" >&2; exit 1; }
+  fi
+}
+
 echo "=== Organization Plan & Runner Groups ==="
 if gh_api_checked "orgs/${ORG}"; then
   jq -e 'select((.plan.name == "free" or .plan.name == "team" or .plan.name == "enterprise")
@@ -159,17 +170,22 @@ if gh_api_checked "orgs/${ORG}"; then
 fi
 
 if gh_api_checked "orgs/${ORG}/actions/runner-groups"; then
-  jq -e '.runner_groups | select(type == "array") | map({
-    id: (.id | numbers), selected: (.visibility == "selected"),
-    allows_public_repositories: (.allows_public_repositories | booleans), default: (.default | booleans)
-  })' "$out" 2>/dev/null
+  jq -e 'select(.runner_groups | type == "array") |
+    select(.total_count == null or .total_count == (.runner_groups | length)) |
+    .runner_groups | select(all(.[];
+      (.id | type == "number") and (.visibility == "selected" or .visibility == "all" or .visibility == "private")
+      and (.allows_public_repositories | type == "boolean") and (.default | type == "boolean"))) |
+    map({id, visibility, allows_public_repositories, default})' "$out" 2>/dev/null ||
+    { echo "ACCESS_ERROR: invalid or incomplete runner groups" >&2; exit 1; }
 fi
 
 if gh_api_checked "orgs/${ORG}/settings/billing/actions"; then
   jq -e 'def count: if type == "number" then . else null end;
+    select(.included_minutes | type == "number") |
     {total_minutes_used: (.total_minutes_used|count), total_paid_minutes_used: (.total_paid_minutes_used|count),
      included_minutes: (.included_minutes|count), ubuntu: (.minutes_used_breakdown.UBUNTU|count),
-     windows: (.minutes_used_breakdown.WINDOWS|count), macos: (.minutes_used_breakdown.MACOS|count)}' "$out" 2>/dev/null
+     windows: (.minutes_used_breakdown.WINDOWS|count), macos: (.minutes_used_breakdown.MACOS|count)}' "$out" 2>/dev/null ||
+    { echo "ACCESS_ERROR: missing billing data" >&2; exit 1; }
 fi
 
 for repo in "${REPOS[@]}"; do
@@ -188,6 +204,7 @@ for repo in "${REPOS[@]}"; do
   if [[ "$rc" -eq 0 ]]; then
     summarize_yaml trunk
   elif [[ "$rc" -eq 44 ]]; then
+    verify_absence .trunk trunk.yaml
     echo '{"present": false}'
   fi
 
@@ -195,15 +212,7 @@ for repo in "${REPOS[@]}"; do
   rc=0
   gh_api_checked "$base/contents/.github/workflows" 1 || rc=$?
   if [[ "$rc" -eq 44 ]]; then
-    # A masked 404 alone cannot establish absence.
-    if jq -e 'any(.[]; .name == ".github")' "${TMPDIR_INV}/root.json" >/dev/null; then
-      gh_api_checked "$base/contents/.github" || continue
-      check_directory
-      if jq -e 'any(.[]; .name == "workflows")' "$out" >/dev/null; then
-        echo "ACCESS_ERROR: inconsistent workflow directory response" >&2
-        exit 1
-      fi
-    fi
+    verify_absence .github workflows
     echo '{"workflow_count": 0}'
     continue
   elif [[ "$rc" -ne 0 ]]; then
