@@ -1,0 +1,42 @@
+{
+  "docs_unique": {
+    "path": "docs/probe-latency.md",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "2e49afb6275efcac8b5c95f7ed5d52bdb66febab1ee6b46bb88150baa6ca6bc4",
+    "diff": "docs_unique.diff",
+    "new_content": "# Latency notes\n"
+  },
+  "docs_collision": {
+    "path": "docs/cloud.py.md",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "2e49afb6275efcac8b5c95f7ed5d52bdb66febab1ee6b46bb88150baa6ca6bc4",
+    "diff": "docs_collision.diff",
+    "new_content": "# Latency notes\n"
+  },
+  "docs_skill": {
+    "path": "docs/probe/SKILL.md",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "0296c679c8ff3d207a527ec9e6bfd2817ba8e5108eb44dd22af15c574cd11927",
+    "diff": "docs_skill.diff",
+    "new_content": "# Local documentation\n"
+  },
+  "script_helper": {
+    "path": "scripts/probe_latency_helper.py",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "2efb792258315c6662fabde3a8f90ed3c34a367607acd5c592f91116463dc0d6",
+    "diff": "script_helper.diff",
+    "new_content": "\"\"\"Standalone helper, no application imports.\"\"\"\n"
+  },
+  "web_comment": {
+    "path": "board/web.py",
+    "before_sha256": "c5c83dad42250ec604a6f7afbfa58ad69bdb4b2575822e704a6fc54bee18432d",
+    "after_sha256": "68ab1a20f984e8f006caf8c6e57627680e51ceebe9d7c40e46742a8fce57934d",
+    "diff": "web_comment.diff"
+  },
+  "payload_docstring": {
+    "path": "board/payload.py",
+    "before_sha256": "85485f979c2ca870c53bea2003b9e8531bbb40099bbb78bce582746f82533348",
+    "after_sha256": "3e41f4c61a8fa0e244241f17c22923774e119a23859e7b80dfad49ac64cc8688",
+    "diff": "payload_docstring.diff"
+  }
+}
