@@ -1213,11 +1213,10 @@ class Layout(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Screens(unittest.TestCase):
-    """The screens: the panel as small cards, one at a time. The orchestrator's card first, then the thread opened from
-    the table, then one card per thread that needs the user, newest request first. A card has a short title, at most
+    """The screens: the panel as small cards, one at a time. The orchestrator's card first, then the visible table rows in order. A card has a short title, at most
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
-    HELP = "\n".join(["const fetched={}, olderAutoTried=new Set(); let view=\"chat\",scrPin=null,sel=null;", func("threadMsgs"), const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
+    HELP = "\n".join(["const fetched={}, olderAutoTried=new Set(); let view=\"chat\",scrPin=null,sel=null;", func("threadMsgs"), const("stripSummary"), func("mdb"), const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
                       const("scrSnoozedAway"), const("scrHidden"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), func("scrButtons"), const("scrStart")])
@@ -1249,16 +1248,17 @@ class Screens(unittest.TestCase):
         ]
         perms = [{"id": "p1", "thread": "T3", "tool": "Bash", "input": {"command": "make test"}, "at": "2026-01-01T11:00:00Z",
                   "state": "waiting", "policy": {"why": "a command is yours"}}]
+        th = {"ORCH": th["ORCH"], **th}
         return f"S={{threads:{json.dumps(th)},messages:{json.dumps(msgs)},permissions:{json.dumps(perms)}}};"
 
     def feed(self, pin="null"):
-        return f"scrFeed(Object.values(S.threads),new Map(),new Map(),undefined,{pin})"
+        return f"scrFeed(Object.values(S.threads),new Map(),{pin})"
 
-    def test_the_orchestrator_comes_first_then_who_needs_you_newest_request_first(self):
+    def test_needs_you_cards_follow_input_order_even_with_newer_requests(self):
         got = self.ask(self.state() + f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.kind,s.state,!!s.head])));")
         # running and done threads have no card of their own; a waiting permission does, even while its thread runs
-        self.assertEqual(got, [["ORCH", "ask", "open", True], ["T2", "ask", "open", False], ["T3", "perm", "open", False],
-                               ["T1", "ask", "open", False]])
+        self.assertEqual(got, [["ORCH", "ask", "open", True], ["T1", "ask", "open", False], ["T2", "ask", "open", False],
+                               ["T3", "perm", "open", False]])
 
     def test_the_orchestrators_deck_has_a_screen_for_every_thread_that_waits_with_its_own_buttons(self):
         # a thread the board's done check finished (accept as done on its row), a thread a brake stopped, an open
@@ -1378,9 +1378,9 @@ class Screens(unittest.TestCase):
 
     def test_snoozed_thread_only_returns_when_explicitly_pinned(self):
         got = self.ask(self.state() +
-            "const seen=new Map(),done=new Map(); scrFeed(Object.values(S.threads),done,seen);"
+            "const done=new Map(); scrFeed(Object.values(S.threads),done);"
             "S.threads.T1.snoozeUntil='2999-01-01T08:00:00Z';"
-            "const feed=scrFeed(Object.values(S.threads),done,seen,null,S.threads.T1);"
+            "const feed=scrFeed(Object.values(S.threads),done,S.threads.T1);"
             "console.log(JSON.stringify([scrNeeds(S.threads.T1),feed.map(s=>s.tid)]));")
         self.assertFalse(got[0])
         self.assertEqual(got[1].count("T1"), 1)
@@ -1390,7 +1390,7 @@ class Screens(unittest.TestCase):
         got = self.ask(self.state() +
             "S.threads.Z1={id:'Z1',title:'snoozed question',status:'need',run:'idle',driver:'board',updated:'2026-01-02T20:00:00Z',"
             "snoozeUntil:'2999-01-01T08:00:00Z',needs:'pick one',options:[{label:'go',text:'go on',rec:true}]};"
-            "const before=scrNeeds(S.threads.Z1); scrSnoozedAway.add('Z1'); const away=scrNeeds(S.threads.Z1); scrFeed(Object.values(S.threads),new Map(),new Map());"
+            "const before=scrNeeds(S.threads.Z1); scrSnoozedAway.add('Z1'); const away=scrNeeds(S.threads.Z1); scrFeed(Object.values(S.threads),new Map());"
             "S.threads.Z1.snoozeUntil=''; const woke=scrNeeds(S.threads.Z1); S.threads.Z1.snoozeUntil='2999-01-01T08:00:00Z';"
             "scrSnoozedAway.delete('Z1'); const again=scrNeeds(S.threads.Z1);"
             "console.log(JSON.stringify([before,away,woke,again]));")
@@ -1442,12 +1442,12 @@ class Screens(unittest.TestCase):
         self.assertIn('let view="screens"', PAGE)
         self.assertIn('if(localStorage.getItem(VIEW_KEY)==="chat") view="chat";', PAGE)
 
-    def test_a_thread_opened_from_the_table_gets_its_card_after_the_orchestrators(self):
+    def test_explicit_selection_does_not_reorder_visible_cards(self):
         got = self.ask(self.state() + f"const a={self.feed('S.threads.T4')}, b={self.feed('S.threads.T1')}, c={self.feed('S.threads.ORCH')};"
                        "console.log(JSON.stringify([a,b,c].map(f=>f.map(s=>s.tid))));")
-        self.assertEqual(got[0], ["ORCH", "T4", "T2", "T3", "T1"])
-        self.assertEqual(got[1], ["ORCH", "T2", "T3", "T1"])          # it has its own card already: not twice
-        self.assertEqual(got[2], ["ORCH", "T2", "T3", "T1"])
+        self.assertEqual(got[0], ["ORCH", "T1", "T2", "T3", "T4"])
+        self.assertEqual(got[1], ["ORCH", "T1", "T2", "T3"])          # it has its own card already: not twice
+        self.assertEqual(got[2], ["ORCH", "T1", "T2", "T3"])
 
     def test_a_card_is_a_short_title_three_sentences_at_most_and_the_full_answer(self):
         got = self.ask(self.state() + "console.log(JSON.stringify(['T1','T2','T3','T4','T5','ORCH'].map(k=>scrOf(S.threads[k]))));")
@@ -1538,14 +1538,13 @@ class Screens(unittest.TestCase):
         self.assertEqual(got, ["One.", "no stop at all", True, ""])
 
     def test_a_choice_grays_the_card_out_and_keeps_it_in_place(self):
-        got = self.ask(self.state() + "const done=new Map(), seen=new Map();"
-                       "const f0=scrFeed(Object.values(S.threads),done,seen), s=f0[1];"
+        got = self.ask(self.state() + "const done=new Map();"
+                       "const f0=scrFeed(Object.values(S.threads),done), s=f0[2];"
                        "done.set(s.key,{...s,chosen:0});"
-                       "S.threads.T2.run='running';"                     # the thread works on the answer
-                       "const f1=scrFeed(Object.values(S.threads),done,seen), h=scrHtml(f1[1],1,f1.length,'')+scrButtons(f1[1]);"
+                       "const f1=scrFeed(Object.values(S.threads),done), h=scrHtml(f1[2],2,f1.length,'')+scrButtons(f1[2]);"
                        "console.log(JSON.stringify([f1.map(x=>[x.tid,x.state]), h]));")
         feed, html = got
-        self.assertEqual(feed, [["ORCH", "open"], ["T2", "answered"], ["T3", "open"], ["T1", "open"]])
+        self.assertEqual(feed, [["ORCH", "open"], ["T1", "open"], ["T2", "answered"], ["T3", "open"]])
         self.assertEqual(html.count("disabled"), 1)                    # the chat button stays live
         self.assertIn('class="scr-b chosen" data-scr-act="0" title="go on" disabled>✓ go', html)
         self.assertIn("you chose: go", html)
@@ -1557,19 +1556,17 @@ class Screens(unittest.TestCase):
         self.assertNotIn("min-height:44px", btn)
         self.assertIn('<p class="scr-sub">', self.ask(self.state() + "console.log(JSON.stringify(scrHtml({...scrOf(S.threads.T1),state:'open'},0,1,'')));"))
 
-    def test_open_buttons_are_live_and_a_card_that_moved_on_by_itself_grays_out(self):
-        got = self.ask(self.state() + "const seen=new Map(); const f0=scrFeed(Object.values(S.threads),new Map(),seen);"
-                       "const open=scrHtml(f0[3],3,4,'')+scrButtons(f0[3]);"
+    def test_open_buttons_are_live_and_a_closed_card_leaves_the_tab(self):
+        got = self.ask(self.state() + "const f0=scrFeed(Object.values(S.threads),new Map());"
+                       "const open=scrHtml(f0[1],1,4,'')+scrButtons(f0[1]);"
                        "S.threads.T1.status='done';"
-                       "const f1=scrFeed(Object.values(S.threads),new Map(),seen);"
-                       "console.log(JSON.stringify([open, f1.map(x=>[x.tid,x.state]), scrHtml(f1[3],3,4,'')+scrButtons(f1[3])]));")
-        open_html, feed, gone_html = got
+                       "const f1=scrFeed(Object.values(S.threads),new Map());"
+                       "console.log(JSON.stringify([open, f1.map(x=>[x.tid,x.state])]));")
+        open_html, feed = got
         self.assertNotIn("disabled", open_html)
         self.assertIn('class="scr-b primary" data-scr-act="0" title="do a" aria-current="true"', open_html)
         self.assertIn('<summary title="full answer: two ways">full answer: two ways</summary>', open_html)
-        self.assertEqual(feed[3], ["T1", "gone"])
-        self.assertIn("no longer needs you", gone_html)
-        self.assertEqual(gone_html.count("disabled"), 2)
+        self.assertEqual(feed, [["ORCH", "open"], ["T2", "open"], ["T3", "open"]])
 
     def test_the_full_answer_stays_open_across_redraws(self):
         got = self.ask(self.state() + "const s=scrOf(S.threads.T1); console.log(JSON.stringify([scrHtml({...s,state:'open'},0,1,'','',true),scrHtml({...s,state:'open'},0,1,'','',false)]));")
@@ -1594,18 +1591,18 @@ class Screens(unittest.TestCase):
         self.assertEqual(got, [640, 0])
 
     def test_a_new_request_in_the_same_thread_is_a_new_open_card(self):
-        got = self.ask(self.state() + "const done=new Map(), seen=new Map(); let f=scrFeed(Object.values(S.threads),done,seen);"
+        got = self.ask(self.state() + "const done=new Map(); let f=scrFeed(Object.values(S.threads),done);"
                        "const s=f.find(x=>x.tid==='T1'); done.set(s.key,{...s,chosen:1});"
                        "S.messages.push({id:'m9',thread:'T1',state:'answered',at:'2026-01-01T16:00:00Z',answeredAt:'2026-01-01T16:05:00Z',answer:'x',summary:'again'});"
                        "S.threads.T1.done='';"
-                       "f=scrFeed(Object.values(S.threads),done,seen); console.log(JSON.stringify(f.map(x=>[x.tid,x.state,x.lines[0]||''])));")
+                       "f=scrFeed(Object.values(S.threads),done); console.log(JSON.stringify(f.map(x=>[x.tid,x.state,x.lines[0]||''])));")
         self.assertEqual(got[1], ["T1", "open", "again"])
-        self.assertIn(["T1", "answered", "short body"], got)
+        self.assertEqual(sum(row[0] == "T1" for row in got), 1)
 
-    def test_the_next_card_skips_the_ones_in_front_then_wraps(self):
-        got = self.ask("const F=s=>s.split('').map(c=>({state:c==='a'?'answered':'open',head:c==='h'}));"
+    def test_successors_are_open_rows_below_the_current_card(self):
+        got = self.ask("const F=s=>s.split('').map((c,tid)=>({tid,state:c==='a'?'answered':'open',head:c==='h'}));"
                        "console.log(JSON.stringify([scrNext(F('aoao'),1),scrNext(F('oaaa'),2),scrNext(F('aaaa'),1),scrNext(F('oaa'),-1),scrNext([],0),scrNext(F('hhaa'),2),scrNext(F('hoa'),2)]));")
-        self.assertEqual(got, [3, 0, -1, 0, -1, -1, 1])
+        self.assertEqual(got, [[3], [], [], [0], [], [], []])
 
     def test_a_fresh_look_starts_at_the_open_threads_card(self):
         got = self.ask("const F=[{tid:'ORCH',state:'open'},{tid:'T1',state:'answered'},{tid:'T1',state:'open'},{tid:'T2',state:'gone'}];"
@@ -1643,7 +1640,7 @@ class Screens(unittest.TestCase):
         self.assertNotIn("panel-switch", HTML + CSS)
         self.assertNotIn("sw.textContent", PAGE)                         # its label never turns into text
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
-        self.assertIn("body.in-screens #p-sub{display:none}", CSS)
+        self.assertIn("body.in-screens #p-sub:not(.error){display:none}", CSS)
         # the keys act on the card in view, even before a swipe settles; on the last card (no thread) they rest
         self.assertIn('if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }', PAGE)
         self.assertLess(PAGE.index('closest("#cleankey,#compactkey,#runkey")'), PAGE.index('const cb=e.target.closest("#cleankey")'))
@@ -1669,13 +1666,6 @@ class Screens(unittest.TestCase):
 
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
-    def test_closed_screen_cards_leave_after_snooze_and_send(self):
-        # 13 Dec: browser-checked on a throwaway board: a snoozed or answered card stayed as a gray card
-        self.assertIn("a card that is answered, snoozed or otherwise closed leaves the deck", PAGE)
-        self.assertIn("function scrLeave(tid,soft)", PAGE)
-        self.assertIn("scrLeave(sz.dataset.thread)", PAGE)
-        self.assertIn("scrLeave(tid,true); }   // answered", PAGE)
-
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
         self.assertRegex(CSS, r"\.composer\{[^}]*flex:none;height:64px;min-height:64px")
