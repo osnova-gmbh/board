@@ -658,6 +658,46 @@ def run_once(force: bool = False) -> str:
         _lock.release()
 
 
+def _git_safe(*args: str, timeout: float = 10) -> tuple[int, str]:
+    try:
+        r = subprocess.run(["git", *config.GIT_SAFE, "-C", str(REPO), *args], capture_output=True, text=True,
+                           timeout=timeout, encoding="utf-8", errors="replace",
+                           creationflags=config.NO_WINDOW if os.name == "nt" else 0)
+        out = (r.stdout or "").strip() if r.returncode == 0 else ((r.stderr or "").strip() or (r.stdout or "").strip())
+        return r.returncode, out
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, type(e).__name__
+
+
+def health_info() -> dict[str, Any]:
+    """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
+    folder = ""
+    branch = ""
+    dirty = False
+    if (REPO / ".git").exists():
+        rc_head, head = _git_safe("rev-parse", "--verify", "-q", "HEAD^{commit}")
+        folder = head if rc_head == 0 else ""
+        rc_br, br_out = _git_safe("symbolic-ref", "--short", "-q", "HEAD")
+        branch = br_out if rc_br == 0 else ("HEAD" if folder else "")
+        rc_st, dirty_out = _git_safe("status", "--porcelain", "--untracked-files=no")
+        dirty = bool(rc_st == 0 and dirty_out)
+    effective_mode = mode()
+    return {
+        "ok": True,
+        "port": config.PORT,
+        "dataDir": config.DATA.name,
+        "running": START[:7],
+        "folder": folder[:7],
+        "branch": branch,
+        "dirty": dirty,
+        "selfUpdateMode": effective_mode,
+        "selfUpdateState": "off" if effective_mode == "off" else _s["state"],
+        "saveProblem": bool(store.save_problem()),
+        "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
+        "canary": bool(store.CANARY),
+    }
+
+
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
     from . import orch
