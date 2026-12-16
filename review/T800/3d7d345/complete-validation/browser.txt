@@ -1,0 +1,36 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /tmp/t800-review-venv/bin/python
+rootdir: /workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+collecting ... collected 36 items
+
+tests/browser/test_file_reader.py::test_file_reader ----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 41866)
+Traceback (most recent call last):
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/socketserver.py", line 766, in __init__
+    self.handle()
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/http/server.py", line 440, in handle
+    self.handle_one_request()
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/http/server.py", line 428, in handle_one_request
+    method()
+  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/board/web.py", line 569, in do_GET
+    return self._json(200, {"sig": pagefiles.signature()})
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/board/web.py", line 297, in _json
+    self.wfile.write(body)
+  File "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+PASSED
+tests/browser/test_local_worktree.py::test_offline_buttons made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:32945
+PASSED
+tests/browser/test_markdown.py::test_live_markdown[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:38279
