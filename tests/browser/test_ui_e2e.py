@@ -927,7 +927,10 @@ def measured_contrast(ink, background):
 def theme_contrast(page, selector, minimum=4.5):
     """Measure rendered ink against composited ancestor backgrounds, including snoozed opacity."""
     samples = page.locator(selector).evaluate_all("""nodes => {
-      const rgb=s=>(s.match(/[\\d.]+/g)||[]).map(Number);
+      const rgb=s=>{
+        const c=(s.match(/[\\d.]+/g)||[]).map(Number);
+        return s.startsWith('color(srgb')?c.map((v,i)=>i<3?v*255:v):c;
+      };
       const blend=(a,b)=>a.slice(0,3).map((v,i)=>v*(a[3]??1)+b[i]*(1-(a[3]??1)));
       return nodes.filter(el=>el.getClientRects().length&&!el.matches(':disabled')&&!el.closest('[hidden]')).map(el=>{
         let chain=[],opacity=1;
@@ -1154,7 +1157,8 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
             shot("stats")
             contrast(".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label")
-            page.locator('[data-evidence="runs"] > summary').click()
+            if page.locator(".sc-runs").get_attribute("open") is None:
+                page.locator('[data-evidence="runs"] > summary').click()
             expect(page.locator(".st-row")).to_be_visible()
             contrast(".st-label,.st-val,.st-sub,.dash-chip,.dash-note")
             page.locator(".dash-svg").scroll_into_view_if_needed()
