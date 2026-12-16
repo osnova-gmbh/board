@@ -1,0 +1,326 @@
+﻿2026-12-16T05:56:15.4023291Z Current runner version: '2.338.2'
+2026-12-16T05:56:15.4045354Z ##[group]Runner Image Provisioner
+2026-12-16T05:56:15.4046489Z Hosted Compute Agent
+2026-12-16T05:56:15.4047084Z Version: 20261207.648
+2026-12-16T05:56:15.4047652Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-16T05:56:15.4048311Z Build Date: 2026-12-07T12:11:09Z
+2026-12-16T05:56:15.4048880Z Worker ID: {5321cd1a-6cbc-4b7d-91f9-e3a0534af0bd}
+2026-12-16T05:56:15.4049444Z Region: westus2
+2026-12-16T05:56:15.4049880Z Cloud: Azure
+2026-12-16T05:56:15.4050294Z ##[endgroup]
+2026-12-16T05:56:15.4051398Z ##[group]Operating System
+2026-12-16T05:56:15.4051939Z Microsoft Windows Server 2025
+2026-12-16T05:56:15.4052380Z 10.0.26100
+2026-12-16T05:56:15.4052779Z Datacenter
+2026-12-16T05:56:15.4053158Z ##[endgroup]
+2026-12-16T05:56:15.4053593Z ##[group]Runner Image
+2026-12-16T05:56:15.4054025Z Image: windows-2025-vs2026
+2026-12-16T05:56:15.4054457Z Version: 20261207.335.1
+2026-12-16T05:56:15.4055617Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261207.335/images/windows/Windows2025-VS2026-Readme.md
+2026-12-16T05:56:15.4056844Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261207.335
+2026-12-16T05:56:15.4057581Z ##[endgroup]
+2026-12-16T05:56:15.4058506Z ##[group]GITHUB_TOKEN Permissions
+2026-12-16T05:56:15.4060494Z Contents: read
+2026-12-16T05:56:15.4060931Z Metadata: read
+2026-12-16T05:56:15.4061361Z ##[endgroup]
+2026-12-16T05:56:15.4063117Z Secret source: Actions
+2026-12-16T05:56:15.4063795Z Cache mode: write
+2026-12-16T05:56:15.4064310Z Prepare workflow directory
+2026-12-16T05:56:15.4337601Z Prepare all required actions
+2026-12-16T05:56:15.4421346Z Getting action download info
+2026-12-16T05:56:15.8897835Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-16T05:56:15.9912433Z Download action repository 'astral-sh/setup-uv@v6' (SHA:d0cc045d04ccac9d8b7881df0226f9e82c39688e)
+2026-12-16T05:56:16.3707769Z Complete job name: tests (windows-latest)
+2026-12-16T05:56:16.5543890Z ##[group]Run actions/checkout@v4
+2026-12-16T05:56:16.5544857Z with:
+2026-12-16T05:56:16.5545213Z   repository: osnova-gmbh/board
+2026-12-16T05:56:16.5548582Z   token: ***
+2026-12-16T05:56:16.5548932Z   ssh-strict: true
+2026-12-16T05:56:16.5549305Z   ssh-user: git
+2026-12-16T05:56:16.5549651Z   persist-credentials: true
+2026-12-16T05:56:16.5550042Z   clean: true
+2026-12-16T05:56:16.5550401Z   sparse-checkout-cone-mode: true
+2026-12-16T05:56:16.5550815Z   fetch-depth: 1
+2026-12-16T05:56:16.5551161Z   fetch-tags: false
+2026-12-16T05:56:16.5551528Z   show-progress: true
+2026-12-16T05:56:16.5551892Z   lfs: false
+2026-12-16T05:56:16.5552213Z   submodules: false
+2026-12-16T05:56:16.5552578Z   set-safe-directory: true
+2026-12-16T05:56:16.5552978Z   allow-unsafe-pr-checkout: false
+2026-12-16T05:56:16.5553558Z ##[endgroup]
+2026-12-16T05:56:16.6812263Z Syncing repository: osnova-gmbh/board
+2026-12-16T05:56:16.6814307Z ##[group]Getting Git version info
+2026-12-16T05:56:16.6814919Z Working directory is 'D:\a\board\board'
+2026-12-16T05:56:16.7372551Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-16T05:56:17.1178703Z git version 2.56.1.windows.2
+2026-12-16T05:56:17.1220141Z ##[endgroup]
+2026-12-16T05:56:17.1237783Z Temporarily overriding HOME='D:\a\_temp\01b8a10a-5410-4bac-b084-6ac5038125e8' before making global git config changes
+2026-12-16T05:56:17.1239909Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-16T05:56:17.1246793Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\board\board
+2026-12-16T05:56:17.1763962Z Deleting the contents of 'D:\a\board\board'
+2026-12-16T05:56:17.1769110Z ##[group]Initializing the repository
+2026-12-16T05:56:17.1776315Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\board\board
+2026-12-16T05:56:17.2459036Z Initialized empty Git repository in D:/a/board/board/.git/
+2026-12-16T05:56:17.2505068Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/osnova-gmbh/board
+2026-12-16T05:56:17.4597181Z ##[endgroup]
+2026-12-16T05:56:17.4599329Z ##[group]Disabling automatic garbage collection
+2026-12-16T05:56:17.4607063Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2026-12-16T05:56:17.4920392Z ##[endgroup]
+2026-12-16T05:56:17.4922219Z ##[group]Setting up auth
+2026-12-16T05:56:17.4930399Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-16T05:56:17.5274312Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-16T05:56:19.1742694Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-16T05:56:19.2027831Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-16T05:56:19.6271543Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-16T05:56:19.6562338Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-16T05:56:20.0869119Z [command]"C:\Program Files\Git\bin\git.exe" config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2026-12-16T05:56:20.1184119Z ##[endgroup]
+2026-12-16T05:56:20.1184552Z ##[group]Fetching the repository
+2026-12-16T05:56:20.1195073Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +1ed93835d77a811d4c7ee021d47af67eb40bc138:refs/remotes/origin/fix/readable-review-approval-20261216
+2026-12-16T05:56:21.7042632Z From https://github.com/osnova-gmbh/board
+2026-12-16T05:56:21.7043674Z  * [new ref]         1ed93835d77a811d4c7ee021d47af67eb40bc138 -> origin/fix/readable-review-approval-20261216
+2026-12-16T05:56:21.7072246Z ##[endgroup]
+2026-12-16T05:56:21.7072783Z ##[group]Determining the checkout info
+2026-12-16T05:56:21.7074266Z ##[endgroup]
+2026-12-16T05:56:21.7081755Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2026-12-16T05:56:21.7511277Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2026-12-16T05:56:21.7796664Z ##[group]Checking out the ref
+2026-12-16T05:56:21.7804067Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force -B fix/readable-review-approval-20261216 refs/remotes/origin/fix/readable-review-approval-20261216
+2026-12-16T05:56:22.0866575Z Switched to a new branch 'fix/readable-review-approval-20261216'
+2026-12-16T05:56:22.1522388Z branch 'fix/readable-review-approval-20261216' set up to track 'origin/fix/readable-review-approval-20261216'.
+2026-12-16T05:56:22.1578556Z ##[endgroup]
+2026-12-16T05:56:22.1974517Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2026-12-16T05:56:22.2250405Z 1ed93835d77a811d4c7ee021d47af67eb40bc138
+2026-12-16T05:56:22.2658891Z ##[group]Run astral-sh/setup-uv@v6
+2026-12-16T05:56:22.2659296Z with:
+2026-12-16T05:56:22.2659550Z   activate-environment: false
+2026-12-16T05:56:22.2659849Z   working-directory: D:\a\board\board
+2026-12-16T05:56:22.2660171Z   server-url: https://github.com
+2026-12-16T05:56:22.2662211Z   github-token: ***
+2026-12-16T05:56:22.2662502Z   enable-cache: auto
+2026-12-16T05:56:22.2663045Z   cache-dependency-glob: **/*requirements*.txt
+**/*requirements*.in
+**/*constraints*.txt
+**/*constraints*.in
+**/pyproject.toml
+**/uv.lock
+**/*.py.lock
+
+2026-12-16T05:56:22.2663607Z   restore-cache: true
+2026-12-16T05:56:22.2663879Z   save-cache: true
+2026-12-16T05:56:22.2664114Z   prune-cache: true
+2026-12-16T05:56:22.2664994Z   ignore-nothing-to-cache: false
+2026-12-16T05:56:22.2665293Z   ignore-empty-workdir: false
+2026-12-16T05:56:22.2665592Z   add-problem-matchers: true
+2026-12-16T05:56:22.2665875Z ##[endgroup]
+2026-12-16T05:56:22.4342393Z (node:6036) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-16T05:56:22.4343137Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-16T05:56:22.4344688Z Trying to find version for uv in: D:\a\board\board\uv.toml
+2026-12-16T05:56:22.4345693Z Could not find file: D:\a\board\board\uv.toml
+2026-12-16T05:56:22.4346275Z Trying to find version for uv in: D:\a\board\board\pyproject.toml
+2026-12-16T05:56:22.4364583Z Could not determine uv version from uv.toml or pyproject.toml. Falling back to latest.
+2026-12-16T05:56:22.4366307Z Getting latest version from GitHub API...
+2026-12-16T05:56:22.7002114Z manifest-file not provided, reading from local file.
+2026-12-16T05:56:22.7051601Z manifest-file does not contain version 0.13.16, arch x86_64, platform pc-windows-msvc. Falling back to GitHub releases.
+2026-12-16T05:56:22.7052836Z Downloading uv from "https://github.com/astral-sh/uv/releases/download/0.13.16/uv-x86_64-pc-windows-msvc.zip" ...
+2026-12-16T05:56:23.0495824Z [command]"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -Command "$ErrorActionPreference = 'Stop' ; try { Add-Type -AssemblyName System.IO.Compression.ZipFile } catch { } ; try { [System.IO.Compression.ZipFile]::ExtractToDirectory('D:\a\_temp\6a949cbc-7178-49e0-97db-0aa50d45cb0e.zip', 'D:\a\_temp\8b7bea9b-586b-4a3e-90e7-359e7feb58fe', $true) } catch { if (($_.Exception.GetType().FullName -eq 'System.Management.Automation.MethodException') -or ($_.Exception.GetType().FullName -eq 'System.Management.Automation.RuntimeException') ){ Expand-Archive -LiteralPath 'D:\a\_temp\6a949cbc-7178-49e0-97db-0aa50d45cb0e.zip' -DestinationPath 'D:\a\_temp\8b7bea9b-586b-4a3e-90e7-359e7feb58fe' -Force } else { throw $_ } } ;"
+2026-12-16T05:56:23.5944835Z Set UV_TOOL_BIN_DIR to D:\a\_temp\uv-tool-bin-dir
+2026-12-16T05:56:23.5948750Z Added D:\a\_temp\uv-tool-bin-dir to the path
+2026-12-16T05:56:23.5955690Z Added C:\hostedtoolcache\windows\uv\0.13.16\x86_64 to the path
+2026-12-16T05:56:23.5958501Z Set UV_TOOL_DIR to D:\a\_temp\uv-tool-dir
+2026-12-16T05:56:23.5975427Z Set UV_CACHE_DIR to D:\a\_temp\setup-uv-cache
+2026-12-16T05:56:23.5975707Z Successfully installed uv version 0.13.16
+2026-12-16T05:56:23.5976514Z Searching files using cache dependency glob: D:\a\board\board\**\*requirements*.txt,D:\a\board\board\**\*requirements*.in,D:\a\board\board\**\*constraints*.txt,D:\a\board\board\**\*constraints*.in,D:\a\board\board\**\pyproject.toml,D:\a\board\board\**\uv.lock,D:\a\board\board\**\*.py.lock
+2026-12-16T05:56:23.6915401Z D:\a\board\board\pyproject.toml
+2026-12-16T05:56:23.7381568Z Found 1 files to hash.
+2026-12-16T05:56:25.2022214Z Trying to restore uv cache from GitHub Actions cache with key: setup-uv-1-x86_64-pc-windows-msvc-3.12.10-pruned-be80b2e23a7b5f943751f1bd5be687720e9a58840d7753a10dab1514a6363dbf
+2026-12-16T05:56:25.5548244Z Cache hit for: setup-uv-1-x86_64-pc-windows-msvc-3.12.10-pruned-be80b2e23a7b5f943751f1bd5be687720e9a58840d7753a10dab1514a6363dbf
+2026-12-16T05:56:25.5632620Z (node:6036) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-16T05:56:26.3219120Z Received 2070563 of 2070563 (100.0%), 3.9 MBs/sec
+2026-12-16T05:56:26.3220226Z Cache Size: ~2 MB (2070563 B)
+2026-12-16T05:56:26.3302707Z [command]"C:\Program Files\Git\usr\bin\tar.exe" -xf D:/a/_temp/be5fe9c8-48d3-40d6-b125-ef1a08990363/cache.tzst -P -C D:/a/board/board --force-local --use-compress-program "zstd -d"
+2026-12-16T05:56:26.4721037Z Cache restored successfully
+2026-12-16T05:56:26.4728819Z uv cache restored from GitHub Actions cache with key: setup-uv-1-x86_64-pc-windows-msvc-3.12.10-pruned-be80b2e23a7b5f943751f1bd5be687720e9a58840d7753a10dab1514a6363dbf
+2026-12-16T05:56:26.4981349Z ##[group]Run uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+2026-12-16T05:56:26.4982533Z [36;1muv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider[0m
+2026-12-16T05:56:26.5513853Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-16T05:56:26.5514140Z env:
+2026-12-16T05:56:26.5514320Z   UV_TOOL_BIN_DIR: D:\a\_temp\uv-tool-bin-dir
+2026-12-16T05:56:26.5514568Z   UV_TOOL_DIR: D:\a\_temp\uv-tool-dir
+2026-12-16T05:56:26.5514780Z   UV_CACHE_DIR: D:\a\_temp\setup-uv-cache
+2026-12-16T05:56:26.5514984Z ##[endgroup]
+2026-12-16T05:56:28.0812603Z Using CPython 3.11.9 interpreter at: C:\hostedtoolcache\windows\Python\3.11.9\x64\python.exe
+2026-12-16T05:56:28.0813231Z Creating virtual environment at: .venv
+2026-12-16T05:56:28.2450673Z Downloading pydantic-core (2.2MiB)
+2026-12-16T05:56:28.2455054Z Downloading pywinpty (2.0MiB)
+2026-12-16T05:56:28.2764762Z  Downloaded pydantic-core
+2026-12-16T05:56:28.2773784Z  Downloaded pywinpty
+2026-12-16T05:56:28.3784533Z Installed 7 packages in 51ms
+2026-12-16T05:56:28.4821901Z Downloading pygments (1.2MiB)
+2026-12-16T05:56:28.4872465Z Downloading pip (1.9MiB)
+2026-12-16T05:56:28.5755025Z  Downloaded pygments
+2026-12-16T05:56:28.6016786Z  Downloaded pip
+2026-12-16T05:56:28.6645769Z Installed 10 packages in 62ms
+2026-12-16T05:57:57.2612070Z bringing up nodes...
+2026-12-16T05:57:57.2616754Z bringing up nodes...
+2026-12-16T05:57:57.2617326Z 
+2026-12-16T05:58:02.5876025Z ...............uuuu...uuuu..uu.uu.uu...uu..uuuu.uu.uuuu..uuuuuuu..uuuuuu [  0%]
+2026-12-16T05:58:08.8469340Z uuu..uuuu......uuuuu.uuu...uuuuuu.......uuuuu....uuuuuuuuuuuuuu.uuuuuuuu [  1%]
+2026-12-16T05:58:22.2951086Z .uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu....uuuuuuuuuuu....uuuuuuuuuuuuuuuu [  1%]
+2026-12-16T05:58:31.7267966Z u.uuuuuuuuuuuuuuuuuuuuuu.uuuuu.uuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuu [  1%]
+2026-12-16T05:58:40.9868172Z uuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuu.uuu.. [  1%]
+2026-12-16T05:58:45.0357680Z ................u....u...u.u.uu.uu.uuu.u.u.u..u.u.uu.u..u...uuuuuu..u.u. [  3%]
+2026-12-16T05:58:48.0750962Z uuuu.uu.uuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.......uu.u.u..uu.u.u [  3%]
+2026-12-16T05:58:55.1376718Z .u.uuuuuuuuuuu..u...u....uuuuuuuuuuuu.uuuuuuuuu.u.u....u.uuuu.uuu.uuuu.u [  4%]
+2026-12-16T05:59:01.4197806Z uuu.uu.uu.u.u.uuuuuuuuuuuuu..uuuuuuuuuuu...uuuuuuuuuuuuuu.uuuuuuuuuuuuuu [  4%]
+2026-12-16T05:59:08.2539793Z u.uuuuuuuuuuuuuuuuuuu...uuu....u.uu.u.uuuuuuu..uuuuuuuuuuuuuuuu.uu.uuu.u [  4%]
+2026-12-16T05:59:15.7542694Z uuuuuuuuuuuuuuuuuuu.u...uuuuuuuuuuuuuuuuuuuu.uu.uuuuu.uuuuu.u........... [  5%]
+2026-12-16T05:59:26.4449071Z .................s............uu..uuuu.uuuuuuuu......................... [  6%]
+2026-12-16T05:59:32.8266267Z ...................................uuuu................................. [  8%]
+2026-12-16T05:59:37.6046797Z ....................................................uuuuuuuuuu.uuuuuu... [  9%]
+2026-12-16T05:59:40.3627715Z ----------------------------------------
+2026-12-16T05:59:40.3628741Z Exception occurred during processing of request from ('127.0.0.1', 56547)
+2026-12-16T05:59:40.7406943Z Traceback (most recent call last):
+2026-12-16T05:59:40.7423462Z   File "C:\hostedtoolcache\windows\Python\3.11.9\x64\Lib\socketserver.py", line 691, in process_request_thread
+2026-12-16T05:59:40.7424367Z     self.finish_request(request, client_address)
+2026-12-16T05:59:40.7426240Z   File "C:\hostedtoolcache\windows\Python\3.11.9\x64\Lib\socketserver.py", line 361, in finish_request
+2026-12-16T05:59:40.7427396Z     self.RequestHandlerClass(request, client_address, self)
+2026-12-16T05:59:40.7434373Z   File "C:\hostedtoolcache\windows\Python\3.11.9\x64\Lib\socketserver.py", line 755, in __init__
+2026-12-16T05:59:40.7435218Z     self.handle()
+2026-12-16T05:59:40.7436857Z   File "C:\hostedtoolcache\windows\Python\3.11.9\x64\Lib\http\server.py", line 436, in handle
+2026-12-16T05:59:40.7440859Z     self.handle_one_request()
+2026-12-16T05:59:40.7453085Z   File "C:\hostedtoolcache\windows\Python\3.11.9\x64\Lib\http\server.py", line 404, in handle_one_request
+2026-12-16T05:59:40.7458563Z     self.raw_requestline = self.rfile.readline(65537)
+2026-12-16T05:59:40.7460006Z                            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-16T05:59:40.7461164Z   File "C:\hostedtoolcache\windows\Python\3.11.9\x64\Lib\socket.py", line 706, in readinto
+2026-12-16T05:59:40.7462280Z     return self._sock.recv_into(b)
+2026-12-16T05:59:40.7462930Z            ^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-16T05:59:40.7464740Z ConnectionResetError: [WinError 10054] An existing connection was forcibly closed by the remote host
+2026-12-16T05:59:40.7465732Z ----------------------------------------
+2026-12-16T05:59:43.6529869Z .............................s.......................................... [ 11%]
+2026-12-16T05:59:44.1713258Z .......uuu.uuuuuuuuuuuuuuuuuuu.uu.uuuuuuu...........................uuuu [ 12%]
+2026-12-16T05:59:46.9256686Z uuuuu.uuuu..uuuuuuuuuuuuuu...........s...........................uuu..uu [ 13%]
+2026-12-16T05:59:47.9181884Z u..........uuuu..................uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.u [ 14%]
+2026-12-16T05:59:48.2777361Z uu....uuuuuuu....uu..................uu..............................uuu [ 16%]
+2026-12-16T05:59:50.2253293Z uuu....uuuuuu.uuuu...................................................... [ 17%]
+2026-12-16T05:59:52.2104329Z ........................................................................ [ 19%]
+2026-12-16T05:59:55.0194148Z .....uu.uu.............................u.u.................uuuu........u [ 21%]
+2026-12-16T05:59:55.4524172Z uuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu....uuu...uuu....uu.uu...uuu. [ 21%]
+2026-12-16T05:59:58.0728617Z ..........u...........u........uuuu...uu..uuuuu......................... [ 23%]
+2026-12-16T05:59:58.3881527Z ..........uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuu [ 23%]
+2026-12-16T05:59:58.5482951Z uu.uuuuuuuuuuuuu.u.uuuuuu.uuuuuu..uuuu.uuuu.uuuuuuuuuuuuuuuu.uuuuuuuuuuu [ 23%]
+2026-12-16T05:59:58.8859387Z uuuuuuuuuuuuuuuuuuuuuuu.uu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 23%]
+2026-12-16T05:59:59.1904942Z uuuuuuuuuuuu.uu.uu.uuuuuuuuuuuuu..u.uu.uu.uuuuuuu.uuu.uuuuuuu.uuuuuuuuuu [ 23%]
+2026-12-16T05:59:59.5744802Z u.uuuu.uuuuuuuuuuuuu.uuuuu.uuuu..uuuu..uuu.....uuu.u.uuuu.uuuuuuuuuuu.uu [ 24%]
+2026-12-16T05:59:59.8713403Z u.uu....u.uuuuuuuuuuuuuuuuuuuu..u.uuuuuuuuuu.uu.uu.uuu.uu...uuuuuuuuuuuu [ 24%]
+2026-12-16T06:00:03.0103482Z uuuuuuuuuuu.uuuuuuuuuu.uuu....uuuuuuuu.uuu...u.....u.uu...u.......u..... [ 25%]
+2026-12-16T06:00:08.5016294Z ..............u.....u.........................u..u.u......u.u.uu.uuu.... [ 27%]
+2026-12-16T06:00:12.6762618Z .............................................................u.......... [ 28%]
+2026-12-16T06:00:15.1851074Z ........................................................................ [ 30%]
+2026-12-16T06:00:16.0988179Z ........................uuu..............uuuuuuuu.uu..uuuuuuuu.uuuuu.uuu [ 31%]
+2026-12-16T06:00:17.2871124Z uuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.................u..........u...u [ 32%]
+2026-12-16T06:00:19.4724717Z .....u...........u...................................................... [ 34%]
+2026-12-16T06:00:20.8125884Z ........................................................................ [ 36%]
+2026-12-16T06:00:21.2499769Z ..uuuuu...uuu..uuuuuuuuu........u.uuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuu [ 36%]
+2026-12-16T06:00:21.3141132Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuu.u [ 36%]
+2026-12-16T06:00:21.9337964Z uuuuuuuuuuu.uuuu.uuuu...uuuuuuuuuu.uuuuuuu.....uuuuu.........uu.....uuu. [ 37%]
+2026-12-16T06:00:27.9714992Z uu.uuuu................................u...u............................ [ 39%]
+2026-12-16T06:00:31.9273569Z .uuuu........................uuuuu...................uuuuu.uuuuuu..uuuuu [ 40%]
+2026-12-16T06:00:36.6278198Z .uuuuu.............u.................................................... [ 42%]
+2026-12-16T06:00:40.3226408Z ...u..uu...................u............................................ [ 43%]
+2026-12-16T06:00:50.3638289Z .............................s...........................u....uu..uu.u.u [ 45%]
+2026-12-16T06:00:51.9447826Z uu.u.uuu.u......................................uuuuuu.uuuuuuuuuuuuuuuuu [ 46%]
+2026-12-16T06:00:51.9932418Z uuuuuuuuu.uuuuuuuuuuuuuuuuuu.uuuuuuuuuuuu.uuuuuuuuuuuu..uuuu..uuuuuuuuuu [ 46%]
+2026-12-16T06:00:53.0653556Z u.uuuuuuuuuu...uuuuuu.............uuuuu.......uuuuuuu................... [ 47%]
+2026-12-16T06:00:57.1878887Z ........................................................................ [ 49%]
+2026-12-16T06:01:00.1705716Z ........................................................................ [ 51%]
+2026-12-16T06:01:05.8147533Z ................................................................uuu..... [ 53%]
+2026-12-16T06:01:06.5394373Z .....uuu...............uuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu..uuuuuu [ 54%]
+2026-12-16T06:01:06.5665775Z uuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuu.uuuuu.uuuuuuuuuuu.uuuuuuuuuuuuuuu....uu [ 54%]
+2026-12-16T06:01:06.6418582Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuu....uuuuuuuuuuuuu.uuu........uuu......uuuuu [ 54%]
+2026-12-16T06:01:06.7592565Z u.uuu............uuuu.uuuuuuuuuuuuuuuuuu....uuuuu.uuuuuu..uuu....uuu.uuu [ 55%]
+2026-12-16T06:01:06.8995293Z uuuuuuuuu.uuuu..uuu.u.uuu.uuuu.uu...uuuuu..uuuuu...uuuu..uuuuu...uuuu... [ 55%]
+2026-12-16T06:01:07.0131968Z uuuuuuuuuuuuuuu.uu.uuuuuuuuuuuuuuu.u.uuuuuuuuuuuuuu.uuuu..uu...uuuu.uu.u [ 56%]
+2026-12-16T06:01:07.1642044Z uuu......uuu.uu.uuuuuuu.uuuu.....uuuu.uuuu..uuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 56%]
+2026-12-16T06:01:07.2819064Z uuuuuuuuuuuuuuuuuuuuuuu.uuuuu.uuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu.uuu [ 56%]
+2026-12-16T06:01:07.5362296Z uuu.u.uuu...uuu..uuu.u...uuuuuuuu......uuuuu..uuuuuuuuuuuuuuuu.uuuuuuuuu [ 57%]
+2026-12-16T06:01:07.7380577Z uuuuuuuuuuuuuuuu....uuuu.uu.u..uuu...uuuuuuuuuuuu.uuuuu.uuu.uuuuuuuuuuuu [ 57%]
+2026-12-16T06:01:07.9420436Z uuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuu [ 57%]
+2026-12-16T06:01:08.0904504Z uuuuu.uuuuu..uuu.uuuuuuu.uuuuuuuuuu.uuu.uuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuu [ 58%]
+2026-12-16T06:01:08.1936293Z uuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuu.uu [ 58%]
+2026-12-16T06:01:08.3094184Z uuuuuuuuuuuuuu..uuu.uuuuu.uu...uuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 58%]
+2026-12-16T06:01:08.3574295Z uuuuuuuuuuuuu.uu.uuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu. [ 58%]
+2026-12-16T06:01:08.5785593Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu...xxx.xxx............. [ 58%]
+2026-12-16T06:01:08.7680355Z ..............................uuuuuuuuu.uuu..uuuuuuu.uuu.uuuuu..uuuuuuuu [ 59%]
+2026-12-16T06:01:08.8281743Z uuuuuuuuuuuuuuuuuu..uuu.uuuuuuuu..uuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuu [ 60%]
+2026-12-16T06:01:08.8854741Z uuuuuuuuuuuuuuuuu.uuuuu.uu.uuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 60%]
+2026-12-16T06:01:08.9183871Z uuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 60%]
+2026-12-16T06:01:08.9372883Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuu [ 60%]
+2026-12-16T06:01:08.9802857Z uuuuuuuuuuuu.u.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 60%]
+2026-12-16T06:01:09.0222876Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuu [ 60%]
+2026-12-16T06:01:09.0672707Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 60%]
+2026-12-16T06:01:09.1098611Z uuuuuuuuuuuuuu.uuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 60%]
+2026-12-16T06:01:09.1513762Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uu [ 60%]
+2026-12-16T06:01:09.2083086Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uu [ 60%]
+2026-12-16T06:01:09.2585064Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuu.uuuuuuuuuuu [ 60%]
+2026-12-16T06:01:09.3152532Z uuuuuuu....uu....uuuuuuuuu.uuuuuuuu.uuuu..uuuuu.uuuuuuuuu.uuuuu.uu.uu.uu [ 60%]
+2026-12-16T06:01:09.3793492Z u.uuuuuu..uuu..uuuuuuuuuu..uuuuuuuu.uuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu. [ 61%]
+2026-12-16T06:01:09.4606055Z uuuuuuuuu.uuu.uuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuu [ 61%]
+2026-12-16T06:01:09.5568681Z uuuuuuuuuuuuuuuuu.uuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu. [ 61%]
+2026-12-16T06:01:09.6416129Z uuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuu [ 61%]
+2026-12-16T06:01:09.7099561Z .uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu..uu [ 61%]
+2026-12-16T06:01:09.7681035Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuu [ 61%]
+2026-12-16T06:01:09.8207457Z uuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuu [ 61%]
+2026-12-16T06:01:13.0098864Z uuuuuuuuu.uuuuu.uuuu.................................................... [ 63%]
+2026-12-16T06:01:15.4407884Z ........................................................................ [ 64%]
+2026-12-16T06:01:19.8576766Z ........................................................................ [ 66%]
+2026-12-16T06:01:25.0082037Z ..........u..u....u.u....uu...u.u..u.......uu.u.u.u.....u.u.uuu.u.u.uuu. [ 68%]
+2026-12-16T06:01:27.8301665Z u.uu.uuu...u.u.u..uu.....uuuuuuu.uu.uuu..uuuuuuuuuu......uuuu.uuuu...... [ 68%]
+2026-12-16T06:01:29.0103521Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu..uuuuu.uuuuuuuu...............u [ 69%]
+2026-12-16T06:01:30.9945125Z uu..................uuuuuuu..u.u..uuuuuuuuuuuuu.uuuuuu.uuuuuuuuu.uuuuuuu [ 69%]
+2026-12-16T06:01:31.4464235Z ...uuuuu.uuuuuuu...............uuu.uuuuuuu..........uuu.uuuuuuu.uuuu.uuu [ 70%]
+2026-12-16T06:01:33.0122800Z ................uuuu.........uuuuuuuuuuuuuuuuuuuuuuuu......uu.uuu.uuuu.. [ 71%]
+2026-12-16T06:01:34.6088460Z .......uuu.uuu.......u.uuu.uuuuu.uuuuuuu.uu..uuuuuuuuuuuuuuuuuuuuuuuuuuu [ 72%]
+2026-12-16T06:01:38.2568389Z uu..u.uuuu.............................................................. [ 73%]
+2026-12-16T06:01:40.3569558Z ................uuuuu.uu.u.uuu...uu.u.u..uu.uuuu.uuuuu.uuuuu.u.......... [ 74%]
+2026-12-16T06:01:42.2184539Z ..uuuuuu........................uuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu [ 75%]
+2026-12-16T06:01:42.3223210Z uuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuu [ 75%]
+2026-12-16T06:01:42.5076897Z uuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 75%]
+2026-12-16T06:01:42.6642685Z uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu..uuuuuuu.uuuuuuu.uuuuuu...... [ 75%]
+2026-12-16T06:01:49.1787698Z ......uuuuuu............................................................ [ 77%]
+2026-12-16T06:01:58.7640426Z ....................................................uu.uu............... [ 79%]
+2026-12-16T06:02:02.9415288Z ..............uu...uuu.........u.u...................................... [ 81%]
+2026-12-16T06:02:13.2940141Z ...............................................................s........ [ 82%]
+2026-12-16T06:02:23.8586442Z ............................................uu................uu........ [ 84%]
+2026-12-16T06:02:25.0472966Z ..................uuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuu......uu.uuu..uu..uu.u [ 85%]
+2026-12-16T06:02:34.5043812Z uuuuuuuu...uuuu................................................uuuuu.uu. [ 86%]
+2026-12-16T06:02:35.8158376Z ........................................................................ [ 88%]
+2026-12-16T06:02:41.4971334Z ..uuuuuuu..........uuuu....................uuu..............uuuuu....... [ 90%]
+2026-12-16T06:02:44.2726295Z ...................................................................uu..u [ 91%]
+2026-12-16T06:02:48.4961538Z uu.uuu....uuu........................................................... [ 93%]
+2026-12-16T06:02:54.3515923Z ..uuuuuuuuuuuuuu................................uu......uuuuuuuuuuuuuuuu [ 94%]
+2026-12-16T06:02:55.4047852Z uuuuuu..uuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuu....uu....................... [ 95%]
+2026-12-16T06:02:58.6460861Z .uuuuuu.uuuuuuuuuuu..................................................... [ 96%]
+2026-12-16T06:03:02.5749028Z .................................................uuu....uu.uuuuuu..uuu.. [ 98%]
+2026-12-16T06:03:36.4384642Z uu..................................................................     [100%]
+2026-12-16T06:03:36.4385633Z 3858 passed, 5 skipped, 6 xfailed, 4767 subtests passed in 424.99s (0:07:04)
+2026-12-16T06:03:36.7449490Z Post job cleanup.
+2026-12-16T06:03:36.8710360Z Cache hit occurred on key setup-uv-1-x86_64-pc-windows-msvc-3.12.10-pruned-be80b2e23a7b5f943751f1bd5be687720e9a58840d7753a10dab1514a6363dbf, not saving cache.
+2026-12-16T06:03:36.8712026Z (node:9812) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-16T06:03:36.8714688Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-16T06:03:36.8972959Z Post job cleanup.
+2026-12-16T06:03:37.0491986Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-16T06:03:37.0852724Z git version 2.56.1.windows.2
+2026-12-16T06:03:37.0912814Z Temporarily overriding HOME='D:\a\_temp\17d2c29e-466c-4305-abae-1cbc8a9893dd' before making global git config changes
+2026-12-16T06:03:37.0914781Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-16T06:03:37.0925564Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\board\board
+2026-12-16T06:03:37.1255928Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-16T06:03:37.1587708Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-16T06:03:37.6737224Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-16T06:03:37.7046588Z http.https://github.com/.extraheader
+2026-12-16T06:03:37.7091199Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all http.https://github.com/.extraheader
+2026-12-16T06:03:37.7420118Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-16T06:03:38.3032830Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-16T06:03:38.3415431Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-16T06:03:38.8337976Z Cleaning up orphan processes
+2026-12-16T06:03:38.9016393Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, astral-sh/setup-uv@v6. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

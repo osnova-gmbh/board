@@ -4,6 +4,10 @@
 
 PR metadata in pr-state.json confirms OPEN/unmerged and workflow 49728777283 completed: lint, Pydantic compatibility and Ubuntu checks SUCCESS; Windows and ui-gate SKIPPED. Green selected CI is not full Windows certification. Earlier e56047e, 782357e, 2ce73e8 and 3d7d345 assessments remain retained, superseded for current revision identification.
 
+## Fresh operational verification addendum
+
+Decision buh4h44o completed: see [commands, raw outputs and current assessment](operational-trial/README.md). Fresh real gate/HTTP/SQLite7pass, timing/server-cleanup2pass, Chromium/server1pass; native full run49730486030 at this exact head SUCCESS:3858pass,5skip,6xfail,4767subtests. This supersedes the current-status phrase below about no clean native full run; earlier failed runs and unexplained causes remain historical evidence. CONCERNS is retained for root-cause/coverage limits, not a current reproduced F1/F2 or an unfinished trial.
+
 ## Exact delta and carried evidence
 
 `git fetch origin fix/readable-review-approval-20261216`, `git diff 3d7d345 1ed9383` and the full new documents were inspected. Delta is exclusively docs/readable-review-boundary.md (+3), docs/readable-review-windows-triage.md and .json. Independent code/prompt/test/static delta is EMPTY (evidence-audit.txt); the review worktree integrates this exact head without rewriting history. Therefore prior real gate/HTTP/SQLite/receipt/process and complete-suite evidence at identical implementation 3d7d345 remains applicable. Unaffected runtime suites were not restarted solely for documentation.
