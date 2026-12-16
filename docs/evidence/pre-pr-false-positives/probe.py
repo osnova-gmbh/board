@@ -137,7 +137,15 @@ def main():
         row['pass_cache_present'] = gate.pass_cache_path(clone).exists()
         row['pass_cache_written'] = 'Recorded pass cache' in (out / f'{name}.gate.log').read_text()
         # Only test real pass-cache hits produced by a successful baseline, never fabricate a pass.
-        row['cached'] = execute([*base_cmd, '--cached'], clone, out / f'{name}.cached.log', args.timeout) if not args.browser_component_only and (name.startswith('cache_') or name == 'baseline') else None
+        if not args.browser_component_only and (name.startswith('cache_') or name == 'baseline'):
+            # Selected tests can remove generated artifacts; restore the exact probe before --cached.
+            if edit:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            row['cached_working_tree_clean_before'] = gate.working_tree_clean(clone)
+            row['cached'] = execute([*base_cmd, '--cached'], clone, out / f'{name}.cached.log', args.timeout)
+        else:
+            row['cached'] = None
         rows.append(row)
         (out / 'results.json').write_text(json.dumps({'metadata': metadata, 'rows': rows}, indent=2) + '\n')
         print(name, len(discovery.test_files), 'unit', len(discovery.browser_tests), 'browser', row['gate'], flush=True)
