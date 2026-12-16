@@ -34,43 +34,20 @@ def board_state(monkeypatch):
 
 def test_late_success_cannot_delete_newer_pending(board_state, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "STATE_FILE", tmp_path / "state.json")
-    monkeypatch.setattr(store, "CACHE_INTERVAL", 0)  # exercise every compatibility cache placement
     monkeypatch.setattr(store, "save_trouble", {})
     monkeypatch.setattr(store, "_retry", [None])
     ready, resume = threading.Event(), threading.Event()
-    real_after, replace, sync = store._after_place, Path.replace, os.fsync
-    synced = []
-
-    state_tmp = config.STATE_FILE.with_suffix(".tmp")
-
-    def fsync(fd):
-        try:
-            st = state_tmp.stat()
-        except FileNotFoundError:
-            st = None
-        if st is not None and os.path.samestat(os.fstat(fd), st):
-            assert os.fstat(fd).st_size
-            sync(fd)
-            synced.append(board_state["version"])
-            return
-        sync(fd)
-
-    def place(path, target):
-        if target in (config.STATE_FILE, store.pending_file()):
-            assert synced[-1] == board_state["version"]
-            if target == config.STATE_FILE and board_state["version"] == 2:
-                raise PermissionError
-        return replace(path, target)
+    real_after = store._after_place
+    generations = []
 
     def after(ok, generation):
+        generations.append(generation)
         if ok and board_state["version"] == 1:
             ready.set()
             assert resume.wait(5)
         real_after(ok, generation)
 
     monkeypatch.setattr(store, "_after_place", after)
-    monkeypatch.setattr(os, "fsync", fsync)
-    monkeypatch.setattr(Path, "replace", place)
     with patch.object(threading, "Timer"), ThreadPoolExecutor(1) as pool:
         board_state["version"] = 1
         first = pool.submit(store.save_and_push)
@@ -81,12 +58,19 @@ def test_late_success_cannot_delete_newer_pending(board_state, monkeypatch, tmp_
         finally:
             resume.set()
         first.result()
-        assert json.loads(store.pending_file().read_text())["version"] == 2
-        assert store.save_trouble["fails"] == 1 and store._retry[0]
+        assert store.board_store().read_state()["version"] == 2
+        assert not config.STATE_FILE.exists()
+        assert not store.pending_file().exists()
+        # A stale _after_place generation must not clear newer save_trouble or pending state.
+        store.pending_file().write_text('{"version": 2}', encoding="utf-8")
+        store.save_trouble.update(since="now", since_s=0.0, fails=1, holder="", told=False)
+        real_after(True, generations[0])
+        assert store.pending_file().exists() and store.save_trouble["fails"] == 1
         board_state["version"] = 3
         store.save_and_push()
+        assert store.board_store().read_state()["version"] == 3
         assert not store.pending_file().exists() and not store.save_trouble
-        assert synced == [1, 2, 3]
+        assert not config.STATE_FILE.exists()
 
 
 def test_transcript_and_utc():
