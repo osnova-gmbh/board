@@ -94,6 +94,7 @@ def take(tid: str, run: str, pid: int | None) -> str:
             t.pop("cutOff", None)
             t.pop("parked", None)
             store.procs[tid] = type("P", (), {"pid": root})()
+            runs.refresh_local_running()
     if why:
         store.log_decision({"thread": tid, "decision": "stray-run-question", "source": "rule", "run": run[:32], "pid": root,
                             "reason": f"a question from run {run[:12]}, verifiably this thread's agent, was refused; "
