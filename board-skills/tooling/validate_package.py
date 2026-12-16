@@ -26,6 +26,7 @@ DESC_MAX = 1024
 MAX_SKILL_LINES = 300
 MIN_TRIGGERS = 3
 MIN_DISTRACTORS = 2
+MIN_CASES = 2
 TRIGGER_PATTERNS = (
     r"[Uu]se when",
     r"when the user",
@@ -42,17 +43,17 @@ SKILL_REFERENCE = re.compile(
 )
 
 
-def load_json(path: Path) -> dict:
+def load_json(path: Path) -> dict[str, object]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"{path} must contain a JSON object")
     return data
 
 
-def catalog_entry(root: Path, filename: str) -> tuple[dict, dict]:
+def catalog_entry(root: Path, filename: str) -> tuple[dict[str, object], dict[str, object]]:
     catalog = load_json(root / filename)
     plugins = catalog.get("plugins")
-    if catalog.get("name") != CATALOG_NAME or not isinstance(plugins, list) or len(plugins) != 1:
+    if catalog.get("name") != CATALOG_NAME or not isinstance(plugins, list) or len(plugins) != 1 or not isinstance(plugins[0], dict):
         raise ValueError(f"{filename} must list one {CATALOG_NAME} plugin")
     return catalog, plugins[0]
 
@@ -80,7 +81,8 @@ def validate_manifests(root: Path) -> None:
             raise ValueError("Plugin names, descriptions and versions must agree")
     if any(entry.get("source") != SOURCE for entry in (claude_entry, cursor_entry)):
         raise ValueError("Marketplace entries must use the local board plugin")
-    if (cursor.get("metadata") or {}).get("version") != identity[1]:
+    cursor_meta = cursor.get("metadata")
+    if not isinstance(cursor_meta, dict) or cursor_meta.get("version") != identity[1]:
         raise ValueError("Cursor marketplace version differs from plugin version")
     if codex.get("name") != identity[0] or codex.get("source") != {"source": "local", "path": SOURCE}:
         raise ValueError("Codex marketplace must use the local board plugin")
@@ -114,8 +116,19 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
     return fields
 
 
-def parse_eval_lists(text: str) -> Mapping[str, object]:
-    """Parse top-level triggers/distractors string lists without requiring PyYAML."""
+def _unquote_yaml_scalar(raw: str) -> str:
+    value = raw.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        quote = value[0]
+        inner = value[1:-1]
+        if quote == '"':
+            return inner.replace('\\"', '"').replace("\\\\", "\\")
+        return inner.replace("''", "'")
+    return value
+
+
+def parse_eval_data(text: str) -> Mapping[str, object]:
+    """Parse evals.yaml (triggers, distractors, and behavioral cases) with PyYAML or stdlib-only fallback."""
     try:
         import yaml  # type: ignore[import-untyped]
     except ImportError:
@@ -124,25 +137,130 @@ def parse_eval_lists(text: str) -> Mapping[str, object]:
         loaded = yaml.safe_load(text)
         if not isinstance(loaded, dict):
             raise ValueError("evals.yaml must contain a mapping")
-        return {k: loaded.get(k) for k in ("triggers", "distractors")}
-    result: dict[str, list[str]] = {}
+        return loaded
+
+    result: dict[str, object] = {}
     current_key: str | None = None
-    for line in text.splitlines():
+    cases: list[dict[str, object]] = []
+    current_case: dict[str, object] | None = None
+    case_indent: int | None = None
+    in_expected = False
+
+    for line_no, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        if not line[0].isspace():
-            key_match = re.match(r"^(\w+):\s*$", stripped)
-            current_key = key_match.group(1) if key_match else None
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == 0:
+            key_match = re.match(r"^(\w+):\s*(.*)$", stripped)
+            if not key_match:
+                raise ValueError(f"evals.yaml line {line_no}: expected top-level key")
+            current_key = key_match.group(1)
+            trailing = key_match.group(2).strip()
+            current_case = None
+            case_indent = None
+            in_expected = False
             if current_key in ("triggers", "distractors"):
-                result[current_key] = []
+                if trailing == "[]":
+                    result[current_key] = []
+                elif trailing:
+                    raise ValueError(f"evals.yaml line {line_no}: {current_key} must be a YAML list")
+                else:
+                    result[current_key] = []
+            elif current_key == "cases":
+                if trailing == "[]":
+                    cases = []
+                    result["cases"] = cases
+                elif trailing:
+                    raise ValueError(f"evals.yaml line {line_no}: cases must be a YAML list")
+                else:
+                    cases = []
+                    result["cases"] = cases
             continue
-        if current_key in ("triggers", "distractors") and stripped.startswith("- "):
-            raw = stripped[2:].strip()
-            if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
-                raw = raw[1:-1]
-            result[current_key].append(raw)
+
+        if current_key in ("triggers", "distractors"):
+            if not stripped.startswith("- "):
+                raise ValueError(f"evals.yaml line {line_no}: expected list item under {current_key}")
+            items = result[current_key]
+            if not isinstance(items, list):
+                raise ValueError(f"evals.yaml line {line_no}: {current_key} must be a list")
+            items.append(_unquote_yaml_scalar(stripped[2:]))
+        elif current_key == "cases":
+            if stripped.startswith("- ") and (case_indent is None or indent <= case_indent):
+                case_indent = indent
+                in_expected = False
+                entry = stripped[2:].strip()
+                if ":" not in entry:
+                    raise ValueError(f"evals.yaml line {line_no}: case item must be a mapping")
+                field, _, raw_val = entry.partition(":")
+                field = field.strip()
+                current_case = {}
+                if field == "expected":
+                    val = raw_val.strip()
+                    if val == "[]":
+                        current_case["expected"] = []
+                    elif val:
+                        raise ValueError(f"evals.yaml line {line_no}: expected must be a list")
+                    else:
+                        current_case["expected"] = []
+                        in_expected = True
+                else:
+                    current_case[field] = _unquote_yaml_scalar(raw_val)
+                cases.append(current_case)
+            elif in_expected and stripped.startswith("- "):
+                if current_case is None:
+                    raise ValueError(f"evals.yaml line {line_no}: unexpected list item in cases")
+                expected_list = current_case.get("expected")
+                if not isinstance(expected_list, list):
+                    raise ValueError(f"evals.yaml line {line_no}: expected must be a list")
+                expected_list.append(_unquote_yaml_scalar(stripped[2:]))
+            else:
+                if current_case is None or ":" not in stripped:
+                    raise ValueError(f"evals.yaml line {line_no}: expected mapping field in case")
+                in_expected = False
+                field, _, raw_val = stripped.partition(":")
+                field = field.strip()
+                if field == "expected":
+                    val = raw_val.strip()
+                    if val == "[]":
+                        current_case["expected"] = []
+                    elif val:
+                        raise ValueError(f"evals.yaml line {line_no}: expected must be a list")
+                    else:
+                        current_case["expected"] = []
+                        in_expected = True
+                else:
+                    current_case[field] = _unquote_yaml_scalar(raw_val)
     return result
+
+
+def validate_eval_cases(skill_name: str, eval_data: Mapping[str, object]) -> list[str]:
+    """Validate behavioral cases (id uniqueness, non-empty prompt, non-empty expected strings)."""
+    errors: list[str] = []
+    cases = eval_data.get("cases")
+    if not isinstance(cases, list) or len(cases) < MIN_CASES:
+        return [f"{skill_name}: cases must be a list of at least {MIN_CASES} behavioral cases"]
+    seen_ids: set[str] = set()
+    for index, case in enumerate(cases, start=1):
+        if not isinstance(case, dict):
+            errors.append(f"{skill_name}: cases[{index}] must be a mapping")
+            continue
+        cid = case.get("id")
+        if not isinstance(cid, str) or not cid.strip():
+            errors.append(f"{skill_name}: cases[{index}] must have a non-empty string id")
+        elif cid in seen_ids:
+            errors.append(f"{skill_name}: duplicate behavioral case id {cid!r}")
+        else:
+            seen_ids.add(cid)
+        prompt = case.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            errors.append(f"{skill_name}: cases[{index}] must have a non-empty string prompt")
+        expected = case.get("expected")
+        if not isinstance(expected, list) or not expected:
+            errors.append(f"{skill_name}: cases[{index}] must have a non-empty expected list")
+        elif any(not isinstance(item, str) or not item.strip() for item in expected):
+            errors.append(f"{skill_name}: cases[{index}].expected must contain only non-empty strings")
+    return errors
 
 
 def validate_skills_and_resources(root: Path) -> int:
@@ -200,7 +318,7 @@ def validate_skills_and_resources(root: Path) -> int:
             errors.append(f"{folder.name}: missing evals.yaml")
             continue
         try:
-            eval_data = parse_eval_lists(evals_file.read_text(encoding="utf-8"))
+            eval_data = parse_eval_data(evals_file.read_text(encoding="utf-8"))
         except Exception as exc:
             errors.append(f"{folder.name}: cannot parse evals.yaml: {exc}")
             continue
@@ -210,6 +328,7 @@ def validate_skills_and_resources(root: Path) -> int:
                 errors.append(f"{folder.name}: {key} must be a list of at least {minimum} strings")
             elif any(not isinstance(item, str) or not item.strip() for item in values):
                 errors.append(f"{folder.name}: {key} must contain only non-empty strings")
+        errors.extend(validate_eval_cases(folder.name, eval_data))
 
     if errors:
         raise ValueError("\n  - ".join(["skill validation failed:", *errors]))

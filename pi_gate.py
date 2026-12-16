@@ -330,9 +330,10 @@ def codex_call(event: dict) -> dict:
     file checks of every file its patch names, harmless tools pass, any other tool is a card."""
     name = str(event.get("tool_name") or "")
     low = name.lower()
-    data = value if isinstance(value := event.get("tool_input"), dict) else {}
+    data = event.get("tool_input")
     cwd = str(event.get("cwd") or "")
-    shown = {str(k): (v if isinstance(v, (int, float, bool)) else str(v)[:500]) for k, v in list(data.items())[:12]}
+    if not isinstance(data, dict):
+        return {"tool": "deny", "reason": "Codex tool arguments must be a JSON object; this call was not run.", "cwd": cwd}
     if low in CODEX_SHELL:
         command = data.get("command") if "command" in data else data.get("cmd")
         if isinstance(command, list):
@@ -357,7 +358,9 @@ def codex_call(event: dict) -> dict:
         return {"tool": "write", "input": {"paths": paths}, "cwd": cwd}
     if low in CODEX_PASS:
         return {"tool": "pass", "cwd": cwd}
-    return {"tool": "ask", "ask_as": f"Codex tool {name or '(no name)'}", "input": shown, "cwd": cwd}
+    # Permission decisions need the whole task, including nested arguments and restrictions at its end.
+    # The board bounds decision input and refuses oversize requests rather than approving a preview.
+    return {"tool": "ask", "ask_as": f"Codex tool {name or '(no name)'}", "input": data, "cwd": cwd}
 
 
 def codex_answer(out: dict) -> str:

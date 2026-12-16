@@ -985,7 +985,7 @@ class WhoDecides(unittest.TestCase):
                                      "no board connection."])
         # the menu item opens the panel only with the policy in hand; anything else is a line in the menu
         self.assertIn("try{ await whoOpen(); shut(); }catch(err){ say(err.message); }", PAGE)
-        self.assertIn("whoPol=await whoLoad();", PAGE)
+        self.assertIn("whoPol=await settingsOpen();", PAGE)
 
     def test_usage_component_distinguishes_unknown_measurements(self):
         component = func("usageHtml")

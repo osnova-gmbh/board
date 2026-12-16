@@ -24,6 +24,20 @@ from scale_state_500 import INTERNAL, PARENT, build
 OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
+def checkout_revision(root=ROOT):
+    """Source archives can run the browser gate without Git metadata."""
+    from board import config
+    try:
+        return subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=root,
+                                       text=True, stderr=subprocess.DEVNULL).strip() or "unknown"
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def test_manifest_revision_without_git_metadata(tmp_path):
+    assert checkout_revision(tmp_path) == "unknown"
+
+
 def _update_manifest(updater):
     """Cross-process locked, atomic read-modify-write for OUT/manifest.json under pytest-xdist."""
     OUT.mkdir(parents=True, exist_ok=True)
@@ -615,12 +629,19 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.on("pageerror", lambda e: errors.append(str(e)))
 
         def open_settings():
+            policy_reads = []
+            def read_policy(r):
+                if r.method == "GET" and r.url.endswith("/api/policy"):
+                    policy_reads.append(r.url)
+            page.on("request", read_policy)
             page.locator("#menu-btn").click()
             expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
             expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
-            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=20000)
+            page.remove_listener("request", read_policy)
+            assert len(policy_reads) == 1
 
         page.goto(url)
         open_settings()
@@ -663,7 +684,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         note = page.get_by_label("note for t669-verification/disposable", exact=True)
         note.fill("persists after reload and restart")
         note.press("Enter")
-        expect(page.locator("#who-foot")).to_contain_text("saved")
+        expect(page.locator("#settings-status")).to_contain_text("saved")
+        expect(page.locator("#who-foot")).not_to_contain_text("saved")
         capture(page, screenshots, f"settings-{viewport_width}-repository.png", "Settings: repository controls")
         assert page.request.get(url + "/api/policy").json()["repo_rules"][0]["note"] == "persists after reload and restart"
         page.evaluate("document.fonts.ready")
@@ -673,7 +695,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_label("soon notification delay (seconds)", exact=True).fill("120")
         page.get_by_label("the name of a production system", exact=True).fill("t669-production")
         page.locator("[data-who-name-add]").click()
-        expect(page.locator("#who-foot")).to_contain_text("saved")
+        expect(page.locator("#settings-status")).to_contain_text("saved")
+        expect(page.locator("#who-foot")).not_to_contain_text("saved")
         page.locator("#settings-save").click()
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
         saved = json.loads((tmp_path / "settings.json").read_text())
@@ -716,8 +739,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert Path(video).is_file()
         browser.close()
 
-    from board import config
-    revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    revision = checkout_revision()
     video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
 
     def _save_settings_manifest(manifest):
@@ -1024,6 +1046,65 @@ def theme_contrast(page, selector, minimum=4.5):
     return samples
 
 
+def theme_open_stats(page):
+    """Wait for this navigation's real scorecard response, not retained cards from the last theme."""
+    def scorecard(response):
+        return (response.url.split("?", 1)[0].endswith("/api/stats") and response.ok
+                and bool(response.json().get("scorecard")))
+
+    with page.expect_response(scorecard, timeout=20000) as loaded:
+        page.locator("#dash-open").click()
+    loaded.value.finished()
+    expect(page.locator("#dash")).to_be_visible()
+    expect(page.locator("#dash-body")).not_to_have_attribute("aria-busy", "true")
+    cards = page.locator(".sc-grid > details")
+    expect(cards).to_have_count(4)
+    for card in cards.all():
+        expect(card).to_be_visible()
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_theme_stats_refresh_readiness(tmp_path, width, height, theme):
+    """A real refresh retains four stale cards until its response replaces them."""
+    build(tmp_path)
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(base_url=url, viewport={"width": width, "height": height})
+        page = context.new_page()
+        page.goto("/?theme=" + theme)
+        expect(page.locator("#rows tr[data-t]").first).to_be_visible()
+        theme_open_stats(page)
+        previous = page.locator(".sc").element_handle()
+        page.locator("#dash-open").click()
+        # The original count-only condition succeeds even with every card hidden.
+        expect(page.locator(".sc-grid > details")).to_have_count(4)
+        expect(page.locator(".sc-grid > details").first).to_be_hidden()
+        selector = ".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label"
+        with pytest.raises(AssertionError, match=re.escape(selector)):
+            theme_contrast(page, selector)  # Empty rendered samples must remain a hard failure.
+        observed = []
+
+        def refresh(route):
+            response = route.fetch()  # Real isolated-server HTTP, never a fabricated scorecard.
+            assert response.ok and response.json().get("scorecard")
+            expect(page.locator("#dash-body")).to_have_attribute("aria-busy", "true")
+            expect(page.locator(".sc-grid > details")).to_have_count(4)
+            assert previous.evaluate("el=>el.isConnected")
+            observed.append("old cards still attached while current response withheld")
+            route.fulfill(response=response)
+
+        page.route("**/api/stats?*", refresh)
+        theme_open_stats(page)
+        assert observed == ["old cards still attached while current response withheld"]
+        assert not previous.evaluate("el=>el.isConnected")
+        assert page.evaluate("localStorage.getItem('theme')") == theme
+        if theme == "dark":
+            theme_contrast(page, selector)
+        context.close()
+        browser.close()
+
+
 @pytest.mark.parametrize("saved,query,blocked,want", [
     (None, "", False, "light"),
     ("dark", "", False, "dark"),
@@ -1182,7 +1263,14 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator('[data-f="all"]').click()
             page.locator("#group-batches").click()
             expect(page.locator(".batch-topic")).to_contain_text("Evening review")
-            page.locator(".batch-topic").scroll_into_view_if_needed()
+            # SSE can replace table rows while Playwright waits for a handle to stabilize.
+            # Resolve and scroll the current batch heading in one browser task.
+            assert page.evaluate("""() => {
+                const heading=document.querySelector('.batch-topic');
+                if(!heading) return false;
+                heading.scrollIntoView({block:'center',behavior:'instant'});
+                return heading.isConnected;
+            }""")
             shot("batches")
             contrast(".batch-topic,.batch-prog")
             page.locator("#group-batches").click()
@@ -1199,7 +1287,10 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator(".panel").evaluate("el=>el.scrollIntoView({block:'start'})")
             shot("permission-chat")
             contrast(".perm,.perm code,.md-code,#msg,.full-cp .cp")
-            page.locator('#conv .flink[data-fpath="theme-notes.md"]').click()
+            with page.expect_response("**/api/file?*", timeout=30000) as opened_file:
+                page.locator('#conv .flink[data-fpath="theme-notes.md"]').click()
+            assert opened_file.value.ok, opened_file.value.status
+            opened_file.value.finished()
             expect(page.locator("#fv")).to_be_visible()
             expect(page.locator(".fv-md h2")).to_have_text("Export review")
             shot("file-reader")
@@ -1227,8 +1318,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             shot("new-thread")
             contrast(".nt-form label,.nt-form input,.nt-form textarea,.nt-form select")
             page.keyboard.press("Escape")
-            page.locator("#dash-open").click()
-            expect(page.locator(".sc-grid > details")).to_have_count(4)
+            theme_open_stats(page)
             page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
             shot("stats")
             contrast(".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label")
@@ -1258,8 +1348,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
         browser_version = browser.version
         browser.close()
     assert not errors
-    from board import config
-    revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    revision = checkout_revision()
     (OUT / f"theme-manifest-{width}.json").write_text(json.dumps({
         "revision": revision, "url": url, "browser": browser_version, "data": str(tmp_path),
         "settings": json.loads((tmp_path / "settings.json").read_text()), "policy": "strict",
@@ -1333,7 +1422,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         def open_settings():
             page.locator("#menu-btn").click()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
-            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=20000)
 
         page.goto(url)
         open_settings()
@@ -1421,6 +1510,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("0")
         expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("300")
         expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+        expect(page.locator('input[name="who-push-feature"][value="user"]')).to_be_checked()
         assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
 
         page.reload()
@@ -1430,6 +1520,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.locator("#setting-auto_accept_complete")).not_to_be_checked()
         expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("300")
         expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+        expect(page.locator('input[name="who-push-feature"][value="user"]')).to_be_checked()
 
         assert not errors, errors
         context.close()

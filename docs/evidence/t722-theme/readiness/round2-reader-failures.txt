@@ -1,0 +1,33 @@
+_________________ test_theme_surfaces_and_persistence[390-844] _________________
+[gw1] linux -- Python 3.12.14 /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python
+tests/browser/test_ui_e2e.py:1261: in test_theme_surfaces_and_persistence
+    expect(page.locator("#fv")).to_be_visible()
+E   AssertionError: Locator expected to be visible
+E   Actual value: None
+E   Error: element(s) not found 
+E   Call log:
+E     - Expect "to_be_visible" with timeout 5000ms
+E     - waiting for locator("#fv")
+E   
+E   Aria snapshot:
+E   - complementary "conversation with the selected thread":
+E 
+
+________________ test_theme_surfaces_and_persistence[1440-900] _________________
+[gw0] linux -- Python 3.12.14 /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python
+tests/browser/test_ui_e2e.py:1261: in test_theme_surfaces_and_persistence
+    expect(page.locator("#fv")).to_be_visible()
+E   AssertionError: Locator expected to be visible
+E   Actual value: None
+E   Error: element(s) not found 
+E   Call log:
+E     - Expect "to_be_visible" with timeout 5000ms
+E     - waiting for locator("#fv")
+E   
+E   Aria snapshot:
+E   - complementary "conversation with the selected thread":
+E 
+=========================== short test summary info ============================
+FAILED tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844]
+FAILED tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[1440-900]
+============== 2 failed, 4 passed, 5 warnings in 94.79s (0:01:34) ==============

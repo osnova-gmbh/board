@@ -1,0 +1,51 @@
+import json
+import platform
+import sys
+import time
+from pathlib import Path
+
+SOURCE = Path('/tmp/t669-pkph3w7n-src')
+OUT = Path('/tmp/t669-pkph3w7n')
+sys.path[:0] = [str(SOURCE), str(SOURCE / 'tests' / 'browser')]
+import test_ui_e2e as suite
+
+suite.OUT = OUT
+original_capture = suite.capture
+checks = []
+
+def capture(page, screenshots, name, label):
+    text = page.get_by_role('dialog', name='Settings', exact=True).text_content().casefold()
+    for forbidden in ('live predicted effects', 'spec acceptance checks'):
+        assert forbidden not in ' '.join(text.split()), (name, forbidden)
+    checks.append({'capture': name, 'label': label, 'rejected_sections_absent': True})
+    return original_capture(page, screenshots, name, label)
+
+suite.capture = capture
+results = []
+for width in (1440, 390):
+    data = OUT / f'data-{width}'
+    data.mkdir()
+    started = time.monotonic()
+    suite.test_settings_four_tabs_persist(data, width)
+    result = {'trial': 'settings_edit_save_reload_restart', 'width': width, 'result': 'pass',
+              'seconds': round(time.monotonic() - started, 2), 'board_data': str(data)}
+    results.append(result)
+    print(json.dumps(result), flush=True)
+for kind in ('per_thread', 'per_day'):
+    data = OUT / f'cap-{kind}'
+    data.mkdir()
+    started = time.monotonic()
+    suite.test_paid_cap_http_dispatch_persists_without_launch(data, kind)
+    result = {'trial': 'paid_cap_real_http_sqlite_restart', 'cap': kind, 'result': 'pass',
+              'seconds': round(time.monotonic() - started, 2), 'board_data': str(data)}
+    results.append(result)
+    print(json.dumps(result), flush=True)
+report = {'revision': 'a628a3b644009502b1e85f96748e29347f22a6f7',
+          'command': 'BOARD_CHROMIUM=/usr/bin/chromium python /tmp/t669-pkph3w7n/verify.py',
+          'python': platform.python_version(), 'server': 'real python -I server.py on isolated free localhost ports',
+          'results': results, 'exclusion_checks': checks, 'mocked_http_or_persistence': False,
+          'owner_board_changed': False, 'native_provider_launch_attempted': False}
+(OUT / 'report.json').write_text(json.dumps(report, indent=2))
+assert len(checks) >= 12
+print(json.dumps({'result': 'PASS', 'trials': len(results), 'exclusion_checks': len(checks),
+                  'report': str(OUT / 'report.json')}), flush=True)
