@@ -727,4 +727,4 @@ html.dark .table-container{background:var(--table)}
 html.dark tbody tr.orch,html.dark tbody tr:hover{background:var(--field)}
 html.dark .key{background:var(--btn);border-color:var(--btn-line)}
 html.dark .key:hover:not(:disabled){background:var(--btn-hover)}
-html.dark .act.primary{color:var(--paper)}
+html.dark .act.primary,html.dark .scr-b.primary{color:var(--paper)}

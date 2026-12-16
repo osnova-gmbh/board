@@ -9,3 +9,5 @@ B: Heading gutter separates navigation cues from body text; reduces available ph
 C: Inset sections group blocks inside messages; more vertical space and visual boundaries.
 
 All options keep existing chat navigation, file links, and full-answer disclosure. No new product controls. Prototype controls only select presentation and viewport.
+
+Implementation and validation: [verification](verification.md).
