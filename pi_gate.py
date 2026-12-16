@@ -330,8 +330,10 @@ def codex_call(event: dict) -> dict:
     file checks of every file its patch names, harmless tools pass, any other tool is a card."""
     name = str(event.get("tool_name") or "")
     low = name.lower()
-    data = value if isinstance(value := event.get("tool_input"), dict) else {}
+    data = event.get("tool_input")
     cwd = str(event.get("cwd") or "")
+    if not isinstance(data, dict):
+        return {"tool": "deny", "reason": "Codex tool arguments must be a JSON object; this call was not run.", "cwd": cwd}
     if low in CODEX_SHELL:
         command = data.get("command") if "command" in data else data.get("cmd")
         if isinstance(command, list):
