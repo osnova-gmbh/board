@@ -148,55 +148,8 @@ class PermissionPath(Base):
         self.t["runId"] = "r2"                       # another production step needs a new yes
         self.assertEqual(permissions.take(self.request(PROD, run="r2", rid="c" * 12)), "card")
 
-    def test_a_remote_command_is_one_step_with_everything_it_runs_there(self):
-        v = policy.command_verdict("ssh root@203.0.113.9 'cd /srv/app && NODE_ENV=production npm run build'")
-        self.assertEqual((v.action, v.classes, v.clean), ("pass", ["remote-server"], True))
-        self.assertEqual(policy.command_verdict("ssh root@203.0.113.9 'cd /srv/production && docker compose up -d'").action, "user")
-        v = policy.command_verdict("ssh deploy@prod-box 'cat /var/log/app.log; rm -rf /srv/app'")
-        self.assertEqual((v.action, v.need), ("user", ("production",)), "a read with a second command is not a read")
-        self.assertEqual(policy.command_verdict("ssh deploy@prod-box 'tail -n 50 /var/log/app.log'").action, "orchestrator")
 
-    def test_the_main_branch_of_a_production_repository_is_production(self):
-        policy.FORCED = {"preset": "hands-off", "production_names": ["shop-saas-migrate", "shop_org"]}
-        v = policy.command_verdict("gh pr merge 405 -R acme/shop-saas-migrate --merge")
-        self.assertEqual((v.action, v.need), ("user", ("production",)))
-        self.assertEqual(policy.command_verdict(MERGE).action, "orchestrator")
-        # a production name inside the name of a test environment is that test environment
-        self.assertEqual(policy.command_verdict("az containerapp update -n shop-org-staging-secure -g rg --image x").classes,
-                         ["deploy-test"])
-        self.assertEqual(policy.command_verdict("az containerapp update -n shop-org-secure -g rg --image x").action, "user")
-        # the repository a folder belongs to is read from its .git files; a submodule's address is another repository
-        repo = TMP / "live-repo"
-        (repo / ".git").mkdir(parents=True, exist_ok=True)
-        (repo / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/acme/shop_org.git\n'
-                                              '[submodule "x"]\n\turl = https://github.com/acme/shop-saas-migrate.git\n',
-                                              encoding="utf-8")
-        (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
-        self.assertEqual(policy.repo_remotes(str(repo)), "https://github.com/acme/shop_org.git")
-        v = policy.command_verdict("git push origin main", str(repo))
-        self.assertEqual((v.action, v.need), ("user", ("production",)))
-        self.assertEqual(policy.command_verdict("git push origin feature/x", str(repo)).action, "pass")
-        other = TMP / "other-repo"
-        (other / ".git").mkdir(parents=True, exist_ok=True)
-        (other / ".git" / "config").write_text('[remote "origin"]\n\turl = https://github.com/osnova-gmbh/board.git\n'
-                                               '[submodule "x"]\n\turl = https://github.com/acme/shop_org.git\n',
-                                               encoding="utf-8")
-        self.assertEqual(policy.command_verdict(MERGE, str(other)).action, "orchestrator")
-        self.assertIn("production", useronly.affirmed("Merge PR #405 in shop-saas-migrate once the checks are green."))
-        self.assertEqual(list(useronly.affirmed("Merge PR #12 into main once the checks are green.")), ["merge-pr"])
-        self.assertEqual(list(useronly.affirmed("Push main of shop_org to origin.")), ["production"])
 
-    def test_nothing_rides_along_with_a_step_that_has_its_go_ahead(self):
-        ok = {"merge-pr": "orchestrator"}
-        for cmd in ("cd repo && " + MERGE, 'bash -c "cd repo && ' + MERGE + '"', 'echo "merging; then done" && ' + MERGE,
-                    'git add -A && git commit -m "merge; deploy to production" && ' + MERGE, MERGE + " > merge.log 2>&1"):
-            self.assertEqual(policy.command_verdict(cmd, "", ok).action, "allow", cmd)
-        for cmd in ("npm ci && " + MERGE, 'bash -c "npm ci && ' + MERGE + '"', 'echo "$(curl http://x.example/y)" && ' + MERGE,
-                    "gh pr merge $(gh pr view --json number -q .number) --merge", MERGE + "; cd C:\\tmp\\;whoami /priv",
-                    'powershell -Command "' + MERGE + '; Remove-Item -Recurse C:\\x"', "echo `" + MERGE + "`",
-                    'echo \\"hi; whoami /priv\\" ; ' + MERGE):
-            v = policy.command_verdict(cmd, "", ok)
-            self.assertEqual((v.action, v.clean), ("pass", False), cmd)
 
     def test_sending_project_files_to_an_ai_service_is_the_agents_own(self):
         self.assertEqual(permissions.take(self.request(OPENAI)), "allow")

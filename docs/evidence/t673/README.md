@@ -322,3 +322,20 @@ remaining proof-file and HTTP approval flows. Those remain explicit targets.
 The relocated and remaining policy-flow selection passed all 134 tests and six
 subtests in 12.81s. Ruff passed. The old policy-flow module retains 117 scenarios
 pending their own replacements; no additional test scenarios were silently lost.
+
+
+Three additional policy-command scenarios now use fresh real policy functions
+and policy files; production-repository detection uses actual initialized,
+committed Git repositories and configured origin/submodule remotes. Fabricated
+.git directories and policy.FORCED are removed from these scenarios. Remote
+command and compound-command boundaries retain their original assertions; the
+command strings are classified, never executed. The combined relocated and
+remaining policy selection still passes 134 tests and six subtests (23.78s).
+The old policy-flow module now retains 114 scenarios.
+
+Windows job 153476911634 at head 867ce486 completed the early replacement step:
+55 passed and 92 subtests passed in 128.80s. This includes the actual share-delete
+reader, real warning deadline/holder identification, orchestrator notes and
+automatic recovery after release, with no skipped Windows-reader case. The whole
+job was subsequently cancelled by a newer WIP push: this is a successful targeted
+Windows receipt, not a green full Windows suite claim.

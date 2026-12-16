@@ -2,14 +2,20 @@
 import importlib
 import json
 import os
+import subprocess
 
 from test_brakes_behavior import StateCase, stamp
+
+
+MERGE = "gh pr merge 12 --merge"
 
 
 class GrantCase(StateCase):
     def setUp(self):
         super().setUp()
         self.grants = importlib.import_module('board.grants')
+        self.policy = importlib.import_module('board.policy')
+        self.useronly = importlib.import_module('board.useronly')
         self.policy_file = self.data / 'case-policy.json'
         self.policy_file.write_text(json.dumps({'preset': 'hands-off', 'production_names': ['invoice processor']}), encoding='utf-8')
         os.environ['BOARD_POLICY'] = str(self.policy_file)
@@ -203,3 +209,61 @@ class GoAheads(GrantCase):
         self.assertEqual(self.grants.missing(self.t, "Run the rollout script and report.", ["merge-pr"]), {})
 
 
+
+
+class PolicyCommands(GrantCase):
+    def git(self, folder, *args):
+        return subprocess.check_output(['git', *self.config.GIT_SAFE, '-c', 'user.name=test',
+                                        '-c', 'user.email=test@example.invalid', '-C', str(folder), *args],
+                                       text=True, encoding='utf-8', stderr=subprocess.DEVNULL).strip()
+
+    def repository(self, name, origin, submodule):
+        repo = self.data / name
+        repo.mkdir()
+        self.git(repo, 'init', '-b', 'main')
+        self.git(repo, 'remote', 'add', 'origin', origin)
+        self.git(repo, 'config', 'submodule.x.url', submodule)
+        (repo / 'README.md').write_text('real committed repository', encoding='utf-8')
+        self.git(repo, 'add', 'README.md')
+        self.git(repo, 'commit', '-m', 'initial')
+        return repo
+
+    def test_a_remote_command_is_one_step_with_everything_it_runs_there(self):
+        v = self.policy.command_verdict("ssh root@203.0.113.9 'cd /srv/app && NODE_ENV=production npm run build'")
+        self.assertEqual((v.action, v.classes, v.clean), ("pass", ["remote-server"], True))
+        self.assertEqual(self.policy.command_verdict("ssh root@203.0.113.9 'cd /srv/production && docker compose up -d'").action, "user")
+        v = self.policy.command_verdict("ssh deploy@prod-box 'cat /var/log/app.log; rm -rf /srv/app'")
+        self.assertEqual((v.action, v.need), ("user", ("production",)), "a read with a second command is not a read")
+        self.assertEqual(self.policy.command_verdict("ssh deploy@prod-box 'tail -n 50 /var/log/app.log'").action, "orchestrator")
+
+
+    def test_nothing_rides_along_with_a_step_that_has_its_go_ahead(self):
+        ok = {"merge-pr": "orchestrator"}
+        for cmd in ("cd repo && " + MERGE, 'bash -c "cd repo && ' + MERGE + '"', 'echo "merging; then done" && ' + MERGE,
+                    'git add -A && git commit -m "merge; deploy to production" && ' + MERGE, MERGE + " > merge.log 2>&1"):
+            self.assertEqual(self.policy.command_verdict(cmd, "", ok).action, "allow", cmd)
+        for cmd in ("npm ci && " + MERGE, 'bash -c "npm ci && ' + MERGE + '"', 'echo "$(curl http://x.example/y)" && ' + MERGE,
+                    "gh pr merge $(gh pr view --json number -q .number) --merge", MERGE + "; cd C:\\tmp\\;whoami /priv",
+                    'powershell -Command "' + MERGE + '; Remove-Item -Recurse C:\\x"', "echo `" + MERGE + "`",
+                    'echo \\"hi; whoami /priv\\" ; ' + MERGE):
+            v = self.policy.command_verdict(cmd, "", ok)
+            self.assertEqual((v.action, v.clean), ("pass", False), cmd)
+
+
+    def test_the_main_branch_of_a_production_repository_is_production(self):
+        self.policy_file.write_text(json.dumps({'preset': 'hands-off', 'production_names': ['shop-saas-migrate', 'shop_org']}), encoding='utf-8')
+        verdict = self.policy.command_verdict('gh pr merge 405 -R acme/shop-saas-migrate --merge')
+        self.assertEqual((verdict.action, verdict.need), ('user', ('production',)))
+        self.assertEqual(self.policy.command_verdict(MERGE).action, 'orchestrator')
+        self.assertEqual(self.policy.command_verdict('az containerapp update -n shop-org-staging-secure -g rg --image x').classes, ['deploy-test'])
+        self.assertEqual(self.policy.command_verdict('az containerapp update -n shop-org-secure -g rg --image x').action, 'user')
+        repo = self.repository('live-repo', 'https://github.com/acme/shop_org.git', 'https://github.com/acme/shop-saas-migrate.git')
+        self.assertEqual(self.policy.repo_remotes(str(repo)), 'https://github.com/acme/shop_org.git')
+        verdict = self.policy.command_verdict('git push origin main', str(repo))
+        self.assertEqual((verdict.action, verdict.need), ('user', ('production',)))
+        self.assertEqual(self.policy.command_verdict('git push origin feature/x', str(repo)).action, 'pass')
+        other = self.repository('other-repo', 'https://github.com/osnova-gmbh/board.git', 'https://github.com/acme/shop_org.git')
+        self.assertEqual(self.policy.command_verdict(MERGE, str(other)).action, 'orchestrator')
+        self.assertIn('production', self.useronly.affirmed('Merge PR #405 in shop-saas-migrate once the checks are green.'))
+        self.assertEqual(list(self.useronly.affirmed('Merge PR #12 into main once the checks are green.')), ['merge-pr'])
+        self.assertEqual(list(self.useronly.affirmed('Push main of shop_org to origin.')), ['production'])
