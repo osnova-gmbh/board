@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Read-only inventory helper for osnova-gmbh private repos, org plan, runner groups, and billing.
 # Run from an owner workstation or session whose gh CLI has org & private-repo read access.
-# Prints zero credentials, redacts private file bodies and credential-shaped labels to safe structural
+# Prints zero credentials, projects private metadata and YAML into fixed structural
 # summaries, and fails closed (non-zero exit) if ANY required org, billing, repo, root-contents,
 # Trunk, or workflow read is denied or ambiguous.
 
@@ -14,7 +14,7 @@ ACCESS_ERRORS=0
 TMPDIR_INV="$(mktemp -d)"
 trap 'rm -rf "${TMPDIR_INV}"' EXIT
 
-for cmd in gh jq base64 python3; do
+for cmd in gh jq python3; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "ERROR: required command '${cmd}' not found in PATH." >&2
     exit 1
@@ -69,282 +69,172 @@ gh_api_checked() {
   elif grep -qE 'HTTP 404|"status"[[:space:]]*:[[:space:]]*"?404"?' <<< "${combined_txt}"; then
     status_hint="HTTP 404 (unverified/ambiguous)"
   fi
-  echo "ACCESS_ERROR: ${endpoint} (${status_hint})" >&2
+  echo "ACCESS_ERROR: GitHub API read (${status_hint})" >&2
   ACCESS_ERRORS=$((ACCESS_ERRORS + 1))
   return 1
 }
 
-summarize_trunk_yaml() {
-  python3 -c '
+# Do not print parser exceptions, file names, labels, expressions or other private strings.
+summarize_yaml() {
+  python3 -I - "$1" "${TMPDIR_INV}/out.json" <<'PY'
+import base64
 import json
 import re
 import sys
 
-raw = sys.stdin.read()
+def summary(kind, data):
+    if not isinstance(data, dict):
+        raise ValueError
+    if kind == "trunk":
+        merge = data.get("merge", {})
+        statuses = merge.get("required_statuses", [])
+        if not isinstance(statuses, list):
+            raise ValueError
+        return {"has_merge_section": "merge" in data, "required_status_count": len(statuses)}
 
-CRED_PATTERNS = [
-    (re.compile(r"(?:https?|ssh)://\S+", re.IGNORECASE), "<redacted-url>"),
-    (re.compile(r"\bgit@[^\s:/]+:[^\s]+", re.IGNORECASE), "<redacted-url>"),
-    (re.compile(r"\b[^\s:@/]+:[^\s@/]+@[^\s/]+"), "<redacted-cred>"),
-    (re.compile(r"(?i)\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"), "<redacted-auth>"),
-    (re.compile(r"(?i)\b([a-z0-9_-]*(?:token|secret|key|password|passwd|pwd|auth|credential))\s*[:=]\s*\S+"), r"\1=<redacted>"),
-    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,})\b"), "<redacted-token>"),
-    (re.compile(r"\b(?:sk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,})\b"), "<redacted-token>"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "<redacted-jwt>"),
-    (re.compile(r"(?<![A-Za-z0-9_+/=])(?=[A-Za-z0-9_+/=]{32,}(?![A-Za-z0-9_+/=]))(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_+/=]{32,}"), "<redacted-secret>"),
-]
-
-def sanitize_label(value: object) -> str:
-    text = str(value).strip()
-    for pat, repl in CRED_PATTERNS:
-        text = pat.sub(repl, text)
-    return text[:120]
-
-version = None
-has_merge = False
-statuses: list[str] = []
-
-try:
-    import yaml  # type: ignore
-    data = yaml.safe_load(raw) or {}
-    if isinstance(data, dict):
-        if data.get("version") is not None:
-            version = sanitize_label(data["version"])
-        merge = data.get("merge")
-        if isinstance(merge, dict):
-            has_merge = True
-            req = merge.get("required_statuses")
-            if isinstance(req, list):
-                statuses = [sanitize_label(item) for item in req if item is not None]
-except Exception:
-    in_merge = False
-    in_req = False
-    for line in raw.splitlines():
-        if re.match(r"^\s*version\s*:", line):
-            version = sanitize_label(line.split(":", 1)[1])
-        elif re.match(r"^merge\s*:", line):
-            has_merge = True
-            in_merge = True
-            in_req = False
-        elif in_merge and re.match(r"^\S", line):
-            in_merge = False
-            in_req = False
-        elif in_merge and re.match(r"^\s+required_statuses\s*:", line):
-            in_req = True
-        elif in_req:
-            m = re.match(r"^\s+-\s+(.+)$", line)
-            if m:
-                statuses.append(sanitize_label(m.group(1).strip().strip("\"\x27")))
-            elif line.strip() and not line.lstrip().startswith("#"):
-                in_req = False
-
-print(json.dumps({
-    "version": version,
-    "has_merge_section": has_merge,
-    "required_statuses": statuses,
-}, sort_keys=True))
-'
-}
-
-summarize_workflow_yaml() {
-  local wf_name="$1"
-  python3 -c '
-import json
-import re
-import sys
-
-wf_name = sys.argv[1]
-raw = sys.stdin.read()
-
-CRED_PATTERNS = [
-    (re.compile(r"(?:https?|ssh)://\S+", re.IGNORECASE), "<redacted-url>"),
-    (re.compile(r"\bgit@[^\s:/]+:[^\s]+", re.IGNORECASE), "<redacted-url>"),
-    (re.compile(r"\b[^\s:@/]+:[^\s@/]+@[^\s/]+"), "<redacted-cred>"),
-    (re.compile(r"(?i)\b(?:bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{8,}"), "<redacted-auth>"),
-    (re.compile(r"(?i)\b([a-z0-9_-]*(?:token|secret|key|password|passwd|pwd|auth|credential))\s*[:=]\s*\S+"), r"\1=<redacted>"),
-    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,})\b"), "<redacted-token>"),
-    (re.compile(r"\b(?:sk-(?:proj-|ant-|or-v1-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,})\b"), "<redacted-token>"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "<redacted-jwt>"),
-    (re.compile(r"(?<![A-Za-z0-9_+/=])(?=[A-Za-z0-9_+/=]{32,}(?![A-Za-z0-9_+/=]))(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9_+/=]{32,}"), "<redacted-secret>"),
-]
-
-def sanitize_text(text: str, limit: int = 80) -> str:
-    s = text.strip()
-    for pat, repl in CRED_PATTERNS:
-        s = pat.sub(repl, s)
-    return s[:limit]
-
-def sanitize_runs_on(val: object) -> list[str]:
-    if isinstance(val, str):
-        items = [val]
-    elif isinstance(val, list):
-        items = [str(x) for x in val]
-    elif isinstance(val, dict):
-        parts: list[str] = []
-        grp = val.get("group")
-        if grp:
-            parts.append(f"group:{grp}")
-        labels = val.get("labels")
-        if isinstance(labels, str):
-            parts.append(labels)
-        elif isinstance(labels, list):
-            parts.extend(str(x) for x in labels)
-        items = parts
-    else:
-        items = []
-    return [sanitize_text(item, 80) for item in items]
-
-def scan_flags(text: str) -> dict[str, bool]:
+    events = data.get("on", data.get(True))
+    if isinstance(events, str):
+        events = [events]
+    if not isinstance(events, (dict, list)) or not events:
+        raise ValueError
+    push = events.get("push") if isinstance(events, dict) else None
+    branches = push.get("branches", []) if isinstance(push, dict) else []
+    jobs = data["jobs"]
+    if not isinstance(jobs, dict) or not jobs:
+        raise ValueError
+    result = []
+    for job in jobs.values():
+        text = json.dumps(job, default=str)
+        runner = job.get("runs-on")
+        labels = runner.get("labels") if isinstance(runner, dict) else runner
+        if not isinstance(labels, list):
+            labels = [labels]
+        result.append({
+            "self_hosted_label": "self-hosted" in labels,
+            "has_runner_group": isinstance(runner, dict) and "group" in runner,
+            "has_matrix": bool((job.get("strategy") or {}).get("matrix")),
+            "has_services": bool(job.get("services")),
+            "has_container": bool(job.get("container")),
+            "has_sudo_or_apt": bool(re.search(r"\b(sudo|apt-get|apt)\b", text)),
+            "has_playwright": "playwright" in text.lower(),
+            "has_docker_cmd": bool(re.search(r"\bdocker\b", text)),
+            "has_upload_artifact": "actions/upload-artifact" in text,
+            "has_cache": "actions/cache@" in text or '"cache":' in text,
+        })
+    text = json.dumps(data, default=str)
     return {
-        "has_sudo_or_apt": bool(re.search(r"\b(sudo|apt-get|apt)\b", text)),
-        "has_playwright": bool(re.search(r"\bplaywright\b", text, re.IGNORECASE)),
-        "has_docker_cmd": bool(re.search(r"\b(docker|docker-compose)\b", text)),
-        "has_upload_artifact": bool(re.search(r"actions/upload-artifact", text)),
-        "has_cache": bool(re.search(r"actions/cache@|cache:", text)),
-        "has_trunk_merge_ref": bool(re.search(r"trunk-merge/", text)),
-        "has_cancel_in_progress": bool(re.search(r"cancel-in-progress\s*:", text)),
+        "triggers": [e for e in ("push", "pull_request", "merge_group", "workflow_dispatch", "schedule") if e in events],
+        "push_includes_trunk_merge": any("trunk-merge/" in str(b) for b in branches),
+        "has_cancel_in_progress": "cancel-in-progress" in text,
+        "has_trunk_merge_ref": "trunk-merge/" in text,
+        "jobs": result,
     }
 
-triggers: list[str] = []
-push_includes_trunk_merge = False
-jobs_summary: list[dict[str, object]] = []
-
 try:
-    import yaml  # type: ignore
-    data = yaml.safe_load(raw) or {}
-    if isinstance(data, dict):
-        on_cfg = data.get("on", data.get(True))
-        if isinstance(on_cfg, str):
-            triggers = [sanitize_text(on_cfg, 40)]
-        elif isinstance(on_cfg, list):
-            triggers = [sanitize_text(str(x), 40) for x in on_cfg]
-        elif isinstance(on_cfg, dict):
-            triggers = sorted(sanitize_text(str(k), 40) for k in on_cfg.keys())
-            push_cfg = on_cfg.get("push")
-            if isinstance(push_cfg, dict):
-                branches = push_cfg.get("branches") or []
-                if isinstance(branches, list):
-                    push_includes_trunk_merge = any("trunk-merge" in str(b) for b in branches)
-        jobs = data.get("jobs") or {}
-        if isinstance(jobs, dict):
-            for job_id, job_cfg in jobs.items():
-                if not isinstance(job_cfg, dict):
-                    continue
-                job_text = json.dumps(job_cfg, default=str)
-                flags = scan_flags(job_text)
-                strategy = job_cfg.get("strategy")
-                has_matrix = isinstance(strategy, dict) and bool(strategy.get("matrix"))
-                jobs_summary.append({
-                    "id": sanitize_text(str(job_id), 80),
-                    "runs_on": sanitize_runs_on(job_cfg.get("runs-on")),
-                    "has_matrix": has_matrix,
-                    "has_services": bool(job_cfg.get("services")),
-                    "has_container": bool(job_cfg.get("container")),
-                    "has_sudo_or_apt": flags["has_sudo_or_apt"],
-                    "has_playwright": flags["has_playwright"],
-                    "has_docker_cmd": flags["has_docker_cmd"],
-                    "has_upload_artifact": flags["has_upload_artifact"],
-                    "has_cache": flags["has_cache"],
-                })
+    import yaml
+    with open(sys.argv[2], encoding="utf-8") as f:
+        encoded = json.load(f)["content"]
+    raw = base64.b64decode("".join(encoded.split()), validate=True)
+    print(json.dumps(summary(sys.argv[1], yaml.safe_load(raw)), sort_keys=True))
 except Exception:
-    # Pure-stdlib fallback when PyYAML is not installed: never emit raw lines.
-    runs_on_matches = re.findall(r"^\s*runs-on\s*:\s*(.+)$", raw, re.MULTILINE)
-    push_includes_trunk_merge = bool(re.search(r"branches\s*:.*trunk-merge", raw, re.DOTALL))
-    flags = scan_flags(raw)
-    jobs_summary.append({
-        "id": "<summary>",
-        "runs_on": sanitize_runs_on(runs_on_matches),
-        "has_matrix": bool(re.search(r"^\s*matrix\s*:", raw, re.MULTILINE)),
-        "has_services": bool(re.search(r"^\s*services\s*:", raw, re.MULTILINE)),
-        "has_container": bool(re.search(r"^\s*container\s*:", raw, re.MULTILINE)),
-        "has_sudo_or_apt": flags["has_sudo_or_apt"],
-        "has_playwright": flags["has_playwright"],
-        "has_docker_cmd": flags["has_docker_cmd"],
-        "has_upload_artifact": flags["has_upload_artifact"],
-        "has_cache": flags["has_cache"],
-    })
-
-wf_flags = scan_flags(raw)
-print(json.dumps({
-    "file": sanitize_text(wf_name, 80),
-    "triggers": triggers,
-    "push_includes_trunk_merge": push_includes_trunk_merge,
-    "has_cancel_in_progress": wf_flags["has_cancel_in_progress"],
-    "has_trunk_merge_ref": wf_flags["has_trunk_merge_ref"],
-    "jobs": jobs_summary,
-}, sort_keys=True))
-' "${wf_name}"
+    sys.exit("ACCESS_ERROR: cannot summarize file (requires PyYAML and valid base64 YAML)")
+PY
 }
 
-echo "=== Organization Plan & Runner Groups (${ORG}) ==="
-if gh_api_checked "orgs/${ORG}" 0; then
-  jq '{login, plan: .plan.name, owned_private_repos, public_repos}' "${TMPDIR_INV}/out.json"
-  if ! jq -e '.plan.name != null and .owned_private_repos != null' "${TMPDIR_INV}/out.json" >/dev/null; then
-    echo "ACCESS_ERROR: orgs/${ORG} returned redacted plan/owned_private_repos (null)" >&2
-    ACCESS_ERRORS=$((ACCESS_ERRORS + 1))
+out="${TMPDIR_INV}/out.json"
+# A directory response must be one complete list. GitHub caps Contents at 1,000 entries.
+check_directory() {
+  jq -es 'length == 1 and (.[0] | type == "array" and length < 1000 and
+    all(.[]; (.type == "file" or .type == "dir" or .type == "symlink" or .type == "submodule")
+      and (.name | type == "string" and length > 0 and . != "." and . != ".." and
+           (test("[[:cntrl:]/]") | not))) and (map(.name) | unique | length) == length)' "$out" >/dev/null 2>&1 ||
+    { echo "ACCESS_ERROR: invalid or incomplete directory listing" >&2; exit 1; }
+}
+
+# Require parent evidence for a masked 404, including the Trunk path.
+verify_absence() {
+  local parent="$1" child="$2"
+  if jq -e --arg dir "$parent" 'any(.[]; .name == $dir)' "${TMPDIR_INV}/root.json" >/dev/null; then
+    gh_api_checked "$base/contents/$parent" || exit 1
+    check_directory
+    jq -e --arg name "$child" 'all(.[]; .name != $name)' "$out" >/dev/null ||
+      { echo "ACCESS_ERROR: inconsistent directory response" >&2; exit 1; }
   fi
+}
+
+echo "=== Organization Plan & Runner Groups ==="
+if gh_api_checked "orgs/${ORG}"; then
+  jq -e 'select((.plan.name == "free" or .plan.name == "team" or .plan.name == "enterprise")
+    and (.owned_private_repos | type == "number")) | {plan: .plan.name, owned_private_repos}' "$out" 2>/dev/null ||
+    { echo "ACCESS_ERROR: missing organization metadata" >&2; exit 1; }
 fi
 
-if gh_api_checked "orgs/${ORG}/actions/runner-groups" 0; then
-  jq '[.runner_groups[] | {id, visibility, allows_public_repositories, default}]' "${TMPDIR_INV}/out.json"
+if gh_api_checked "orgs/${ORG}/actions/runner-groups"; then
+  jq -e 'select(.runner_groups | type == "array") |
+    select(.total_count == null or .total_count == (.runner_groups | length)) |
+    .runner_groups | select(all(.[];
+      (.id | type == "number") and (.visibility == "selected" or .visibility == "all" or .visibility == "private")
+      and (.allows_public_repositories | type == "boolean") and (.default | type == "boolean"))) |
+    map({id, visibility, allows_public_repositories, default})' "$out" 2>/dev/null ||
+    { echo "ACCESS_ERROR: invalid or incomplete runner groups" >&2; exit 1; }
 fi
 
-if gh_api_checked "orgs/${ORG}/settings/billing/actions" 0; then
-  jq '{total_minutes_used, total_paid_minutes_used, included_minutes, minutes_used_breakdown}' "${TMPDIR_INV}/out.json"
+if gh_api_checked "orgs/${ORG}/settings/billing/actions"; then
+  jq -e 'def count: if type == "number" then . else null end;
+    select(.included_minutes | type == "number") |
+    {total_minutes_used: (.total_minutes_used|count), total_paid_minutes_used: (.total_paid_minutes_used|count),
+     included_minutes: (.included_minutes|count), ubuntu: (.minutes_used_breakdown.UBUNTU|count),
+     windows: (.minutes_used_breakdown.WINDOWS|count), macos: (.minutes_used_breakdown.MACOS|count)}' "$out" 2>/dev/null ||
+    { echo "ACCESS_ERROR: missing billing data" >&2; exit 1; }
 fi
 
 for repo in "${REPOS[@]}"; do
-  echo ""
-  echo "=== ${ORG}/${repo} ==="
-  if ! gh_api_checked "repos/${ORG}/${repo}" 0; then
-    continue
-  fi
-  jq '{full_name, private, default_branch}' "${TMPDIR_INV}/out.json"
+  echo "=== ${repo} ==="
+  base="repos/${ORG}/${repo}"
+  gh_api_checked "$base" || continue
+  jq -e '.private == true' "$out" >/dev/null 2>&1 ||
+    { echo "ACCESS_ERROR: cannot confirm private repository" >&2; exit 1; }
+  gh_api_checked "$base/contents" || continue
+  check_directory
+  cp "$out" "${TMPDIR_INV}/root.json"
 
-  # Verify Contents: Read permission on the repository root BEFORE treating any subpath HTTP 404 as absent.
-  # GitHub can return HTTP 404 on private repo contents when a token has Metadata: Read without Contents: Read.
-  if ! gh_api_checked "repos/${ORG}/${repo}/contents" 0; then
-    continue
-  fi
-  if ! jq -e 'type == "array"' "${TMPDIR_INV}/out.json" >/dev/null 2>&1; then
-    echo "ACCESS_ERROR: repos/${ORG}/${repo}/contents returned unexpected non-array payload" >&2
-    ACCESS_ERRORS=$((ACCESS_ERRORS + 1))
-    continue
-  fi
-
-  echo "--- .trunk/trunk.yaml (redacted summary) ---"
+  echo "--- Trunk summary ---"
   rc=0
-  gh_api_checked "repos/${ORG}/${repo}/contents/.trunk/trunk.yaml" 1 || rc=$?
-  if [[ "${rc}" -eq 0 ]]; then
-    jq -er '.content' "${TMPDIR_INV}/out.json" | base64 -d | summarize_trunk_yaml
-  elif [[ "${rc}" -eq 44 ]]; then
+  gh_api_checked "$base/contents/.trunk/trunk.yaml" 1 || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    summarize_yaml trunk
+  elif [[ "$rc" -eq 44 ]]; then
+    verify_absence .trunk trunk.yaml
     echo '{"present": false}'
   fi
 
-  echo "--- .github/workflows/* (redacted summary) ---"
+  echo "--- Workflow summary ---"
   rc=0
-  gh_api_checked "repos/${ORG}/${repo}/contents/.github/workflows" 1 || rc=$?
-  if [[ "${rc}" -eq 44 ]]; then
+  gh_api_checked "$base/contents/.github/workflows" 1 || rc=$?
+  if [[ "$rc" -eq 44 ]]; then
+    verify_absence .github workflows
     echo '{"workflow_count": 0}'
     continue
-  elif [[ "${rc}" -ne 0 ]]; then
+  elif [[ "$rc" -ne 0 ]]; then
     continue
   fi
 
-  mapfile -t WF_NAMES < <(jq -r '.[] | select(.type == "file" or .type == null) | .name' "${TMPDIR_INV}/out.json")
-  if [[ "${#WF_NAMES[@]}" -eq 0 ]]; then
+  check_directory
+  # Materialize before reading so a failed jq cannot masquerade as an empty list.
+  jq -r '.[] | select(.name | test("\\.ya?ml$"; "i")) |
+    if .type == "file" then .name | @uri else error("unexpected workflow entry") end' "$out" > "${TMPDIR_INV}/names"
+  mapfile -t names < "${TMPDIR_INV}/names"
+  if [[ "${#names[@]}" -eq 0 ]]; then
     echo '{"workflow_count": 0}'
-    continue
   fi
-  for wf in "${WF_NAMES[@]}"; do
-    [[ -z "${wf}" ]] && continue
-    if gh_api_checked "repos/${ORG}/${repo}/contents/.github/workflows/${wf}" 0; then
-      jq -er '.content' "${TMPDIR_INV}/out.json" | base64 -d | summarize_workflow_yaml "${wf}"
+  for name in "${names[@]}"; do
+    if gh_api_checked "$base/contents/.github/workflows/$name"; then
+      summarize_yaml workflow
     fi
   done
 done
 
-if [[ "${ACCESS_ERRORS}" -gt 0 ]]; then
+if [[ "$ACCESS_ERRORS" -gt 0 ]]; then
   echo "ERROR: ${ACCESS_ERRORS} read-only probe(s) failed or were denied." >&2
   exit 1
 fi

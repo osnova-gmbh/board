@@ -225,7 +225,7 @@ def main() -> None:
                 _st = time.strftime("%H:%M")
                 _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
                                   {"label": "where did you stop?", "text": f"Don't continue yet ({_st}). In 3 short lines: what you were doing when the run ended, what's finished, and what's left."}]
-                                 + [dict(o, rec=False) for o in (_t.get("options") or [])])[:4]
+                                 + [dict(o, rec=False) for o in (_t.get("options") or [])])[:textrules.MAX_BUTTONS]
         for _tid in list(store.state["threads"]):
             _last = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m.get("answer") and m.get("state") == "answered"), None)
             if _last and not _last.get("subtitle"):
@@ -244,7 +244,7 @@ def main() -> None:
                 _t["options"] = [{"label": "fix the findings", "rec": True,
                                   "text": f"An independent {_last['review']} review found these must-fix items: {_must} Fix them, re-check, and report."}]
             else:
-                _t["options"] = _s["options"][:3]
+                _t["options"] = _s["options"][:textrules.MAX_BUTTONS]
             if not _t["options"] and not _t.get("complete"):
                 _t["options"] = [{"label": "continue", "rec": True, "text": "Do the next item from your LEFT line now, check it works, and report."}]
         for _t in store.state["threads"].values():   # moved to done by the board, not by the user (the user's close clears complete):

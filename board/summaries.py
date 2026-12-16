@@ -205,7 +205,7 @@ def settle_unfinished(tid: str, t: Any, msg: Any, found: str, ask: str, why: str
     t.pop("escalated", None)
     # the agent's own buttons (best first) answer its own question or name what is left, so they go on the row when
     # it gave any, not the follow-up ideas that came with the withdrawn "complete" or the made-up question
-    own = [] if t.get("kind") == "probe" else buttons.vet(tid, textrules.parse_summary(answer)["options"])[:3]
+    own = [] if t.get("kind") == "probe" else buttons.vet(tid, textrules.parse_summary(answer)["options"])[:buttons.MAX_BUTTONS]
     if ask:
         status.show_need(tid, t, msg, check_latest=False)
         t.pop("parked", None)

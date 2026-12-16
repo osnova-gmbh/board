@@ -200,6 +200,53 @@ class CloudMerge(BoardCase):
             self.assertTrue(future.result(timeout=5)["ok"])
 
 
+    def test_missing_native_push_binding_gives_actionable_fail_closed_remedy(self):
+        self.store.state['threads']['T9'].update(engine='codex', cloudToolEvents=False, cloudSid='remote-session')
+        # A real local push and its generic ownership record cannot substitute
+        # for a matching saved native-cloud launch/command-completion binding.
+        self.assertIn('feat/mine', self.own.of('T9'))
+        result = self.request_merge()
+        self.assertFalse(result['ok'])
+        self.assertIn("not this thread's own", result['reason'])
+        reason = self.cm.refusal('T9', 'osnova-gmbh/board', 12, self.sha)[0]
+        for text in ('same thread', 'fresh feature branch', "user's choice", 'do not replay commands'):
+            self.assertIn(text, reason)
+        self.assertFalse(self.mutations)
+
+    def test_protected_and_shared_branches_refuse_even_with_persisted_claims(self):
+        record = self.own._file('T9')
+        for branch in ('main', 'master', 'staging', 'production', 'prod', 'release', 'release/1', 'release-1'):
+            with self.subTest(branch=branch):
+                if branch != 'main':
+                    self.git(self.repo, 'branch', branch, self.sha)
+                head = self.git(self.repo, 'rev-parse', branch)
+                # Real adversarial/stale disk input: the authorization layer must
+                # reject protected names even when a persisted claim lists them.
+                record.write_text(json.dumps({'branches': [branch], 'pushed': [branch]}), encoding='utf-8')
+                self.assertIn(branch, self.own.of('T9'))
+                self.pr.update(headRefName=branch, headRefOid=head)
+                result = self.request_merge(sha=head)
+                self.assertFalse(result['ok'])
+                self.assertIn("not this thread's own", result['reason'])
+                if branch != 'main':
+                    self.git(self.repo, 'branch', '-D', branch)
+        self.git(self.repo, 'branch', 'shared/team', self.sha)
+        self.git(self.repo, 'remote', 'set-url', 'origin', str(self.remote))
+        self.git(self.repo, 'push', 'origin', 'shared/team')
+        self.git(self.repo, 'remote', 'set-url', 'origin', 'https://github.com/osnova-gmbh/board.git')
+        self.own.record('T7', 'git switch -c shared/team')
+        self.own.record_pushed('T7', 'git push origin shared/team')
+        self.assertEqual(self.git(self.remote, 'rev-parse', 'shared/team'), self.sha)
+        record.write_text(json.dumps({'branches': ['feat/mine', 'shared/team'], 'pushed': ['feat/mine', 'shared/team']}), encoding='utf-8')
+        self.assertIn('shared/team', self.own.of('T7'))
+        self.assertIn('shared/team', self.own.of('T9'))
+        self.pr.update(headRefName='shared/team', headRefOid=self.sha)
+        result = self.request_merge()
+        self.assertFalse(result['ok'])
+        self.assertIn("not this thread's own", result['reason'])
+        self.assertFalse(self.mutations)
+
+
 class Parse(unittest.TestCase):
     def test_request_parser_deduplicates_and_rejects_embedded_or_short_heads(self):
         from board import cloudmerge

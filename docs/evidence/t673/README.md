@@ -444,3 +444,15 @@ step and advanced to the full core suite, confirming the native-dump repair at
 that step; the full Windows job is still pending. Its ordinary Ubuntu UI gate
 failed only the optimistic-menu race described above (51 other browser cases
 passed). That failure is preserved, not reclassified as a pass.
+
+
+## Native ownership and proposal-main reconciliation
+
+Main advanced again to 2edf9f11, including native cloud push-evidence recovery,
+proposal/shortcut behavior, ORCH steering and closing-format changes. These
+upstream changes and their added regression modules are preserved. The sole
+content conflict is the rewritten cloud-merge test module. Both new upstream
+negative guarantees are retained through real tests: a local pushed-branch record
+without native launch/completion binding gives the actionable refusal, and real
+protected/shared branches with persisted stale/duplicate claims remain refused.
+No internal ownership or authorization function is substituted.

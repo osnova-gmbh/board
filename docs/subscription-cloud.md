@@ -76,3 +76,42 @@ Live Antigravity verification on Windows on 14 December 2026 established new clo
 Live Codex verification established cloud creation (`BOARD_CODEX_CLOUD_OK`) and a follow-up on the same cloud UUID returning `Linux` and `/workspace/osnova-gmbh/board`. The separate native client built successfully and all three Rust cloud-policy regression tests passed. The local requirements file was verified byte-for-byte unchanged, with `in_app_updates = false` still present. No separately billed API request was used.
 
 The implementation and tested native client are preserved on an isolated local branch. They have not been merged, deployed to the running board or used to migrate existing chats. Integration must copy the tested cloud-only binary into the live board's `.cloud-clients` folder (or configure its explicit path) and install the Windows `pywinpty` dependency in the board's Python environment.
+
+## Branch ownership evidence (T630)
+
+Native cloud merging requires a saved successful origin-push command from the requesting thread. PR authorship,
+commit/PR dates, branch names, initial branch declarations, answers and green checks do not prove that action.
+The native check reads Board's recorded `usage.jsonl` launch row (exact thread, run and repository, no guessed or
+backfilled context), then the corresponding `logs/<thread>-<run>.jsonl`. A command start and its matching successful
+completion must occur in that same log. Explicit cwd/`git -C` context must resolve to the recorded repository.
+A fork push URL, force push, dry run, compound command, missing completion or quoted/nested event cannot grant it.
+The existing trusted Board launch/log storage is the boundary; no arbitrary log upload or provider-history importer
+is introduced. This does not authenticate files forged by someone who can modify Board's trusted storage.
+
+Two recording failures are covered. An existing empty or legacy ownership cache previously stopped log backfill;
+native verification now reads the saved receipt even when the cache exists. Native verification also previously
+overrode observed command ownership using PR metadata, which could reject real pushes involving older commits or
+accept unrelated work from the same GitHub account. It now uses the saved command evidence instead of those heuristics.
+Verified recovery persists through the normal ownership writer and records the source run, log and tool ID. Repeated
+verification is idempotent. Non-native Claude/Pi/Antigravity command recording and the landing/CI/head gates remain.
+
+Investigation of the pinned [native source](https://github.com/openai/codex/tree/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs)
+also found that `exec/src/remote.rs::run_turn` prints only the thread ID at startup and resumes with
+`exclude_turns: true`. `cloud-client/src/activation.rs` excludes turns from activation. Although
+`cloud-client/src/items.rs::CommandSummary` contains real command and result fields,
+`app-server-client/src/cloud_backend/events.rs::item_summary` explicitly drops `CommandExecution(_)` with
+`return None`. A stream containing only commentary cannot be reconstructed into command evidence. Saved `run.json`
+launch configuration contains no remote execution receipt.
+
+This isolated checkout contains no saved creation/push runs for T584 (board-app PR 11) or T911 (cogit-core PR 243).
+Their ownership remains an explicit evidence gap; neither is attributed by this repair. On the machine holding the
+trusted data, the normal native ownership check can recover matching saved receipts after this code is deployed.
+If receipts or their launch binding are absent, it fails closed: continue the same thread through a command-reporting
+runner, create and push a fresh feature branch carrying the task commits, then open its PR and wait for green.
+Selecting local execution remains the user's choice. Do not replay commands or edit ownership files to claim a branch.
+
+Behavioral verification uses actual Git creation and successful pushes to disposable bare repositories, with a
+network-free transport mapping for the test GitHub origin. Tests serialize the executed commands and real results,
+then exercise saved recovery, stale caches, replay/mismatch rejection, thread/run/repository binding, protected/shared
+branches, forks and the existing HTTP landing gate. No live registry or blocked PR is modified. Code scope is ownership
+provenance and diagnostics; no prompts, cloud resume, permission matching, repository rules or landing routes change.
