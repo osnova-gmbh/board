@@ -223,9 +223,9 @@ def thread_now(tid: str) -> str:
         return f"{tid}: proposed by an agent and not started; it waits for the user's start or discard click on its row."
     if t.get("complete"):
         return f"{tid}: finished by the board's check; \"accept as done\" is on its row."
-    aside, until = "", store.ts(t.get("snoozeUntil"))
-    if until > time.time():
-        day = "%H:%M" if time.localtime(until)[:3] == time.localtime()[:3] else "%d %b, %H:%M"
+    aside, until, now = "", store.ts(t.get("snoozeUntil")), time.time()
+    if until > now:
+        day = "%H:%M" if time.localtime(until)[:3] == time.localtime(now)[:3] else "%d %b, %H:%M"
         aside = (f" The user put it aside until {time.strftime(day, time.localtime(until))}: don't push it and don't "
                  "ask about it before then.")
     park = t.get("parked") or {}
