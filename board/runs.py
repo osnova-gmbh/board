@@ -131,6 +131,9 @@ def launch(tid, msg, args, cwd, prompt=None):
         t.pop("parked", None)                # it runs again: no longer waiting
         msg.update(state="running", startedAt=store.now(), live="",
                    answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
+        _start_cloud = cloud.provider(t) if t.get("cloud") else ""
+        _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
+        _run_account_gen[run_id] = continuity.account_generation(_start_eng)
     usage.record_start(tid, run_id, t, msg, **facts)     # the run ledger (board/usage.py)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -213,6 +216,7 @@ def counts_locally(tid, t) -> bool:
 
 
 _local_running_count = 0
+_run_account_gen: dict[str, int] = {}
 
 
 def local_running(but="") -> int:
@@ -552,6 +556,9 @@ def _start_run(tid, msg):
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
         msg.update(state="running", startedAt=store.now(), live="",
                    answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
+        _start_cloud = cloud.provider(t) if t.get("cloud") else ""
+        _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(t.get("engine") or engines.CLAUDE))
+        _run_account_gen[run_id] = continuity.account_generation(_start_eng)
     usage.record_start(tid, run_id, t, msg, **facts)  # the run ledger (board/usage.py): what its command line asks for
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -1119,6 +1126,14 @@ def _read_run(
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     cloud_run = bool(store.state["threads"][tid].get("cloud"))
+    with store.lock:
+        _t_start = store.state["threads"].get(tid) or {}
+        _start_cloud = cloud.provider(_t_start) if _t_start.get("cloud") else ""
+        _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(_t_start.get("engine") or engines.CLAUDE))
+        run_account_gen = _run_account_gen.pop(run_id, None)
+        if run_account_gen is None and not resume:
+            run_account_gen = continuity.account_generation(_start_eng)
+        run_started_at = str(msg.get("startedAt") or ("" if resume else store.now()))
     local_codex = not cloud_run and engines.engine_of(store.state["threads"][tid]) == engines.CODEX
     sandbox_down = False
     cloud_driver = engines.get(engines.CLOUD)
@@ -1632,7 +1647,8 @@ def _read_run(
             t.pop("autoContinue", None)
             t.pop("limit", None)
         if msg.get("state") == "answered":
-            continuity.clear(eng)            # the engine's account works: it is in again for every thread
+            gen_for_eng = run_account_gen if continuity.account(eng) == continuity.account(_start_eng) else None
+            continuity.clear(eng, started_gen=gen_for_eng, started_at=run_started_at)  # only clear if no newer outage started after this run began
         if closed or moved:
             pass                             # closed by the user while stopping, or moved to the next engine
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
