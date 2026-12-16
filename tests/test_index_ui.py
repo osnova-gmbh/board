@@ -1950,7 +1950,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
         run_state = "running" if status == "working" else "idle"
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
-            "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
+            "const $=()=>el; let sel='T1', sending=false, connected=true; const outbox=[], pendingAtt={};",
             "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
             f"const view='{view}';",
             "const setTimeout=()=>{};",
