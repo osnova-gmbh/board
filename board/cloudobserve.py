@@ -92,8 +92,10 @@ def observe(tid, exe):
         if not record.get("session"):
             record = {**record, "session": session}
         cwd = t["cwd"]
-        waiting_since = next((m.get("remoteWait") for m in store.state["messages"]
-                              if m["thread"] == tid and m.get("id") == record["message"]), None)
+        waiting_since = next((m.get("remoteWait") for m in reversed(store.state["messages"])
+                              if m["thread"] == tid and m.get("state") == "queued" and m.get("remoteWait")
+                              and not m.get("dropped")
+                              and record["message"] in (m.get("id"), m.get("supersedes"), m.get("deliveryId"))), None)
     args = [record["session"]]
     if record.get("turn"):
         args.append(record["turn"])
@@ -215,7 +217,8 @@ def worker():
     global _cursor
     try:
         with store.lock:
-            waiting = {m["thread"] for m in store.state["messages"] if m.get("remoteWait")}
+            waiting = {m["thread"] for m in store.state["messages"]
+                       if m.get("remoteWait") and not m.get("dropped") and not store.message_finished(m)}
             ids = [tid for tid, t in store.state["threads"].items() if t.get("cloud") and cloud.provider(t) == "codex"
                    and t.get("run") != "running" and t.get("status") != "done" and not t.get("hold") and t.get("runId")]
         if not ids:

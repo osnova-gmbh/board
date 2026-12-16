@@ -120,18 +120,20 @@ def recheck_complete_at_start(wait: bool = False):
     """At startup: every thread still marked complete whose latest answer (or its summary) asks the user or lists
     open work loses the mark, also while it runs (its next result is judged fresh anyway). A waiting thread whose
     question the board once made up itself is judged again too."""
-    for tid, t in list(store.state["threads"].items()):
-        if t.get("complete"):
-            last = last_answer(tid)
-            if last:
-                uncomplete_if_open(last, at_start=True)
+    with store.lock:
+        to_check = [last for tid, t in list(store.state["threads"].items())
+                    if t.get("complete") and (last := last_answer(tid)) is not None]
+    for last in to_check:
+        uncomplete_if_open(last, at_start=True)
     recheck_made_up_questions()
     # text from before this check existed: give it its buttons, or drop it. The git checks run side by side in the
     # background, so a slow folder never holds up the board's start.
     def match_all() -> None:
         import concurrent.futures
+        with store.lock:
+            tids = list(store.state["threads"])
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(buttons.match_decision_buttons, list(store.state["threads"])))
+            list(pool.map(buttons.match_decision_buttons, tids))
     worker = threading.Thread(target=match_all, daemon=True)
     worker.start()
     if wait:

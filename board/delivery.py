@@ -28,59 +28,104 @@ def pending(tid):
     return False
 
 
-def dismiss(tid):
+def dismiss(tid, *, release_guard=True):
     """User moved tid to done: dismiss pending/undelivered owner instructions and clear any non-running guard."""
     for m in store.state["messages"]:
         if m.get("thread") != tid or m.get("dropped") or not owner(m):
             continue
         if m.get("state") in ("queued", "running", "steering", "steered", "pending", "intake", "failed"):
             m["dropped"] = True
-            for field in ("remoteWait", "blockingTurn", "alerted"):
-                m.pop(field, None)
-            if m.get("state") in ("queued", "pending", "intake"):
-                m["state"] = "stopped"
+            if not store.message_finished(m):
+                for field in ("remoteWait", "blockingTurn", "alerted"):
+                    m.pop(field, None)
+                if m.get("state") in ("queued", "pending", "intake"):
+                    m["state"] = "stopped"
     t = store.state["threads"].get(tid) or {}
     t.pop("undelivered", None)
     if str(t.get("needs") or "").startswith(("Undelivered instruction", WAIT, cloudturns.WAIT)):
         t["needs"] = ""
+    guard_job = (tid, str(t.get("runId") or "done")) if tid not in store.procs else None
+    if release_guard and guard_job is not None:
+        release_dismissed_guard(*guard_job)
+    return guard_job
+
+
+def release_dismissed_guard(tid, run_id="done"):
+    """Archive a non-running cloud guard on user Done. Runs disk I/O outside store.lock."""
     path = cloudturns.guard(tid)
-    if path.exists() and tid not in store.procs:
-        archive = cloudturns.abandoned_run(path, str(t.get("runId") or "done"))
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        dest = archive if not archive.exists() else archive.with_name(f"{archive.name}-{time.time_ns()}")
-        cloudturns._write_json(path / "released.json", {"reason": "user-done", "at": store.now()})
+    if not path.exists():
+        return
+    with store.lock:
+        if tid in store.procs:
+            return
+    archive = cloudturns.abandoned_run(path, run_id or "done")
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    dest = archive if not archive.exists() else archive.with_name(f"{archive.name}-{time.time_ns()}")
+    cloudturns._write_json(path / "released.json", {"reason": "user-done", "at": store.now()})
+    try:
         path.rename(dest)
+    except FileNotFoundError:
+        pass
+
+
+def _matches_message(record, msg):
+    rid = record.get("message")
+    return bool(rid and rid in (msg.get("id"), msg.get("supersedes"), msg.get("deliveryId")))
 
 
 def backfill():
+    """Recover refused cut-off messages, clear retired remoteWait markers, and surface undelivered owner instructions.
+    Performs guard/request.json disk reads outside store.lock when called unlocked."""
+    cutoff_checks = []
+    retire_checks = []
+    with store.lock:
+        for m in reversed(store.state["messages"]):
+            tid = m["thread"]
+            thread = store.state["threads"].get(tid) or {}
+            if thread.get("cutOff") == m.get("id") and m.get("answer") == store.CUT_OFF_ANSWER:
+                cutoff_checks.append((m, tid, dict(thread), dict(m)))
+            if m.get("remoteWait") and not store.message_finished(m):
+                retire_checks.append((m, tid, str(thread.get("runId") or "")))
+    rejected_map = {}
+    for m, tid, t_snap, m_snap in cutoff_checks:
+        rec = rejected(tid, t_snap, m_snap)
+        if rec:
+            rejected_map[id(m)] = rec
+    retired_ids = set()
+    for m, tid, run_id in retire_checks:
+        g = cloudturns.guard(tid)
+        if not g.exists() and cloudturns.retired(g, run_id):
+            retired_ids.add(id(m))
     answered = set()
     lost: dict[str, list[str]] = {}
     excerpt = {}
-    for m in reversed(store.state["messages"]):
-        tid = m["thread"]
-        thread = store.state["threads"].get(tid) or {}
-        if thread.get("cutOff") == m.get("id") and m.get("answer") == store.CUT_OFF_ANSWER and rejected(tid, thread, m):
-            m["state"] = "queued"
-            wait(tid, thread, m)
-        if m.get("remoteWait") and not cloudturns.guard(tid).exists() and cloudturns.retired(cloudturns.guard(tid), thread.get("runId", "")):
-            m.pop("remoteWait")
-        key = (tid, m.get("text"), repr(m.get("attachments")))
-        if m.get("state") == "answered":
-            answered.add(key)
-        elif (m.get("state") == "failed" and owner(m) and not m.get("dropped") and key not in answered
-              and re.search(r"active turn|thread/resume failed", m.get("answer") or "", re.I)):
-            lost.setdefault(tid, []).append(str(m["id"]))
-            excerpt[tid] = textrules.short(m.get("text") or "", 160)
-    for tid, item in store.state["threads"].items():
-        if tid not in lost:
-            item.pop("undelivered", None)
-    for tid, ids in lost.items():
-        t = store.state["threads"].get(tid)
-        if t and t.get("undelivered") != ids:
-            t.update(undelivered=ids, complete=False, claimsDone=False,
-                     needs="Undelivered instruction · " + ", ".join(reversed(ids)) + " · " + excerpt[tid])
-            if t.get("status") == "done":
-                t["status"] = "need"
+    with store.lock:
+        for m in list(reversed(store.state["messages"])):
+            tid = m["thread"]
+            thread = store.state["threads"].get(tid) or {}
+            rec = rejected_map.get(id(m))
+            if rec is not None and thread.get("cutOff") == m.get("id") and m.get("answer") == store.CUT_OFF_ANSWER:
+                wait(tid, thread, m, record=rec, allow_cut_off=True)
+            if id(m) in retired_ids and m.get("remoteWait") and not store.message_finished(m):
+                for field in ("remoteWait", "blockingTurn", "alerted"):
+                    m.pop(field, None)
+            key = (tid, m.get("text"), repr(m.get("attachments")))
+            if m.get("state") == "answered":
+                answered.add(key)
+            elif (m.get("state") == "failed" and owner(m) and not m.get("dropped") and key not in answered
+                  and re.search(r"active turn|thread/resume failed", m.get("answer") or "", re.I)):
+                lost.setdefault(tid, []).append(str(m["id"]))
+                excerpt[tid] = textrules.short(m.get("text") or "", 160)
+        for tid, item in store.state["threads"].items():
+            if tid not in lost:
+                item.pop("undelivered", None)
+        for tid, ids in lost.items():
+            t = store.state["threads"].get(tid)
+            if t and t.get("undelivered") != ids:
+                t.update(undelivered=ids, complete=False, claimsDone=False,
+                         needs="Undelivered instruction · " + ", ".join(reversed(ids)) + " · " + excerpt[tid])
+                if t.get("status") == "done":
+                    t["status"] = "need"
 
 
 def rejected(tid, t, msg):
@@ -90,19 +135,28 @@ def rejected(tid, t, msg):
         return None
     if (isinstance(record, dict) and record.get("status") == "refused-active"
             and record.get("thread") == tid and record.get("run") == t.get("runId")
-            and record.get("message") == msg.get("id") and record.get("provider") == "codex"
+            and _matches_message(record, msg) and record.get("provider") == "codex"
             and record.get("session") and record["session"] == t.get("cloudSid")
             and not record.get("turn") and not record.get("client_message")):
         return record
     return None
 
 
-def wait(tid, t, msg):
-    if msg.get("state") == "stopped" or not rejected(tid, t, msg):
+def wait(tid, t, msg, *, record=None, allow_cut_off=False):
+    if msg.get("state") == "stopped" and not (
+        allow_cut_off and t.get("cutOff") == msg.get("id") and msg.get("answer") == store.CUT_OFF_ANSWER
+    ):
         return False
+    if record is None:
+        record = rejected(tid, t, msg)
+    if not record:
+        return False
+    delivery_id = msg.get("deliveryId") or msg["id"]
+    if store.message_finished(msg) and (allow_cut_off or store.is_committed_finished(msg)):
+        store.preserve_finished(msg, carry_authority=True)
     for field in ("answer", "answeredAt", "brokeOff", "limit", "live", "stalled"):
         msg.pop(field, None)
-    msg.update(state="queued", remoteWait=time.time(), deliveryId=msg.get("deliveryId") or msg["id"])
+    msg.update(state="queued", remoteWait=time.time(), deliveryId=delivery_id)
     t.update(status="working", needs=WAIT, complete=False, claimsDone=False)
     for field in ("limit", "autoContinue", "cutOff"):
         t.pop(field, None)
@@ -118,7 +172,9 @@ def resolve(tid, info, record, data, ready):
     """Only retire the refused launch. No answer from a different turn belongs to this message."""
     from . import continuity
     t = store.state["threads"][tid]
-    msg = next((m for m in store.state["messages"] if m["thread"] == tid and m["id"] == record["message"]), None)
+    msg = next((m for m in reversed(store.state["messages"])
+                if m["thread"] == tid and m.get("state") == "queued" and m.get("remoteWait")
+                and _matches_message(record, m)), None)
     if (not msg or msg["state"] != "queued" or not msg.get("remoteWait") or rejected(tid, t, msg) != record
             or info.get("run") != record.get("run") or not t.get("cloud") or t.get("hold") or t.get("held")):
         return
