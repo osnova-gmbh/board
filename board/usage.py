@@ -486,7 +486,10 @@ class TokenCount:
 
     def add(self, model: str, n_in: int, n_cw: int, n_out: int, n_cr: int, usd: float | None) -> None:
         r = self.use.setdefault(model, _use_row(model, 0, 0, 0, 0, None))
-        r["in"] += int(n_in); r["cw"] += int(n_cw); r["out"] += int(n_out); r["cr"] += int(n_cr)
+        r["in"] += int(n_in)
+        r["cw"] += int(n_cw)
+        r["out"] += int(n_out)
+        r["cr"] += int(n_cr)
         if usd is not None:
             r["usd"] = round((r["usd"] or 0.0) + float(usd), 6)
 
