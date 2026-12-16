@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 
-from . import cloudmerge, config, events, fence, ghcalls, ownbranches, policy, pr_recovery, reviewgate, store, threads, trunk_webhooks
+from . import cloudmerge, config, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, reviewgate, status, store, threads, trunk_webhooks
 
 BOARD_REPO = "osnova-gmbh/board"
 EXCLUDED_CLIENT_REPOS = {"opera"}
@@ -124,11 +124,20 @@ def evidence(repo, cwd, p, reason):
     return fence.block("GitHub evidence", "\n".join(lines)[:3000], fence.new_marker()) if lines else ""
 
 
-def idle(tid):
+def idle(tid, *, allow_parked=False):
     from . import ciwatch
     t = store.state["threads"].get(tid) or {}
-    return not tid or (bool(t) and not ciwatch.running(tid) and t.get("status") != "need"
-                       and not any(t.get(k) for k in ("hold", "held", "waitingReview", "waitingProbe", "waitFor", "parked", "slotWait")))
+    if not tid:
+        return True
+    if not t or ciwatch.running(tid) or t.get("status") == "done" or status.asks_user(tid, t):
+        return False
+    if any(t.get(k) for k in ("hold", "held", "waitingReview", "waitingProbe", "waitFor", "slotWait")):
+        return False
+    parked = t.get("parked")
+    if parked:
+        if not allow_parked or not isinstance(parked, dict) or parked.get("on") not in ("orchestrator", "outside"):
+            return False
+    return True
 
 
 def repair(repo, cwd, p, reason, key, tid):
@@ -184,7 +193,7 @@ def queue(repo, cwd, p, tid):
         threads.enqueue(tid, f"Review https://github.com/{repo}/pull/{number} at {head}.",
                         auto=True, review=gate["review"], recoveryHead=head, recoveryPr=number, recoveryRepo=repo)
         return False
-    if gate.keys() & {"stop", "checks_required"}:
+    if gate.get("stop"):
         return False
     with policy.gh_memo(timeout_s=30.0):
         info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
@@ -206,20 +215,33 @@ def queue(repo, cwd, p, tid):
         if parsed["status"] in ("removed", "failed"):
             repair(repo, cwd, p, "Trunk ejection", f"{repo}#{number}", tid)
             return False
-        mode = "trunk-direct" if repo == BOARD_REPO else "direct"
-        # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
-        if mode == "direct" and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
-            return False
+        if gate.get("checks_required"):
+            checks = policy.latest_checks(info.get("statusCheckRollup"))
+            if reviewgate.ci_of(checks) != "green" or not any(
+                    c.get("conclusion") == "SUCCESS" or c.get("state") == "SUCCESS" for c in checks):
+                return False
         if policy.repo_identity(cwd) != repo or not own(repo):
             return False
         rules = [r for r in policy.rules_for(cwd, repo) if "admin-merge" in r["allow"]]
+        settings = config.settings()
+        explicit_mq = bool(os.getenv("BOARD_MERGE_QUEUE")) or (
+            isinstance(settings.get("merge_queue"), dict)
+            and any(k.lower() == repo.lower() for k in (settings["merge_queue"].get("repos") or {}))
+        ) or ("merge_queue" in settings and not isinstance(settings.get("merge_queue"), dict))
+        if explicit_mq or repo != BOARD_REPO:
+            mode = mergequeue.mode_for(repo, settings, pr_info=info)
+        else:
+            mode = "trunk-direct" if mergequeue.trunk_direct_for(repo, {**settings, "merge_queue": "trunk-direct"}) else "trunk"
+        # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
+        if mode == "direct" and not rules and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
+            return False
         why, _ = cloudmerge.landing_gate(repo, number, head, cwd, p["baseRefName"], rules, info, mode, info)
     if why:
         if "does not contain the current" in why:
             repair(repo, cwd, p, "behind base with overlapping changes", f"{repo}#{number}", tid)
         return False
     with store.lock:
-        if not enabled() or not idle(tid):
+        if not enabled() or not idle(tid, allow_parked=True):
             return False
     return cloudmerge.land_verified(tid, repo, number, head, cwd, mode, info)["ok"]
 
@@ -260,11 +282,10 @@ def sweep(repo, w, prs, now):
             hanging[key] = {"line": f"{key} {reason}, inactive {int(age/60)} min", "sig": sig, "owner": tid, "sweep": True, "notified": notified}
             if reason == "Trunk ejection":
                 sent.pop(key, None)
-            if not budget or not idle(tid):
+            if not budget or not idle(tid, allow_parked=(reason == "green and unqueued")):
                 continue
             if reason != "green and unqueued" and tid and store.state["threads"][tid].get("adoptedHead") == pr["head"]:
                 continue
-            budget -= 1
             turns[repo] = start + i + 1
         if not own(repo):
             return
@@ -276,6 +297,7 @@ def sweep(repo, w, prs, now):
             continue
         if not tid and ownbranches.claimed_elsewhere("", pr["branch"]):
             continue
+        budget -= 1
         if reason == "green and unqueued":
             if queue(repo, w["cwd"], p, tid):
                 with store.lock:
