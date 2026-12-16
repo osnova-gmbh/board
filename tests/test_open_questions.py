@@ -20,7 +20,6 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import browser_fixture
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_index_ui import NODE, PAGE, const, func
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -33,7 +32,7 @@ NO_SANDBOX = [] if os.name == "nt" else ["--no-sandbox"]
 HELPERS = "\n".join([
     "let S={threads:{},messages:[],permissions:[]}; let dismissed=new Set();",
     "const isOrch=t=>!!t&&t.id==='ORCH';",
-    const("esc"), const("junkOpt"), const("optTargets"), func("orchSettled"), const("askKey"), const("sameAsk"),
+    const("esc"), const("junkOpt"), const("optTargets"), const("askKey"), const("sameAsk"),
     const("ownMsg"), func("qFate"), func("dupOpts"), func("rowHide"), const("qGone"),
     const("qEls"), const("qId"), func("nextQ"), const("dockLine"),
 ])
