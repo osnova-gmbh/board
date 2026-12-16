@@ -8,10 +8,10 @@ Only production browser code/styles changed; no files under `prompts/`, no agent
 
 - `static/board.js:117`: “Parse source tokens before generating HTML: raw HTML is always text, never markup.” Inline formatting operates on source before HTML generation, with escaped output and allowlisted destinations. Repository destinations use the existing file discovery/reader; Windows links retain the open action and thread links retain `data-go`.
 - `static/board.js:156`: “Block parsing is recursive for list items and quotes, and never accepts HTML.” Adds compact h3–h6, lists, quotes, rules, fences with language labels and aligned tables.
-- `static/board.js:755`: summary output now calls `${mdb(m.summary)}`; reply summaries use `${mdb(rep.summary)}` at line 745. Screens calls `${mdb(s.lines.join("\n"))}` at line 1892. User text passes through block rendering while preserving attachments at line 1407.
-- `static/board.css:703`: “Continuous editorial Markdown; palette variables follow light and html.dark.” Structural spacing, code/table scroll and bounded preview styling use theme variables. Phone thread-table column hiding is overridden for Markdown tables.
+- `static/board.js:755`: summary output now calls `${mdb(m.summary)}`; reply summaries use `${mdb(rep.summary)}` at line 745. Screens calls `${mdb(s.lines.join("\n"))}` at line 1890. User text passes through block rendering while preserving attachments at line 1407.
+- `static/board.css:701`: “Continuous editorial Markdown; palette variables follow light and html.dark.” Structural spacing, code/table scroll and bounded preview styling use theme variables. Phone thread-table column hiding is overridden for Markdown tables.
 
-## Checks
+## Feature checks before synchronizing main
 
 - `node --check static/board.js`: passed.
 - `npm run lint`: passed.
@@ -37,9 +37,15 @@ Visual review: inspected captures for each view/theme/width and sampled both rec
 
 Queue/restart/dispatch changes are outside this renderer task. Existing browser regression contracts cover settings restart persistence and thread flows; no production queue was mutated.
 
-Validated production source SHA256:
+Recorded production source SHA256 before synchronizing main:
 
 - board.js: `53824d6ec26267f26a580b62e55597be6740ba9f0d3c3c52e0b97dace22dedb5`
 - board.css: `f333fef7b4048d1bdb4845520745b68bd7829b811162df878084d4ea57ea7e55`
 
 Final head status is recorded by the PR's GitHub checks; landing is requested only after those checks finish successfully.
+
+## Main synchronization
+
+Merged `786ecf54fc20f330a3d2dd14cc0e927f30017f27` into the feature branch after main changed overlapping browser assets. Git merged cleanly; Markdown source references above remain valid. Syntax, ESLint, encoding and Ruff passed immediately after the merge; full local suites and CI were rerun on the combined tree. Final counts and head-pinned status are reported in PR #700 and the thread's closing report.
+
+One preceding CI run timed out in `test_status_and_routing.Parked.test_a_later_finished_answer_can_be_accepted` while waiting for backend decision state, before asserting any Markdown behavior. It had passed in the full local run and the preceding CI run. The whole routing test module was rerun for diagnosis; no backend assertion was disabled or changed by this task.
