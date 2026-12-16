@@ -17,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
+from board.db import SqliteBoardStore
 from scale_state_500 import INTERNAL, PARENT, build
 
 OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
@@ -521,11 +522,11 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         assert outcome.status == 200 and outcome.json()["submitted"] is False
         assert outcome.json()["remote_status"] == "unknown" and outcome.json()["held"] is True
         assert dialogs == ["prompt", "confirm"]
-        saved = json.loads(path.read_text(encoding="utf-8"))
+        saved = SqliteBoardStore(tmp_path / "board.db").read_state()
+        assert saved is not None
         assert saved["threads"]["T509"]["hold"]["stop"] is True
         assert saved["threads"]["T509"]["hold"]["why"] == "wait for my decision"
-        live_state = context.request.get(url + "/api/state").json()
-        assert next(m for m in live_state["messages"] if m["id"] == "queued-native-work")["state"] == "stopped"
+        assert next(m for m in saved["messages"] if m["id"] == "queued-native-work")["state"] == "stopped"
         assert saved["threads"]["T509"]["cloudSid"] == "remote"
         assert not guard.exists()
         archive = guard.parent / "abandoned" / (guard.name + "-" + hashlib.sha256(b"r1").hexdigest())
