@@ -110,7 +110,7 @@ def _completed_pushes(ev: Any, pending: dict[str, str]) -> list[str]:
                 continue
             tid_key = str(block.get("tool_use_id") or "")
             cmd = pending.pop(tid_key, "") if tid_key else ""
-            if cmd and block.get("is_error") is not True:
+            if cmd and block.get("is_error") is False:
                 succeeded.append(cmd)
     elif ty == "item.completed" and isinstance(ev.get("item"), dict):
         it = ev["item"]
@@ -119,10 +119,11 @@ def _completed_pushes(ev: Any, pending: dict[str, str]) -> list[str]:
             cmd = (pending.pop(iid, "") if iid else "") or (it.get("command") if isinstance(it.get("command"), str) else "")
             ec = it.get("exit_code") if "exit_code" in it else it.get("exitCode")
             st = str(it.get("status") or "").lower()
-            ok = (ec in (None, 0)) and st not in ("failed", "error", "cancelled", "canceled")
+            ok = type(ec) is int and ec == 0 and st in ("", "completed")
             if cmd and ok:
                 succeeded.append(cmd)
-    return succeeded
+    # A shell exit status cannot prove each push in a compound command succeeded.
+    return [cmd for cmd in succeeded if len(policy.pieces(cmd)) == 1]
 
 
 class PushTracker:
