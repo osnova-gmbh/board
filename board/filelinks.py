@@ -305,7 +305,8 @@ def _text(raw: bytes) -> tuple[str, bool] | None:
         return None                                  # not a text file
     cut = len(raw) > MAX_BYTES
     try:
-        return codecs.getincrementaldecoder("utf-8")().decode(raw[:MAX_BYTES], final=not cut), cut
+        text = codecs.getincrementaldecoder("utf-8")().decode(raw[:MAX_BYTES], final=not cut)
+        return text.replace("\r\n", "\n").replace("\r", "\n"), cut
     except UnicodeDecodeError:
         return None
 
