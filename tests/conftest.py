@@ -86,20 +86,42 @@ def _own_board(request):
     yield
 
 
+_SCENARIO_SNAPSHOTS = {
+    # These module-scoped synthetic boards reset memory and reuse message IDs.
+    # Dedicated disk/HTTP fixtures own their database lifecycle separately.
+    "test_batches.py", "test_cloud_threads.py", "test_cloud_turn_reconnect.py", "test_continuity.py",
+    "test_decide_and_ask.py", "test_decision_engine.py", "test_fewer_questions.py", "test_limits.py",
+    "test_orch_discard.py", "test_orch_intake.py", "test_policy_flow.py", "test_queue_delivery.py",
+    "test_queued_message_and_card.py", "test_review_engine_fallback.py", "test_review_gate.py",
+    "test_review_limit.py", "test_scenarios.py", "test_status_and_routing.py", "test_steering.py",
+    "test_stop_projection.py", "test_t649_reviews.py", "test_undecided_answers.py", "test_wait_and_prose_close.py",
+    "test_yes_from_words.py",
+}
+
+
 @pytest.fixture(autouse=True)
 def _own_snapshot(request):
     # Legacy scenario suites reset their in-memory dictionaries and reuse IDs
     # such as m0 in each test. Clear their previous real snapshot between cases:
     # an earlier test's finished history must not become the next case's input.
     # Use the real store's supported clear operation, not a bypass of its guard.
+    if request.path.name not in _SCENARIO_SNAPSHOTS:
+        return
     mods = _BOARDS.get(str(request.path), {})
     config = mods.get("board.config")
     db = mods.get("board.db")
+    store = mods.get("board.store")
     if config is not None and db is not None:
         path = config.STATE_FILE.with_name("board.db")
         if path.exists():
             assert path.resolve().is_relative_to(pathlib.Path(tempfile.gettempdir()).resolve()), "test data must be temporary"
-            db.SqliteBoardStore(path).write_state({})
+            # Retire any snapshot captured by the previous case before waiting
+            # for the same disk mutex used by the real asynchronous writer.
+            with store.lock:
+                store._save_generation += 1
+                store._dirty.clear()
+            with store._disk:
+                db.SqliteBoardStore(path).write_state({})
 
 
 # Nothing a test does may end the test process: an os._exit, a signal to itself or a kill of its own process id would
