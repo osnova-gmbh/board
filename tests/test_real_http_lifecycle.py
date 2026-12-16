@@ -191,7 +191,7 @@ class Lifecycle(BoardCase):
             self.assertEqual(self.api('policy', {'preset': 'strict'})['policy']['preset'], 'strict')
         self.assertEqual(json.loads(policy.read_text(encoding='utf-8'))['preset'], 'strict')
 
-    def test_restart_refuses_a_run_whose_process_identity_cannot_be_recovered(self):
+    def test_update_refuses_a_run_whose_process_identity_cannot_be_recovered(self):
         thread = self.store.state['threads']['T']
         thread.update(run='running', runId='lost-process')
         thread.pop('pid', None)

@@ -54,7 +54,7 @@ finally:
 '''
 
 
-class ServerRestart(HTTPBoard):
+class FullBoard(HTTPBoard):
     def setUp(self):
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='board-restart-http-')))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('BOARD_')}
@@ -119,6 +119,9 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
                 time.sleep(.05)
         return None
 
+
+
+class ServerRestart(FullBoard):
     def test_real_restart_preserves_cookie_and_canonical_state_and_releases_old_port_lock(self):
         before_pid = self.until(self.server_pid, lambda pid: isinstance(pid, int))
         self.request('/api/threads/rename', {'thread': 'T5', 'title': 'durable before restart'})
