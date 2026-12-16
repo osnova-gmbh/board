@@ -4,7 +4,7 @@ import subprocess
 from typing import Any
 from collections.abc import Callable
 from . import agents, brakes, config, continuity, limits, store, textrules
-from .engines import claude, codex, oneshot, pi
+from .engines import antigravity, claude, codex, oneshot, pi
 from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
@@ -80,11 +80,20 @@ def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     return pi.ENGINE.ask(prompt, cwd, effort=effort())
 
 
+def run_engine_antigravity(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """The decider on Antigravity in plan mode without tool permissions (board/engines/antigravity.py)."""
+    return antigravity.ENGINE.ask(prompt, cwd, summary_thread="decider")
+
+
 ENGINE = run_engine
 # when Codex hits its usage limit, the decision is asked once more on Claude (read-only tools); None turns that off
 ENGINE_FALLBACK: Callable[[str, str], tuple[str, dict[str, Any]]] | None = run_engine_claude
 # the other engines the decider can fall back to by the user's "decider" order (board-settings.json "continuity")
-FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {"codex": run_engine_codex, "pi": run_engine_pi}
+FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {
+    "codex": run_engine_codex,
+    "antigravity": run_engine_antigravity,
+    "pi": run_engine_pi,
+}
 
 
 def engine_failure(text: str, info: dict[str, Any]) -> str:

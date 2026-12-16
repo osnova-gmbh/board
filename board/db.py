@@ -732,6 +732,21 @@ class SqliteBoardStore:
                 (f"msg:{thread_hash}-{msg_hash}",),
             ).fetchone() is not None
 
+    def get_cloud_message_receipt(self, thread_hash: str, msg_hash: str) -> dict[str, Any] | None:
+        """Return the stored JSON receipt for a completed cloud message, or None."""
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT payload_json FROM runs WHERE id=? AND kind='message'",
+                (f"msg:{thread_hash}-{msg_hash}",),
+            ).fetchone()
+            if not row or not row[0]:
+                return None
+            try:
+                record = json.loads(row[0])
+            except ValueError:
+                return None
+            return record if isinstance(record, dict) else None
+
     def cloud_run_retired(self, thread_hash: str, run_hash: str) -> bool:
         with self._connection() as con:
             return con.execute(
