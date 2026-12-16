@@ -600,8 +600,8 @@ class Cloud(Base):
         self.addCleanup(setattr, ownbranches, "of", ownbranches.of)
         ownbranches.of = REAL_OWNBRANCHES_OF
         tid1 = "TB1"
-        ownbranches.record(tid1, "git push -u origin feat/zeta-old")
-        ownbranches.record(tid1, "git push -u origin feat/alpha-new")
+        ownbranches.record_pushed(tid1, "git push -u origin feat/zeta-old")
+        ownbranches.record_pushed(tid1, "git push -u origin feat/alpha-new")
         t1 = self.thread(tid1, engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-rec-1")
         msg1 = self.message(tid1)
         self.run_ends(msg1, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid=tid1)
@@ -610,14 +610,125 @@ class Cloud(Base):
         # Re-pushing an older branch promotes it to newest
         store.state.pop("accounts", None)
         tid2 = "TB2"
-        ownbranches.record(tid2, "git push -u origin feat/zeta-old")
-        ownbranches.record(tid2, "git push -u origin feat/alpha-new")
-        ownbranches.record(tid2, "git push -u origin feat/zeta-old")
+        ownbranches.record_pushed(tid2, "git push -u origin feat/zeta-old")
+        ownbranches.record_pushed(tid2, "git push -u origin feat/alpha-new")
+        ownbranches.record_pushed(tid2, "git push -u origin feat/zeta-old")
         t2 = self.thread(tid2, engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-rec-2")
         msg2 = self.message(tid2)
         self.run_ends(msg2, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid=tid2)
         self.assertEqual(t2["movedFrom"]["branch"], "feat/zeta-old")
         self.assertIn("git fetch origin feat/zeta-old", runs.opening(tid2, msg2))
+
+    def test_cloud_failover_tracks_successful_pushes_separately_from_branch_creation_and_failed_pushes(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["codex", "antigravity", "claude"]
+        self.addCleanup(setattr, ownbranches, "of", ownbranches.of)
+        ownbranches.of = REAL_OWNBRANCHES_OF
+
+        def run_events(tid: str, msg: dict, raw_events: list[dict]) -> None:
+            lines = [json.dumps(e) for e in raw_events]
+            runs.tail = lambda path, pid, _lines=lines: iter(_lines)
+            store.procs[tid] = object()
+            runs.read_run(tid, msg, 0, TMP / f"{tid}-run1.jsonl")
+
+        limit_err = "the run ended with an error: " + fixtures()["codex-limit"]["text"]
+
+        # 1. Successful push followed by local-only branch creation (`checkout -b`): handover must pick pushed branch
+        tid1 = "TP1"
+        t1 = self.thread(tid1, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp1")
+        msg1 = self.message(tid1)
+        run_events(tid1, msg1, [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "git push -u origin feat/pushed-work"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "is_error": False}]}},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "u2", "name": "Bash", "input": {"command": "git checkout -b feat/local-scratch"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u2", "is_error": False}]}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(ownbranches.of(tid1), frozenset({"feat/pushed-work", "feat/local-scratch"}))
+        self.assertEqual(ownbranches.pushed_of(tid1), frozenset({"feat/pushed-work"}))
+        self.assertEqual(t1["movedFrom"]["branch"], "feat/pushed-work")
+        note1 = runs.opening(tid1, msg1)
+        self.assertIn("git fetch origin feat/pushed-work", note1)
+        self.assertNotIn("feat/local-scratch", note1)
+
+        # 2. Failed push (exit_code=1 / status=failed) & interrupted push (no completion) in Codex shape must not overwrite pushed branch
+        store.state.pop("accounts", None)
+        tid2 = "TP2"
+        t2 = self.thread(tid2, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp2")
+        msg2 = self.message(tid2)
+        run_events(tid2, msg2, [
+            {"type": "item.started", "item": {"id": "c1", "type": "command_execution", "command": "git push -u origin feat/codex-pushed"}},
+            {"type": "item.completed", "item": {"id": "c1", "type": "command_execution", "command": "git push -u origin feat/codex-pushed", "exit_code": 0, "status": "completed"}},
+            {"type": "item.started", "item": {"id": "c2", "type": "command_execution", "command": "git push -u origin feat/codex-rejected"}},
+            {"type": "item.completed", "item": {"id": "c2", "type": "command_execution", "command": "git push -u origin feat/codex-rejected", "exit_code": 1, "status": "failed"}},
+            {"type": "item.started", "item": {"id": "c3", "type": "command_execution", "command": "git push -u origin feat/codex-interrupted"}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(ownbranches.pushed_newest(tid2), ["feat/codex-pushed"])
+        self.assertEqual(t2["movedFrom"]["branch"], "feat/codex-pushed")
+
+        # 3. Failed push (is_error=True) in Claude/ACP shape must not overwrite earlier successful push
+        store.state.pop("accounts", None)
+        tid3 = "TP3"
+        t3 = self.thread(tid3, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp3")
+        msg3 = self.message(tid3)
+        run_events(tid3, msg3, [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "p1", "name": "Bash", "input": {"command": "git push -u origin feat/claude-pushed"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "p1", "is_error": False}]}},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "p2", "name": "Bash", "input": {"command": "git push -u origin feat/claude-rejected"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "p2", "is_error": True}]}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(ownbranches.pushed_newest(tid3), ["feat/claude-pushed"])
+        self.assertEqual(t3["movedFrom"]["branch"], "feat/claude-pushed")
+
+        # 4. Local branch creation ONLY (never pushed) must never claim branch was pushed; falls back to verified PR or empty
+        store.state.pop("accounts", None)
+        tid4 = "TP4"
+        t4 = self.thread(tid4, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp4")
+        msg4 = self.message(tid4)
+        run_events(tid4, msg4, [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "git switch -c feat/never-pushed"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "is_error": False}]}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(ownbranches.of(tid4), frozenset({"feat/never-pushed"}))
+        self.assertEqual(ownbranches.pushed_of(tid4), frozenset())
+        self.assertNotIn("branch", t4["movedFrom"])
+        self.assertNotIn("feat/never-pushed", runs.opening(tid4, msg4))
+
+        store.state.pop("accounts", None)
+        tid5 = "TP5"
+        t5 = self.thread(tid5, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp5",
+                         prs=[{"headRefName": "feat/verified-pr", "verified": True}])
+        msg5 = self.message(tid5)
+        run_events(tid5, msg5, [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "git checkout -b feat/local-only"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b2", "is_error": False}]}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(t5["movedFrom"]["branch"], "feat/verified-pr")
+
+        # 5. Log backfill (_from_logs) reconstructs branches vs confirmed pushed branches separately
+        tid6 = "TP6"
+        config.LOGS.mkdir(parents=True, exist_ok=True)
+        log6 = config.LOGS / f"{tid6}-r1.jsonl"
+        log6.write_text("\n".join(json.dumps(e) for e in [
+            {"type": "item.started", "item": {"id": "l1", "type": "command_execution", "command": "git push -u origin feat/log-pushed"}},
+            {"type": "item.completed", "item": {"id": "l1", "type": "command_execution", "command": "git push -u origin feat/log-pushed", "exit_code": 0, "status": "completed"}},
+            {"type": "item.started", "item": {"id": "l2", "type": "command_execution", "command": "git checkout -b feat/log-local"}},
+            {"type": "item.completed", "item": {"id": "l2", "type": "command_execution", "command": "git checkout -b feat/log-local", "exit_code": 0, "status": "completed"}},
+            {"type": "item.started", "item": {"id": "l3", "type": "command_execution", "command": "git push origin feat/log-failed"}},
+            {"type": "item.completed", "item": {"id": "l3", "type": "command_execution", "command": "git push origin feat/log-failed", "exit_code": 1, "status": "failed"}},
+        ]) + "\n", encoding="utf-8")
+        self.assertEqual(ownbranches.of(tid6), frozenset({"feat/log-pushed", "feat/log-local", "feat/log-failed"}))
+        self.assertEqual(ownbranches.pushed_newest(tid6), ["feat/log-pushed"])
 
     def test_cloud_review_fallback_stays_in_cloud_and_never_uses_pi_or_local(self) -> None:
         self.cfg["enabled"] = False                 # exercise reviews.engine_fallback directly through runs.read_run

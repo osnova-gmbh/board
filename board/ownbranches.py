@@ -39,16 +39,38 @@ def _read(f: pathlib.Path) -> list[str]:
     return [b for b in data if isinstance(b, str)] if isinstance(data, list) else []
 
 
-def _write(f: pathlib.Path, names: list[str]) -> None:
+def _read_pushed(f: pathlib.Path) -> list[str]:
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    pushed = data.get("pushed", [])
+    return [b for b in pushed if isinstance(b, str)] if isinstance(pushed, list) else []
+
+
+def _write(f: pathlib.Path, names: list[str], *, pushed: list[str] | None = None) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     try:
         previous = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         previous = {}
-    data = dict(previous, branches=names[-MAX:]) if isinstance(previous, dict) else names[-MAX:]
-    tmp.write_text(json.dumps(data, indent=0), encoding="utf-8")
+    base = dict(previous) if isinstance(previous, dict) else {}
+    base["branches"] = names[-MAX:]
+    if pushed is not None:
+        base["pushed"] = pushed[-MAX:]
+    elif "pushed" not in base:
+        base["pushed"] = []
+    tmp.write_text(json.dumps(base, indent=0), encoding="utf-8")
     tmp.replace(f)
+
+
+def has_record(tid: str) -> bool:
+    """True when the thread has a persisted own-branches record on disk."""
+    f = _file(tid)
+    return bool(f is not None and f.exists())
 
 
 def commands_in_log(path: pathlib.Path) -> Iterable[str]:
@@ -72,15 +94,82 @@ def commands_in_event(ev: Any) -> list[str]:
     return [e.command for e in events.read(ev) if e.kind == "tool_start" and e.is_command and e.command]
 
 
-def _from_logs(tid: str) -> list[str]:
+def _completed_pushes(ev: Any, pending: dict[str, str]) -> list[str]:
+    """Extract shell commands that completed successfully in `ev` (Claude `tool_result` or Codex `item.completed`)."""
+    if not isinstance(ev, dict):
+        return []
+    for e in events.read(ev):
+        if e.kind == "tool_start" and e.is_command and e.id and e.command:
+            pending[e.id] = e.command
+    succeeded: list[str] = []
+    ty = ev.get("type")
+    if ty == "user":
+        content = (ev.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict) or block.get("type") != "tool_result":
+                continue
+            tid_key = str(block.get("tool_use_id") or "")
+            cmd = pending.pop(tid_key, "") if tid_key else ""
+            if cmd and block.get("is_error") is not True:
+                succeeded.append(cmd)
+    elif ty == "item.completed" and isinstance(ev.get("item"), dict):
+        it = ev["item"]
+        if it.get("type") == "command_execution":
+            iid = str(it.get("id") or it.get("command") or "")
+            cmd = (pending.pop(iid, "") if iid else "") or (it.get("command") if isinstance(it.get("command"), str) else "")
+            ec = it.get("exit_code") if "exit_code" in it else it.get("exitCode")
+            st = str(it.get("status") or "").lower()
+            ok = (ec in (None, 0)) and st not in ("failed", "error", "cancelled", "canceled")
+            if cmd and ok:
+                succeeded.append(cmd)
+    return succeeded
+
+
+class PushTracker:
+    """Correlates shell command starts with successful completions in a run log to record confirmed pushes."""
+
+    def __init__(self, tid: str) -> None:
+        self.tid = tid
+        self.pending: dict[str, str] = {}
+
+    def see(self, ev: Any, *, record: bool = True) -> list[str]:
+        cmds = _completed_pushes(ev, self.pending)
+        if not record:
+            return []
+        recorded: list[str] = []
+        for cmd in cmds:
+            names = policy.branches_pushed(cmd)
+            if names:
+                record_pushed(self.tid, cmd)
+                recorded.extend(names)
+        return recorded
+
+
+def _from_logs(tid: str) -> tuple[list[str], list[str]]:
     names: list[str] = []
+    pushed: list[str] = []
     for log in sorted(config.LOGS.glob(f"{tid}-*.jsonl"), key=lambda p: p.stat().st_mtime):
-        for cmd in commands_in_log(log):
-            for b in policy.branches_made(cmd):
-                if b in names:
-                    names.remove(b)
-                names.append(b)
-    return names
+        pending: dict[str, str] = {}
+        try:
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            for cmd in commands_in_event(ev):
+                for b in policy.branches_made(cmd):
+                    if b in names:
+                        names.remove(b)
+                    names.append(b)
+            for cmd in _completed_pushes(ev, pending):
+                for b in policy.branches_pushed(cmd):
+                    if b in pushed:
+                        pushed.remove(b)
+                    pushed.append(b)
+    return names, pushed
 
 
 def of(tid: str) -> frozenset[str]:
@@ -90,11 +179,22 @@ def of(tid: str) -> frozenset[str]:
         return frozenset()
     with _lock:
         if not f.exists():
+            names, pushed = _from_logs(tid)
             try:
-                _write(f, _from_logs(tid))
+                _write(f, names, pushed=pushed)
             except OSError:
-                return frozenset(_from_logs(tid))
+                return frozenset(names)
         return frozenset(_read(f))
+
+
+def pushed_of(tid: str) -> frozenset[str]:
+    """The branches the thread successfully pushed (or verified via a cloud PR)."""
+    f = _file(tid)
+    if f is None:
+        return frozenset()
+    of(tid)
+    with _lock:
+        return frozenset(_read_pushed(f)) if f.exists() else frozenset()
 
 
 def newest(tid: str, n: int = 3) -> list[str]:
@@ -108,8 +208,19 @@ def newest(tid: str, n: int = 3) -> list[str]:
     return [b for b in reversed(names)][:max(0, n)]
 
 
+def pushed_newest(tid: str, n: int = 3) -> list[str]:
+    """The thread's last n successfully pushed (or verified PR) branches, newest first."""
+    f = _file(tid)
+    if f is None:
+        return []
+    of(tid)
+    with _lock:
+        pushed = _read_pushed(f) if f.exists() else []
+    return [b for b in reversed(pushed)][:max(0, n)]
+
+
 def record(tid: str, command: str) -> None:
-    """Note the branches one command of the thread's agent creates or pushes. Never raises."""
+    """Note the branches one command of the thread's agent creates or attempts to push (for ownership). Never raises."""
     try:
         names = list(dict.fromkeys(policy.branches_made(command)))
         f = _file(tid)
@@ -119,10 +230,30 @@ def record(tid: str, command: str) -> None:
         with _lock:
             now = _read(f) if f.exists() else sorted(have)
             updated = [b for b in now if b not in names] + names
-            if updated != now:
+            if updated != now or not f.exists():
                 _write(f, updated)
     except Exception as error:
         logging.getLogger(__name__).warning("record failed (%s)", type(error).__name__)
+
+
+def record_pushed(tid: str, command: str) -> None:
+    """Note branches from a confirmed successful `git push` command. Never raises."""
+    try:
+        pushed_names = list(dict.fromkeys(policy.branches_pushed(command)))
+        f = _file(tid)
+        if not pushed_names or f is None:
+            return
+        have = of(tid)
+        made_names = list(dict.fromkeys(policy.branches_made(command)))
+        with _lock:
+            now = _read(f) if f.exists() else sorted(have)
+            updated_branches = [b for b in now if b not in made_names] + made_names if made_names else now
+            cur_pushed = _read_pushed(f) if f.exists() else []
+            updated_pushed = [b for b in cur_pushed if b not in pushed_names] + pushed_names
+            if updated_branches != now or updated_pushed != cur_pushed or not f.exists():
+                _write(f, updated_branches, pushed=updated_pushed)
+    except Exception as error:
+        logging.getLogger(__name__).warning("record_pushed failed (%s)", type(error).__name__)
 
 
 def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: str) -> bool:
@@ -159,6 +290,7 @@ def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: 
         if any(branch in _read(other) for other in _folder().glob("*.json") if other != f):
             return False
         names = [b for b in _read(f) if b != branch] + [branch]
+        pushed = [b for b in _read_pushed(f) if b != branch] + [branch]
         f.parent.mkdir(parents=True, exist_ok=True)
         try:
             old = json.loads(f.read_text(encoding="utf-8"))
@@ -169,7 +301,7 @@ def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: 
         if new_evidence:
             evidence.append(basis)
         tmp = f.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"branches": names[-MAX:], "attributions": evidence[-MAX:]}, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({"branches": names[-MAX:], "pushed": pushed[-MAX:], "attributions": evidence[-MAX:]}, indent=2), encoding="utf-8")
         tmp.replace(f)
     if new_evidence:
         store.log_decision({"thread": tid, "decision": "cloud-branch-attributed", "source": "rule", **basis})

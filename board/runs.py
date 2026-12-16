@@ -1021,6 +1021,7 @@ def _read_run(
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     expected = skills_check.claude_plugins(str(msg.get("text") or "")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
     turn = skills_check.TurnOne()
+    push_tracker = ownbranches.PushTracker(tid)
     start, carry = resume_point(tid, run_id, log_path) if resume else (0, None)
     if carry is not None:
         try:
@@ -1092,6 +1093,7 @@ def _read_run(
                 told = True
         for command in (() if quiet else ownbranches.commands_in_event(ev)):
             ownbranches.record(tid, command)             # the branches this thread makes are its own to clean up
+        push_tracker.see(ev, record=not quiet)           # record confirmed successful pushes separately from branch creation
         if cloud_run and not quiet:
             # a cloud session has no command check in front of it: each shell command it starts is read by the board's
             # check as the relay brings it, and what the policy keeps back is recorded (board/engines/cloud.py)
