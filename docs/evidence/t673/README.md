@@ -227,3 +227,14 @@ lane's root, rather than assuming Linux exec semantics. This is a test portabili
 repair; the authentication and persisted root-identity checks remain intact.
 The preceding complete browser run passed 51 cases in 527.69s; it predates the
 latest caller-fixture change and is retained with that qualification.
+
+
+## Sensitive HTTP action replacement
+
+The remaining restart_board function stub in test_real_http_lifecycle.py was
+removed. Its replacement sends actual unauthorized protected requests and checks
+that canonical database state is unchanged, then exercises real revocation,
+archiving/clear, policy-file persistence and fail-closed restart admission for a
+run missing its recoverable PID. The module passed 10 tests and five subtests in
+9.99s. This establishes protected-route effects and refusal, not successful
+whole-Board restart; the broader restart plan remains outstanding.
