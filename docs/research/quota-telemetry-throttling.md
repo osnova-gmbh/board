@@ -400,15 +400,66 @@ All external sources retrieved / verified on **16 Dec 2026**:
 
 ---
 
-## Appendix A: PC Telemetry Evidence Record (Read-Only, 0 Tokens)
+## Appendix A: PC Telemetry Evidence Record (Read-Only, 0 Tokens, Credential-Safe)
 
-**Cloud environment status (`2026-12-16`):** Executed `which agy codex claude pi` and checked `~/.{codex,claude,pi,gemini}` in this remote Linux VM -> **all four CLIs and local PC directories are absent (`[Blocked on PC access]`)**. No live PC telemetry was fabricated or simulated.
+**Cloud environment status (`2026-12-16`):** Executed `which agy codex claude pi`, checked `/home/antigravity/.{codex,claude,pi,gemini}`, and checked environment variables in this remote Linux cloud VM -> **all four CLIs, `C:\ai\_experiments\board`, local PC session/log directories, and Board's local HTTP server (`127.0.0.1`) are unreachable from this cloud session (`[Blocked on PC access]`)**. No live PC telemetry was fabricated or simulated.
 
-Run these four read-only commands on the user's Windows PC (redacting emails, account IDs, and API keys) and record the observed outputs in the table below before merging PR #914:
+**Credential-safety audit of capture commands (completed 16 Dec 2026):**
+- Removed `curl.exe -H "Authorization: Bearer $env:OPENROUTER_API_KEY"` because command-line expansion exposes the bearer token in Windows process listings/logs and raw `/api/v1/key` responses include `label` (key prefix/suffix), `organization_id`, `workspace_id`, and `creator_user_id`.
+- Replaced raw `rg` / CLI dumps with allowlist-sanitized, read-only `python -I` one-liners that read env vars strictly in-process (never on argv, never printed), strip emails/account IDs/session UUIDs/org IDs/upsell banners, and never read `~/.pi/agent/auth.json` or OAuth token files.
 
-| Engine | Exact Read-Only Command (Windows PC) | Status in Cloud VM | Expected / Observed Fields to Record | Unavailable Capabilities |
+### Local Windows Runner Capture Commands (Run in `C:\ai\_experiments\board`)
+
+1. **Antigravity (`agy` — zero tokens, auto-update disabled, PII-stripped):**
+   ```powershell
+   $env:AGY_CLI_DISABLE_AUTO_UPDATE = "1"
+   python -I -c "import json,re,subprocess,tempfile; p=tempfile.NamedTemporaryFile(delete=False); p.close(); v=subprocess.run(['agy','--version'],capture_output=True,text=True,timeout=15); r=subprocess.run(['agy','usage','--json','--log-file',p.name],capture_output=True,text=True,timeout=25); REDACT=re.compile(r'email|account|user|token|secret|key|auth|org|project',re.I); clean=lambda x: {k:('<redacted>' if REDACT.search(k) else clean(val)) for k,val in x.items()} if isinstance(x,dict) else ([clean(i) for i in x] if isinstance(x,list) else x); print('version:', (v.stdout or v.stderr).strip()); print('rc:', r.returncode); raw=r.stdout.strip(); print(json.dumps(clean(json.loads(raw)),indent=2) if raw.startswith('{') else (r.stderr or raw)[:400])"
+   ```
+
+2. **Codex (`codex app-server` `account/rateLimits/read` + newest rollout `token_count.rate_limits` — zero tokens, `accountId` dropped):**
+   ```powershell
+   python -I -c "import glob,json,os,pathlib,subprocess; v=subprocess.run(['codex','--version'],capture_output=True,text=True,timeout=15); print('version:',(v.stdout or v.stderr).strip()); p=subprocess.Popen(['codex','app-server'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True); req=lambda i,m,par:(p.stdin.write(json.dumps({'jsonrpc':'2.0','id':i,'method':m,'params':par})+'\n'),p.stdin.flush()); req(1,'initialize',{'clientInfo':{'name':'board-audit','version':'1'}}); [None for l in p.stdout if json.loads(l).get('id')==1 and 'method' not in json.loads(l) and (p.stdin.write(json.dumps({'jsonrpc':'2.0','method':'initialized'})+'\n'),p.stdin.flush(),req(2,'account/rateLimits/read',{})) and False]; res=next((json.loads(l).get('result') for l in p.stdout if json.loads(l).get('id')==2 and 'method' not in json.loads(l)),{}); p.terminate(); print('rpc:',json.dumps({k:res.get(k) for k in ('ordinaryUsageAllowed','rateLimits','rateLimitsByLimitId') if k in res},indent=2)); files=sorted(glob.glob(str(pathlib.Path.home()/'.codex'/'sessions'/'**'/'*.jsonl'),recursive=True),key=os.path.getmtime,reverse=True); rl=None
+   for f in files[:10]:
+     for line in reversed(open(f,encoding='utf-8',errors='replace').readlines()):
+       if 'token_count' in line:
+         ev=json.loads(line); pl=ev.get('payload') or {}
+         if pl.get('type')=='token_count' and pl.get('rate_limits'): rl=pl['rate_limits']; break
+     if rl: break
+   print('rollout_rate_limits:',json.dumps(rl,indent=2))"
+   ```
+
+3. **Claude (`claude --version` + strict JSON scan of `data\logs\*.jsonl` for `rate_limit_event` — zero tokens, `session_id`/`uuid` dropped):**
+   ```powershell
+   python -I -c "import glob,json,os,subprocess; v=subprocess.run(['claude','--version'],capture_output=True,text=True,timeout=15); print('version:',(v.stdout or v.stderr).strip()); files=sorted(glob.glob('data/logs/*.jsonl'),key=os.path.getmtime,reverse=True); out=[]
+   for f in files[:200]:
+     for line in open(f,encoding='utf-8',errors='replace'):
+       if 'rate_limit_event' not in line: continue
+       try: ev=json.loads(line)
+       except ValueError: continue
+       if ev.get('type')=='rate_limit_event' and isinstance(ev.get('rate_limit_info'),dict):
+         out.append(ev['rate_limit_info'])
+         if len(out)>=3: break
+     if len(out)>=3: break
+   print('files_scanned:',min(len(files),200),'events_found:',len(out)); print(json.dumps(out,indent=2))"
+   ```
+
+4. **Pi / OpenRouter (`pi --version` + in-process `GET /api/v1/key` — key read strictly in-process, never on argv, allowlist output only):**
+   ```powershell
+   python -I -c "import json,os,shutil,subprocess,urllib.request; exe=shutil.which('pi'); print('pi_version:',subprocess.run([exe,'--version'],capture_output=True,text=True,timeout=15).stdout.strip() if exe else 'not found'); key=os.environ.get('OPENROUTER_API_KEY',''); print('openrouter_key_env:',bool(key)); KEEP=('limit','limit_remaining','limit_reset','include_byok_in_limit','is_free_tier','usage','usage_daily','usage_weekly','usage_monthly','free_model_daily_requests');
+   if key:
+     req=urllib.request.Request('https://openrouter.ai/api/v1/key',headers={'Authorization':'Bearer '+key})
+     d=(json.loads(urllib.request.urlopen(req,timeout=15).read().decode()).get('data') or {})
+     eb=d.get('effective_budget') if isinstance(d.get('effective_budget'),dict) else None
+     safe={k:d.get(k) for k in KEEP if k in d}
+     if eb: safe['effective_budget']={k:eb.get(k) for k in ('scope','limit_usd','spend_usd','remaining_usd','reset_interval','resets_at','include_byok') if k in eb}
+     print(json.dumps(safe,indent=2))"
+   ```
+
+### Evidence Capture Table (To Be Populated by Local Windows Handoff Before PR #914 Merge)
+
+| Engine | Capture Status (Cloud VM) | Observed Version & Fields (From Windows PC) | Observed Reset Windows | Unavailable Capabilities |
 |---|---|---|---|---|
-| **1. Antigravity (`agy`)** | `$env:AGY_CLI_DISABLE_AUTO_UPDATE="1"; agy --version; agy usage --json` | **PENDING (blocked on PC access)** | Installed `agy` version; exact top-level & bucket JSON keys (confirm whether `remaining_fraction`, `reset_time`, pool IDs appear vs. Workspace informational summary). | Unavailable with Gemini API key; no 5h/weekly countdown bars on Workspace Team/PAYG; ACP `session/prompt` omits plan quota. |
-| **2. Codex (`codex`)** | One-shot `codex --version` + JSON-RPC `initialize` -> `initialized` -> `account/rateLimits/read` to `codex app-server`; plus `rg -m 2 '"token_count"' "$env:USERPROFILE\.codex\sessions\**\*.jsonl"` | **PENDING (blocked on PC access)** | Installed `codex` version; `rateLimits` / `rateLimitsByLimitId` keys, `primary`/`secondary` `windowDurationMins`, `usedPercent`, `resetsAt`, `ordinaryUsageAllowed`, `planType`, `credits`; rollout JSONL `token_count.rate_limits` field names. | `codex exec --cloud --json` emits 0 tokens and no `rate_limits` frames; Pro plans may omit 5h bucket (`secondary: null`). |
-| **3. Claude (`claude`)** | `claude --version; rg -m 5 '"rate_limit_event"' data\logs\*.jsonl` | **PENDING (blocked on PC access)** | Installed `claude` version; whether `rate_limit_event` appears in Board's existing `data\logs\*.jsonl`, and exact fields (`status`, `rateLimitType`, `resetsAt`, `utilization`, `unifiedWindows`, `overageStatus`). | No zero-token idle CLI probe; `statusLine` JSON does not run in headless `claude -p`; `/api/oauth/usage` is undocumented/forbidden. |
-| **4. Pi / OpenRouter** | `pi --version` (if installed) + `curl.exe -s -H "Authorization: Bearer $env:OPENROUTER_API_KEY" https://openrouter.ai/api/v1/key` (redacted; omit `label`/org/user IDs) | **PENDING (blocked on PC access)** | Installed `pi` version & active `pi_model` provider; from `/api/v1/key`: whether `limit`, `limit_remaining`, `limit_reset`, `effective_budget`, `usage_daily/weekly/monthly` are populated or `limit: null`. | `/api/v1/key` omits total account prepaid credit balance; `/api/v1/credits` requires Account Management key or org-admin/owner personal key (403 otherwise); Pi RPC omits raw HTTP headers. |
+| **1. Antigravity (`agy`)** | **PENDING — requires local Windows runner in `C:\ai\_experiments\board`** | *(pending live PC capture)* | *(pending live PC capture)* | Unavailable with Gemini API key; no 5h/weekly countdown bars on Workspace Team/PAYG; ACP `session/prompt` omits plan quota. |
+| **2. Codex (`codex`)** | **PENDING — requires local Windows runner in `C:\ai\_experiments\board`** | *(pending live PC capture)* | *(pending live PC capture)* | `codex exec --cloud --json` emits 0 tokens and no `rate_limits` frames; Pro plans may omit 5h bucket (`secondary: null`). |
+| **3. Claude (`claude`)** | **PENDING — requires local Windows runner in `C:\ai\_experiments\board`** | *(pending live PC capture)* | *(pending live PC capture)* | No zero-token idle CLI probe; `statusLine` JSON does not run in headless `claude -p`; `/api/oauth/usage` is undocumented/forbidden. |
+| **4. Pi / OpenRouter** | **PENDING — requires local Windows runner in `C:\ai\_experiments\board`** | *(pending live PC capture)* | *(pending live PC capture)* | `/api/v1/key` omits total account prepaid credit balance; `/api/v1/credits` returns HTTP `403` for non-admin inference keys & workspace management keys; Pi RPC omits raw HTTP headers. |
