@@ -141,7 +141,7 @@ def launch_facts(args, cfg=None):
     """A run's engine, model and effort, as the agent's own command line says (a review may run on another engine than
     its thread). A runner (steer_runner.py, codex_runner.py, cloud_runner.py) has the agent's command line, or its
     model and effort, in its run.json (cfg; read from the runner's arguments when not given). A cloud session runs on
-    the model its run.json names; the board can't set its effort there."""
+    the model and requested effort its run.json names."""
     args = [str(a) for a in (args or [])]
     runner = next((r for r in RUNNERS if len(args) >= 2 and pathlib.Path(args[-2]).name == r), "")
     if runner and cfg is None:
@@ -151,7 +151,7 @@ def launch_facts(args, cfg=None):
             cfg = {}
     if runner in ("cloud_runner.py", "codex_cloud_runner.py"):
         return {"engine": engines.CLAUDE if runner == "cloud_runner.py" else engines.CODEX,
-                "model": str((cfg or {}).get("model") or ""), "effort": usage.CLOUD_EFFORT}
+                "model": str((cfg or {}).get("model") or ""), "effort": str((cfg or {}).get("effort") or usage.CLOUD_EFFORT)}
     if runner == "antigravity_cloud_runner.py":
         return {"engine": engines.ANTIGRAVITY, "model": str((cfg or {}).get("model") or ""),
                 "effort": str((cfg or {}).get("effort") or "")}
@@ -354,7 +354,14 @@ def _start_run(tid, msg):
         if nxt and not busy:
             start_run(tid, nxt)
         return
-    t = store.state["threads"][tid]
+    t = store.state["threads"].get(tid) or {}
+    why = continuity.over_cap(str(t.get("engine") or ""), str(t.get("reviewOf") or tid))
+    if why:
+        with store.lock:
+            msg.update(state="failed", answer=why, answeredAt=store.now())
+            t.update(run="idle", status="need", needs=why, updated=store.now())
+        store.save_and_push()
+        return
     if not local_worktree.prepare(tid, t, msg):
         return
     if tid == "ORCH":
@@ -1114,6 +1121,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 t["cloudUrl"] = url if isinstance(url, str) and url.startswith("https://") else ""
                 t["cloudSid"], t["cloudTrigger"] = ev.get("session"), ev.get("trigger")
                 t["cloudModel"] = ev.get("model")
+                t["cloudEffort"] = ev.get("effort")
                 t["cloudSessionSkills"] = msg.get("launchSkills", [])
                 t["cloudProvider"] = ev.get("provider") or "claude"
                 if "tool_events" in ev:

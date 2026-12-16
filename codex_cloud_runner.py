@@ -29,6 +29,8 @@ def arguments(cfg: dict[str, Any]) -> list[str]:
     args = [str(cfg[PROVIDER]), *([] if cfg.get("standalone") else ["exec"]), "--cloud", "--json"]
     if not cfg.get("session") and cfg.get("model"):
         args += ["--model", str(cfg["model"])]
+    if cfg.get("effort"):
+        args += ["-c", "model_reasoning_effort=" + str(cfg["effort"])]
     if cfg.get("session"):
         args += ["resume", str(cfg["session"])]
     elif cfg.get("environment"):

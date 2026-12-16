@@ -224,9 +224,10 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertNotIn("0x00000008", src)          # DETACHED_PROCESS: no console, so every child flashed a window
         self.assertIn("config.NO_WINDOW", src)
 
-    def test_only_the_page_files_and_the_icon_are_served(self):
+    def test_only_the_page_files_icons_and_bundled_fonts_are_served(self):
         self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/favicon.svg",
-                                           "/static/favicon.ico", "/favicon.ico"})
+                                           "/static/favicon.ico", "/favicon.ico",
+                                           "/static/fonts/dm-sans.ttf", "/static/fonts/jetbrains-mono.ttf", "/static/fonts/newsreader.ttf"})
         for _, (name, _ctype) in web.STATIC.items():
             self.assertTrue((HERE / "static" / name).is_file())
         self.assertEqual(web.STATIC["/static/favicon.svg"][1], "image/svg+xml")

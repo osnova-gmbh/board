@@ -42,6 +42,10 @@ def stamp(ago_s=0.0):
 class MergeCheck(unittest.TestCase):
     def setUp(self):
         self.state = "green"
+        # Synthetic PR facts must not depend on the real repository's current CI state.
+        main_ci = policy.MAIN_CI_STATE
+        self.addCleanup(setattr, policy, "MAIN_CI_STATE", main_ci)
+        policy.MAIN_CI_STATE = lambda repo: {"state": "green"}
         old = policy.FORCED, policy.PR_STATE, policy.PR_GREEN
         self.addCleanup(lambda: (setattr(policy, "FORCED", old[0]), setattr(policy, "PR_STATE", old[1]),
                                  setattr(policy, "PR_GREEN", old[2])))
@@ -51,6 +55,19 @@ class MergeCheck(unittest.TestCase):
 
     def verdict(self):
         return policy.command_verdict(MERGE, str(BOARD))
+
+    def test_red_main_requires_the_actual_base_in_the_head(self):
+        policy.PR_STATE = None
+        old = policy._gh_json
+        self.addCleanup(setattr, policy, "_gh_json", old)
+        policy.MAIN_CI_STATE = lambda repo: {"state": "red", "head_sha": "f" * 40}
+        cmp = {"behind_by": 1}
+        pr = {"state": "OPEN", "headRefOid": SHA, "baseRefName": "main", "mergeable": "MERGEABLE",
+              "statusCheckRollup": [{"conclusion": "SUCCESS"}]}
+        policy._gh_json = lambda args, cwd: pr if args[0] == "pr" else cmp
+        self.assertEqual(policy.pr_check("12", REPO, str(BOARD), SHA)[0], "main-red")
+        cmp["behind_by"] = 0
+        self.assertEqual(policy.pr_check("12", REPO, str(BOARD), SHA)[0], "green")
 
     def test_a_green_head_that_contains_main_merges(self):
         self.assertEqual(self.verdict().action, "allow")

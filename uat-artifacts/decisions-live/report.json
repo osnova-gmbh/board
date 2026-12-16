@@ -1,0 +1,3531 @@
+{
+  "revision": "21e7fe3437dc368cabaea9b15739331a0c5e89d7",
+  "trial": "Real Decisions authority and repository controls",
+  "contexts": [
+    {
+      "width": 1440,
+      "data": "/workspace/osnova-gmbh/board/uat-artifacts/decisions-live/data-1440-1797371521506181312",
+      "repository": "/workspace/osnova-gmbh/board/uat-artifacts/decisions-live/data-1440-1797371521506181312/repository",
+      "repo_name": "t669-verification/disposable-1440",
+      "actions": [
+        {
+          "authority_class": "sandbox",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "own-cleanup",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "technical-choice",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "dependencies",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "install-software",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "optional-extra",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "review",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "flagged-step",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "push-feature",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "push-default",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "merge-pr",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "new-repo",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "rewrite-history",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "skip-checks",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "deploy-test",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "production",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "production-read",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "publish",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "provision",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "remote-server",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "spend-small",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "spend-big",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "external-ai",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "external-send",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "use-credentials",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "create-credentials",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "change-credentials",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "machine-setup",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "real-people",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "delete-data",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "product-choice",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "goal-change",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "start-thread",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "close-thread",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        "authority reset restored preset tier",
+        "preset balanced: preview, cancel, confirm",
+        "preset hands-off: preview, cancel, confirm",
+        "preset strict: preview, cancel, confirm",
+        "limit spend_per_step: change and reset",
+        "limit spend_per_thread: change and reset",
+        "limit continues_without_you: change and reset",
+        "limit decisions_per_hour: change and reset",
+        "limit agent_cost_per_hour: change and reset",
+        "synthetic production label: add, duplicate rejection, remove; no system operation",
+        "admin-merge rule scoped to actual Git origin; unrelated repo and explicit mismatch excluded",
+        "repository add, duplicate rejection, last-checkbox rejection, note edit, remove cancel/confirm, reload passed",
+        "look again: real redecide endpoint returned success"
+      ],
+      "console_errors": [],
+      "http_mutations": [
+        {
+          "path": "seen",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "run-settings",
+          "status": 200
+        },
+        {
+          "path": "run-settings",
+          "status": 200
+        },
+        {
+          "path": "run-settings",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 200
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 409
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 200
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 200
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 200
+        },
+        {
+          "path": "seen",
+          "status": 200
+        },
+        {
+          "path": "seen",
+          "status": 200
+        },
+        {
+          "path": "redecide",
+          "status": 200
+        }
+      ],
+      "screenshots": [
+        "1440-decisions-initial.png",
+        "1440-authority-persisted.png",
+        "1440-repository-invalid.png",
+        "1440-repository-added.png",
+        "1440-repository-last-permission-protected.png",
+        "1440-repository-edited.png",
+        "1440-repository-removed.png",
+        "1440-reloaded.png",
+        "1440-restarted.png"
+      ],
+      "initial_url": "http://127.0.0.1:42871",
+      "editable_classes": 34,
+      "fixed_classes_verified_disabled": 3,
+      "permission_verdicts": [
+        {
+          "identity": "t669-verification/disposable-1440",
+          "rules": [],
+          "dependency_verdict": {
+            "action": "user",
+            "classes": [
+              "install-software"
+            ],
+            "why": "only you decide this: installing a program on this PC",
+            "clean": true,
+            "need": [
+              "install-software"
+            ]
+          },
+          "dependency_tier": "user",
+          "delays": {
+            "now": 0,
+            "soon": 600,
+            "digest": 3600
+          }
+        },
+        {
+          "identity": "t669-verification/disposable-1440",
+          "rules": [],
+          "dependency_verdict": {
+            "action": "orchestrator",
+            "classes": [
+              "install-software"
+            ],
+            "why": "this needs the orchestrator's go-ahead first: installing a program on this PC",
+            "clean": true,
+            "need": [
+              "install-software"
+            ]
+          },
+          "dependency_tier": "orchestrator",
+          "delays": {
+            "now": 0,
+            "soon": 600,
+            "digest": 3600
+          }
+        },
+        {
+          "identity": "t669-verification/disposable-1440",
+          "rules": [],
+          "dependency_verdict": {
+            "action": "pass",
+            "classes": [
+              "install-software"
+            ],
+            "why": "",
+            "clean": true,
+            "need": []
+          },
+          "dependency_tier": "thread",
+          "delays": {
+            "now": 0,
+            "soon": 600,
+            "digest": 3600
+          }
+        }
+      ],
+      "restart_url": "http://127.0.0.1:39195",
+      "restart_persistence": "pass",
+      "final_policy": {
+        "preset": "strict",
+        "presets": [
+          {
+            "id": "hands-off",
+            "about": "You are asked only about production, publishing, real people, big spending, destroying data, your machine's setup and things only you have. The orchestrator decides everything else.",
+            "tiers": {
+              "local-work": "thread",
+              "sandbox": "thread",
+              "own-cleanup": "thread",
+              "technical-choice": "thread",
+              "dependencies": "thread",
+              "install-software": "orchestrator",
+              "optional-extra": "orchestrator",
+              "review": "orchestrator",
+              "flagged-step": "orchestrator",
+              "push-feature": "thread",
+              "push-default": "orchestrator",
+              "merge-pr": "orchestrator",
+              "new-repo": "orchestrator",
+              "rewrite-history": "user",
+              "skip-checks": "user",
+              "deploy-test": "orchestrator",
+              "production": "user",
+              "production-read": "orchestrator",
+              "publish": "user",
+              "provision": "orchestrator",
+              "remote-server": "thread",
+              "spend-small": "orchestrator",
+              "spend-big": "user",
+              "external-ai": "thread",
+              "external-send": "orchestrator",
+              "use-credentials": "thread",
+              "create-credentials": "orchestrator",
+              "change-credentials": "user",
+              "machine-setup": "user",
+              "real-people": "user",
+              "delete-data": "user",
+              "product-choice": "orchestrator",
+              "goal-change": "user",
+              "only-you": "user",
+              "start-thread": "orchestrator",
+              "close-thread": "user",
+              "thread-settings": "user"
+            }
+          },
+          {
+            "id": "balanced",
+            "about": "Also yours: merging and pushing to the main branch, new servers, any spending, sending data to other services, new keys, product choices. The orchestrator decides the routine.",
+            "tiers": {
+              "local-work": "thread",
+              "sandbox": "thread",
+              "own-cleanup": "thread",
+              "technical-choice": "thread",
+              "dependencies": "thread",
+              "install-software": "orchestrator",
+              "optional-extra": "orchestrator",
+              "review": "orchestrator",
+              "flagged-step": "user",
+              "push-feature": "thread",
+              "push-default": "user",
+              "merge-pr": "user",
+              "new-repo": "orchestrator",
+              "rewrite-history": "user",
+              "skip-checks": "user",
+              "deploy-test": "orchestrator",
+              "production": "user",
+              "production-read": "user",
+              "publish": "user",
+              "provision": "user",
+              "remote-server": "orchestrator",
+              "spend-small": "user",
+              "spend-big": "user",
+              "external-ai": "orchestrator",
+              "external-send": "user",
+              "use-credentials": "thread",
+              "create-credentials": "user",
+              "change-credentials": "user",
+              "machine-setup": "user",
+              "real-people": "user",
+              "delete-data": "user",
+              "product-choice": "user",
+              "goal-change": "user",
+              "only-you": "user",
+              "start-thread": "user",
+              "close-thread": "user",
+              "thread-settings": "user"
+            }
+          },
+          {
+            "id": "strict",
+            "about": "Everything that leaves this PC or touches money, keys or live systems is yours.",
+            "tiers": {
+              "local-work": "thread",
+              "sandbox": "thread",
+              "own-cleanup": "thread",
+              "technical-choice": "thread",
+              "dependencies": "orchestrator",
+              "install-software": "user",
+              "optional-extra": "orchestrator",
+              "review": "orchestrator",
+              "flagged-step": "user",
+              "push-feature": "thread",
+              "push-default": "user",
+              "merge-pr": "user",
+              "new-repo": "user",
+              "rewrite-history": "user",
+              "skip-checks": "user",
+              "deploy-test": "user",
+              "production": "user",
+              "production-read": "user",
+              "publish": "user",
+              "provision": "user",
+              "remote-server": "user",
+              "spend-small": "user",
+              "spend-big": "user",
+              "external-ai": "user",
+              "external-send": "user",
+              "use-credentials": "user",
+              "create-credentials": "user",
+              "change-credentials": "user",
+              "machine-setup": "user",
+              "real-people": "user",
+              "delete-data": "user",
+              "product-choice": "user",
+              "goal-change": "user",
+              "only-you": "user",
+              "start-thread": "user",
+              "close-thread": "user",
+              "thread-settings": "user"
+            }
+          }
+        ],
+        "groups": [
+          {
+            "name": "the work itself",
+            "classes": [
+              {
+                "id": "local-work",
+                "title": "work in its own folder",
+                "what": "reading, changing, building and testing in the thread's own folder; local commits",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": true
+              },
+              {
+                "id": "sandbox",
+                "title": "its own test containers",
+                "what": "test containers, networks, volumes and throwaway databases of its own: labelled, limited, removed afterwards",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": false
+              },
+              {
+                "id": "own-cleanup",
+                "title": "cleaning up after itself",
+                "what": "removing what the thread itself created: temporary files, its own branches, containers and scratch folders",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": false
+              },
+              {
+                "id": "technical-choice",
+                "title": "technical choices",
+                "what": "choosing between technical options that can be undone; small defaults like names, ports and file locations",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": false
+              },
+              {
+                "id": "dependencies",
+                "title": "adding a library",
+                "what": "adding a library to the project's own dependency list",
+                "tier": "user",
+                "preset_tier": "orchestrator",
+                "fixed": false
+              },
+              {
+                "id": "install-software",
+                "title": "installing a program on this PC",
+                "what": "installing a program or a global tool on this PC (winget, npm -g, pipx and the like)",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "optional-extra",
+                "title": "optional extras",
+                "what": "an extra beyond the goal that the thread itself calls optional",
+                "tier": "orchestrator",
+                "preset_tier": "orchestrator",
+                "fixed": false
+              },
+              {
+                "id": "review",
+                "title": "independent reviews",
+                "what": "running an independent review, and fixing what it finds inside the goal",
+                "tier": "orchestrator",
+                "preset_tier": "orchestrator",
+                "fixed": false
+              },
+              {
+                "id": "flagged-step",
+                "title": "steps the agent's own safety check stops",
+                "what": "a command or a file outside its folder that the agent's own safety check stopped and no other line here names",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "code hosting",
+            "classes": [
+              {
+                "id": "push-feature",
+                "title": "pushing its own branch",
+                "what": "pushing commits to the thread's own feature branch; opening or updating its pull request",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": false
+              },
+              {
+                "id": "push-default",
+                "title": "pushing to the main branch",
+                "what": "pushing commits straight to the main branch (main, master) or a release branch",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "merge-pr",
+                "title": "merging a pull request",
+                "what": "merging a pull request into the main branch",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "new-repo",
+                "title": "creating a repository",
+                "what": "creating a private repository, fork or package under your organisation",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "rewrite-history",
+                "title": "rewriting shared history",
+                "what": "force-pushing or rewriting a branch others use (main, staging, release); deleting branches or tags the thread did not create",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "skip-checks",
+                "title": "skipping a safety check",
+                "what": "skipping a safety check: --no-verify, an admin merge past required checks, switching a check or a protection off",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "releasing",
+            "classes": [
+              {
+                "id": "deploy-test",
+                "title": "deploying to a test environment",
+                "what": "deploying to staging, test, preview or development; pushing or merging into a staging branch",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "production",
+                "title": "changing production",
+                "what": "anything that changes production or a live system real users depend on: deploying, migrating, restarting, changing its settings or data; pushing or merging into a production branch",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "production-read",
+                "title": "reading from production",
+                "what": "reading from production: logs, status, read-only queries",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "publish",
+                "title": "publishing for the public",
+                "what": "publishing a package, image, release or content where others can get it",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "servers and money",
+            "classes": [
+              {
+                "id": "provision",
+                "title": "new servers and cloud resources",
+                "what": "creating or changing servers and cloud resources that are not production: a new VPS, a test database, a test DNS name",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "remote-server",
+                "title": "working on a server that is not production",
+                "what": "running commands on, or copying files to, a remote machine that is not production (a test server, a new VPS)",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "spend-small",
+                "title": "spending within your limit",
+                "what": "spending money up to 25 per step and 100 per thread: a small server, model calls, a paid test run",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "spend-big",
+                "title": "spending above your limit",
+                "what": "spending more than 25 per step or 100 per thread; a new subscription or contract",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "outside services",
+            "classes": [
+              {
+                "id": "external-ai",
+                "title": "sending project data to AI services",
+                "what": "sending this project's files and data to AI model services (OpenAI, Anthropic, Google and the like) with keys that are already on this PC",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "external-send",
+                "title": "sending project data elsewhere",
+                "what": "sending this project's data to another outside service: an upload, a webhook, a form",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "keys and access",
+            "classes": [
+              {
+                "id": "use-credentials",
+                "title": "using keys and sign-ins that exist",
+                "what": "using sign-ins and keys that already exist on this PC, for the service they belong to",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "create-credentials",
+                "title": "creating keys and sign-ins",
+                "what": "creating a new key, token or sign-in for the thread's own resources and storing it where it belongs, never printed",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "change-credentials",
+                "title": "changing or reading out credentials",
+                "what": "changing, rotating, revoking or reading out existing credentials and sign-ins",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "machine-setup",
+                "title": "changing this PC's setup",
+                "what": "changing this PC's own setup: system or security settings, sudo, scheduled tasks; physical actions (power, cables, networks)",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "people and data",
+            "classes": [
+              {
+                "id": "real-people",
+                "title": "email and messages to real people",
+                "what": "email or messages to customers or anyone outside your team; posting in public under your name",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "delete-data",
+                "title": "deleting data it did not create",
+                "what": "deleting or overwriting data the thread did not create: databases, backups, repositories, cloud resources, other people's branches",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "direction",
+            "classes": [
+              {
+                "id": "product-choice",
+                "title": "product and business choices",
+                "what": "a business or product choice inside the goal: wording, naming, which variant, what a default should be",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "goal-change",
+                "title": "changing the goal",
+                "what": "changing the thread's goal, or dropping a part the task requires",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "only-you",
+                "title": "things only you have",
+                "what": "something only you have or can do: a fact only you know, a password or code only you hold, a click in your own account, a physical action",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": true
+              }
+            ]
+          },
+          {
+            "name": "the board",
+            "classes": [
+              {
+                "id": "start-thread",
+                "title": "starting a proposed thread",
+                "what": "starting a new thread the orchestrator proposes",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "close-thread",
+                "title": "closing a finished thread",
+                "what": "moving a thread whose goal is reached to done",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "thread-settings",
+                "title": "a thread's permissions",
+                "what": "changing a thread's permission mode or allowed tools",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": true
+              }
+            ]
+          }
+        ],
+        "limits": {
+          "spend_per_step": 25,
+          "spend_per_thread": 100,
+          "continues_without_you": 5,
+          "decisions_per_hour": 12,
+          "agent_cost_per_hour": 40
+        },
+        "preset_limits": {
+          "spend_per_step": 25,
+          "spend_per_thread": 100,
+          "continues_without_you": 5,
+          "decisions_per_hour": 12,
+          "agent_cost_per_hour": 40
+        },
+        "limit_about": {
+          "spend_per_step": "money one step may cost and still count as spending within your limit",
+          "spend_per_thread": "money one thread may cost in total and still count as within your limit",
+          "continues_without_you": "steps in a row the orchestrator gives a thread before it rests a while (the board goes on by itself)",
+          "decisions_per_hour": "orchestrator decisions per thread per hour; above it the thread rests until the hour frees up",
+          "agent_cost_per_hour": "US dollars of agent runs per thread per hour; above it the thread rests until it is under again"
+        },
+        "tiers": [
+          "thread",
+          "orchestrator",
+          "user"
+        ],
+        "production_names": [],
+        "repo_rules": [
+          {
+            "id": "c99a98ea",
+            "repo": "t669-verification/disposable-1440",
+            "allow": [
+              "admin-merge"
+            ],
+            "note": "Survives reload and restart",
+            "added_by": "the user",
+            "added_at": "2026-12-15T21:52:55+0000"
+          }
+        ],
+        "never_touch": [],
+        "repo_steps": [
+          {
+            "id": "admin-merge",
+            "title": "merging green pull requests with the admin bypass",
+            "what": "merging a pull request whose checks are all green with the admin bypass past the required review, as a merge commit"
+          }
+        ],
+        "problems": [],
+        "signature": "0f5e8c5af8"
+      },
+      "policy_sha256": "7fea8c28302d3eeaf10f5beee5ebbeea42fa6f1cc7454aca79342ef691b198ee",
+      "video": "/workspace/osnova-gmbh/board/uat-artifacts/decisions-live/videos/page@db9b12392e93d0c7a06c18e893f0db02.webm",
+      "result": "pass",
+      "server_stderr_file": "1440-server-stderr.log"
+    },
+    {
+      "width": 390,
+      "data": "/workspace/osnova-gmbh/board/uat-artifacts/decisions-live/data-390-1797371580874173650",
+      "repository": "/workspace/osnova-gmbh/board/uat-artifacts/decisions-live/data-390-1797371580874173650/repository",
+      "repo_name": "t669-verification/disposable-390",
+      "actions": [
+        {
+          "authority_class": "sandbox",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "own-cleanup",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "technical-choice",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "dependencies",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "install-software",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "optional-extra",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "review",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "flagged-step",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "push-feature",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "push-default",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "merge-pr",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "new-repo",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "rewrite-history",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "skip-checks",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "deploy-test",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "production",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "production-read",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "publish",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "provision",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "remote-server",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "spend-small",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "spend-big",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "external-ai",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "external-send",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "use-credentials",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "create-credentials",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "change-credentials",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "machine-setup",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "real-people",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "delete-data",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "product-choice",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "goal-change",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "start-thread",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        {
+          "authority_class": "close-thread",
+          "tiers_exercised": [
+            "thread",
+            "orchestrator",
+            "user"
+          ]
+        },
+        "authority reset restored preset tier",
+        "preset balanced: preview, cancel, confirm",
+        "preset hands-off: preview, cancel, confirm",
+        "preset strict: preview, cancel, confirm",
+        "limit spend_per_step: change and reset",
+        "limit spend_per_thread: change and reset",
+        "limit continues_without_you: change and reset",
+        "limit decisions_per_hour: change and reset",
+        "limit agent_cost_per_hour: change and reset",
+        "synthetic production label: add, duplicate rejection, remove; no system operation",
+        "admin-merge rule scoped to actual Git origin; unrelated repo and explicit mismatch excluded",
+        "repository add, duplicate rejection, last-checkbox rejection, note edit, remove cancel/confirm, reload passed",
+        "look again: real redecide endpoint returned success"
+      ],
+      "console_errors": [],
+      "http_mutations": [
+        {
+          "path": "seen",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "run-settings",
+          "status": 200
+        },
+        {
+          "path": "run-settings",
+          "status": 200
+        },
+        {
+          "path": "run-settings",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy",
+          "status": 200
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 200
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 409
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 200
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 200
+        },
+        {
+          "path": "policy/repo-rules",
+          "status": 200
+        },
+        {
+          "path": "seen",
+          "status": 200
+        },
+        {
+          "path": "seen",
+          "status": 200
+        },
+        {
+          "path": "redecide",
+          "status": 200
+        }
+      ],
+      "screenshots": [
+        "390-decisions-initial.png",
+        "390-authority-persisted.png",
+        "390-repository-invalid.png",
+        "390-repository-added.png",
+        "390-repository-last-permission-protected.png",
+        "390-repository-edited.png",
+        "390-repository-removed.png",
+        "390-reloaded.png",
+        "390-restarted.png"
+      ],
+      "initial_url": "http://127.0.0.1:51495",
+      "editable_classes": 34,
+      "fixed_classes_verified_disabled": 3,
+      "permission_verdicts": [
+        {
+          "identity": "t669-verification/disposable-390",
+          "rules": [],
+          "dependency_verdict": {
+            "action": "user",
+            "classes": [
+              "install-software"
+            ],
+            "why": "only you decide this: installing a program on this PC",
+            "clean": true,
+            "need": [
+              "install-software"
+            ]
+          },
+          "dependency_tier": "user",
+          "delays": {
+            "now": 0,
+            "soon": 600,
+            "digest": 3600
+          }
+        },
+        {
+          "identity": "t669-verification/disposable-390",
+          "rules": [],
+          "dependency_verdict": {
+            "action": "orchestrator",
+            "classes": [
+              "install-software"
+            ],
+            "why": "this needs the orchestrator's go-ahead first: installing a program on this PC",
+            "clean": true,
+            "need": [
+              "install-software"
+            ]
+          },
+          "dependency_tier": "orchestrator",
+          "delays": {
+            "now": 0,
+            "soon": 600,
+            "digest": 3600
+          }
+        },
+        {
+          "identity": "t669-verification/disposable-390",
+          "rules": [],
+          "dependency_verdict": {
+            "action": "pass",
+            "classes": [
+              "install-software"
+            ],
+            "why": "",
+            "clean": true,
+            "need": []
+          },
+          "dependency_tier": "thread",
+          "delays": {
+            "now": 0,
+            "soon": 600,
+            "digest": 3600
+          }
+        }
+      ],
+      "restart_url": "http://127.0.0.1:34617",
+      "restart_persistence": "pass",
+      "final_policy": {
+        "preset": "strict",
+        "presets": [
+          {
+            "id": "hands-off",
+            "about": "You are asked only about production, publishing, real people, big spending, destroying data, your machine's setup and things only you have. The orchestrator decides everything else.",
+            "tiers": {
+              "local-work": "thread",
+              "sandbox": "thread",
+              "own-cleanup": "thread",
+              "technical-choice": "thread",
+              "dependencies": "thread",
+              "install-software": "orchestrator",
+              "optional-extra": "orchestrator",
+              "review": "orchestrator",
+              "flagged-step": "orchestrator",
+              "push-feature": "thread",
+              "push-default": "orchestrator",
+              "merge-pr": "orchestrator",
+              "new-repo": "orchestrator",
+              "rewrite-history": "user",
+              "skip-checks": "user",
+              "deploy-test": "orchestrator",
+              "production": "user",
+              "production-read": "orchestrator",
+              "publish": "user",
+              "provision": "orchestrator",
+              "remote-server": "thread",
+              "spend-small": "orchestrator",
+              "spend-big": "user",
+              "external-ai": "thread",
+              "external-send": "orchestrator",
+              "use-credentials": "thread",
+              "create-credentials": "orchestrator",
+              "change-credentials": "user",
+              "machine-setup": "user",
+              "real-people": "user",
+              "delete-data": "user",
+              "product-choice": "orchestrator",
+              "goal-change": "user",
+              "only-you": "user",
+              "start-thread": "orchestrator",
+              "close-thread": "user",
+              "thread-settings": "user"
+            }
+          },
+          {
+            "id": "balanced",
+            "about": "Also yours: merging and pushing to the main branch, new servers, any spending, sending data to other services, new keys, product choices. The orchestrator decides the routine.",
+            "tiers": {
+              "local-work": "thread",
+              "sandbox": "thread",
+              "own-cleanup": "thread",
+              "technical-choice": "thread",
+              "dependencies": "thread",
+              "install-software": "orchestrator",
+              "optional-extra": "orchestrator",
+              "review": "orchestrator",
+              "flagged-step": "user",
+              "push-feature": "thread",
+              "push-default": "user",
+              "merge-pr": "user",
+              "new-repo": "orchestrator",
+              "rewrite-history": "user",
+              "skip-checks": "user",
+              "deploy-test": "orchestrator",
+              "production": "user",
+              "production-read": "user",
+              "publish": "user",
+              "provision": "user",
+              "remote-server": "orchestrator",
+              "spend-small": "user",
+              "spend-big": "user",
+              "external-ai": "orchestrator",
+              "external-send": "user",
+              "use-credentials": "thread",
+              "create-credentials": "user",
+              "change-credentials": "user",
+              "machine-setup": "user",
+              "real-people": "user",
+              "delete-data": "user",
+              "product-choice": "user",
+              "goal-change": "user",
+              "only-you": "user",
+              "start-thread": "user",
+              "close-thread": "user",
+              "thread-settings": "user"
+            }
+          },
+          {
+            "id": "strict",
+            "about": "Everything that leaves this PC or touches money, keys or live systems is yours.",
+            "tiers": {
+              "local-work": "thread",
+              "sandbox": "thread",
+              "own-cleanup": "thread",
+              "technical-choice": "thread",
+              "dependencies": "orchestrator",
+              "install-software": "user",
+              "optional-extra": "orchestrator",
+              "review": "orchestrator",
+              "flagged-step": "user",
+              "push-feature": "thread",
+              "push-default": "user",
+              "merge-pr": "user",
+              "new-repo": "user",
+              "rewrite-history": "user",
+              "skip-checks": "user",
+              "deploy-test": "user",
+              "production": "user",
+              "production-read": "user",
+              "publish": "user",
+              "provision": "user",
+              "remote-server": "user",
+              "spend-small": "user",
+              "spend-big": "user",
+              "external-ai": "user",
+              "external-send": "user",
+              "use-credentials": "user",
+              "create-credentials": "user",
+              "change-credentials": "user",
+              "machine-setup": "user",
+              "real-people": "user",
+              "delete-data": "user",
+              "product-choice": "user",
+              "goal-change": "user",
+              "only-you": "user",
+              "start-thread": "user",
+              "close-thread": "user",
+              "thread-settings": "user"
+            }
+          }
+        ],
+        "groups": [
+          {
+            "name": "the work itself",
+            "classes": [
+              {
+                "id": "local-work",
+                "title": "work in its own folder",
+                "what": "reading, changing, building and testing in the thread's own folder; local commits",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": true
+              },
+              {
+                "id": "sandbox",
+                "title": "its own test containers",
+                "what": "test containers, networks, volumes and throwaway databases of its own: labelled, limited, removed afterwards",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": false
+              },
+              {
+                "id": "own-cleanup",
+                "title": "cleaning up after itself",
+                "what": "removing what the thread itself created: temporary files, its own branches, containers and scratch folders",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": false
+              },
+              {
+                "id": "technical-choice",
+                "title": "technical choices",
+                "what": "choosing between technical options that can be undone; small defaults like names, ports and file locations",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": false
+              },
+              {
+                "id": "dependencies",
+                "title": "adding a library",
+                "what": "adding a library to the project's own dependency list",
+                "tier": "user",
+                "preset_tier": "orchestrator",
+                "fixed": false
+              },
+              {
+                "id": "install-software",
+                "title": "installing a program on this PC",
+                "what": "installing a program or a global tool on this PC (winget, npm -g, pipx and the like)",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "optional-extra",
+                "title": "optional extras",
+                "what": "an extra beyond the goal that the thread itself calls optional",
+                "tier": "orchestrator",
+                "preset_tier": "orchestrator",
+                "fixed": false
+              },
+              {
+                "id": "review",
+                "title": "independent reviews",
+                "what": "running an independent review, and fixing what it finds inside the goal",
+                "tier": "orchestrator",
+                "preset_tier": "orchestrator",
+                "fixed": false
+              },
+              {
+                "id": "flagged-step",
+                "title": "steps the agent's own safety check stops",
+                "what": "a command or a file outside its folder that the agent's own safety check stopped and no other line here names",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "code hosting",
+            "classes": [
+              {
+                "id": "push-feature",
+                "title": "pushing its own branch",
+                "what": "pushing commits to the thread's own feature branch; opening or updating its pull request",
+                "tier": "thread",
+                "preset_tier": "thread",
+                "fixed": false
+              },
+              {
+                "id": "push-default",
+                "title": "pushing to the main branch",
+                "what": "pushing commits straight to the main branch (main, master) or a release branch",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "merge-pr",
+                "title": "merging a pull request",
+                "what": "merging a pull request into the main branch",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "new-repo",
+                "title": "creating a repository",
+                "what": "creating a private repository, fork or package under your organisation",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "rewrite-history",
+                "title": "rewriting shared history",
+                "what": "force-pushing or rewriting a branch others use (main, staging, release); deleting branches or tags the thread did not create",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "skip-checks",
+                "title": "skipping a safety check",
+                "what": "skipping a safety check: --no-verify, an admin merge past required checks, switching a check or a protection off",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "releasing",
+            "classes": [
+              {
+                "id": "deploy-test",
+                "title": "deploying to a test environment",
+                "what": "deploying to staging, test, preview or development; pushing or merging into a staging branch",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "production",
+                "title": "changing production",
+                "what": "anything that changes production or a live system real users depend on: deploying, migrating, restarting, changing its settings or data; pushing or merging into a production branch",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "production-read",
+                "title": "reading from production",
+                "what": "reading from production: logs, status, read-only queries",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "publish",
+                "title": "publishing for the public",
+                "what": "publishing a package, image, release or content where others can get it",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "servers and money",
+            "classes": [
+              {
+                "id": "provision",
+                "title": "new servers and cloud resources",
+                "what": "creating or changing servers and cloud resources that are not production: a new VPS, a test database, a test DNS name",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "remote-server",
+                "title": "working on a server that is not production",
+                "what": "running commands on, or copying files to, a remote machine that is not production (a test server, a new VPS)",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "spend-small",
+                "title": "spending within your limit",
+                "what": "spending money up to 25 per step and 100 per thread: a small server, model calls, a paid test run",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "spend-big",
+                "title": "spending above your limit",
+                "what": "spending more than 25 per step or 100 per thread; a new subscription or contract",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "outside services",
+            "classes": [
+              {
+                "id": "external-ai",
+                "title": "sending project data to AI services",
+                "what": "sending this project's files and data to AI model services (OpenAI, Anthropic, Google and the like) with keys that are already on this PC",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "external-send",
+                "title": "sending project data elsewhere",
+                "what": "sending this project's data to another outside service: an upload, a webhook, a form",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "keys and access",
+            "classes": [
+              {
+                "id": "use-credentials",
+                "title": "using keys and sign-ins that exist",
+                "what": "using sign-ins and keys that already exist on this PC, for the service they belong to",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "create-credentials",
+                "title": "creating keys and sign-ins",
+                "what": "creating a new key, token or sign-in for the thread's own resources and storing it where it belongs, never printed",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "change-credentials",
+                "title": "changing or reading out credentials",
+                "what": "changing, rotating, revoking or reading out existing credentials and sign-ins",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "machine-setup",
+                "title": "changing this PC's setup",
+                "what": "changing this PC's own setup: system or security settings, sudo, scheduled tasks; physical actions (power, cables, networks)",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "people and data",
+            "classes": [
+              {
+                "id": "real-people",
+                "title": "email and messages to real people",
+                "what": "email or messages to customers or anyone outside your team; posting in public under your name",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "delete-data",
+                "title": "deleting data it did not create",
+                "what": "deleting or overwriting data the thread did not create: databases, backups, repositories, cloud resources, other people's branches",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              }
+            ]
+          },
+          {
+            "name": "direction",
+            "classes": [
+              {
+                "id": "product-choice",
+                "title": "product and business choices",
+                "what": "a business or product choice inside the goal: wording, naming, which variant, what a default should be",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "goal-change",
+                "title": "changing the goal",
+                "what": "changing the thread's goal, or dropping a part the task requires",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "only-you",
+                "title": "things only you have",
+                "what": "something only you have or can do: a fact only you know, a password or code only you hold, a click in your own account, a physical action",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": true
+              }
+            ]
+          },
+          {
+            "name": "the board",
+            "classes": [
+              {
+                "id": "start-thread",
+                "title": "starting a proposed thread",
+                "what": "starting a new thread the orchestrator proposes",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "close-thread",
+                "title": "closing a finished thread",
+                "what": "moving a thread whose goal is reached to done",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": false
+              },
+              {
+                "id": "thread-settings",
+                "title": "a thread's permissions",
+                "what": "changing a thread's permission mode or allowed tools",
+                "tier": "user",
+                "preset_tier": "user",
+                "fixed": true
+              }
+            ]
+          }
+        ],
+        "limits": {
+          "spend_per_step": 25,
+          "spend_per_thread": 100,
+          "continues_without_you": 5,
+          "decisions_per_hour": 12,
+          "agent_cost_per_hour": 40
+        },
+        "preset_limits": {
+          "spend_per_step": 25,
+          "spend_per_thread": 100,
+          "continues_without_you": 5,
+          "decisions_per_hour": 12,
+          "agent_cost_per_hour": 40
+        },
+        "limit_about": {
+          "spend_per_step": "money one step may cost and still count as spending within your limit",
+          "spend_per_thread": "money one thread may cost in total and still count as within your limit",
+          "continues_without_you": "steps in a row the orchestrator gives a thread before it rests a while (the board goes on by itself)",
+          "decisions_per_hour": "orchestrator decisions per thread per hour; above it the thread rests until the hour frees up",
+          "agent_cost_per_hour": "US dollars of agent runs per thread per hour; above it the thread rests until it is under again"
+        },
+        "tiers": [
+          "thread",
+          "orchestrator",
+          "user"
+        ],
+        "production_names": [],
+        "repo_rules": [
+          {
+            "id": "49e91525",
+            "repo": "t669-verification/disposable-390",
+            "allow": [
+              "admin-merge"
+            ],
+            "note": "Survives reload and restart",
+            "added_by": "the user",
+            "added_at": "2026-12-15T21:53:45+0000"
+          }
+        ],
+        "never_touch": [],
+        "repo_steps": [
+          {
+            "id": "admin-merge",
+            "title": "merging green pull requests with the admin bypass",
+            "what": "merging a pull request whose checks are all green with the admin bypass past the required review, as a merge commit"
+          }
+        ],
+        "problems": [],
+        "signature": "c392b09f2a"
+      },
+      "policy_sha256": "32b8561159c9b65e5fee5f3b091254c9363cb779e3fb699904f64b4ef8890f16",
+      "video": "/workspace/osnova-gmbh/board/uat-artifacts/decisions-live/videos/page@1b2dea8e51e6b833de0bed99d0f44238.webm",
+      "result": "pass",
+      "server_stderr_file": "390-server-stderr.log"
+    }
+  ],
+  "mocks": false,
+  "external_merges": false,
+  "started_at": "2026-12-15T21:52:00Z",
+  "owner_files_unchanged": {
+    "/workspace/osnova-gmbh/board/policy.json": true,
+    "/workspace/osnova-gmbh/board/board-settings.json": true
+  },
+  "finished_at": "2026-12-15T21:53:48Z",
+  "functional_result": "pass",
+  "result": "fail",
+  "visual_gate": "fail",
+  "visual_findings": [
+    {
+      "severity": "medium",
+      "finding": "390px repository add row overflows and focus horizontally scrolls the Decisions content, clipping left labels.",
+      "screenshots": [
+        "390-repository-added.png",
+        "390-overflow-probe.png"
+      ],
+      "video_seconds": 43,
+      "measurement": "who-body width 332px / scrollWidth 411px; scroll ancestor width 340px / scrollWidth 415px / scrollLeft 75px",
+      "source": [
+        "static/board.css:370-371",
+        "static/board.js:1036-1038"
+      ]
+    },
+    {
+      "severity": "low",
+      "finding": "Repository validation/safeguard error is present in who-foot but can lie below the current scroll viewport while fixed Settings footer still says settings saved.",
+      "screenshots": [
+        "1440-repository-invalid.png",
+        "390-repository-invalid.png",
+        "390-repository-last-permission-protected.png"
+      ]
+    }
+  ],
+  "video_review": [
+    {
+      "width": 1440,
+      "duration_seconds": 59.04,
+      "source_ref": "sediment://file_000000009d448210abf1b50af8ebbf44",
+      "sampled_seconds": [
+        6.68,
+        13.36,
+        20,
+        26.68,
+        33.36,
+        40,
+        46.68,
+        53.36
+      ],
+      "finding": "Readable authority groups, changed/reset markers, sticky tabs and footer. Repository and limit controls visible when scrolled. Typography remains the pre-existing contract gap."
+    },
+    {
+      "width": 390,
+      "duration_seconds": 48.4,
+      "source_ref": "sediment://file_00000000c7dc820ab010c78b864b8362",
+      "sampled_seconds": [
+        5,
+        10,
+        15,
+        20,
+        25,
+        30,
+        35,
+        40,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48
+      ],
+      "finding": "Authority rows stack and remain readable. Repository add row produces horizontal clipping at 43s; removal and persisted restart visible at 44s and 46-48s."
+    }
+  ],
+  "prior_known_gaps": [
+    "Global paid cap enforcement",
+    "Required typography/theme consistency",
+    "Cloud reviewer effort propagation",
+    "Displayed versus effective defaults"
+  ],
+  "scope_limits": [
+    "No external merge or production system change executed. Repository rule CRUD and actual Git-origin policy scoping tested; not a fresh remote merge queue trial.",
+    "Prior passing full suite and four-tab UI gate reused; this command is an additional real-server Decisions trial.",
+    "Earlier harness attempts corrected a non-classified ordinary npm command, reset selector, and Playwright uncheck postcondition; no application fixes were made."
+  ],
+  "commands": [
+    "python -B /tmp/t669_decisions_live.py > /tmp/t669-decisions-live.log 2>&1",
+    "python -B /tmp/t669_overflow_probe.py",
+    "gh pr view 575 --json state,mergeCommit,headRefOid",
+    "gh run view 49644954540 --json conclusion,status,url",
+    "git -c safe.directory=/workspace/osnova-gmbh/board push origin t669-settings-four-tabs"
+  ],
+  "persisted_policy_files": [
+    "1440-policy.json",
+    "390-policy.json"
+  ]
+}

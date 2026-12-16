@@ -10,7 +10,7 @@ def main():
     failed = False
     for folder in ("static", "board", "prompts", "scripts"):
         for path in sorted((ROOT / folder).rglob("*")):
-            if not path.is_file() or path == HERE or "__pycache__" in path.parts or path.suffix == ".ico":
+            if not path.is_file() or path == HERE or "__pycache__" in path.parts or path.suffix in (".ico", ".ttf"):
                 continue
             try:
                 content = path.read_text(encoding="utf-8")

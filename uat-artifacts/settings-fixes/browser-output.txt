@@ -1,0 +1,57 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python
+cachedir: .pytest_cache
+rootdir: /workspace/osnova-gmbh/board
+configfile: pyproject.toml
+plugins: anyio-4.14.2
+collecting ... collected 7 items
+
+tests/browser/test_ui_e2e.py::test_board made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:50517
+cold 1882.9 ms, SSE 310280 bytes
+cold 936.7 ms, SSE 310280 bytes
+cold 1090.4 ms, SSE 310280 bytes
+cold median 1090.4 ms
+state gzip 18960 bytes, warm stats 39.9 ms
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:60763
+the board: http://127.0.0.1:57895
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:32965
+the board: http://127.0.0.1:57729
+PASSED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:41503
+the board: http://127.0.0.1:52341
+PASSED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:37811
+the board: http://127.0.0.1:37007
+PASSED
+tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_thread] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:50783
+the board: http://127.0.0.1:43787
+PASSED
+tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_day] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:43675
+the board: http://127.0.0.1:56321
+PASSED
+
+=============================== warnings summary ===============================
+../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+  /opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=================== 7 passed, 1 warning in 67.80s (0:01:07) ====================
