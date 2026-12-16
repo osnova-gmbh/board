@@ -220,6 +220,7 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
             msg.update(state="stopped", remoteAbandoned=True)
     t.pop("limit", None)
     t.pop("autoContinue", None)
+    t.pop("cutOff", None)
     t["needs"] = "Request abandoned locally; remote status unknown. The thread remains on hold."
     return ""
 

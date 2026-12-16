@@ -72,6 +72,13 @@ def observe(tid, exe):
         data = {}
     if refused and waiting_since and time.time() - waiting_since >= delivery.OBSERVE_SECONDS:
         ready = cloud.available_providers()
+    _apply_history(tid, info, record, data, ready)
+
+
+def _apply_history(tid, info, record, data, ready=None):
+    """Revalidate the local guard after reading remote history outside the lock."""
+    path = cloudturns.guard(tid)
+    refused = record.get("status") == "refused-active"
     answer = None if refused else match(record, data)
     with store.lock:
         current = cloudturns.request_info(tid)
@@ -98,8 +105,14 @@ def observe(tid, exe):
         msg = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid
                     and (m["id"] == record["message"] or
                          (m.get("supersedes") == record["message"] and m.get("observedRun") == info["run"]))), None)
-        if not msg or msg.get("state") in ("deleted", "stopped") or msg.get("review"):
+        if not msg or msg.get("state") == "deleted" or msg.get("review"):
             return
+        if msg.get("state") == "stopped":
+            # The watcher was interrupted. Only its exact verified remote
+            # result may supersede this record. A user stop stays terminal.
+            if t.get("cutOff") != msg["id"] or msg.get("answer") != store.CUT_OFF_ANSWER:
+                return
+            t.pop("cutOff")
         if msg.get("state") == "answered" and msg.get("observedRun") != info["run"]:
             return
         if msg.get("state") == "answered" and msg.get("observedRun") == info["run"]:
@@ -151,7 +164,7 @@ def worker():
             if not cloudturns.guard(tid).exists():
                 with store.lock:
                     t = store.state["threads"].get(tid) or {}
-                    if not t.get("needs") or not cloudturns.legacy_receipt(tid, t):
+                    if not (t.get("needs") or t.get("cutOff")) or not cloudturns.legacy_receipt(tid, t):
                         continue
             probes += 1
             try:

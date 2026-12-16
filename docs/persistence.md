@@ -15,9 +15,13 @@ state keys in one transaction. Unknown fields, list order and orphan legacy bodi
 survive import/export. Later writes update changed bodies only. Finished message
 history stays out of the compact `state.json` compatibility cache. Existing callers
 still mutate the in-memory state under `store.lock`; the serialized snapshot writer
-passes those changes through `BoardStore` outside that lock. This does not yet remove
-the snapshot deep copy or serialization scan, and the cache still contains thread,
-permission and configuration data.
+passes those changes through `BoardStore` outside that lock. The writer compares nested values against
+the last committed snapshot under the lock because callers retain mutable aliases.
+It copies only changed rows. SQLite reuses row identities for edits and appends,
+rebuilding the index on structural changes. Cold starts, imports and alternate
+backends retain full snapshot writes. Live saves refresh the compatibility cache
+at most once a minute, plus explicit flushes and shutdown. Read the database for
+current data.
 
 Finished message content cannot be replaced by a later snapshot: `write_state`
 raises `FinishedMessageConflict` and rolls back the entire snapshot. Answered,
@@ -27,7 +31,7 @@ Summaries, generated buttons, live cleanup and retry/drop markers remain mutable
 presentation data, stored with display order in a separate `kv` projection. Those
 updates do not rewrite the finished message's `body_json` or sequence. Unknown
 content fields are protected too. Existing version-1 databases acquire the
-projection on their next successful snapshot; their history is guarded immediately.
+per-message projection on their next successful snapshot; their history is guarded immediately.
 Archive/clear can still remove rows. This protects retained content, not an
 append-only retention policy or a SQL trigger against arbitrary database clients.
 Import into an existing database applies the same guard; restore changed history
