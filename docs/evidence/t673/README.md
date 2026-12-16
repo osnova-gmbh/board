@@ -571,3 +571,21 @@ must stay unchanged, no pending JSON copy may appear, and update/notes must
 report no save fault. The legacy newest-valid-copy and truncated-copy migration
 checks remain. No former 30-second cache-write warning is claimed after main
 removed that write path.
+
+### Relay replacement in progress
+
+The seven `test_relay_live.py` scenarios now use a separate production server,
+real standalone relay CLI, registered parent/child processes, actual signature
+keys/nonces and durable SQLite/decision records. The registration handshake
+precedes the child request, removing the former spawn/registration race. The
+send case observes an actual external-provider child receipt and cancels it
+through HTTP instead of replacing start_run. All seven passed in 14.08 seconds.
+
+Eleven new relay HTTP cases plus those seven passed: 18 tests, 7 subtests in
+33.68 seconds. They cover signature refusal/reuse, authenticated browser
+precedence, page-only route boundaries, real repository-rule refusal, actual
+user grant/provenance, stop controls and spoofed labels. Four further route,
+digest, new-thread and ORCH-provenance cases are currently under validation;
+no passing outcome is claimed yet. Matched synthetic `test_relay.py` cases
+remain until this expanded replacement validation completes. The RPC client
+accepts explicit HTTP headers; no production identity/verdict is replaced.

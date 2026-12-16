@@ -255,10 +255,11 @@ class HTTPBoard(unittest.TestCase):
             self.command(op="register", thread=tid, pid=proc.pid, intake=intake, run=run)
         return proc
 
-    def post_as(self, proc, path, body, *, cookie=False, expected=200, descendant=False, method="POST", include_headers=False):
+    def post_as(self, proc, path, body, *, cookie=False, expected=200, descendant=False, method="POST", include_headers=False, extra_headers=None):
         headers = {"Origin": self.origin, "Content-Type": "application/json"}
         if cookie:
             headers["Cookie"] = self.cookie
+        headers.update(extra_headers or {})
         proc.stdin.write(json.dumps({"port": self.port, "path": path, "body": body, "headers": headers, "descendant": descendant, "method": method, "include_headers": include_headers}) + "\n")
         proc.stdin.flush()
         code, result = json.loads(self.line(proc))
