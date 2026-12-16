@@ -149,8 +149,10 @@ def launch_facts(args, cfg=None):
             cfg = json.loads(pathlib.Path(args[-1]).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             cfg = {}
-    if runner in ("cloud_runner.py", "codex_cloud_runner.py"):
-        return {"engine": engines.CLAUDE if runner == "cloud_runner.py" else engines.CODEX,
+    if runner == "codex_cloud_runner.py":
+        return {"engine": engines.CODEX, "model": str((cfg or {}).get("model") or ""), "effort": usage.CLOUD_EFFORT}
+    if runner == "cloud_runner.py":
+        return {"engine": engines.CLAUDE,
                 "model": str((cfg or {}).get("model") or ""), "effort": str((cfg or {}).get("effort") or usage.CLOUD_EFFORT)}
     if runner == "antigravity_cloud_runner.py":
         return {"engine": engines.ANTIGRAVITY, "model": str((cfg or {}).get("model") or ""),
