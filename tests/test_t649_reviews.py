@@ -7,7 +7,8 @@ import time
 
 import pytest
 
-TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-review-return-"))
+_directory = tempfile.TemporaryDirectory(prefix="board-review-return-")
+TMP = pathlib.Path(_directory.name)
 os.environ["BOARD_DATA"] = str(TMP)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in list(sys.modules):
