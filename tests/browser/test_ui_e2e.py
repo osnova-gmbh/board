@@ -521,8 +521,10 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
     threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
                      "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+    messages = [{"id": f"m{tid}", "thread": tid, "text": "waiting turn", "state": state}
+                for tid, state in (("T4", "pending"), ("T5", "queued"), ("T7", "queued"), ("T9", "queued"))]
     path = tmp_path / "state.json"
-    path.write_text(json.dumps({"threads": threads, "messages": [], "permissions": []}), encoding="utf-8")
+    path.write_text(json.dumps({"threads": threads, "messages": messages, "permissions": []}), encoding="utf-8")
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         for restart in range(2):
@@ -536,16 +538,21 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 response = page.request.get("/api/state")
                 assert response.status == 200
                 state = response.json()
+                def stable(value, key):
+                    # Background ticks render condition text in the server timezone.
+                    # Compare the actual persisted condition and clocks, not its derived label.
+                    return {k: v for k, v in value.items() if k != "text"} if key in ("waitFor", "startWhen") else value
+
                 for tid, (blocker, owner) in expected.items():
                     effective = state["threads"][tid]["effective"]
                     assert (effective["blocker"], effective["owner"]) == (blocker, owner)
                     assert state["threads"][tid]["tab"] == "waiting"
                     for key in patches[tid]:
-                        assert state["threads"][tid][key] == baseline["threads"][tid][key]
+                        assert stable(state["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
                 disk = json.loads(path.read_text(encoding="utf-8"))
                 assert all("effective" not in t for t in disk["threads"].values())
                 for tid, patch in patches.items():
-                    assert all(disk["threads"][tid][key] == baseline["threads"][tid][key] for key in patch)
+                    assert all(stable(disk["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key) for key in patch)
                 # Current main's tab behavior remains authoritative despite projected ownership.
                 page.locator('[data-f="waiting"]').click()
                 expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)

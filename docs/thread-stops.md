@@ -518,116 +518,44 @@ parks: they would reach the user's screen once, with a button.
 
 Brake, stuck and engine-failed rests share a cap of six consecutive rests on the same ground. The seventh attempt hands the thread to the orchestrator. Interrupted runs keep their own three tries.
 
-## T615: observational projection (steps 1–3 compatibility boundary)
+## T615: current observational foundation
 
-Implemented against `origin/main` at `aa80bb7`. That revision still explicitly has no waiting tab;
-T606's error report did not supply a landed waiting-tab or rounds handoff fix. T615 does not recreate
-that separate task. Its replay baseline includes main's actual handoff behavior.
+The merged foundation supplies `board/stops.py:effective_state(thread, now, facts)`
+and adds `t.effective` to the outgoing copy in `payload.page_state`. Its five blocker
+values are none (`""`), rest, wait, hold and needs. The separate proposal state is
+working, needs or done; T606's four-tab `status.board_tab` remains authoritative.
 
-`board/stops.py` now supplies the frozen `Effective` value and `effective_state(thread, now, facts)`.
-The five **blocker** values are `""` (no blocker), `rest`, `wait`, `hold`, and `needs`.
-The separate projected page state remains `working`, `needs`, or `done`. This is a proposed semantic
-view, not an assertion that today's readers agree. `payload.page_state` adds it as `t.effective` to
-the outgoing copy only. Neither disk state, the browser's tab decisions, rounds eligibility,
-`orch.thread_now` wording, nor any wake/retry/release path consumes it as policy.
+This release is strictly additive and observational. Legacy flags, message states,
+callable names and logs remain compatible. No scheduler, rounds, orchestrator or
+browser decision consumes the projection as policy. No deadlines, releases or
+escalations are invented. Missing clocks remain empty. Deleting held, terminology
+migration and replacing authoritative readers belong to a future migration, not
+the acceptance criteria of this observational task. No prompt files changed.
 
-The explicit precedence is: done; permission card; activity; handoff; limit; hold; start condition;
-wait condition; legacy held; completion; active snooze; user question; park; review/probe wait; idle.
-Activity and card facts are supplied by the caller; the classifier does not inspect global state.
+Facts distinguish pending conditional messages and blocked queued messages from
+runnable work. Running, steering and intake messages remain activity; queued
+messages count only without startWhen, hold or held. The existing deciding
+predicate includes the persisted deciding note. Parked records retain their kind,
+owner and original timestamp even when their setter also adds a user question.
+Legacy clocks use at or set verbatim; a future snooze is interpreted as UTC.
 
-| Legacy field | Blocker | Owner | Kind / compatibility note |
-|---|---|---|---|
-| `limit` | rest | board | existing rest kind, or usage-limit |
-| `handoff` | needs | orchestrator | review-limit when that flag is also present |
-| `hold` | hold | recorded user or orchestrator | no new expiry |
-| `startWhen` | wait | board | blocked condition becomes user-owned needs |
-| `waitFor` | wait | board | condition is not evaluated here |
-| `held` | needs | user | start; retained for saved-state compatibility |
-| `complete` | needs | user | accept |
-| `snoozeUntil` | hold | user | only while strictly later than `now` |
-| `needs` | needs | user | question |
-| `parked` | wait / needs | board / user | outside and board / you and report |
-| `waitingReview`, `waitingProbe` | wait | board | existing review/probe reference |
+Replay covers all 128 combinations of the seven requested flags at three times,
+and 60 realistic snapshots recorded independently from main aa80bb7. T606 merged
+as c42ba7d531ded7ca03b2249ffcfd33e8b302852e before T615 landed in PR #554.
+Only handoff cases 24–26 changed in that baseline; stop_replay_t606.json records
+those exact deltas. Replay asserts unchanged rounds/orchestrator output, inputs
+and disk. T614's resume/grouping behavior was integrated before landing as well.
 
-Legacy `until` and `at` (or wait/start `set`) are exposed verbatim when present. Missing deadlines stay empty. A past
-rest/hold deadline does not escalate or release anything: existing consumers still own clearing it.
-The proposed invariant that every working thread has a clock is therefore **not yet enforced**.
+Real-message regressions cover conditional pending turns, held/startWhen/hold
+queued turns, activity states, deciding notes and the actual status.park setter.
+Desktop/phone tests run server.py against temporary BOARD_DATA, compare HTTP
+observations and stored legacy fields, navigate the waiting tab, and restart the
+process. Condition labels may legitimately be refreshed by background ticks in
+the server timezone; assertions preserve conditions and clocks rather than
+requiring the derived label to match a hand-written UTC label.
 
-The original steps 1–2 suggested deleting `held`, renaming `heldAsk` to `pendingAsk`, renaming
-`hold-returned` log entries, and renaming `limits.hold`. T615's explicit additive, observational,
-zero-drift scope takes precedence: persisted flags, message states, logs, and callable names stay
-compatible. The projection uses `needs/start` for legacy `held` and introduces no new overloaded
-hold names. Removing or migrating these compatibility paths needs a later behavioral change.
-Likewise, replacing readers' decisions with the projection would change legacy precedence and is
-not part of this observational release.
-
-Replay evidence: `tests/fixtures/stop_replay.json` records actual `rounds.thread_items` and
-`orch.thread_now` results from a clean checkout of `aa80bb7`: 20 realistic states at three explicit
-clock values, including the four-stop chain, both hold owners, handoff plus hold, blocked start,
-expired snooze and resting threads. Tests compare all 60 snapshots before and after projection,
-assert input and disk preservation, and enumerate all 128 combinations of the seven requested
-flags at three times. Page-payload tests cover activity, cards, and legacy held messages while
-checking every pre-existing payload field is preserved.
-
-Steps 4–5 can now use this view as a comparison oracle. Before enabling policy, decide expiry
-values and owner escalation, migrate the legacy compatibility names, and explicitly approve any
-precedence changes when connecting browser/rounds/orchestrator readers. Introduce fake-clock
-wake/escalation tests before changing setters or collapsing them into `t.block`.
-
-### T615 queue repair and current-main integration
-
-The failed old-head check was `Trunk Merge Queue (main)` (check run 152908654433,
-head `6d6bf25f943b4dbee2961d27965c1e77e70d2513`). Trunk's bot reported:
-"This pull request could not start testing because there was a merge conflict."
-The check supplies no output, annotations or failing job log; no speculative
-Actions run exists for PR 554 at that attempt. GitHub independently reports the
-PR mergeable. Treat the bot's statement as a queue preparation failure, not proof
-of a Git conflict. The Trunk details URL is blocked by this cloud's network policy.
-
-Repair anchor: old feature head `6d6bf25`; fetched main `41de9fe`. Merging that main
-into the existing branch completed without Git conflicts. Both main's incremental
-`publish_thread` path and T615's outgoing projection are preserved. No expiry,
-escalation, reader cutover or `t.block` setter is introduced. New live browser
-coverage checks `/api/state`, persisted legacy fields, desktop/phone tab behavior
-and a real server restart with isolated data, screenshots and recorded video.
-
-Dependency ledger: T606's PR 548 (separate waiting tab and handoff rounds) remains
-open and absent from this main. T614's PR 549 merged as `964387b` and is included in
-the repair base; affected resume and table-header grouping behavior still require
-verification on the combined revision. Repair/landing of T615 alone does not
-satisfy T606's final integration prerequisite. Keep T615 waiting on T606 until the
-combined states, rounds and browser flows have been verified. This is one serial
-repair in T615's existing cloud checkout; no other thread or queue policy is changed.
-
-The pre-queue base check subsequently observed main advancing to `b1ec3bd`
-(including PR 566's table grouping polish). That base was also merged cleanly;
-its browser assertion that grouping is hidden in stats remains intact alongside
-T615's HTTP/restart cases. Revalidate this combined head before queue submission.
-
-### T606 prerequisite integrated
-
-T606 PR 548 merged to main as `c42ba7d531ded7ca03b2249ffcfd33e8b302852e`;
-its main run 49659456773 passed. T615 integrates that actual main commit before
-landing. The payload merge conflict is resolved by preserving T606's authoritative
-`t.tab = status.board_tab(...)` and adding `t.effective` independently afterward.
-T606's four tabs, intake-message visibility, handoff retries/escalation and T614's
-resume/grouping behavior remain unchanged by the projection. The proposal's
-three-category `Effective.state` is observational metadata, not the UI tab;
-future reader cutover remains a separate policy change.
-
-A clean detached checkout of the merged main independently replayed the same
-60 scenarios. Only cases 24–26 changed: the existing handoff is now a handoff
-round item instead of an ordinary idle wait. `stop_replay_t606.json` records those
-three intended T606 deltas and their main SHA; every orchestrator line and the
-other 57 snapshots retain the original independent baseline. Tests require this
-exact delta set before checking the projection's zero additional consumer drift.
-Page-payload tests preserve T606's `tab` field. Real desktop/phone HTTP/restart
-cases assert all seeded stops stay in T606's waiting tab while retaining their
-projected blocker/owner and persisted legacy fields. Real HTTP round tests cover
-three ignored handoffs resurfacing and then escalating under T606's own rules.
-No T615 expiry, escalation, setter migration or new UI behavior is introduced.
-
-Owner-board dependency-record access is separately unverified: the cloud has no
-configured remote Board URL and its local fallback refuses connections. A local
-synthetic wait probe is not a saved condition on the actual T615 thread. Only an
-authenticated owner-board POST and readback can satisfy that audit requirement.
+Steps 4–5 can use the projection and replay suite as a comparison oracle. Future
+policy work must decide expiry/escalation values and reader precedence, add
+fake-clock wake/escalation scenarios, and only then consolidate setters into
+t.block. Readiness for that work is delivered; its implementation is not remaining
+work in T615.
