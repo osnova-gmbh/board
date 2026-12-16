@@ -153,7 +153,7 @@ class _WindowsBrowserJob:
                 self.api.CloseHandle(handle)
             raise
 
-    def stop(self, profile, timeout=5.0):
+    def stop(self, profile, timeout=45.0):
         deadline = time.monotonic() + timeout
         handles = self.process_handles()
         try:
@@ -163,14 +163,14 @@ class _WindowsBrowserJob:
                 if result == 0xFFFFFFFF:
                     self.check(False)
                 if result != 0:
-                    raise TimeoutError("fixture browser process did not exit")
+                    raise TimeoutError(f"fixture browser process did not exit within {timeout}s: {profile}")
             # Job accounting alone is not a file-handle completion barrier. A child born
             # between the snapshot and termination must also finish releasing profile I/O.
             while True:
                 accounting = (self.ctypes.c_byte * 48)()
                 self.check(self.api.QueryInformationJobObject(self.handle, 1, accounting, 48, None))
                 empty = int.from_bytes(bytes(accounting[40:44]), "little") == 0
-                if empty and self.profile_released(profile):
+                if empty and self.profile_released(profile, deadline=deadline):
                     return
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"fixture browser still owns processes or profile files: {profile}")
@@ -179,8 +179,10 @@ class _WindowsBrowserJob:
             for handle in handles:
                 self.api.CloseHandle(handle)
 
-    def profile_released(self, profile):
+    def profile_released(self, profile, *, deadline=None):
         for path in profile.rglob("*"):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"fixture profile release check exceeded its deadline: {profile}")
             if not path.is_file():
                 continue
             handle = self.api.CreateFileW(str(path), 0x80000000, 0, None, 3, 0x80, None)

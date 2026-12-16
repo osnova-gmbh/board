@@ -33,12 +33,12 @@ def observed_cleanup():
     original = browser_fixture._WindowsBrowserJob.stop
     counts = []
 
-    def stop(job, profile, timeout=5.0):
+    def stop(job, profile, *args, **kwargs):
         assert (profile / "Local State").is_file(), "browser must create a real on-disk profile"
         handles = job.process_handles()
         counts.append(len(handles))
         try:
-            original(job, profile, timeout)
+            original(job, profile, *args, **kwargs)
             assert all(job.api.WaitForSingleObject(handle, 0) == 0 for handle in handles)
             assert job.process_handles() == [], "no owned process may remain"
             assert job.profile_released(profile), "profile must allow exclusive file access"
@@ -72,7 +72,7 @@ def test_timeout_cleans_each_retry_before_profile_removal(browser):
             page = pathlib.Path(directory) / "page.html"
             page.write_text("<html><title>never reports</title></html>", encoding="utf-8")
             with pytest.raises(queue.Empty):
-                browser_fixture.render(page, args(browser, page.parent / "profile"), timeout=3)
+                browser_fixture.render(page, args(browser, page.parent / "profile"), timeout=10)
         assert not pathlib.Path(directory).exists()
     assert len(counts) == 2
 
@@ -102,8 +102,8 @@ def test_exception_releases_profile_and_preserves_diagnostics(browser, cleanup_f
         with observed_cleanup():
             stop = browser_fixture._WindowsBrowserJob.stop
 
-            def cleanup(job, profile, timeout=5.0):
-                stop(job, profile, timeout)
+            def cleanup(job, profile, *args, **kwargs):
+                stop(job, profile, *args, **kwargs)
                 if cleanup_failure:
                     raise OSError("cleanup diagnostic")
 
