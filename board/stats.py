@@ -225,7 +225,7 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
                 events.append({"at": at, "thread": str(p["thread"]), "why": "card"})
     # the repository a thread works in (its latest run's), for a pull request its answer names only by number
     repo_of: dict[str, str] = {}
-    for r in sorted((r for r in run_list), key=lambda x: x["at"]):
+    for r in sorted((r for r in run_list), key=lambda x: float(x.get("at") or 0.0)):
         rp = str(r.get("repo") or "")
         if rp.count("/") == 1 and not rp.startswith(("folder:", "(")):
             repo_of[str(r.get("thread"))] = rp
