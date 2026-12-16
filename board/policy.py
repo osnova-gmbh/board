@@ -1827,7 +1827,7 @@ def branches_made(command: str) -> list[str]:
 def branches_pushed(command: str) -> list[str]:
     """The destination branches one shell command attempts to push (`git push ... <remote> <branch|src:dst>`).
     Excludes local branch creation (`checkout -b`, `switch -c`, `branch`), deletions (`--delete`, `-d`, `:<dst>`),
-    and `--mirror`."""
+    dry runs, non-origin remotes, and `--mirror`."""
     out: list[str] = []
     for seg in segments(command or ""):
         words = _words(_bare(seg))
@@ -1840,7 +1840,7 @@ def branches_pushed(command: str) -> list[str]:
         while i < len(words) and words[i].lower() != sub:
             i += 2 if words[i] in GIT_OPT_VALUE else 1
         args = words[i + 1:]
-        if any(re.fullmatch(r"--delete|-d|--mirror", a) for a in args):
+        if any(re.fullmatch(r"--delete|-d|--mirror|--dry-run|-[^-]*n[^-]*", a) for a in args):
             continue
         pos: list[str] = []
         skip = False
@@ -1851,6 +1851,8 @@ def branches_pushed(command: str) -> list[str]:
                 skip = True
             elif not a.startswith("-"):
                 pos.append(a)
+        if not pos or pos[0] != "origin" or any(a.startswith("--repo") for a in args):
+            continue
         for spec in pos[1:]:
             src, sep, dst = spec.partition(":")
             if sep and not src:

@@ -730,6 +730,43 @@ class Cloud(Base):
         self.assertEqual(ownbranches.of(tid6), frozenset({"feat/log-pushed", "feat/log-local", "feat/log-failed"}))
         self.assertEqual(ownbranches.pushed_newest(tid6), ["feat/log-pushed"])
 
+    def test_push_delivery_requires_origin_non_dry_run_and_known_success(self) -> None:
+        self.addCleanup(setattr, ownbranches, "of", ownbranches.of)
+        ownbranches.of = REAL_OWNBRANCHES_OF
+        tid = "T858delivery"
+        tracker = ownbranches.PushTracker(tid)
+        cases = [
+            ("git push origin feat/delivered", {"exit_code": 0}, True),
+            ("git push --dry-run origin feat/dry", {"exit_code": 0}, False),
+            ("git push -un origin feat/dry-short", {"exit_code": 0}, False),
+            ("git push backup feat/elsewhere", {"exit_code": 0}, False),
+            ("git push --repo=backup origin feat/override", {"exit_code": 0}, False),
+            ("git push origin feat/unknown", {}, False),
+            ("git push origin feat/null", {"exit_code": None}, False),
+            ("git push origin feat/failed", {"exit_code": 1}, False),
+            ("git push origin feat/running", {"exit_code": 0, "status": "in_progress"}, False),
+            ("git push origin feat/masked || true", {"exit_code": 0}, False),
+        ]
+        raw = []
+        for i, (command, completion, delivered) in enumerate(cases):
+            with self.subTest(command=command):
+                event = {"type": "item.completed", "item": {
+                    "id": str(i), "type": "command_execution", "command": command, **completion}}
+                raw.append(event)
+                self.assertEqual(bool(tracker.see(event)), delivered)
+                self.assertEqual(ownbranches.pushed_newest(tid), ["feat/delivered"])
+        # Unknown Claude/ACP result status must also fail closed.
+        start = {"type": "assistant", "message": {"content": [{"type": "tool_use",
+                 "id": "unknown", "name": "Bash", "input": {"command": "git push origin feat/unknown-claude"}}]}}
+        end = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "unknown"}]}}
+        self.assertEqual(tracker.see(start), [])
+        self.assertEqual(tracker.see(end), [])
+        config.LOGS.mkdir(parents=True, exist_ok=True)
+        (config.LOGS / "T858backfill-r1.jsonl").write_text(
+            "\n".join(json.dumps(e) for e in [*raw, start, end]) + "\n", encoding="utf-8")
+        self.assertEqual(ownbranches.pushed_newest("T858backfill"), ["feat/delivered"])
+        self.assertEqual(continuity._cloud_branch(tid, {}), "feat/delivered")
+
     def test_cloud_review_fallback_stays_in_cloud_and_never_uses_pi_or_local(self) -> None:
         self.cfg["enabled"] = False                 # exercise reviews.engine_fallback directly through runs.read_run
         self._stub_cloud_providers(codex="", antigravity="", claude="claude missing")
