@@ -1,0 +1,19 @@
+test_marker_shaped_values_keys_real_outer_marker_and_persistence (__main__.Correction.test_marker_shaped_values_keys_real_outer_marker_and_persistence) ... ok
+test_original_f1_controlled_allow_keeps_complete_evidence (__main__.Correction.test_original_f1_controlled_allow_keeps_complete_evidence) ... ok
+test_f2_non_objects_rejected_before_request_and_valid_objects_supported (__main__.Correction.test_f2_non_objects_rejected_before_request_and_valid_objects_supported) ... ok
+test_f2_missing_input_field_rejected (__main__.Correction.test_f2_missing_input_field_rejected) ... ok
+test_escaped_size_refusal_and_exact_boundary (__main__.Correction.test_escaped_size_refusal_and_exact_boundary) ... ok
+test_http_retry_identity (__main__.Correction.test_http_retry_identity) ... ok
+test_malformed_wire (__main__.Correction.test_malformed_wire) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 10.676s
+
+OK
+F1: six real requests round-trip both renderers and SQLite, including protected target equal to the real generated outer marker; no receipts/grants.
+Original F1 controlled-allow repro now retains the entire argument; allow is a fixture, not model judgment.
+F2 fixed: 36 malformed tool/argument combinations denied before HTTP/engine/receipt; actual empty objects retain pass or normal decision behavior.
+Missing tool_input is also denied explicitly before generic or harmless-tool routing.
+Escaped angle/Unicode oversize refused before engine; 16000 escaped characters assessed intact and 16001 refused.
+HTTP RETRY: same request accepted; changed nested input, cwd, tool or proof rejected.
+MALFORMED: invalid JSON, array event and excessive nesting denied by actual gate process.

@@ -1,0 +1,12 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /tmp/t800-review-venv/bin/python
+rootdir: /workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+collecting ... collected 2 items
+
+tests/test_guard_reads_prohibitions.py::Speed::test_a_long_instruction_reads_fast PASSED
+tests/test_self_cleanup.py::TestBoards::test_a_server_whose_launcher_has_ended_is_still_stopped_and_its_folder_kept_while_it_runs cleanup: removed 1 test folder(s) in /tmp/board-testrun-m5w4afv9/cleanup-root-1ncfnohk, 744 B freed; stopped 1 test board(s): pid 113501 (thread T1, its thread is done)
+PASSED
+
+============================== 2 passed in 1.59s ===============================
