@@ -49,14 +49,28 @@ def dismiss(tid, *, release_guard=True):
     return guard_job
 
 
-def release_dismissed_guard(tid, run_id="done"):
+def release_dismissed_guard(tid, run_id="done", *, require_done=False):
     """Archive a non-running cloud guard on user Done. Runs DB I/O outside store.lock."""
-    if not cloudturns.has_guard(tid):
-        return
+    path = cloudturns.guard(tid)
+    if not cloudturns.has_guard(path):
+        return False
+    try:
+        expected_version = cloudturns.guard_version(path)
+    except (OSError, ValueError):
+        return False
     with store.lock:
-        if tid in store.procs:
-            return
-    cloudturns.release_guard(tid, run_id or "done", state="dismissed", reason="user-done")
+        t = store.state["threads"].get(tid) or {}
+        if tid in store.procs or t.get("run") == "running":
+            return False
+        if require_done and t.get("status") != "done":
+            return False
+        if run_id and run_id != "done" and t.get("runId") and t.get("runId") != run_id:
+            return False
+    expected_run = run_id if run_id and run_id != "done" else None
+    return cloudturns.release_guard(
+        tid, run_id or "done", state="dismissed", reason="user-done",
+        expected_run=expected_run, expected_version=expected_version,
+    )
 
 
 def _matches_message(record, msg):
@@ -186,7 +200,12 @@ def resolve(tid, info, record, data, ready):
                 store.log_decision({"thread": tid, "decision": "cloud-observation-unavailable", "reason": t["needs"]})
                 store.save_and_push()
             return
-    cloudturns.release_guard(tid, info["run"], state="released", reason="refused-active-resolved")
+    released = cloudturns.release_guard(
+        tid, info["run"], state="released", reason="refused-active-resolved",
+        expected_run=info["run"], expected_version=str(info.get("version") or "") or None,
+    )
+    if not released:
+        return
     for field in ("remoteWait", "blockingTurn", "alerted"):
         msg.pop(field, None)
     t.update(needs="", status="working")
