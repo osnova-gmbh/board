@@ -10,9 +10,10 @@ import re
 import sys
 import time
 from collections import Counter
-from typing import Any
+from collections.abc import Iterator
 
 from . import ghcalls, measurements as m, quality, store
+from .measurements import Row
 
 SUITES = {
     "mutationKillRate": ("killed", "survived"),
@@ -22,10 +23,10 @@ SUITES = {
 }
 
 
-def suite(report):
+def suite(report: Row) -> Row:
     name = report["metric"]
     yes, no = SUITES[name]
-    counts = Counter(report["outcomes"])
+    counts: Counter[str] = Counter(report["outcomes"])
     identity = [report["repo"], report["headSha"], report["suite"], report["version"]]
     return m.event(
         name,
@@ -41,7 +42,7 @@ def suite(report):
     )
 
 
-def checks(link, attempts):
+def checks(link: Row, attempts: list[Row]) -> Iterator[Row]:
     """An attempt must include all required checks. A successful rerun can set first green only."""
     required = set(link["required"])
     if not required:
@@ -69,7 +70,7 @@ def checks(link, attempts):
             break
 
 
-def pull(link):
+def pull(link: Row) -> Iterator[Row]:
     repo, pr = link["repo"], link["pr"]
     if not re.fullmatch(r"[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+", repo) or type(pr) is not int or pr <= 0:
         raise ValueError("invalid PR")
@@ -96,7 +97,7 @@ def pull(link):
         yield from checks(link, link["attempts"])
 
 
-def outages(repo, states):
+def outages(repo: str, states: list[Row]) -> Iterator[Row]:
     """Chronological default-branch required-set snapshots. Retain open outages and flag observation gaps."""
     start = None
     gap = False
@@ -121,7 +122,7 @@ def outages(repo, states):
                 gap = False
 
 
-def normalize(r: dict[str, Any], github=False):
+def normalize(r: Row, github: bool = False) -> Iterator[Row]:
     key = r["metric"]
     if key in SUITES:
         yield suite(r)
@@ -155,11 +156,13 @@ def normalize(r: dict[str, Any], github=False):
         raise ValueError("unrecognized measurement or missing --github")
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--github", action="store_true")
     args = parser.parse_args()
     for line in sys.stdin:
+        if not line.strip():
+            continue
         for row in normalize(json.loads(line), args.github):
             if row["at"] > time.time():
                 raise ValueError("future observation")
