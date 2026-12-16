@@ -1,0 +1,6 @@
+HEAD: 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python', 'review-evidence/T801/head-782357ec/cleanup_trial.py']
+BOARD_POLICY=strict; BOARD_STRICT_SKIPS=1; BOARD_CHROMIUM=/usr/bin/chromium
+POSITIVE CONTROL: real hook returned before delayed write; cleanup joined worker; SQLite persisted denied request; subprocess integrity ok; closed-file rename ok; temp data removed
+DESCRIPTOR INVENTORY: passed
+NEGATIVE CONTROL: removed join reached cleanup with worker alive; detected; safely drained

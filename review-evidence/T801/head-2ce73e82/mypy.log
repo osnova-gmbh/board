@@ -1,0 +1,4 @@
+HEAD: 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python', '-m', 'mypy']
+BOARD_POLICY=strict; BOARD_STRICT_SKIPS=1; BOARD_CHROMIUM=/usr/bin/chromium
+Success: no issues found in 116 source files

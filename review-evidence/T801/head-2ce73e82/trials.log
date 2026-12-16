@@ -1,0 +1,10 @@
+test_corrected_lossless_matrix_both_prompt_builders (__main__.CorrectionTrials.test_corrected_lossless_matrix_both_prompt_builders) ... ok
+test_shared_encoded_limit_exact_and_expansion (__main__.CorrectionTrials.test_shared_encoded_limit_exact_and_expansion) ... ok
+test_unsupported_nonobjects_normalize_but_are_not_decoded (__main__.CorrectionTrials.test_unsupported_nonobjects_normalize_but_are_not_decoded) ... ok
+test_real_http_identity_and_raw_nonobject_rejection (__main__.CorrectionTrials.test_real_http_identity_and_raw_nonobject_rejection) ... ok
+test_benign_still_waits_for_explicit_card_and_no_receipt (__main__.CorrectionTrials.test_benign_still_waits_for_explicit_card_and_no_receipt) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 3.864s
+
+OK

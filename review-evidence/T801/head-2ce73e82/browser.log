@@ -1,0 +1,46 @@
+HEAD: 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python', '-m', 'pytest', 'tests/browser/', '-vs', '-p', 'no:cacheprovider']
+BOARD_POLICY=strict; BOARD_STRICT_SKIPS=1; BOARD_CHROMIUM=/usr/bin/chromium
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python
+rootdir: /workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216
+configfile: pyproject.toml
+plugins: xdist-3.9.0, anyio-4.14.2
+collecting ... collected 36 items
+
+tests/browser/test_file_reader.py::test_file_reader PASSED
+tests/browser/test_local_worktree.py::test_offline_buttons made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:59585
+PASSED
+tests/browser/test_markdown.py::test_live_markdown[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:37043
+PASSED
+tests/browser/test_markdown.py::test_live_markdown[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:53419
+PASSED
+tests/browser/test_ui_e2e.py::test_board made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:60799
+cold 4277.4 ms, SSE 310351 bytes
+cold 1790.5 ms, SSE 310351 bytes
+cold 1638.9 ms, SSE 310351 bytes
+cold median 1790.5 ms
+state gzip 19023 bytes, warm stats 43.5 ms
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[readable] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:52569
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[torn] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:47821
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[empty] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:34435
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:60159
+the board: http://127.0.0.1:54863
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:33437

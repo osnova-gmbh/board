@@ -1,0 +1,10 @@
+HEAD: 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python', 'review-evidence/T801/trials.py', 'IndependentTrials.test_independent_malformed_fence_preserves_action', '-v']
+BOARD_POLICY=strict; BOARD_STRICT_SKIPS=1; BOARD_CHROMIUM=/usr/bin/chromium
+test_independent_malformed_fence_preserves_action (__main__.IndependentTrials.test_independent_malformed_fence_preserves_action) ... PROMPT_ARTIFACT: /tmp/t801-malformed-fence-nwcfff6n.txt
+ok
+
+----------------------------------------------------------------------
+Ran 1 test in 1.151s
+
+OK

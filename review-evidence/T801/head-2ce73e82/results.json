@@ -1,0 +1,74 @@
+[
+  {
+    "name": "node",
+    "argv": [
+      "node",
+      "--check",
+      "static/board.js"
+    ],
+    "exit_code": 0,
+    "seconds": 0.14
+  },
+  {
+    "name": "ruff",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python",
+      "-m",
+      "ruff",
+      "check",
+      "."
+    ],
+    "exit_code": 0,
+    "seconds": 0.14
+  },
+  {
+    "name": "encoding",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python",
+      "-I",
+      "scripts/check_encoding.py"
+    ],
+    "exit_code": 0,
+    "seconds": 0.17
+  },
+  {
+    "name": "telemetry",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python",
+      "-I",
+      "tests/test_signals_telemetry_review_wave5b.py"
+    ],
+    "exit_code": 0,
+    "seconds": 11.48
+  },
+  {
+    "name": "mypy",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python",
+      "-m",
+      "mypy"
+    ],
+    "exit_code": 0,
+    "seconds": 16.91
+  },
+  {
+    "name": "cleanup",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python",
+      "review-evidence/T801/head-782357ec/cleanup_trial.py"
+    ],
+    "exit_code": 0,
+    "seconds": 5.93
+  },
+  {
+    "name": "original-reproduction",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python",
+      "review-evidence/T801/trials.py",
+      "IndependentTrials.test_independent_malformed_fence_preserves_action",
+      "-v"
+    ],
+    "exit_code": 0,
+    "seconds": 1.59
+  }
+]

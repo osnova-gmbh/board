@@ -1,0 +1,8 @@
+HEAD: 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python', '-I', 'tests/test_signals_telemetry_review_wave5b.py']
+BOARD_POLICY=strict; BOARD_STRICT_SKIPS=1; BOARD_CHROMIUM=/usr/bin/chromium
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 9.711s
+
+OK

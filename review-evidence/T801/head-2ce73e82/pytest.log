@@ -1,0 +1,38 @@
+HEAD: 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python', '-m', 'pytest', 'tests', '--ignore=tests/browser', '-n', '4', '--dist', 'loadfile', '-q', '-ra', '-p', 'no:cacheprovider']
+BOARD_POLICY=strict; BOARD_STRICT_SKIPS=1; BOARD_CHROMIUM=/usr/bin/chromium
+bringing up nodes...
+bringing up nodes...
+
+uuu....uuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuu..uuuuuuuuuuuuuuuuuuuuuuuu. [  0%]
+.uuuuuuuuuuuuu....uuuu...u.uuuuuuuuuuu.uuuuuuu...uuuuuuu.u....uuuuuuuuuu [  0%]
+uuuuuuuuuuuuuuuuuuuuu.....uuuuuuuuuuuuu.uuu..........uuu.........uuuuuu. [  1%]
+uuu.............uuuu.uuuuuuuuuuuuuuuuuu....uuuuu.uuuuuu.uuu.....uuu.uuuu [  2%]
+uuuuuuuu.uuuu..uu..uu.uuu.uuuu.uu...uuuuu..uuuu.u...uuuu..uuuuu...u.uuu. [  2%]
+.uuuuuuuuuuuuuuu.uu.uuuuuuu.uuu.uuuuuu.uuuuuuuuu.uuuuu.uuuu..uu....uuuu. [  3%]
+uu.uuuu.......uuu.uu.u.u.uuuu.uuuuu.......uuuu.uuu.u.uuuuuuuu.uuuuuuuuuu [  3%]
+uuuuuuuuuuuuuuuu.uuuuu.uuuuuuuuuuuu.uu.uuuuuuuuuuuuuuuuuuu.uu.uuuuuuuuuu [  3%]
+uuuuuuuuu.uuu.uuuuuuu...uuu.uuuu...uuuuuu.uu.....uuuuu.....uuuuuuu.u.uuu [  4%]
+uuuuuu.uuuuuuuuuuuu.u.uuuuuuuuu.uu....uuuu.uuu..uuu...uuuuuuuuuuuu..uuuu [  4%]
+u.uuu.uuuu.uuuuuuuuu..uuuuu.uuuuuuuuuuuuuuu.uuuuuuu.uuuuuuuuu.uuuuu.uuuu [  5%]
+.uuuuuuuuuuu.uuu.uuuuuuuu.uuuuuuuuuuu...uuu.uuuuuuu.uuuuuuuuuu.uu.u.uuuu [  5%]
+uuuuuuuuuuuuuuuu.uuuuuuuuuuuuuu.uuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [  5%]
+uuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuu..uuu.uuuuu.uu...uuuuuuuuuuuuu [  5%]
+uuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuu.uu.uuuuuuuuuuuuuuuuuuuuuuuuuuu [  5%]
+uuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [  5%]
+uuuu..xxxxxx............................................uuuuuuuuu.uuu.uu [  7%]
+uuu.uu.uuu........uuu.........uuu....................................... [  8%]
+........................................................................ [ 10%]
+........................................................................ [ 12%]
+....uu.................uu..........................uuuuuuu.uuuuuuuuuuuuu [ 13%]
+uuuu.uuuuuuu...uuuuu....u....u..uu.uuuuuuuuu...uuuu..uuuuu.uuuu........u [ 14%]
+uu.uuu.......uuuu.uuuuuuuuuuuuuu..uuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuu.u.. [ 14%]
+..............................................uuu........u.uu........... [ 16%]
+........................................................................ [ 18%]
+........................................................................ [ 20%]
+........................................................................ [ 22%]
+.................................................................uuuu... [ 23%]
+..uuuu.......uuuuuuuuuuuuuuuuuuuu.............uuuu....uu.............uu. [ 24%]
+..uuuuuu............uu...s....................uu...uuuu.......u..u..uu.u [ 26%]
+u.....uuuu..uuu...........uuuuuuuuu............uuuu..................... [ 27%]
+..........
