@@ -19,7 +19,7 @@ Audited baseline: merged `main` at `d750ca08e983d66f97c86e190078d253d299b943` (P
 
 PR #581 implemented the adapter, schema, snapshots, journal integration, compact cache, protection rules, migration tooling and initial tests. PR #696 added the fail-closed compact importer, type annotations and missing contract tests. These are Python application and test changes, not agent-prompt instructions. `docs/persistence.md` explains operation and rollback; documentation does not execute migration or establish production observation.
 
-This audit adds a centralized application backend-selection function and real-disk wiring/configuration tests, plus this evidence ledger. **No files under `prompts/`, no agent task prompts, and no production UI are changed.** The new tests prove application calls and disk results, rather than inferring behavior from prompt text or passing CI names.
+This audit adds a centralized application backend-selection function and real-disk wiring/configuration tests, plus this evidence ledger. It also adds `tests/test_board_db.py` to `scripts/test_shard.py:WINDOWS_SMOKE_FILES`: the current blocking Windows job runs a smoke subset, which previously omitted the adapter WAL/CAS/CLI/schema tests. The full Windows suite remains the separate nightly workflow; this audit does not equate the smoke result with that whole suite. **No files under `prompts/`, no agent task prompts, and no production UI are changed.** The new tests prove application calls and disk results, rather than inferring behavior from prompt text or passing CI names.
 
 ## Remaining boundaries
 
