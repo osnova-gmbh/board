@@ -1,0 +1,3 @@
+{"metric": "coldLoadMs", "source": "Playwright", "eventId": "1797398247976732174-0", "fixture": "scale-500-v1", "browser": "156.0.8078.79", "device": "desktop-1440", "commit": null, "at": 1797398247.9767592, "value": 5910.027246000027}
+{"metric": "coldLoadMs", "source": "Playwright", "eventId": "1797398253625073480-1", "fixture": "scale-500-v1", "browser": "156.0.8078.79", "device": "desktop-1440", "commit": null, "at": 1797398253.625102, "value": 3907.0995269999003}
+{"metric": "coldLoadMs", "source": "Playwright", "eventId": "1797398257502347994-2", "fixture": "scale-500-v1", "browser": "156.0.8078.79", "device": "desktop-1440", "commit": null, "at": 1797398257.5023675, "value": 2735.8624629996484}

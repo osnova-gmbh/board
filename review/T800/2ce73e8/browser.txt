@@ -19,3 +19,34 @@ the board: http://127.0.0.1:35165
 PASSED
 tests/browser/test_ui_e2e.py::test_board made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:50845
+cold 5910.0 ms, SSE 310351 bytes
+cold 3907.1 ms, SSE 310351 bytes
+cold 2735.9 ms, SSE 310351 bytes
+cold median 3907.1 ms
+state gzip 19035 bytes, warm stats 79.0 ms
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[readable] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:54997
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[torn] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:40133
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[empty] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:37769
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:55047
+the board: http://127.0.0.1:41871
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:44561
+the board: http://127.0.0.1:37915
+PASSED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:34219
+the board: http://127.0.0.1:43489
+PASSED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:35139

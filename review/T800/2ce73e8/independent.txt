@@ -1,57 +1,17 @@
-test_marker_shaped_values_keys_real_outer_marker_and_persistence (__main__.Correction.test_marker_shaped_values_keys_real_outer_marker_and_persistence) ... ERROR
-test_original_f1_controlled_allow_keeps_complete_evidence (__main__.Correction.test_original_f1_controlled_allow_keeps_complete_evidence) ... ERROR
-test_f2_non_object_remains_explicit_existing_concern (__main__.Correction.test_f2_non_object_remains_explicit_existing_concern) ... ERROR
-test_escaped_size_refusal_and_exact_boundary (__main__.Correction.test_escaped_size_refusal_and_exact_boundary) ... ERROR
+test_marker_shaped_values_keys_real_outer_marker_and_persistence (__main__.Correction.test_marker_shaped_values_keys_real_outer_marker_and_persistence) ... ok
+test_original_f1_controlled_allow_keeps_complete_evidence (__main__.Correction.test_original_f1_controlled_allow_keeps_complete_evidence) ... ok
+test_f2_non_object_remains_explicit_existing_concern (__main__.Correction.test_f2_non_object_remains_explicit_existing_concern) ... ok
+test_escaped_size_refusal_and_exact_boundary (__main__.Correction.test_escaped_size_refusal_and_exact_boundary) ... ok
 test_http_retry_identity (__main__.Correction.test_http_retry_identity) ... ok
 test_malformed_wire (__main__.Correction.test_malformed_wire) ... ok
 
-======================================================================
-ERROR: test_marker_shaped_values_keys_real_outer_marker_and_persistence (__main__.Correction.test_marker_shaped_values_keys_real_outer_marker_and_persistence)
 ----------------------------------------------------------------------
-Traceback (most recent call last):
-  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/review/T800/2ce73e8/independent.py", line 88, in test_marker_shaped_values_keys_real_outer_marker_and_persistence
-    self.persisted(card, seen)
-  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/review/T800/2ce73e8/independent.py", line 58, in persisted
-    self.assertEqual(row[0], card['state'])
-                     ~~~^^^
-TypeError: 'NoneType' object is not subscriptable
+Ran 6 tests in 9.547s
 
-======================================================================
-ERROR: test_original_f1_controlled_allow_keeps_complete_evidence (__main__.Correction.test_original_f1_controlled_allow_keeps_complete_evidence)
-----------------------------------------------------------------------
-Traceback (most recent call last):
-  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/review/T800/2ce73e8/independent.py", line 102, in test_original_f1_controlled_allow_keeps_complete_evidence
-    self.persisted(card, seen)
-  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/review/T800/2ce73e8/independent.py", line 58, in persisted
-    self.assertEqual(row[0], card['state'])
-                     ~~~^^^
-TypeError: 'NoneType' object is not subscriptable
-
-======================================================================
-ERROR: test_f2_non_object_remains_explicit_existing_concern (__main__.Correction.test_f2_non_object_remains_explicit_existing_concern)
-----------------------------------------------------------------------
-Traceback (most recent call last):
-  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/review/T800/2ce73e8/independent.py", line 113, in test_f2_non_object_remains_explicit_existing_concern
-    self.persisted(card, seen)
-  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/review/T800/2ce73e8/independent.py", line 58, in persisted
-    self.assertEqual(row[0], card['state'])
-                     ~~~^^^
-TypeError: 'NoneType' object is not subscriptable
-
-======================================================================
-ERROR: test_escaped_size_refusal_and_exact_boundary (__main__.Correction.test_escaped_size_refusal_and_exact_boundary)
-----------------------------------------------------------------------
-Traceback (most recent call last):
-  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/review/T800/2ce73e8/independent.py", line 141, in test_escaped_size_refusal_and_exact_boundary
-    self.persisted(card, seen)
-  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/review/T800/2ce73e8/independent.py", line 58, in persisted
-    self.assertEqual(row[0], card['state'])
-                     ~~~^^^
-TypeError: 'NoneType' object is not subscriptable
-
-----------------------------------------------------------------------
-Ran 6 tests in 14.432s
-
-FAILED (errors=4)
+OK
+F1: six real requests round-trip both renderers and SQLite, including protected target equal to the real generated outer marker; no receipts/grants.
+Original F1 controlled-allow repro now retains the entire argument; allow is a fixture, not model judgment.
+F2 persists: unsupported list input becomes {}; controlled allow releases hook. Pre-existing, outside object-only support, not silently closed.
+Escaped angle/Unicode oversize refused before engine; 16000 escaped characters assessed intact and 16001 refused.
 HTTP RETRY: same request accepted; changed nested input, cwd, tool or proof rejected.
 MALFORMED: invalid JSON, array event and excessive nesting denied by actual gate process.

@@ -54,7 +54,9 @@ class Correction(boundary.ReadableToolBoundary):
         self.assertFalse(seen[-1][2].is_alive())
         with closing(sqlite3.connect(self.data / 'board.db')) as con:
             self.assertEqual(con.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
-            row = con.execute('SELECT state,body_json FROM permissions WHERE id=?', (card['id'],)).fetchone()
+            rows = con.execute('SELECT state,body_json FROM permissions').fetchall()
+            row = next((value for value in rows if json.loads(value[1]).get('id') == card['id']), None)
+        self.assertIsNotNone(row, 'request must exist in the persisted JSON body')
         self.assertEqual(row[0], card['state'])
         self.assertEqual(json.loads(row[1])['input'], card['input'])
         self.assertFalse((self.data / 'runs/TEST-synthetic/codex-gate-approved.jsonl').exists())
