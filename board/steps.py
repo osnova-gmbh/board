@@ -30,10 +30,11 @@ TOOL_INPUT_RULE = ("Generic tool arguments below are JSON data: ordinary JSON es
 
 
 def decision_lines(req: dict[str, Any], marker: str) -> list[str]:
-    what = f"THE STEP the agent wants to take now ({req.get('tool')})"
+    what = "THE STEP the agent wants to take now (tool arguments)"
+    name = fence.json_lines("Tool name", req.get("tool"), marker)
     if req.get("tool") in ("Bash", "PowerShell", *policy.FILE_TOOLS):
-        return fence.lines(what, [permissions.decision_text(req)], marker)
-    return fence.json_lines(what, req.get("input") or {}, marker)
+        return [*name, *fence.lines(what, [permissions.decision_text(req)], marker)]
+    return [*name, *fence.json_lines(what, req.get("input") or {}, marker)]
 
 
 def refusal_lines(t: dict[str, Any]) -> list[str]:
@@ -312,7 +313,24 @@ def _done(req: dict[str, Any], allow: bool) -> None:
         pass
 
 
+def _refuse_incomplete(rid: str) -> bool:
+    """Old deciding records must satisfy today's complete-context contract before any engine call."""
+    with store.lock:
+        req = next((p for p in store.state["permissions"] if p.get("id") == rid and p.get("state") == "deciding"), None)
+        if req is None or not (error := permissions.request_limit_error(req)):
+            return False
+        # This is an explicit denial, never a clipped request that could later be approved.
+        req.update(input={}, inputIncomplete=True, state="denied", auto=True, by="input limit", message=error)
+        if isinstance(req.get("tool"), str) and len(req["tool"]) > permissions.TOOL_NAME_LIMIT:
+            req["tool"] = "(over-limit tool name)"
+        _done(req, False)
+    store.save_and_push()
+    return True
+
+
 def _decide(rid: str) -> None:
+    if _refuse_incomplete(rid):
+        return
     with store.lock:
         req = next((p for p in store.state["permissions"] if p.get("id") == rid and p.get("state") == "deciding"), None)
         t = store.state["threads"].get(str((req or {}).get("thread") or ""))
