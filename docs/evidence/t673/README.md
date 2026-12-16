@@ -339,3 +339,19 @@ reader, real warning deadline/holder identification, orchestrator notes and
 automatic recovery after release, with no skipped Windows-reader case. The whole
 job was subsequently cancelled by a newer WIP push: this is a successful targeted
 Windows receipt, not a green full Windows suite claim.
+
+
+## Permission HTTP replacement in progress
+
+The new permission-policy HTTP module exercises actual descendant callers,
+secret-bearing answer delivery, real policy files, actual external step-model
+processes, real run transitions, step-count exhaustion and rejection of forged
+new file-bridge requests. Model receipts use atomic per-process files. The first
+run passed 14 cases and exposed one test-input mismatch: the production second
+look was enabled, while the old fixture had disabled it. User-card scenarios now
+supply the corresponding external model `user` reply instead of overriding the
+second-look implementation. This revised run is pending; old matching classes
+remain until validated replacements are complete.
+
+CI also caught an unused useronly import after relocating its last users. That
+stale import is removed and local Ruff passes. No lint failure is being skipped.

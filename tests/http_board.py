@@ -47,6 +47,8 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
                             thread.setdefault("intakeLane", {})["cur"] = dict(identity, run=command["intake"], msgs=[])
                         else:
                             thread.update(identity, run="running")
+                            if command.get("run") is not None:
+                                thread["runId"] = command["run"]
                 elif command["op"] == "decide":
                     from board import decisions, textrules
                     msg = next(msg for msg in store.state["messages"] if msg["id"] == command["message"])
@@ -232,11 +234,11 @@ class HTTPBoard(unittest.TestCase):
             self.assertEqual(result, {"ok": True})
         return result
 
-    def caller(self, tid=None, *, intake=None):
+    def caller(self, tid=None, *, intake=None, run=None):
         proc = self.process(CALLER, CALLER)
         self.assertEqual(self.line(proc).strip(), "ready")
         if tid:
-            self.command(op="register", thread=tid, pid=proc.pid, intake=intake)
+            self.command(op="register", thread=tid, pid=proc.pid, intake=intake, run=run)
         return proc
 
     def post_as(self, proc, path, body, *, cookie=False, expected=200, descendant=False):
