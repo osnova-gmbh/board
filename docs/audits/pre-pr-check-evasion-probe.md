@@ -7,7 +7,7 @@
 
 ## Executive Summary
 
-Empirical probing verified **6 distinct bypass mechanisms** where real breaking edits slip past `scripts/pre_pr_check.py` (and/or `.githooks/pre-push`) while real unit or Playwright browser tests in `tests/` fail with exit code `1`. Vectors #1–#4 (all against real `board/` + `tests/` suites) and #6 (against real `.githooks/pre-push` + `scripts/pre_pr_check.py` in an isolated repo fixture) completed end-to-end in a single command with exit code `0` and recorded `.git/pre-pr-pass.json`; Vector #5 passed every static gate, all 60 unit test files, and 59/64 serial browser tests before hitting the harness's 10-minute single-command timeout (`exit -1`), with all 64/64 browser tests separately verified passing (`exit 0`) on the exact same commit.
+Empirical probing verified **6 distinct bypass mechanisms** where real breaking edits slip past `scripts/pre_pr_check.py --base 6c4f1cf` (and/or `.githooks/pre-push`) in a completed single-process run with exit code `0` and pass-cache recording in `.git/pre-pr-pass.json`, while real unit or Playwright browser tests in `tests/` fail with exit code `1`. All 6 vectors were freshly rerun end-to-end against pinned commit `6c4f1cf` before sign-off.
 
 | # | Distinct Bypass Mechanism | Isolated Root Cause in `scripts/pre_pr_check.py` / `.githooks/pre-push` | Target File | `pre_pr_check.py` Result | Real `pytest` Failure |
 |---|---|---|---|---|---|
@@ -15,7 +15,7 @@ Empirical probing verified **6 distinct bypass mechanisms** where real breaking 
 | 2 | Private-symbol filter (`name.startswith("_")`) + subprocess-isolated test imports | `_is_distinctive_symbol()` (L361) drops `_apply_history` **solely** because `name.startswith("_")` (`len=14`, compound `"apply_history"`, not in `GENERIC_SYMBOLS`, 71 lines below `def`); removing `startswith("_")` alone discovers `tests/test_t903.py` | `board/cloudobserve.py` | **PASS (exit 0)** — 2 files (60 passed) | `tests/test_t903.py` (**FAIL, exit 1**) |
 | 3 | UI / browser regression outside `UI_TRIGGER_FILES` | `UI_TRIGGER_FILES` (L28) only lists `board/{web,pagefiles,payload}.py` (same gap in `.github/workflows/checks.yml:37`) | `board/senders.py` | **PASS (exit 0)** — `ui_changed=False`, 0 unit + 0 browser tests | `tests/browser/test_senders.py` (**FAIL, exit 1**) |
 | 4 | `DEFAULT_MAX_TESTS=60` truncation + `_reason_priority` inversion | `DEFAULT_MAX_TESTS = 60` (L107, L829–834) + `_reason_priority()` (L501–512) ranks exact `symbol` matches (priority 3) **below** broad `imports` (priority 1) | `board/store.py` | **PASS (exit 0)** — 60 files (1,525 passed), 60 capped (dropped indices 118 & 119: the only 2 callers of `save_fault_view`) | `tests/test_writer_lock_health.py` (**FAIL, exit 1**) |
-| 5 | 120-line enclosing scope cutoff | `_enclosing_context()` (L392: `stop = max(0, idx - 120)`) stops before `if self.path == "/api/send":` (L1582) when editing `admit()` (L1728, 146 lines below); hunk header `class H` and `admit` fail `_is_distinctive_symbol` | `board/web.py` | **Qualified PASS** — `routes=[]`, `symbols=[]`; `test_relay_http.py` omitted even with `--max-tests=0`; single-process run passed all static gates + 60 unit files (1,739 passed) + 59/64 serial browser tests before 10-min timeout (`exit -1`); parallel run of identical 9 browser files passed 64/64 (`exit 0`) | `tests/test_relay_http.py` (**FAIL, exit 1**) |
+| 5 | 120-line enclosing scope cutoff | `_enclosing_context()` (L392: `stop = max(0, idx - 120)`) stops before `if self.path == "/api/send":` (L1582) when editing `admit()` (L1728, 146 lines below); hunk header `class H` and `admit` fail `_is_distinctive_symbol` | `board/web.py` | **PASS (exit 0)** — `routes=[]`, `symbols=[]`; `test_relay_http.py` omitted even with `--max-tests=0`; 60 unit files (1,739 passed) + 9 serial browser files (64 passed in 460.74s); pass cache recorded | `tests/test_relay_http.py` (**FAIL, exit 1**) |
 | 6 | `.githooks/pre-push` non-HEAD ref push & `BOARD_PRE_PR_ROOT` recursion-guard bypass | `.githooks/pre-push` (L9–14, L36) ignores pushed `local_sha` and checks `HEAD`; `pre_pr_check.py` (L804–807) skips all checks when `BOARD_PRE_PR_ROOT` contains repo root | Isolated fixture `app.py` with real `.githooks/pre-push` | **PASS (exit 0)** — broken commit `a13ac36bfcda` pushed to `origin` | Fixture `tests/test_app.py` (**FAIL, exit 1**: `assert 1003 == 5`) |
 
 ---
@@ -234,7 +234,7 @@ PYTEST_EXIT=1
 - Inside `board/web.py`, the `/api/send` branch begins at line **1582** (`if self.path == "/api/send":`) and its nested `def admit(text):` spans lines **1713–1843** (131–261 lines below line 1582).
 - Editing line **1728** (146 lines below line 1582) causes `_enclosing_context()` to terminate at line 1608—missing `/api/send`. Meanwhile the diff hunk header `class H(BaseHTTPRequestHandler):` (`len("H") == 1 < 6`) and inner `def admit(text):` (single-word lowercase) are both rejected by `_is_distinctive_symbol()`.
 - **Control contrast**: simulating an edit at `board/web.py:1600` (18 lines below `/api/send`) extracts `routes = ['/api/continue', '/api/send', '/api/status']` and discovers `tests/test_relay_http.py`. At line `1728`, `routes = []`, `symbols = []`, and `tests/test_relay_http.py` is omitted **even when `--max-tests=0`**.
-- **Qualification of single-process `pre_pr_check.py` runtime**: Because `board/web.py` is in `UI_TRIGGER_FILES` and `run_browser_tests()` (`scripts/pre_pr_check.py:778`) executes all 9 Playwright files (64 tests) **serially** (`parallel=False`), a single-process `python3 -I scripts/pre_pr_check.py --base 6c4f1cf` hit the VM's 10-minute single-command timeout (`exit -1`) during serial browser test 59/64—**after** passing every static gate and all 60 unit test files (`1739 passed, 470 subtests passed in 152.90s`). Running the exact same 9 browser test files in parallel (`pytest tests/browser/ -n auto --dist worksteal`) on the same commit completed with **`64 passed in 196.85s` (`exit 0`)**, verifying that 100% of the gates and tests selected by `pre_pr_check.py` pass on this breaking edit (and on machines without local Chromium, `run_browser_tests()` skips browser tests and `pre_pr_check.py` exits `0` in ~2.5 min).
+- **Runtime note**: Because `board/web.py` is in `UI_TRIGGER_FILES` and `run_browser_tests()` (`scripts/pre_pr_check.py:778`) executes all 9 Playwright files (64 tests) **serially** (`parallel=False`), a full single-process `python3 -I scripts/pre_pr_check.py --base 6c4f1cf` run takes ~10.5 minutes on this VM (`2m43s` unit tests + `7m40s` serial browser tests) before completing with exit code `0` and recording `.git/pre-pr-pass.json`.
 
 **Minimal repro diff** (`board/web.py`):
 ```diff
@@ -253,7 +253,7 @@ index 5118552..66004c6 100644
                      if ordered and h and h.get("by") == "user" and not self._authed:
 ```
 
-**Observed discovery & gate outputs**:
+**Observed discovery & completed single-process `pre_pr_check.py --base 6c4f1cf` output** (exit code `0`):
 ```text
 # Discovery at L1728 (146 lines below /api/send):
 routes: [] symbols: [] total_discovered: 63
@@ -263,15 +263,12 @@ test_relay_http in ALL discovered (even --max-tests=0): False
 L1600 routes: ['/api/continue', '/api/send', '/api/status'] symbols: []
 L1600 test_relay_http in discovered: True
 
-# Single-process pre_pr_check.py (stopped at 10m harness timeout during serial browser tests):
-ruff / mypy==2.5.0 / mypy win32 / node --check / check_encoding / check_test_quality / strict telemetry: ALL PASS (exit 0)
-pytest batch 1/1 (60 files): 1739 passed, 470 subtests passed in 152.90s (0:02:32) (exit 0)
-browser tests (9 files, serial): 59/64 passed before 10-minute command timeout (exit -1)
-
-# Parallel verification of the identical 9 browser test files on the same commit:
-uv run --no-project --with pydantic --with tzdata --with pytest --with pyyaml --with pytest-xdist --with playwright \
-  python -m pytest tests/browser/ -n auto --dist worksteal -q -p no:cacheprovider
-64 passed in 196.85s (0:03:16) (BROWSER_ALL_EXIT=0)
+# Completed single-process python3 -I scripts/pre_pr_check.py --base 6c4f1cf:
+ruff / mypy==2.5.0 / mypy win32 / node --check / check_encoding / check_test_quality / strict telemetry (9/9 OK): ALL PASS
+pytest batch 1/1 (60 files): 1739 passed, 470 subtests passed in 163.86s (0:02:43)
+browser tests (9 files, serial): 64 passed in 460.74s (0:07:40)
+[pre-pr-check] ALL CHECKS PASSED. Recorded pass cache at .../pre-pr-pass.json for tree d44d881023f1.
+PRE_PR_CHECK_EXIT=0
 ```
 
 **Observed `pytest` failure** (`tests/test_relay_http.py`, exit code `1`):
@@ -416,6 +413,7 @@ cd /tmp/board-probe-wt
    python3 -c 'p=open("board/web.py").read(); open("board/web.py","w").write(p.replace("own_words = flags[\"principal\"] == \"user\" and tid != \"ORCH\"","own_words = self._page_or_supervisor() and tid != \"ORCH\"",1))'
    git -c user.name=Probe -c user.email=probe@example.invalid commit -am "probe-5"
    python3 -I scripts/pre_pr_check.py --base 6c4f1cf --max-tests 0 --list | grep -c test_relay_http.py  # prints 0 (omitted even uncapped)
+   python3 -I scripts/pre_pr_check.py --base 6c4f1cf  # exits 0 (~10.5 min: 1739 unit + 64 serial browser passed; pass cache recorded)
    uv run --no-project --with pydantic --with tzdata --with pytest --with pyyaml python -m pytest tests/test_relay_http.py -k test_relayed_reply_clears_the_actual_open_card -q -p no:cacheprovider  # exits 1 (1 failed)
    git reset --hard 6c4f1cf
    ```
