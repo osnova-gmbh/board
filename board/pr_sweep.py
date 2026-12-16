@@ -1,6 +1,7 @@
 """Standing recovery for same-repository PRs in Board's own organizations."""
 import os
 import re
+import subprocess
 
 from . import cloudmerge, config, events, fence, ghcalls, ownbranches, policy, pr_recovery, reviewgate, store, threads, trunk_webhooks
 
@@ -28,6 +29,11 @@ def enabled():
         return config.setting("ci_watch", True) is not False and not (orch.get("hold") or orch.get("held"))
 
 
+def threshold(name, default):
+    value = config.setting(name, default)
+    return value if type(value) in (float, int) and value >= 0 else default
+
+
 def classify(p, now, tracked):
     checks = policy.latest_checks(p.get("statusCheckRollup"))
     ci = reviewgate.ci_of(checks)
@@ -45,14 +51,34 @@ def classify(p, now, tracked):
         return "", age
     if ci == "green" and p.get("mergeable") == "MERGEABLE":
         latest = max((store.ts(c.get("completedAt")) for c in checks), default=0)
-        if min(age, now - latest) >= 60 * config.setting("pr_unqueued_minutes", 10):
+        if min(age, now - latest) >= 60 * threshold("pr_unqueued_minutes", 10):
             return "green and unqueued", age
-    if age >= 3600 * config.setting("pr_stale_hours", 24):
+    if age >= 3600 * threshold("pr_stale_hours", 24):
         return "stale", age
     return "", age
 
 
-def evidence(repo, p, reason):
+def conflicts(repo, cwd, p):
+    """Use exact commits if the clone has them, otherwise label GitHub's changed paths as candidates."""
+    path = f"repos/{repo}/pulls/{p['number']}"
+    data = ghcalls.rest("ciwatch", path)
+    base = (data.get("base") or {}).get("sha") if isinstance(data, dict) else ""
+    if re.fullmatch("[0-9a-f]{40}", base or ""):
+        try:
+            result = subprocess.run(["git", *config.GIT_SAFE, "merge-tree", "--write-tree", "--name-only", str(base), p["headRefOid"]],
+                                    cwd=cwd, timeout=10, capture_output=True, encoding="utf-8", errors="replace")
+            paths = result.stdout.partition("\n\n")[0].splitlines()[1:]
+            if result.returncode == 1 and paths:
+                return "Conflicts: " + ", ".join(paths)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    files = ghcalls.rest("ciwatch", path + "/files?per_page=100")
+    if isinstance(files, list):
+        return "Changed files to check for conflicts: " + ", ".join(str(f.get("filename")) for f in files)
+    return ""
+
+
+def evidence(repo, cwd, p, reason):
     from . import ciwatch
     lines = []
     for check in policy.latest_checks(p.get("statusCheckRollup")):
@@ -65,10 +91,7 @@ def evidence(repo, p, reason):
             lines.extend([*(jobs or []), errors])
             break
     if reason == "merge conflict":
-        # GitHub reports mergeability but does not publish an authoritative conflict file list.
-        files = ghcalls.rest("ciwatch", f"repos/{repo}/pulls/{p['number']}/files?per_page=100")
-        if isinstance(files, list):
-            lines.append("Changed files to check for conflicts: " + ", ".join(str(f.get("filename")) for f in files))
+        lines.insert(0, conflicts(repo, cwd, p))
     return fence.block("GitHub evidence", "\n".join(lines)[:3000], fence.new_marker()) if lines else ""
 
 
@@ -90,7 +113,7 @@ def repair(repo, cwd, p, reason, key, tid):
     text = (f"Repair https://github.com/{repo}/pull/{number} ({reason}) at {head}. Verify the open same-repo head "
             "before editing. Stop if it moved. Fetch the base, identify conflicts with git merge-tree, rebase safely, "
             "fix failures, preserve concurrent changes, run tests and push to this PR only. Never merge or bypass gates. "
-            f"When green end with MERGE REQUEST: {repo}#{number} <full new head SHA>.\n" + evidence(repo, p, reason))
+            f"When green end with MERGE REQUEST: {repo}#{number} <full new head SHA>.\n" + evidence(repo, cwd, p, reason))
 
     def eligible():
         return enabled() and idle(tid) and (bool(tid) or not any(
@@ -118,17 +141,23 @@ def queue(repo, cwd, p, tid):
                 with store.lock:
                     store.state["threads"][tid]["sweepReview"] = head
         return False
-    if tid and any(k in reviewgate.gate(tid, t) for k in ("review", "stop", "checks_required")):
+    gate = reviewgate.gate(tid, t) if tid else {}
+    if gate.keys() & {"review", "stop", "checks_required"}:
         return False
     info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
         "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup"])
     if (not isinstance(info, dict) or info.get("state") != "OPEN" or info.get("headRefOid") != head
             or info.get("headRefName") != p["headRefName"] or info.get("isCrossRepository") is not False
             or info.get("isDraft") is not False or info.get("mergeable") != "MERGEABLE" or info.get("autoMergeRequest")
-            or info.get("reviewDecision") in ("CHANGES_REQUESTED", "REVIEW_REQUIRED")
-            or info.get("mergeStateStatus") in ("DIRTY", "BLOCKED", "DRAFT", "UNKNOWN")):
+            or info.get("baseRefName") != p["baseRefName"] or info.get("reviewDecision") == "CHANGES_REQUESTED"
+            or info.get("mergeStateStatus") in ("DIRTY", "DRAFT", "UNKNOWN")):
         return False
     mode = "trunk-direct" if repo == "osnova-gmbh/board" else "direct"
+    # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
+    if mode == "direct" and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
+        return False
+    if policy.repo_identity(cwd) != repo or not own(repo):
+        return False
     rules = [r for r in policy.rules_for(cwd, repo) if "admin-merge" in r["allow"]]
     why, _ = cloudmerge.landing_gate(repo, number, head, cwd, p["baseRefName"], rules, info, mode, info)
     with store.lock:
@@ -149,7 +178,11 @@ def sweep(repo, w, prs, now):
         sent = ciwatch.box().setdefault("landed", {})
         tracked = dict(store.state.get("trunkWebhooks", {}).get("tracked", {}))
     seen = set()
-    for pr in prs:
+    budget = pr_recovery.BATCH
+    with store.lock:
+        turns = ciwatch.box().setdefault("sweepTurn", {})
+        start = turns.get(repo, 0) % len(prs) if prs else 0
+    for i, pr in enumerate(prs[start:] + prs[:start]):
         p = pr.get("raw")
         if not p or pr["fork"] or pr["draft"] or pr["branch"].startswith(("exp/", "trunk-merge/")):
             continue
@@ -167,8 +200,16 @@ def sweep(repo, w, prs, now):
             sig = pr["head"] + reason
             previous = hanging.get(key, {}).get("sig")
             hanging[key] = {"line": f"{key} {reason}, inactive {int(age/60)} min", "sig": sig, "owner": tid, "sweep": True}
-            if not idle(tid):
+            if not budget or not idle(tid):
                 continue
+            if reason != "green and unqueued" and tid and store.state["threads"][tid].get("adoptedHead") == pr["head"]:
+                continue
+            budget -= 1
+            turns[repo] = start + i + 1
+        if not own(repo):
+            return
+        if policy.repo_identity(w["cwd"]) != repo:
+            continue
         if not enabled() or ghcalls.low("core") or ghcalls.low("graphql"):
             continue
         if not tid and ownbranches.claimed_elsewhere("", pr["branch"]):

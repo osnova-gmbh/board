@@ -22,9 +22,10 @@ def track(repo, pr, tid, branch, base):
 
 
 def review_required(repo, pr, tid, head):
+    repaired = SqliteBoardStore.repaired(config.DATA, repo, pr, tid)
     with store.lock:
         t = store.state["threads"].get(tid) or {}
-        if t.get("adoptedPr") != f"{repo}#{pr}" and not SqliteBoardStore.repaired(config.DATA, repo, pr, tid):
+        if t.get("adoptedPr") != f"{repo}#{pr}" and not repaired:
             return False
         seen = (t.get("reviewOk") or {}).get("quality") or {}
         return not any(s.get("kind") == "pr" and str(s.get("pr")) == str(pr) and s.get("head") == head
@@ -161,7 +162,10 @@ def discover():
                 for branch in ownbranches.of(tid):
                     if branch and not PROTECTED.match(branch):
                         owners[branch] = "" if branch in owners else tid
+        from . import pr_sweep
         for repo, owners in claims.items():
+            if pr_sweep.excluded(repo):
+                continue
             page = 1
             while owners:
                 items = ghcalls.json_call("pr_recovery", ["api", f"repos/{repo}/pulls?state=open&per_page=100&page={page}"], timeout=12)

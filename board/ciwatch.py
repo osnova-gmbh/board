@@ -1,23 +1,8 @@
-"""The board watches CI. 11 Dec: main went red five times in a day after merges, and nobody looked at it: each pull
-request was green on its own but broke main together with one merged minutes earlier, or was merged red; the agent's
-turn ended with its merge, and the board sent no event.
-
-Every few minutes (EVERY_MIN), for every GitHub repository a board thread works in (an open thread's folder), the board
-looks at
-  - the last run on main;
-  - the checks of every open pull request a board thread opened (named in the thread's answers, or from a branch the
-    thread created or pushed), except the user's experiments: drafts titled "[experiment ..." or on exp/* branches.
-A red main, and a pull request red for more than PR_RED_MIN minutes whose thread has no run going (a thread that runs
-may be fixing it right now), go to ORCH as one board event: the repository, the pull request or main, the failing job
-and its first error lines, and the thread that owns it. ORCH sends it to that thread, or opens a fix thread for a red
-main. The same failure is sent once: a red main again only after main went green in between or other jobs fail, a
-pull request again only for a new head or other failing jobs. The items that are still red stay open
-(state "ciWatch"."open"), and ORCH's review round lists them too (rounds.attention).
-The watch waits while ORCH runs or has a message waiting, and while ORCH is on hold. board-settings.json
-"ci_watch": false switches it off.
-GitHub's limit (13 Dec, it ran out): main's runs are asked with the last answer's ETag (unchanged costs nothing); a
-repository's pull requests are not asked when no board thread named one or pushed a branch there, and less often while
-they stay green and unchanged (_pr_backoff); no look at all while the limit is low (ghcalls.low)."""
+"""Watch main and owned red PRs, and run pr_sweep for every known own-organization checkout.
+GitHub reads rotate by repository, use ETags for REST and back off on unchanged healthy checks.
+ORCH holds and ci_watch=false stop the watcher. While ORCH is busy, autonomous work can
+continue and its notifications wait. The review round reads outstanding items from ciWatch.
+"""
 import json
 import re
 import threading
@@ -181,15 +166,22 @@ def watched() -> dict[str, dict[str, Any]]:
         prs.setdefault(tid, []).extend((r.lower(), int(n)) for r, n in rounds.PR_URL.findall(str(text)))
     out: dict[str, dict[str, Any]] = {}
     origins: dict[str, str] = {}
-    for tid, cwd, done, adopted in sorted(rows, key=lambda row: row[2]):
+    scope: dict[str, tuple[bool, bool]] = {}
+    rows.sort(key=lambda row: row[2])
+    for tid, cwd, done, adopted in rows:
         if not cwd:
             continue
         if cwd not in origins:
             origins[cwd] = REPO_OF(cwd)
         repo = origins[cwd]
-        if not repo or pr_sweep.excluded(repo) or (done and not pr_sweep.own(repo)):
+        if not repo:
             continue
-        w = out.setdefault(repo, {"threads": [], "prs": {}, "branches": {}, "cwd": cwd, "sweep": pr_sweep.own(repo)})
+        if repo not in scope:
+            scope[repo] = pr_sweep.excluded(repo), pr_sweep.own(repo)
+        excluded, sweep = scope[repo]
+        if excluded or (done and not sweep):
+            continue
+        w = out.setdefault(repo, {"threads": [], "prs": {}, "branches": {}, "cwd": cwd, "sweep": sweep})
         if adopted and adopted.startswith(repo + "#"):
             w["prs"][int(adopted.split("#")[1])] = tid
         if not done:
@@ -198,7 +190,7 @@ def watched() -> dict[str, dict[str, Any]]:
             for branch in BRANCHES(tid):
                 if branch not in ("main", "master"):
                     w["branches"].setdefault(branch, tid)
-    for tid, _, _, _ in sorted(rows, key=lambda row: row[2]):
+    for tid, _, _, _ in rows:
         for repo, num in prs.get(tid, []):
             if repo in out:
                 out[repo]["prs"].setdefault(num, tid)
@@ -271,13 +263,16 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
         if w["sweep"]:
             pr_sweep.sweep(repo, w, prs, now_s)
         for pr in prs:
-            if experiment(pr) or pr.get("draft") or pr["branch"].startswith("exp/"):
+            if experiment(pr) or (w["sweep"] and (pr.get("draft") or pr["branch"].startswith("exp/"))):
                 continue                             # the user's experiment: nobody merges it, nobody fixes it
             if pr.get("fork"):
                 continue                             # from a fork: no board thread's, whatever its branch is called,
                 #                                      and its logs are anyone's words
             owner = _owner(w, pr["number"], pr["branch"])
-            if not owner or (store.state["threads"].get(owner) or {}).get("adoptedPr"):
+            with store.lock:
+                t = store.state["threads"].get(owner) or {}
+                unavailable = t.get("hold") or t.get("held") or t.get("adoptedPr")
+            if not owner or unavailable:
                 continue                             # not a board thread's pull request
             key = f"{repo}#{pr['number']}"
             red = [c for c in pr["checks"] if c["conclusion"] in RED or c["state"] in RED]
@@ -390,7 +385,7 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
         b = box()
         if not o or not on() or not (force or due(now_s)):
             return None
-        if holds.hold_of(o):
+        if holds.hold_of(o) or o.get("held"):
             b["lastAt"], b["last"] = now_s, {"at": store.now(), "result": "skipped: the orchestrator is on hold"}
             return None
         if orch_busy() and not policy.load()["own_orgs"]:
@@ -405,6 +400,9 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
     watching, prs_read, found = look(now_s)
     with store.lock:
         b = box()
+        for key in list(b.get("hanging", {})):
+            if key.split("#")[0] not in watching:
+                del b["hanging"][key]
         green = {x["key"] for x in found if x.get("green")}
         red = {x["key"]: x for x in found if not x.get("green") and not x.get("pending")}
         going = {x["key"] for x in found if x.get("pending")}
@@ -442,7 +440,9 @@ def run_watch(now_s: float | None = None, force: bool = False) -> str | None:
 
 
 def open_items() -> list[dict[str, Any]]:
-    """The red items still open, for the review round: {"key", "line", "sig", "owner"}. Under the lock."""
+    """Outstanding CI and PR recovery items for the review round. Under the lock."""
+    if not on():
+        return []
     return [{"key": k, **v} for k, v in {**box()["open"], **box().get("hanging", {})}.items()]
 
 
