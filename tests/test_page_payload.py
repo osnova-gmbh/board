@@ -41,7 +41,7 @@ def msg(i, tid, state="answered", answer=None, text=None, **kw):
 
 def sample():
     msgs = [msg(i, "T1", answer=f"answer {i}") for i in range(1, 6)]            # five answered: only the last is sent
-    msgs += [msg(6, "T1", "queued"), msg(7, "T2", answer="a"), msg(8, "T2", "deleted"), msg(9, "T2", "running", live="x")]
+    msgs += [msg(6, "T1", "queued", principal="user"), msg(7, "T2", answer="a"), msg(8, "T2", "deleted"), msg(9, "T2", "running", live="x")]
     msgs += [msg(10 + i, "ORCH", answer="ok") for i in range(25)]                # the orchestrator: its last 20
     msgs += [msg(40, "T3", answer="old", live="old live"), msg(41, "T3", "answered", answer="new", summary="s",
                                                                live="kept 3 minutes")]

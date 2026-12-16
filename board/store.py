@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from typing import Any
-from . import config, orders, payload as page_payload, peers, quiet
+from . import config, orders, payload as page_payload, peers, quiet, senders
 from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
                  canonical, message_content, message_finished, verify_parity)
 
@@ -68,6 +68,9 @@ def _recover(got):
             thread.pop(key, None)
         got["messages"].append(msg)
         seen.add(msg["id"])
+    for message in got["messages"]:
+        if not message.get("principal"):
+            message["principal"] = senders.legacy(message)
     return got
 
 
@@ -91,6 +94,7 @@ def preserve_finished(msg, *, carry_authority=False):
         previous = copy.deepcopy(msg)
         msg["id"] = uuid.uuid4().hex
         msg["supersedes"] = previous["id"]
+        msg["principal"] = "board"
         msg["auto"] = True  # a continuation is not another message or approval from the user
         if carry_authority:
             previous["retried"] = msg["id"]  # old failures must not offer a second automatic retry
@@ -145,6 +149,7 @@ def load() -> dict[str, Any]:
     if isinstance(repository, SqliteBoardStore):
         from . import cloudturns
         cloudturns.migrate_legacy(repository.path.parent)
+        repository.backfill_principals()
     saved = repository.read_state()
     if saved is not None:
         _record_committed_finished(saved)
@@ -491,6 +496,9 @@ def _snapshot(current, previous):
             else:
                 updated = SnapshotRows(rows[:len(value)], rows, dirty)
                 for i in dirty:
+                    # Only startup migration may infer authorship from historical text.
+                    if key == "messages" and not value[i].get("principal"):
+                        value[i]["principal"] = "unknown"
                     updated[i:i + 1] = [copy.deepcopy(value[i])]
                 snap[key] = updated
         else:
@@ -1075,7 +1083,7 @@ def invalidate_decision(t: dict[str, Any]) -> None:
 def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, Any]:
     """When timestamps tie, the last appended user message begins the current turn."""
     return max((m for m in reversed(msgs) if m.get("thread") == tid and m.get("state") != "deleted"
-                and not (m.get("by_orch") or m.get("auto") or m.get("from_agent"))),
+                and m.get("principal") == "user"),
                key=lambda m: m.get("at") or "", default={})
 
 

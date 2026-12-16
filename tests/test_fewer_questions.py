@@ -524,7 +524,7 @@ class RemainingPaths(Base):
 
     def test_a_wait_the_user_put_off_stays_theirs(self):
         self.answered(answer="x")
-        store.state["messages"].append({"id": "u1", "thread": "T1", "text": "Leave the PyPI release for later, I will do it "
+        store.state["messages"].append({"principal": "user", "id": "u1", "thread": "T1", "text": "Leave the PyPI release for later, I will do it "
                                         "next week myself.", "at": stamp(30), "state": "answered"})
         self.reply = ("DECISION: park\nREASON: the user put it off\nWAITS FOR: Your go-ahead to publish to PyPI.\n"
                       "PUT OFF: Leave the PyPI release for later")
@@ -560,7 +560,7 @@ class BoundsAndQuoting(Base):
             self.assertNotIn("the agent's own words", orch.thread_now("T1"))
 
     def test_brake_rests_in_a_row_are_raised_then_stopped(self):
-        store.state["messages"].append({"id": "u1", "thread": "T1", "text": "go", "at": stamp(9000), "state": "answered"})
+        store.state["messages"].append({"principal": "user", "id": "u1", "thread": "T1", "text": "go", "at": stamp(9000), "state": "answered"})
         levels = []
         for i in range(limits.BRAKE_RESTS_MAX):
             events.events_box()["pending"].clear()
@@ -579,7 +579,7 @@ class BoundsAndQuoting(Base):
         self.assertIn("hit a brake 7 times since the user last wrote", self.t["handoff"]["item"])
         self.assertFalse(self.asks_user(self.t))
         # the user writing starts the count again
-        store.state["messages"].append({"id": "u2", "thread": "T1", "text": "go on", "at": stamp(-5), "state": "answered"})
+        store.state["messages"].append({"principal": "user", "id": "u2", "thread": "T1", "text": "go on", "at": stamp(-5), "state": "answered"})
         self.assertEqual(limits.rests_in_a_row("T1", "brake"), 0)
 
     def test_engine_failures_in_a_row_are_raised_to_soon(self):

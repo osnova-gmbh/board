@@ -130,8 +130,10 @@ class HTTPBoard(unittest.TestCase):
     def setUp(self):
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="board-http-")))
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+        self.bearer = uuid.uuid4().hex
         self.env.update(BOARD_DATA=str(self.data), BOARD_SETTINGS=str(self.data / "settings.json"),
-                        BOARD_AUTHORITY=str(self.data / "authority.md"), BOARD_POLICY="strict", BOARD_PORT="0")
+                        BOARD_AUTHORITY=str(self.data / "authority.md"), BOARD_POLICY="strict", BOARD_PORT="0",
+                        BOARD_MOBILE_BEARER_TOKEN=self.bearer)
         self.prepare_environment(self.env)
         self.log = self.enterContext((self.data / "server.log").open("w+", encoding="utf-8"))
         seed = {"threads": {tid: {"id": tid, "title": title, "goal": "g", "status": "need", "run": "idle",
@@ -277,10 +279,12 @@ class HTTPBoard(unittest.TestCase):
         self.assertEqual(code, expected, result)
         return result
 
-    def request(self, path, body=None, *, expected=200, auth=True, origin=None):
+    def request(self, path, body=None, *, expected=200, auth=True, origin=None, bearer=False):
         client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         headers = {"Origin": origin or self.origin, "Content-Type": "application/json"}
-        if auth:
+        if bearer:
+            headers["Authorization"] = f"Bearer {self.bearer}"
+        elif auth:
             headers["Cookie"] = self.cookie
         try:
             client.request("GET" if body is None else "POST", path, body if isinstance(body, bytes) else None if body is None else json.dumps(body), headers)

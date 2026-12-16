@@ -158,18 +158,18 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
         self.fail(f'intake did not reach expected state: {value}')
 
     def test_actual_intake_child_can_ask_at_startup_next_to_the_busy_main_run(self):
-        self.request('/api/send', {'thread': 'ORCH', 'text': 'Main work FAKE-SLOW 120', 'request_id': 'main'})
+        self.request('/api/send', {'thread': 'ORCH', 'text': 'Main work FAKE-SLOW 120', 'via': 'typed', 'request_id': 'main'}, bearer=True)
         self.until(self.records, bool)
         admitted = []
         for key, text in (('intake', 'Independent intake work FAKE-SLOW 120'),
                           ('correction', 'Correction to the independent intake task')):
-            body = {'thread': 'ORCH', 'text': text, 'request_id': key}
-            _, raw = self.request('/api/send', body)
+            body = {'thread': 'ORCH', 'text': text, 'via': 'typed', 'request_id': key}
+            _, raw = self.request('/api/send', body, bearer=True)
             receipt = json.loads(raw)
             self.assertTrue(receipt['queued'])
             self.assertEqual(receipt['message']['text'], text)
             self.assertEqual(receipt['thread']['id'], 'ORCH')
-            self.assertEqual(json.loads(self.request('/api/send', body)[1])['id'], receipt['id'])
+            self.assertEqual(json.loads(self.request('/api/send', body, bearer=True)[1])['id'], receipt['id'])
             admitted.append(receipt['id'])
         records = self.until(self.records, lambda rows: len(rows) == 2)
         self.assertEqual([row['status'] for row in records], [200, 200], records)

@@ -95,7 +95,7 @@ class PolicyDecisions(DecisionAdmission):
         self.assertEqual(len(yes), 1)
         self.assertIn('production', yes[0])
         # Submit the real page answer; admission and the saved grant must agree.
-        self.request('/api/send', {'thread': 'T5', 'text': yes[0] + ' FAKE-SLOW 120'})
+        self.request('/api/send', {'thread': 'T5', 'text': yes[0] + ' FAKE-SLOW 120', 'via': 'typed'}, bearer=True)
         saved = self.snapshot()
         self.assertIn('production', saved['threads']['T5']['goAheads']['user'])
 

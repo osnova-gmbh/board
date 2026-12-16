@@ -39,7 +39,7 @@ print(json.dumps(True))
 
     def send(self, text, key, *, expected=200):
         headers, raw = self.request('/api/send', {'thread': 'T5', 'text': text, 'by': 'you',
-                                                 'request_id': key}, expected=expected)
+                                                 'via': 'typed', 'request_id': key}, expected=expected, bearer=True)
         return headers, json.loads(raw)
 
     def test_replay_precedes_actual_sender_capacity_and_conflicting_reuse_is_refused(self):
@@ -110,13 +110,13 @@ finally:
     def test_real_slow_replay_reader_does_not_block_other_state_changes(self):
         text = 'Large real replay payload. ' + 'x' * (10 * 1024 * 1024)
         _, first = self.send(text, 'slow-reader')
-        body = json.dumps({'thread': 'T5', 'text': text, 'by': 'you', 'request_id': 'slow-reader'}).encode()
+        body = json.dumps({'thread': 'T5', 'text': text, 'by': 'you', 'via': 'typed', 'request_id': 'slow-reader'}).encode()
         with socket.socket() as connection:
             connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
             connection.settimeout(60)
             connection.connect(('127.0.0.1', self.port))
             head = (f'POST /api/send HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n'
-                    f'Origin: {self.origin}\r\nCookie: {self.cookie}\r\n'
+                    f'Origin: {self.origin}\r\nAuthorization: Bearer {self.bearer}\r\n'
                     f'Content-Length: {len(body)}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n')
             connection.sendall(head.encode() + body)
             self.assertTrue(connection.recv(1, socket.MSG_PEEK))

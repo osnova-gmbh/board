@@ -201,7 +201,7 @@ class Persistence(BoardCase):
         from test_followups_http import request, running, wait_for
         seed = {"threads": {"T05": {"id": "T05", "title": "isolated persistence trial", "driver": "board",
                                      "status": "done", "run": "idle", "cwd": str(self.data), "ccid": "old"}},
-                "messages": [{"id": "finished", "thread": "T05", "state": "answered", "text": "request",
+                "messages": [{"principal": "unknown", "id": "finished", "thread": "T05", "state": "answered", "text": "request",
                               "answer": "retained report é🙂", "subtitle": "Existing finished summary"}], "permissions": []}
         self.path.write_text(json.dumps(seed), encoding="utf-8")
         (self.data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
@@ -239,6 +239,8 @@ class Persistence(BoardCase):
     def test_flush_and_save_write_zero_bytes_to_state_json(self):
         from test_board_db import fixture_state
         self.store.state = fixture_state()
+        for message in self.store.state["messages"]:
+            message["principal"] = "unknown"
         self.path.unlink(missing_ok=True)
         self.store.flush()
         self.assertFalse(self.path.exists())
@@ -255,7 +257,7 @@ class Persistence(BoardCase):
     def test_pre_sqlite_backup_and_database_durability(self):
         self.store.save_and_push()
         before = self.disk_state()
-        self.store.state["messages"].append(dict(id="new", thread="T", state="queued", text="durable"))
+        self.store.state["messages"].append(dict(principal="user", id="new", thread="T", state="queued", text="durable"))
         self.store.flush()
         self.assertEqual(self.store.load(), self.store.state)
         self.assertNotEqual(self.store.load(), before)

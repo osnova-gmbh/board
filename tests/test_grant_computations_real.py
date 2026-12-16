@@ -24,8 +24,9 @@ class GrantCase(StateCase):
         self.t['runId'] = 'r1'
 
     def said(self, text, tid='T1', **kw):
+        principal = kw.pop('principal', 'orchestrator' if kw.get('by_orch') else 'user')
         msg = {'id': f'u{len(self.store.state["messages"])}', 'thread': tid, 'text': text,
-               'at': stamp(30), 'state': 'answered', **kw}
+               'at': stamp(30), 'state': 'answered', 'principal': principal, **kw}
         self.store.state['messages'].append(msg)
         return msg
 

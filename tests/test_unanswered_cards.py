@@ -221,7 +221,7 @@ class NotAskedTwiceInOneRun(Base):
 
     def test_the_users_message_lifts_it(self):
         self.unanswered()
-        store.state["messages"].append({"id": "m1", "thread": "T1", "text": "I am back, what is open?", "at": stamp(-5),
+        store.state["messages"].append({"principal": "user", "id": "m1", "thread": "T1", "text": "I am back, what is open?", "at": stamp(-5),
                                         "state": "steered"})
         self.assertEqual(self.ask(PROD)[0], "card", "they are back: the card may wait for them again")
 

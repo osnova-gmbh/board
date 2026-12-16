@@ -148,7 +148,7 @@ class HandsOff(PermissionBoard):
         self.assertFalse(self.answer(rid)['answered'])
 
     def test_user_production_yes_is_scoped_to_current_run(self):
-        self.request('/api/send', {'thread': 'T5', 'text': 'Deploy the new image to the invoice processor in production.'})
+        self.request('/api/send', {'thread': 'T5', 'text': 'Deploy the new image to the invoice processor in production.', 'via': 'typed'}, bearer=True)
         for command in (PROD, "ssh deploy@prod-box 'docker compose pull && docker compose up -d'",
                         "ssh deploy@prod-box 'docker compose logs --tail 50; rm -f /tmp/old.tar'"):
             rid = self.ask(command)

@@ -203,7 +203,7 @@ def test_delivery_backfill_dismiss_and_wait_preserve_finished_rows(tmp_path):
             "cloudSid": "sess-cut", "cwd": str(config.DATA), "cutOff": "m_cut",
         }
         m_cut = {
-            "id": "m_cut", "thread": "T_CUT", "state": "stopped",
+            "id": "m_cut", "thread": "T_CUT", "state": "stopped", "principal": "user",
             "text": "owner instruction cut off", "answer": store.CUT_OFF_ANSWER,
             "answeredAt": "2026-01-01T00:00:00Z",
         }
@@ -225,7 +225,7 @@ def test_delivery_backfill_dismiss_and_wait_preserve_finished_rows(tmp_path):
             "cloudSid": "sess-dism", "cwd": str(config.DATA),
         }
         m_dism = {
-            "id": "m_dism", "thread": "T_DISM", "state": "failed",
+            "id": "m_dism", "thread": "T_DISM", "state": "failed", "principal": "user",
             "text": "dismiss me", "answer": "Error: remote thread already has an active turn",
             "answeredAt": "2026-01-01T00:00:00Z",
             "remoteWait": 100.0, "blockingTurn": "turn-1", "alerted": True,

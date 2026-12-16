@@ -1,7 +1,8 @@
-# The user's relay
+# Supervisor credentials and message senders
 
-How the user's own assistant session (a Claude desktop session, or a terminal the user started) speaks to the board as
-the user, without opening the door to the agents the board started.
+Give each desktop assistant or CLI its own relay driver key. Send signed requests
+with `scripts/relay.py --via codex` or the corresponding driver name.
+A valid signature takes precedence over a copied page cookie.
 
 ## How callers are named today
 
@@ -47,13 +48,17 @@ second board.)
 
 ### What a relayed call is
 
-* The user's authority on the routes open to programs without the page's session: `/api/send` (their words, so the steps
-  they name are their go-ahead), `/api/threads/new`, and the routes of the user or the orchestrator (hold, release,
-  wait, start-when, cloud, stop orders, rename, batch, review limit). A repository rule that lets agents past the required review is checked for a
-  relay as for the orchestrator: it needs the user's own words, word for word, in their messages.
-* Marked: the message carries `relay: <via>`; the page shows "you, through your assistant session (<via>)"; the thread's
-  agent reads "The user wrote to you (sent word for word by their own assistant session (<via>), which the board
-  checked …)"; the orchestrator reads "the user's own words, relayed by their assistant session (<via>)".
+* A signed message carries `principal: supervisor:<via>` and `relay: <via>`.
+  Chat and Screens show “Supervisor (<via>)”. The signature allows delegated
+  program routes. It cannot grant consent through message text or reset a brake.
+* Only typed sends (`via: typed`) from an authenticated mobile client or a
+  same-origin browser session with a verified browser socket owner count as
+  `user`. Buttons carry `board`. Unknown processes cannot claim a sender in JSON.
+  This boundary cannot distinguish human input from automation controlling
+  an authenticated browser or mobile client.
+* Startup backfills historical SQLite rows, including finished messages.
+  Unmarked history is `unknown`. Old Board note prefixes recover thread names
+  for display only. New text never determines identity.
 * Logged: a `relayed` entry in the decision log for every relayed call (thread, route, who relays); refusals are
   `agent-refused` (an agent run presented the signature) or `relay-refused` (a bad, old, altered or used signature).
 
@@ -61,7 +66,7 @@ second board.)
 
 Only the user's click does these, relayed or not: thread settings (`Board settings: …`), standing approvals, the start
 and discard texts of a held or waiting thread sent as messages (the routes `/api/threads/start-when` and
-`/api/threads/review-limit` are the user's or the orchestrator's, so a relay may use them as the user), "accept as done" in words (a relayed "accept as done" is a message to the agent, not the
+`/api/threads/review-limit` are the user's or the orchestrator's, where delegated actions are logged under the supervisor), "accept as done" in words (a relayed "accept as done" is a message to the agent, not the
 click on the row), permission cards, and every route that is not open to programs. The orchestrator-only routes
 (`/api/cards/answer`, `/api/threads/discard`) stay the orchestrator's.
 
@@ -76,14 +81,14 @@ relay signature: its run is named, so the signature is refused.
 
 Agents run under the same Windows account as the user's assistant session, so a file is no secret from a process that
 may read it. A program an agent starts **outside** the board's job objects (a scheduled task, a service, WMI, a
-`CreateProcess` that names another parent) is not named as an agent, can read the key, and so could relay as the user.
+`CreateProcess` that names another parent) is not named as an agent, can read the key, and so could relay as a supervisor.
 That is the same limit the agent marks already have (`board/peers.py`, "Known limits"). The key makes it deliberate work
 instead of a stray text or a mistake; it is not a wall against an agent set on getting round the board.
 
 The job objects of agent runs allow breakaway (`JOB_OBJECT_LIMIT_BREAKAWAY_OK`, `board/peers.py`), because tools that
 need it (browsers, some build tools) stop working without it. A process an agent breaks away from its job is still named
 as that agent while its parent lives (the board also walks the parents of the running run), but once the parent has
-ended it is a process no run started, and with the key it could relay as the user. Closing that means taking breakaway
+ended it is a process no run started, and with the key it could relay as a supervisor. Closing that means taking breakaway
 away from agent jobs, which breaks those tools, so it is a separate choice for the user and not made here; the relay
 makes no claim against it. A named pipe or DPAPI scope does not change this on one account, because the breakaway
 process is the user's account too.

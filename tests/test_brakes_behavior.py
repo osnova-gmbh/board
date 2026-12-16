@@ -152,14 +152,22 @@ class Brakes(StateCase):
         self.assertIsNone(self.brakes.brakes("T1", self.store.state["messages"], self.decisions(), time.time()))
 
     def test_continue_streak_and_user_reset(self):
-        self.store.state["messages"].append({"id": "u", "thread": "T1", "text": "hi", "at": stamp(3000), "state": "answered"})
+        self.store.state["messages"].append({"principal": "user", "id": "u", "thread": "T1", "text": "hi", "at": stamp(3000), "state": "answered"})
         for i in range(self.config.CONTINUE_LIMIT):
             self.log(decision="continue", ago=2000 - i)
         hit = self.brakes.brakes("T1", self.store.state["messages"], self.decisions(), time.time())
         self.assertEqual(hit[0], "rest")
         self.assertIn("5 automatic continues", hit[1])
         self.assertAlmostEqual(self.brakes.free_at(hit[1], self.decisions(), time.time()) - time.time(), self.config.STREAK_REST_SECS, delta=5)
-        self.store.state["messages"].append({"id": "u2", "thread": "T1", "text": "go on", "at": stamp(10), "state": "answered"})
+        since = self.brakes.user_spoke_at("T1", self.store.state["messages"])
+        for sender in ("supervisor:codex", "agent:claude", "thread:T832", "orchestrator", "decision-engine", "unknown", "board", None):
+            note = {"id": str(sender), "thread": "T1", "text": "yes", "at": stamp(15), "state": "answered"}
+            if sender:
+                note["principal"] = sender
+            self.store.state["messages"].append(note)
+            self.assertEqual(self.brakes.user_spoke_at("T1", self.store.state["messages"]), since)
+            self.assertEqual(len(self.brakes.streak_decisions("T1", self.store.state["messages"], self.decisions())), self.config.CONTINUE_LIMIT)
+        self.store.state["messages"].append({"principal": "user", "id": "u2", "thread": "T1", "text": "go on", "at": stamp(10), "state": "answered"})
         self.assertIsNone(self.brakes.brakes("T1", self.store.state["messages"], self.decisions(), time.time()))
 
     def test_fix_rounds_have_no_cap(self):

@@ -32,6 +32,9 @@ def fake_git(cwd, *args):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, signed=False, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile, self.who = path, io.BytesIO(raw), agent
@@ -102,7 +105,7 @@ class TheDefault(unittest.TestCase):
         self.assertEqual(cloud.model(t), "claude-opus-5-5")
 
     def test_the_user_form_and_another_agent_get_the_default_too(self):
-        t, _ = new({"cwd": str(REPO)}, signed=True, agent="")
+        t, _ = new({"cwd": str(REPO), "via": "typed"}, signed=True, agent="")
         self.assertTrue(t.get("cloud"))
         t, _ = new({"cwd": str(REPO)}, agent="T07")
         self.assertTrue(t.get("cloud"))

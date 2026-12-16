@@ -127,11 +127,12 @@ class Live(RelayBoard):
             self.assertLess(time.monotonic(), deadline, 'provider did not receive the real relayed message')
             time.sleep(0.05)
         self.assertEqual(len(runs), 1)
-        self.assertIn('The user wrote to you', runs[0]['text'])
-        self.assertIn('their own assistant session (claude-desktop)', runs[0]['text'])
+        self.assertNotIn('The user wrote to you', runs[0]['text'])
+        self.assertIn('Supervisor (claude-desktop), no user consent:', runs[0]['text'])
         messages = [m for m in self.snapshot()['messages'] if m['thread'] == 'T5']
         self.assertEqual(len(messages), 1)
         msg = messages[0]
-        self.assertEqual((msg['text'], msg['relay'], msg.get('from_agent')), (text, 'claude-desktop', None))
+        self.assertEqual((msg['text'], msg['relay'], msg['principal'], msg.get('from_agent')),
+                         (text, 'claude-desktop', 'supervisor:claude-desktop', None))
         self.assertEqual(msg['state'], 'running')
         self.assertTrue(self.snapshot()['threads']['T5']['pid'])
