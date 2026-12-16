@@ -117,7 +117,7 @@ def test_retained_reports_and_conservative_guards_over_real_board_http(tmp_path:
         try:
             base = f"http://127.0.0.1:{port}"
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-            deadline = time.monotonic() + 20
+            deadline = time.monotonic() + 60
             while True:
                 assert proc.poll() is None, log.read_text(encoding="utf-8")
                 try:
@@ -144,7 +144,11 @@ def test_retained_reports_and_conservative_guards_over_real_board_http(tmp_path:
             assert (tmp_path / "board.db").is_file()
         finally:
             proc.terminate()
-            proc.wait(timeout=10)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
     assert "Traceback" not in log.read_text(encoding="utf-8")
     # Independently reopen persisted state after the HTTP server has stopped.
     # A fresh process avoids the in-memory store and other suites' module patches.

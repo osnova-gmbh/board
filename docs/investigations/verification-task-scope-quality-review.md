@@ -185,3 +185,45 @@ HTTP/SQLite test, the required local checks are complete. No additional skip,
 GPG/provisioning modification or production classifier/prompt change was made.
 The two earlier failures remain recorded above. These are local receipts for
 the T828 follow-up, not a claim that the follow-up has landed or passed main CI.
+
+## T845 test-harness follow-up (message 37clurpn)
+
+The supplied reviewer excerpt is evidence; the user authorized bounded in-scope
+corrections. Checked current main `a518c2a5`: the HTTP regression still had a
+20-second startup deadline and no forced-kill fallback. The reviewer reports a
+roughly 25-second pre-listen BOOT on Windows; that timing is supplied evidence,
+not a Windows measurement made in this Linux VM.
+
+The test now allows up to 60 seconds for startup (still failing on early process
+exit), and catches `subprocess.TimeoutExpired` after termination to kill and
+reap the child with another bounded wait. HTTP, ownership, completion and fresh
+SQLite assertions are unchanged. No production code, prompt, policy, setting or
+acceptance requirement changes. The normal real-server/Git/SQLite regression
+passed (1 test in 2.98s); Ruff, mypy (116 sources plus explicit test checking),
+JavaScript syntax and encoding checks passed. Additional real-process and full
+validation receipts are recorded below when complete.
+
+A separate real-process trial loaded the regression and prepended a 25-second
+sleep and SIGTERM-ignoring handler to the child BOOT. The unmocked HTTP/Git/SQLite
+assertions and fresh readback passed in 37.07s, exercising startup beyond the old
+deadline and the ten-second termination timeout followed by forced cleanup.
+Evidence: `/tmp/t733-t845-delayed-g20on3uz`. This is Linux fault injection of the
+reported conditions, not native Windows timing evidence. Normal production
+completion behavior and all earlier merged-source receipts remain preserved.
+
+Required full non-browser validation passed: 3869 passed, 12 skipped, 6 xfailed,
+4751 subtests passed in 425.53s (`/tmp/t733-t845-nonbrowser.log`). Strict telemetry
+passed 9 tests. The full browser run was not green: 37 passed and 1 failed in
+686.87s (`/tmp/t733-t845-browser.log`). The existing phone-theme case failed at
+`test_ui_e2e.py:1185` because `.batch-topic` detached during
+`scroll_into_view_if_needed`. No browser or application source was changed.
+A single exact-case recheck is used to assess reproducibility; the original
+failure remains evidence and is not converted into a full-suite pass.
+
+The exact phone-theme recheck passed (1 test in 53.91s;
+`/tmp/t733-t845-theme-recheck.log`) without source changes. The first browser
+run remains 37 passed / 1 failed, not a clean full-suite receipt. Relevant normal
+and fault-injected harness behavior, full non-browser checks and static checks
+passed. Any new PR/queue/main CI results belong to this follow-up and must be
+reported separately from prior #755 receipts. No native Windows run is claimed
+from this Linux machine.
