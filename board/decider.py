@@ -94,8 +94,19 @@ def engine_failure(text: str, info: dict[str, Any]) -> str:
         return "usage limit"
     if not (text or "").strip():
         return info.get("error") or "empty reply"
-    if not brakes.norm_kind(textrules.parse_decision(text).get("decision")):
+    d = textrules.parse_decision(text)
+    kind = brakes.norm_kind(d.get("decision"))
+    if not kind:
         return "no valid DECISION line"
+    # Missing reasons have their own one-shot correction in decide_next.
+    required = {"continue": "message", "ask-user": "ask_user", "pause": "ask_user", "review": "review",
+                "park": "waits_for", "spawn": "spawn"}.get(kind)
+    if required and not d.get(required) and not (kind == "park" and d.get("wait_on")):
+        return f"missing {required.upper().replace('_', ' ')} for {kind}"
+    if kind == "spawn" and not all(d["spawn"].values()):
+        return "incomplete SPAWN"
+    if kind == "review" and len(d["review"].split()) != 1:
+        return "expected one REVIEW"
     return ""
 
 
@@ -132,9 +143,14 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
 def superseded_by_user(tid: str, msg: Message, req_at: str) -> bool:
     """The thread started running, or the user wrote to it (or queued a message), since the engine was asked."""
     with store.lock:
-        return tid in store.procs or any(m["thread"] == tid and m["at"] >= req_at and not m.get("by_orch") and m is not msg
-                                   and m.get("state") != "deleted" for m in store.state["messages"]) \
-            or any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])
+        # Append order survives persistence and distinguishes turns stamped in the same second.
+        mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
+        if tid in store.procs or any(m.get("state") == "queued" for m in mine):
+            return True
+        for index, m in enumerate(mine):
+            if m is msg or (msg.get("id") and msg["id"] == m.get("id")):
+                return any(not later.get("review") for later in mine[index + 1:])
+        return any(m["at"] >= req_at and not m.get("by_orch") for m in mine)
 
 
 def wait_unless_superseded(tid: str, msg: Message, req_at: str, secs: float) -> bool:

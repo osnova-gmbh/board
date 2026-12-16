@@ -88,8 +88,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
                      if not re.match(r"\s*[*-]*\s*OPTION:", ln, re.I))[-5000:]
     secs = store.ts(msg.get("answeredAt")) - store.ts(msg.get("startedAt")) if msg.get("startedAt") else 0
     cost = brakes.run_cost(tid, msgs, msg)           # this run's own cost, not the running total its session reports
-    since = brakes.user_spoke_at(tid, msgs)
-    streak = sum(1 for d in decs if d.get("decision") in ("continue", "approve", "answer") and (d.get("at") or "") >= since)
+    streak = len(brakes.streak_decisions(tid, msgs, decs))
     must = (summ.get("must_fix") or "").strip()
     said = "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in
                      [m for m in msgs if m["thread"] == tid and not m.get("by_orch") and not m.get("auto")
@@ -364,8 +363,8 @@ def park_no_ground(tid: str, t: Thread, d: Decision, msgs: list[Message]) -> str
 
 def sent_on_before(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> bool:
     """The board already sent this thread's agent on in place of a park since the user last wrote: once is enough."""
-    since = brakes.user_spoke_at(tid, msgs)
-    return any(x.get("unparked") and (x.get("at") or "") >= since for x in decs)
+    user = store.last_user_message(tid, msgs)
+    return any(x.get("unparked") and brakes.after_user(x, user) for x in decs)
 
 
 def sent_on(d: Decision, left: str) -> Decision:
@@ -474,7 +473,15 @@ def on_hold(tid: str, msg: Message) -> bool:
     return True
 
 
-def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
+def current_turn(tid: str, t: Thread, msg: Message, revision: int | None) -> bool:
+    """Check under store.lock immediately before changing the thread, including on failure."""
+    return (store.state["threads"].get(tid) is t and (revision is None or t.get("decisionRevision", 0) == revision)
+            and t.get("status") != "done" and not holds.hold_of(t) and status.is_latest(tid, msg)
+            and not any(m["thread"] == tid and not m.get("review") and m.get("state") == "queued"
+                        for m in store.state["messages"]))
+
+
+def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int | None = None) -> str | None:
     """The decision engine: exactly one decision for a finished run. Returns the decision kind (or None/'superseded',
     or 'engine-failed' when every engine attempt failed)."""
     if on_hold(tid, msg):
@@ -502,6 +509,11 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                 if tid not in _engine_busy:
                     settle_idle(tid, t)              # (a decision still going for it settles it when it ends)
             return None
+        revision = t.get("decisionRevision", 0)
+        if t.get("status") == "done" or (expected_revision is not None and revision != expected_revision):
+            t.pop("deciding", None)
+            settle_idle(tid, t)
+            return "superseded"
         _engine_busy.add(tid)
         msgs = list(store.state["messages"])
     req_at = store.now()
@@ -517,24 +529,26 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
             # a brake is nobody's question: the thread rests, the orchestrator's row hears about it, and the board
             # decides this answer again once the brake lets it (11 Dec: "brake: 40 engine decisions in the last hour"
             # was put to the user as a question)
-            return rest_here(tid, t, msg, "brake", hit[1], brakes.free_at(hit[1], decs, time.time()))
+            return rest_here(tid, t, msg, "brake", hit[1], brakes.free_at(hit[1], decs, time.time()), revision)
         # a run that ended only to wait for something it started: nothing wakes an ended run, so the board sends it back
         # once to wait in the foreground (13 Dec: "Waiting for the suite result." went to the engine, back to the agent,
         # and with the same answer on to the orchestrator). The second time in a row it is decided as usual.
         if wait_nudge_due(msg):
-            return nudge_wait(tid, msg)
+            return nudge_wait(tid, t, msg, revision)
         # a report that names something still open is driven to completion, never put to the user: the thread is
         # sent its next step (the engine, below); when it can't do it in its own session, or came back with the same
         # item, the item goes to the orchestrator (11 Dec, T114: "there is no Docker in this session")
         item, why_open = open_item_for_orch(tid, msg, msgs)
         if item:
-            return hand_over(tid, t, msg, item, why_open)
+            return hand_over(tid, t, msg, item, why_open, revision)
         # no progress is not the user's question either: an approach review first (the orchestrator's call), and
         # when one already ran, a rest. A review's own result is no new run: it is decided as it stands
         stuck = "" if msg.get("review") or msg.get("reviewThread") else brakes.stalled(tid, msgs)
         if stuck and approach_reviewed(tid, msgs, decs):
-            return rest_here(tid, t, msg, "stuck", stuck + "; an approach review already ran", time.time() + config.STUCK_REST_SECS)
+            return rest_here(tid, t, msg, "stuck", stuck + "; an approach review already ran", time.time() + config.STUCK_REST_SECS, revision)
         with store.lock:
+            if not current_turn(tid, t, msg, revision):
+                return "superseded"
             held = t.pop("heldAsk", None)   # a step the board held back for the user while the thread did the rest
         if held and brakes.user_spoke_at(tid, msgs) > (held.get("at") or ""):
             held = None                     # the user wrote since: their message decides, not the old question
@@ -564,7 +578,7 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
             prompt = engine_prompt(tid, t, msg, summ, msgs, decs)
             d, info, failed, tries = decider.ask_engine(tid, msg, prompt, t["cwd"], req_at)
             if failed and failed != "superseded":
-                return engine_gave_up(tid, t, msg, failed, info, tries)
+                return engine_gave_up(tid, t, msg, failed, info, tries, revision)
             if not failed and no_reason(d):
                 # a decision without a reason is not the user's question: the engine says it again, once, with its
                 # reason. When it still gives none, a wait goes on to the board's own check of its ground; anything
@@ -576,7 +590,7 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                 d2, info2, failed2, tries2 = decider.ask_engine(tid, msg, prompt + "\n\n" + returned_note(d, NO_REASON),
                                                                 t["cwd"], req_at)
                 if failed2 and failed2 != "superseded":
-                    return engine_gave_up(tid, t, msg, failed2, info2, tries2)      # the engine is out: said as that
+                    return engine_gave_up(tid, t, msg, failed2, info2, tries2, revision)      # the engine is out: said as that
                 if failed2:
                     failed, info = failed2, {}                 # the user took over meanwhile (apply_decision logs it)
                 else:
@@ -633,9 +647,9 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
                     else:
                         d = last               # the instruction as it stands: apply_decision holds what is the user's
                     info = {} if failed2 else info2
-        return apply_decision(tid, t, msg, summ, d, req_at, source=source, info=info, fix=fix)
+        return apply_decision(tid, t, msg, summ, d, req_at, source=source, info=info, fix=fix, revision=revision)
     except Exception as e:
-        return engine_failed(tid, t, msg, e)
+        return engine_failed(tid, t, msg, e, revision)
     finally:
         with store.lock:
             _engine_busy.discard(tid)
@@ -645,14 +659,16 @@ def decide_next(tid: str, msg: Message, summ: Summary) -> str | None:
         buttons.match_decision_buttons(tid)        # the decision's text and buttons are final now: match them
 
 
-def engine_gave_up(tid: str, t: Thread, msg: Message, why: str, info: dict[str, Any], tries: int) -> str:
+def engine_gave_up(tid: str, t: Thread, msg: Message, why: str, info: dict[str, Any], tries: int,
+                   revision: int | None = None) -> str:
     """Every engine attempt failed: a board problem, not a question. The thread waits for the user with an honest
     NEEDS line and its buttons; ORCH gets no 'asks you' event. The usage limit is not even that: the thread waits
     for the reset and is decided again then (limits.py)."""
     if why == "usage limit":
         with store.lock:
-            waits = (tid != "ORCH" and tid not in store.procs and status.is_latest(tid, msg)
-                     and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
+            if not current_turn(tid, t, msg, revision):
+                return "superseded"
+            waits = tid != "ORCH"
             if waits:
                 limits.hold(tid, t, msg, "decision", str(info.get("usage_limit") or ""),
                             also=f"the Claude fallback failed too ({info['fallback_error']})" if info.get("fallback_error") else "")
@@ -663,7 +679,7 @@ def engine_gave_up(tid: str, t: Thread, msg: Message, why: str, info: dict[str, 
         line = f"the decision engine failed {tries} time{'s' if tries != 1 else ''} ({why})"
         store.log_decision({"thread": tid, "decision": "engine-failed", "reason": line, "error": why, "attempts": tries,
                             "source": "error", "inputs": {"run": msg.get("id")}})
-        return rest_here(tid, t, msg, "engine", line, time.time() + limits.engine_rest_secs(tid), latest=True) or "engine-failed"
+        return rest_here(tid, t, msg, "engine", line, time.time() + limits.engine_rest_secs(tid), revision) or "engine-failed"
     if why == "usage limit":
         also = f"; the Claude fallback failed too ({info['fallback_error']})" if info.get("fallback_error") else ""
         line = (f"the decision engine hit the account's usage limit (it resets {info.get('usage_limit') or 'at an unknown time'})"
@@ -684,7 +700,7 @@ def engine_gave_up(tid: str, t: Thread, msg: Message, why: str, info: dict[str, 
     return "engine-failed"
 
 
-def engine_failed(tid: str, t: Thread, msg: Message, e: Exception) -> str:
+def engine_failed(tid: str, t: Thread, msg: Message, e: Exception, revision: int | None = None) -> str:
     """The engine itself broke: a board fault, never the user's question. The run gets one logged entry, and the
     thread rests and is decided again later (rest_here); a newer turn of the thread decides it instead. The traceback
     goes to data/logs/engine-errors.log (the board's own console is usually hidden)."""
@@ -694,18 +710,16 @@ def engine_failed(tid: str, t: Thread, msg: Message, e: Exception) -> str:
     line = f"the decision engine failed ({type(e).__name__}: {textrules.short(str(e), 120)})"
     store.log_decision({"thread": tid, "decision": "engine-failed", "reason": line, "error": type(e).__name__,
                         "source": "error", "inputs": {"run": msg.get("id")}})
-    return rest_here(tid, t, msg, "engine", line, time.time() + limits.engine_rest_secs(tid), latest=True) or "engine-failed"
+    return rest_here(tid, t, msg, "engine", line, time.time() + limits.engine_rest_secs(tid), revision) or "engine-failed"
 
 
-def rest_here(tid: str, t: Thread, msg: Message, kind: str, why: str, until_s: float, latest: bool = False) -> str:
+def rest_here(tid: str, t: Thread, msg: Message, kind: str, why: str, until_s: float, revision: int | None = None) -> str:
     """The thread rests on a ground of the board's own (a brake, no progress, the engine failing): the board decides
     msg's answer again by itself at until_s (limits.rest), and the orchestrator's row hears about it as a board event.
-    Never a question for the user. latest: only when msg is still the thread's latest turn and nothing is queued
-    (otherwise that newer turn decides it); '' when it did not rest. Returns 'rest'."""
+    A newer turn supersedes the rest."""
     with store.lock:
-        if latest and (tid in store.procs or not status.is_latest(tid, msg)
-                       or any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
-            return ""
+        if not current_turn(tid, t, msg, revision):
+            return "superseded"
         t.pop("deciding", None)
         limits.rest(tid, t, msg, until_s, kind, why)
     store.save_and_push()
@@ -736,17 +750,17 @@ def wait_nudge_due(msg: Message) -> bool:
     return textrules.ended_to_wait(msg.get("answer") or "")
 
 
-def nudge_wait(tid: str, msg: Message) -> str:
-    """Send the thread WAIT_NUDGE (a board message, no engine call). Returns 'wait-nudge'."""
-    store.log_decision({"thread": tid, "decision": "wait-nudge", "source": "rule",
-                        "reason": "the run ended to wait: " + textrules.short(msg.get("answer"), 160),
-                        "inputs": {"run": msg.get("id")}})
-    with store.lock:
-        t = store.state["threads"].get(tid)
-        if t:
-            t.pop("deciding", None)
-    threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge")
-    return "wait-nudge"
+def nudge_wait(tid: str, t: Thread, msg: Message, revision: int) -> str:
+    """Record the reminder only if the original turn still owns the queue."""
+    def admitted() -> None:
+        t.pop("deciding", None)
+        store.log_decision({"thread": tid, "decision": "wait-nudge", "source": "rule",
+                            "reason": "the run ended to wait: " + textrules.short(msg.get("answer"), 160),
+                            "inputs": {"run": msg.get("id")}})
+
+    sent = threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge",
+                           eligible=lambda: current_turn(tid, t, msg, revision), on_admit=admitted)
+    return "wait-nudge" if sent else "superseded"
 
 
 def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str, str]:
@@ -779,10 +793,12 @@ def norm_item(s: str) -> str:
     return " ".join(re.sub(r"[^\w ]+", " ", (s or "").lower()).split())
 
 
-def hand_over(tid: str, t: Thread, msg: Message, item: str, why: str) -> str:
+def hand_over(tid: str, t: Thread, msg: Message, item: str, why: str, revision: int) -> str:
     """The open item goes to the orchestrator's row as a board event (limits.handoff); the thread is not "needs
     you". Returns 'handoff'."""
     with store.lock:
+        if not current_turn(tid, t, msg, revision):
+            return "superseded"
         t.pop("deciding", None)
         limits.handoff(tid, t, msg, item, why)
     store.save_and_push()
@@ -792,8 +808,8 @@ def hand_over(tid: str, t: Thread, msg: Message, item: str, why: str) -> str:
 
 def approach_reviewed(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> bool:
     """An approach review was already asked for since the user last wrote: no progress after it is not asked again."""
-    since = brakes.user_spoke_at(tid, msgs)
-    return any(d.get("decision") == "review" and d.get("review") == "approach" and (d.get("at") or "") >= since for d in decs)
+    user = store.last_user_message(tid, msgs)
+    return any(d.get("decision") == "review" and d.get("review") == "approach" and brakes.after_user(d, user) for d in decs)
 
 
 def ask_not_users(t: Thread, d: Decision, again: bool = False) -> str:
@@ -860,7 +876,7 @@ def held_step(t: Thread, d: Decision, msgs: list[Message]) -> str:
     declared = policy.known(d.get("classes"))
     if "|" in str(d.get("user_said") or ""):     # a yes of the user's that the engine points to counts first
         who, quote = str(d["user_said"]).split("|", 1)
-        grants.user_said(t, policy.known(who), quote, msgs)
+        t, _ = grants.preview_said(t, policy.known(who), quote, msgs)
     if without_refused(message, t, declared)[1]:
         return ""                                # the user's no on a card decides that part: it is taken out, not asked
     need = grants.missing(t, message, declared)
@@ -1214,18 +1230,28 @@ def auto_accept_bounce_message(why: str, stamp: str = "") -> str:
 
 
 def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision, req_at: str, source: str = "engine",
-                   info: dict[str, Any] | None = None, fix: bool = False) -> str:
+                   info: dict[str, Any] | None = None, fix: bool = False, revision: int | None = None) -> str:
     """Check one decision against the hard rules, log it, and carry it out."""
     info = info or {}
     stamp = time.strftime("%H:%M")
-    if decider.superseded_by_user(tid, msg, req_at):
-        with store.lock:
-            if tid not in store.procs and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) \
-                    and status.show_need(tid, t, msg):
-                t["needs"] = t.get("asked") or ""
+    with store.lock:
+        if revision is None:
+            revision = t.get("decisionRevision", 0)
+
+    def fresh() -> bool:
+        # Called under store.lock, including at the queue append after slow gate/PR checks.
+        return (store.state["threads"].get(tid) is t and revision == t.get("decisionRevision", 0)
+                and t.get("status") != "done" and not holds.hold_of(t)
+                and not decider.superseded_by_user(tid, msg, req_at))
+
+    def superseded() -> str:
         store.log_decision({"thread": tid, "decision": "superseded", "reason": "the user or another run acted first",
-                      "proposed": brakes.norm_kind(d.get("decision")), "source": source})
+                            "proposed": brakes.norm_kind(d.get("decision")), "source": source, **brakes.cost_fields(info)})
         return "superseded"
+
+    with store.lock:
+        if not fresh():
+            return superseded()
     kind = brakes.norm_kind(d.get("decision"))
     proposed = kind                       # what the engine said; if the board changes it, the reply was rejected
     reason = (d.get("reason") or "").strip()
@@ -1275,16 +1301,19 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # the classes the engine named for this decision, and a yes of the user's it points to (checked: their own words)
     declared = policy.known(d.get("classes"))
     said_yes: list[str] = []
+    preview = t
+    pending_ask = None
+    who = quote = ""
     # only an instruction sends the agent to a step, so only a continue can stand on a yes. A park that quotes the user
     # quotes what put the step off (5 Dec: "Publication ... stays for later" was booked as their yes to publishing)
     if kind == "continue" and "|" in str(d.get("user_said") or ""):
         who, quote = str(d["user_said"]).split("|", 1)
         with store.lock:
-            said_yes = grants.user_said(t, policy.known(who), quote, list(store.state["messages"]))
+            preview, said_yes = grants.preview_said(t, policy.known(who), quote, store.state["messages"])
     refused = ""
     if kind == "continue" and message and not GENERIC.match(message):
         with store.lock:
-            rest, no = without_refused(message, t, declared)
+            rest, no = without_refused(message, preview, declared)
         if no:
             # the user said no to this step on a card and has not written since: it is neither sent nor asked again.
             # What else the instruction holds goes to the thread; when nothing else is in it, the thread waits for them
@@ -1302,18 +1331,17 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 d["waits_for"], d["options"] = waits_for_no(no), []
     if kind == "continue":
         with store.lock:
-            need = {} if not message or GENERIC.match(message) else grants.missing(t, message, declared)
+            need = {} if not message or GENERIC.match(message) else grants.missing(preview, message, declared)
         if need:
             # B8: send the thread the part it may do; the step only the user may approve becomes a precise question
             with store.lock:
-                allowed, blocked = split_user_only(message, t, declared)
+                allowed, blocked = split_user_only(message, preview, declared)
             held = {"q": blocked, "at": store.now(), "why": reason, "classes": [c for c in need if c in policy.BY_ID]}
             if allowed:
                 message = allowed + (" Do only this, then stop and report: the board asks the user about the step "
                                      "it held back.")
                 reason += " · the board held one step back for you and will ask you about it"
-                with store.lock:
-                    t["heldAsk"] = held
+                pending_ask = held
             else:
                 kind, reason = "ask-user", reason + " · the board kept this for you: it touches something only you may approve"
                 hq = held_question(held, t)
@@ -1387,7 +1415,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                            "run, say why and what you tried instead.")
                 d["unparked"], d["options"] = True, []
     gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
-    if gap and kind in ("complete", "park", "continue"):
+    with store.lock:
+        dependency = wait_conds(tid, d) if kind == "park" and gap else []
+    if gap and kind in ("complete", "park", "continue") and not dependency:
         kind, reason = "continue", "Live behavioral verification is still required: " + gap
         message = ("Execute the live end-to-end verification for this operational change now. "
                    "Exercise real behavior using a local server, git repository or SQLite database as applicable; "
@@ -1407,6 +1437,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     # and green completes; otherwise the review runs first (the thread shows "working" meanwhile), its must-fix items
     # go back to the thread, and only an ok verdict lets the next "complete" through
     gate: dict[str, Any] = reviewgate.gate(tid, t) if kind == "complete" else {}
+    with store.lock:
+        if not fresh():
+            return superseded()
     if gate.get("stop") and reviewgate.answers_limit(t, msg):
         # stopped on the review limit, the orchestrator wrote to the thread, and its next report finds the goal
         # reached with nothing left: that is the orchestrator's "accept as it is" (12 Dec: T168 was handed over again
@@ -1420,10 +1453,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         kind, rv, rv_level = "review", gate["review"], gate["level"]
         reason += (f" · before accept as done the board runs a {rv} re-check of the must-fix items ({gate['why']})"
                    if gate.get("mode") == "recheck" else f" · before accept as done the board runs a {rv} review ({gate['why']})")
+    elif gate.get("checks_required"):
+        kind, message = "continue", gate["checks_required"]
+        reason += " · " + message
     elif gate.get("stop"):
         kind, reason = "pause", reason + " · " + gate["stop"]
-        with store.lock:
-            reviewgate.mark_limit(t, str(gate.get("kind") or ""))
         d["ask_user"] = (gate["stop"] + ": read the last review's must-fix items and say how to go on (fix them, "
                          "accept as it is, or change the task)")
     probe, sp = "", d.get("spawn")
@@ -1432,10 +1466,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             folder, why = probes.spawn_check(tid, t, sp)
             if folder and sp:
                 try:
-                    probe = probes.start_probe(tid, t, sp, folder, reason)
+                    probe = probes.start_probe(tid, t, sp, folder, reason, eligible=fresh)
                 except Exception as e:
                     why = f"it could not be started ({type(e).__name__})"
         if not probe:
+            with store.lock:
+                if not fresh():
+                    return superseded()
             # no probe: the agent finds it out itself, read-only (what it may not do is held by threads.enqueue)
             kind, reason = "continue", reason + f" · no probe ({why}): the agent checks it itself"
             message = (f"The board could not start a separate check for: {textrules.short(sp.get('question') if sp else '', 300) or 'the open question'}"
@@ -1492,12 +1529,15 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         entry["blocked"] = d["blocked"]       # B8: the step the user-only filter held back, kept for the record
         entry["proposed_message"] = (d.get("message") or "").strip()
     ground: dict[str, str] | None = None
+    with store.lock:
+        wait_on = wait_conds(tid, d) if kind == "park" else []
     if kind == "park":
         entry["waits_for"] = textrules.short(waits_line, 300)
         if not useronly.legacy():
             # why it may wait: on whom, and the reason in plain words (shown on its row)
             with store.lock:
-                ground = d.get("ground") or park_ground(tid, t, d, list(store.state["messages"])) or ON_REPORT
+                ground = ({"on": "outside", "why": str(d.get("wait_on"))} if wait_on else
+                          d.get("ground") or park_ground(tid, t, d, list(store.state["messages"])) or ON_REPORT)
             entry["park_on"], entry["park_why"] = ground["on"], ground["why"]
     # a thread that knows it is not finished is driven to completion: a pause that asks nothing the user's policy keeps
     # for the user, and a wait that only the agent's own report keeps open, go to the orchestrator as a board event
@@ -1506,11 +1546,20 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             " ".join([ask, *[str(o.get("text") or "") for o in d.get("options") or []]])))
             or (kind == "park" and ground is not None and ground.get("on") == "report")):
         entry.update(decision="handed-over", proposed=proposed, handed_over=kind)
-        store.log_decision(entry)
         item = (waits_line if kind == "park" else "") or textrules.waits_note(answer, textrules.not_finished(answer, note)) \
             or ask or reason
-        return hand_over(tid, t, msg, item, f"the orchestrator's {'pause' if kind == 'pause' else 'wait'}: "
-                                            f"{textrules.short(reason, 160)}")
+        with store.lock:
+            if not fresh():
+                return superseded()
+            if gate.get("stop"):
+                reviewgate.mark_limit(t, str(gate.get("kind") or ""))
+            store.log_decision(entry)
+            t.pop("deciding", None)
+            limits.handoff(tid, t, msg, item, f"the orchestrator's {'pause' if kind == 'pause' else 'wait'}: "
+                                             f"{textrules.short(reason, 160)}")
+        store.save_and_push()
+        limits.flush_rest_events()
+        return "handoff"
     if d.get("unparked"):
         entry["unparked"] = True              # the board sent the agent on where a park had no ground
     if defaulted:
@@ -1525,41 +1574,66 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         entry["asked_classes"] = asked_classes
     if cleaned:
         entry["buttons_cleaned"] = cleaned
-    store.log_decision(entry)
-    with store.lock:
+    told = False
+    mid = uuid.uuid4().hex[:10]
+
+    def commit() -> None:
+        nonlocal told
+        if gate.get("stop"):
+            reviewgate.mark_limit(t, str(gate.get("kind") or ""))
+        if kind in ("continue", "review"):
+            t["needs"] = ""
+            entry["delivery"] = "queued"
+        if kind == "continue":
+            if pending_ask:
+                t["heldAsk"] = pending_ask
+            if said_yes:
+                grants.user_said(t, policy.known(who), quote, store.state["messages"])
+            raised = set(useronly.named_classes(answer))
+            named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
+            grants.orchestrator_sent(t, mid, named)
+        store.log_decision(entry)
         # decided again with the same outcome (after a policy change): the user was told once, not twice
         told = tid in _again and kind in ("ask-user", "park", "pause") and (t.get("lastDecision") or {}).get("kind") == kind
         t["lastDecision"] = {"kind": kind, "words": WORDS[kind], "short": textrules.short(headline, 70), "reason": reason,
                              "at": store.now(), "source": source, "run": msg.get("id")}
         t.pop("escalated", None)
         thread_waits.end(tid, t, "a new decision was made for it", "rule")   # a park with WAIT ON below sets it again
-        wait_on = wait_conds(tid, d) if kind == "park" else []
-    if kind == "continue":
-        mid = uuid.uuid4().hex[:10]
-        with store.lock:
-            t["needs"] = ""
-            # the instruction is the orchestrator's go-ahead for the steps it names, for the run it starts; a step the
-            # user already said yes to keeps their yes for that run. Read strictly: for a go-ahead doubt means no
-            # (5 Dec: "Prove merged Core main ..." gave the run a go-ahead to merge)
-            # A step the message names that the engine did not declare counts only when the agent's own report raised
-            # that step: the engine's prose reads outside text (a report relays a pull request's body or a CI log), so
-            # a step nobody declared and the agent never named is no go-ahead (finding I1 of the architecture review)
-            raised = set(useronly.named_classes(answer))
-            named = [*declared, *[c for c in useronly.go_ahead_classes(message) if c not in declared and c in raised]]
-            grants.orchestrator_sent(t, mid, named)
-        threads.enqueue(tid, "Decision: " + message + refused, read_as=message, id=mid, classes=declared, by_orch=True,
-                        orch_kind="continue", orch_reason=reason, **({"ref": dec_id} if dec_id else {}))
-    elif kind == "review":
-        with store.lock:
-            t["needs"] = ""
-        threads.enqueue(tid, f"Independent {rv} review ({stamp})", review=rv, by_orch=True, orch_kind="review", orch_reason=reason,
-                        **({"ref": dec_id} if dec_id else {}),
-                        **({"reviewLevel": rv_level} if rv_level else {}),
-                        **({"reviewRecheck": gate["recheck"]} if gate.get("recheck") else {}))
+
+    if kind in ("continue", "review"):
+        flags: dict[str, Any] = {"ref": dec_id} if dec_id else {}
+        if kind == "continue":
+            text = "Decision: " + message + refused
+            flags.update(read_as=message, classes=declared,
+                         consent=lambda: grants.preview_said(t, policy.known(who), quote, store.state["messages"])[0] if said_yes else t)
+        else:
+            text = f"Independent {rv} review ({stamp})"
+            flags["review"] = rv
+            if rv_level:
+                flags["reviewLevel"] = rv_level
+            if gate.get("recheck"):
+                flags["reviewRecheck"] = gate["recheck"]
+        queued = threads.enqueue(tid, text, id=mid, by_orch=True, orch_kind=kind, orch_reason=reason,
+                                 eligible=fresh, on_admit=commit, **flags)
+        if not queued or queued.get("id") != mid:
+            outcome = "merged" if queued else "rejected"
+            store.log_decision({"thread": tid, "decision": "decision-" + outcome, "proposed": kind,
+                                "delivery": outcome, "inputs": entry["inputs"], **brakes.cost_fields(info)})
+            return outcome
     elif kind == "spawn":
-        store.save_and_push()                        # the probe runs; the parent waits for its result and gets nothing else
+        with store.lock:
+            # The probe was admitted under the creation lock. Its result may already have reached
+            # the parent during start_run. Record the spawn without replacing that newer turn.
+            if fresh():
+                commit()
+            else:
+                store.log_decision(entry)
+        store.save_and_push()
     else:
         with store.lock:
+            if not fresh():
+                return superseded()
+            commit()
             opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:3] if o.get("label") and o.get("text")]
             if kind == "pause":
                 t["needs"] = "paused: " + (ask or reason)
@@ -1658,7 +1732,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
 _again: set[str] = set()         # threads being decided again: the same question a second time makes no new notice
 
 
-def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list[tuple[str, Message]]:
+def waiting_threads(only: list[str] | None = None, picked: bool = False,
+                    review_msg_id: str | None = None) -> list[tuple[str, Message]]:
     """The threads a new decision could move: they wait on a question or are parked, nothing runs or is queued in
     them, and their last turn is a finished run of their own (the user has not written since). Under the lock."""
     out: list[tuple[str, Message]] = []
@@ -1680,18 +1755,24 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False) -> list
             continue                                 # a card is open: that is the question now
         mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
         last = mine[-1] if mine else None
-        if not last or last.get("state") != "answered" or last.get("review") or not last.get("answer"):
+        if not last or last.get("state") != "answered" or not last.get("answer"):
+            continue
+        if review_msg_id is not None:
+            if (not last.get("review") or last.get("id") != review_msg_id
+                    or last.get("reviewRevision", 0) != t.get("decisionRevision", 0)):
+                continue
+        elif last.get("review"):
             continue
         out.append((tid, last))
     return out
 
 
-def redecide_waiting(why: str, only: list[str] | None = None) -> list[str]:
+def redecide_waiting(why: str, only: list[str] | None = None, review_msg_id: str | None = None) -> list[str]:
     """Decide the waiting threads again, under the policy as it is now (after the user changed it, or when they ask
     for it): one after the other, in the background. A question that comes out the same makes no second notice.
     Returns the threads picked."""
     with store.lock:
-        picked = waiting_threads(only)
+        picked = waiting_threads(only, review_msg_id=review_msg_id)
         for tid, _ in picked:
             _again.add(tid)                          # taken: not picked twice. Its row stays "needs you" until its turn
     if not picked:
@@ -1705,12 +1786,16 @@ def redecide_waiting(why: str, only: list[str] | None = None) -> list[str]:
             try:
                 with store.lock:
                     # its turn: still waiting as it was (the user may have written or answered meanwhile)?
-                    still = any(m.get("id") == last.get("id") for _, m in waiting_threads([tid], picked=True))
+                    still = any(m.get("id") == last.get("id") for _, m in waiting_threads([tid], picked=True, review_msg_id=review_msg_id))
                     if still:
                         store.state["threads"][tid]["deciding"] = True
                 if still:
                     store.save_and_push()
-                    decide_next(tid, last, textrules.parse_summary(last.get("answer") or ""))
+                    summary = textrules.parse_summary(last.get("answer") or "")
+                    if review_msg_id:
+                        decide_next(tid, last, summary, expected_revision=last.get("reviewRevision", 0))
+                    else:
+                        decide_next(tid, last, summary)
             except Exception:
                 pass                                 # decide_next logs its own failures
             finally:

@@ -117,7 +117,14 @@ def _setup_decision_state(tmp_path, monkeypatch, settings_dict):
     monkeypatch.setattr(store, "procs", {})
     monkeypatch.setattr(reviewgate, "gate", lambda tid, t: {})
     queued = []
-    monkeypatch.setattr(threads, "enqueue", lambda tid, text, **kw: queued.append((tid, text, kw)) or {"id": "q1"})
+
+    def _fake_enqueue(tid, text, **kw):
+        if callable(kw.get("on_admit")):
+            kw["on_admit"]()
+        queued.append((tid, text, kw))
+        return {"id": kw.get("id", "q1")}
+
+    monkeypatch.setattr(threads, "enqueue", _fake_enqueue)
     recorded_events = []
     monkeypatch.setattr(events, "record_event", lambda tid, kind, line, level="": recorded_events.append((tid, kind, line, level)))
     return queued, recorded_events

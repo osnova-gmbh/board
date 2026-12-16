@@ -161,9 +161,15 @@ NOT_GREEN = re.compile(
     r"\bnot (?:yet )?(?:tested|run|proven|verified)\b|\buntested\b|\bunproven\b|\bcould ?n[o']t (?:run|test))")
 
 
-# a report that says something about tests or checks at all (passed, ran, green ...): else they count as unknown
-CHECKS_MENTIONED = re.compile(r"(?i)\b(?:tests?|tested|testing|pytest|unittest|jest|vitest|checks?|ci|lint(?:er|ing)?|ruff|mypy|tsc|"
-                              r"type ?check(?:s|ed)?|build(?:s)?|suite|passed|green)\b")
+# Require a result tied to checks. A mention, a plan to run them, or an unrelated "green" is insufficient.
+_CHECK = (r"\b(?:tests?|testing|pytest|unittest|jest|vitest|checks?|ci|lint(?:er|ing)?|ruff|mypy|tsc|"
+          r"type ?checks?|builds?|suite)\b")
+_LINK = r"(?:\s*[:=-]\s*|\s+)(?:(?:all|are|is|have|has|were|was|still|now)\s+)*"
+POSITIVE = re.compile(rf"(?i)(?:{_CHECK}{_LINK}(?:pass(?:ed|es)?|green|clean|succeeded|successful|ok)"
+                      r"|\bmain (?:is )?green|\b[1-9]\d* passed)\b")
+INCOMPLETE = re.compile(
+    rf"(?i)(?:{_CHECK}{_LINK}(?:not|pending|running|skipped|queued|in progress|unknown|cancelled|red|fail(?:ed|ing|s)?)"
+    rf"|\b(?:pending|running|skipped|failed|failing|red) {_CHECK})\b")
 
 
 def setting_on() -> bool:
@@ -410,7 +416,7 @@ def ci_of(rollup: Any) -> str:
     states = [str(c.get("conclusion") or c.get("state") or "").upper() for c in rollup or [] if isinstance(c, dict)]
     if any(x in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE") for x in states):
         return "red"
-    if states and all(x in ("SUCCESS", "NEUTRAL", "SKIPPED") for x in states):
+    if "SUCCESS" in states and all(x in ("SUCCESS", "NEUTRAL", "SKIPPED") for x in states):
         return "green"
     return "pending" if states else "unknown"
 
@@ -634,8 +640,8 @@ def checks_of(report: str, ci: str = "") -> tuple[bool, re.Match[str] | None, bo
         return False, re.search(r"(?s).+", "the pull request's checks are red"), False
     if ci in ("pending", "unknown"):
         return False, None, True
-    m = NOT_GREEN.search(report or "")
-    unknown = not m and not CHECKS_MENTIONED.search(report or "") and ci != "green"
+    m = NOT_GREEN.search(report or "") or INCOMPLETE.search(report or "")
+    unknown = not m and not POSITIVE.search(report or "") and ci != "green"
     return (not m and not unknown), m, unknown
 
 
@@ -687,13 +693,13 @@ def judge(diff: dict[str, Any], report: str, size_word: str = "") -> dict[str, A
               else f", no measurable diff: {cf} code files named in the report"
               + (f" (the orchestrator said {size_word})" if hint and cf else ""))
            + (", checks green" if green else f", checks not green (\"{m.group(0)}\")" if m
-              else ", checks unknown (the report doesn't mention tests or checks)")
+              else ", checks unknown (no positive result)")
            + (", risk: " + "; ".join(f"{r} (\"{e}\")" for r, e in found) if found else ", no risk category")
            + (", UI changes" if ui_files else "")
            + ("" if first else ", no quality review needed" if (cf or not measured) else ", no code changed"))
     return {"size": size, "hint": hint, "files": diff.get("files", 0) if measured else 0,
             "lines": diff.get("lines", 0) if measured else 0, "code_files": cf, "code_lines": cl, "green": green,
-            "red": bool(m), "sensitive": bool(found), "risks": [r for r, _ in found], "reviews": reviews, "why": why,
+            "red": bool(m), "checks_pending": bool(INCOMPLETE.search(report or "")), "sensitive": bool(found), "risks": [r for r, _ in found], "reviews": reviews, "why": why,
             "sig": diff.get("sig", "") if measured else "",
             "where": diff.get("where", "") if measured else "", "measure": diff if measured else {}}
 
@@ -842,8 +848,7 @@ def starts(t: dict[str, Any]) -> int:
 
 
 def covered(tid: str, kind: str, a: dict[str, Any]) -> str:
-    """Another thread on the same worktree already has this review (passed for these changes, or running): the
-    thread it belongs to, else ''. Two threads on one worktree are not both reviewed."""
+    """Only reuse a completed pass for the same worktree and fingerprint. A running review can still fail."""
     where = str(a.get("where") or "")
     if not where or where.startswith("PR #") or not a.get("sig"):
         return ""
@@ -854,17 +859,12 @@ def covered(tid: str, kind: str, a: dict[str, Any]) -> str:
             ok = (v.get("reviewOk") or {}).get(kind) or {}
             if ok.get("where") == where and ok.get("sig") == a["sig"]:
                 return k
-        for v in store.state["threads"].values():
-            seen = v.get("reviewSeen") or {}
-            if (v.get("kind") == "review" and v.get("reviewOf") not in (tid, None) and v.get("reviewKind") == kind
-                    and not v.get("reviewDone") and seen.get("where") == where and seen.get("sig") == a["sig"]):
-                return str(v.get("reviewOf"))
     return ""
 
 
 def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     """What stands before "accept as done": {"review": kind, "level": "deep", "why": ..., "recheck": {...}?} for the
-    next review due, {"stop": why} when MAX_REVIEWS gated reviews already started, or {} when nothing does. Always
+    next review due, {"checks_required": instruction} when check evidence is missing, {"stop": why} when MAX_REVIEWS gated reviews already started, or {} when nothing does. Always
     with the assessment. Quality comes first; security only once quality passed or was not needed."""
     if tid == "ORCH" or t.get("kind") in ("review", "probe") or not setting_on():
         return {}
@@ -883,6 +883,10 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
                     "kind": kind, "assessment": a}
         return {"review": kind, "level": "deep", "why": d["why"], "mode": d["mode"],
                 **({"recheck": d["recheck"]} if d.get("recheck") else {}), "assessment": a}
+    # A pass (including one borrowed from another thread) is not evidence that checks finished.
+    if not a["green"] and (a["code_files"] or a["measure"].get("ci") or a["checks_pending"]):
+        return {"checks_required": "Checks have not been confirmed green. Run or wait for the checks, "
+                                  "resolve failures and report the final results.", "assessment": a}
     return {"assessment": a}
 
 
@@ -961,13 +965,13 @@ def record(tid: str, t: dict[str, Any], kind: str, verdict: str, must: str, seen
     snapshot taken when it started), never for work the thread did while it ran; without a snapshot it counts for
     nothing. Must-fix items are kept with that snapshot: the next review of this kind re-checks them against the fix.
     The other kind's pass stays. Returns whether it passed. Under the lock."""
-    ok = not verdict.startswith("stop") and (textrules.is_none(must) or not must.strip()) and bool(verdict)
+    ok = verdict.strip().lower() in {"ok", "concerns"} and (textrules.is_none(must) or not must.strip())
     if not (seen and (seen.get("work") or seen.get("sig"))):
         return ok
     if ok:
         t.setdefault("reviewOk", {})[kind] = {**{k: v for k, v in seen.items() if k != "paths"}, "at": store.now()}
         (t.get("reviewFix") or {}).pop(kind, None)
-    elif verdict:
+    else:
         (t.get("reviewOk") or {}).pop(kind, None)
         t.setdefault("reviewFix", {})[kind] = {"must": textrules.short(must, 2000), "seen": {k: v for k, v in seen.items() if k != "paths"},
                                                "paths": list(seen.get("paths") or []), "at": store.now()}

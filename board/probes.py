@@ -2,6 +2,7 @@
 import pathlib
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 from . import config, events, reviews, status, store, textrules, threads, useronly
 from .shapes import Thread, Message, Summary, Option, Spawn
@@ -99,7 +100,8 @@ def spawn_check(tid: str, t: Thread, spec: Spawn | None, now_s: float | None = N
     return folder, ""
 
 
-def start_probe(tid: str, t: Thread, spec: Spawn, folder: pathlib.Path, reason: str) -> str:
+def start_probe(tid: str, t: Thread, spec: Spawn, folder: pathlib.Path, reason: str,
+                eligible: Callable[[], bool] | None = None) -> str:
     """Create the probe thread (kind probe, spawned_by the parent); its first run starts at once.
     The parent is marked waiting BEFORE the probe's run starts: a probe that finishes at once still finds it waiting."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -121,7 +123,7 @@ def start_probe(tid: str, t: Thread, spec: Spawn, folder: pathlib.Path, reason: 
 
     try:
         return threads.new_thread("probe: " + spec["title"], spec["question"], str(folder), first, f"probe for {tid} · {folder.name}",
-                          on_created=parent_waits,
+                          on_created=parent_waits, eligible=eligible,
                           kind="probe", spawned_by=tid, probeQuestion=spec["question"], **config.PROBE_ENGINE,
                           probeScratch=scratch, **read_only)
     except Exception:

@@ -36,7 +36,6 @@ REF_WORDS = "order|decision|message"
 QUOTE = re.compile(rf"(?i)\b(?:{REF_WORDS}) ([a-z2-7]{{{ID_LEN}}})\b")
 FOOTER = re.compile(rf"\n*\((?:{REF_WORDS}) [a-z2-7]{{{ID_LEN}}}[^)\n]*\)\s*$")
 PREFIX = re.compile(r"(?i)^\s*(?:orchestrator(?: \(from \w+\))?|decision):\s*")
-VARYING = re.compile(r"\b[0-9a-f]{7,}\b|\d+")
 
 
 def new_id() -> str:
@@ -68,10 +67,10 @@ def quoted(text: Any, ref: Any) -> bool:
 
 
 def norm(text: Any) -> str:
-    """A message's words for comparing: no id line, no sender prefix, no numbers or times, lower case, one space."""
+    """A message's words for comparing: no id line, no sender prefix, lower case, one space. Preserve item IDs throughout."""
     s = FOOTER.sub("", str(text or ""))
     s = PREFIX.sub("", s)
-    return " ".join(VARYING.sub("#", s.lower()).split())[:200]
+    return " ".join(s.lower().split())
 
 
 def decider_of(flags: dict[str, Any]) -> str:

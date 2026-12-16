@@ -13,7 +13,7 @@ import re
 import subprocess
 from typing import Any
 
-from . import config, ownbranches, status, store
+from . import config, fence, ownbranches, status, store
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, engine_of
 
 ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
@@ -78,11 +78,22 @@ def handover(tid: str, t: dict[str, Any]) -> str:
     before = (f"Until now it ran in an earlier cloud session ({t.get('cloudUrl') or t.get('cloudSid')}) on another "
               "model; from now on it runs here." if t.get("cloudSid") else
               "Until now it ran on the user's PC; from now on it runs here, in the cloud.")
-    parts = [f"You continue board thread {tid}: {t.get('title', '')}. {before} Use the session's configured repositories "
+    title = t.get("title", "")
+    task = status.first_task(tid) or "(none recorded)"
+    answer = last["answer"][-3000:] if last else "(no answer yet)"
+    heading = f"You continue board thread {tid}: {title}."
+    if provider(t) == CODEX:
+        marker = fence.new_marker()
+        heading = f"You continue board thread {tid}."
+        task = fence.block("Original message", task, marker)
+        answer = fence.block("Earlier answer", answer, marker)
+        if where:
+            where = fence.block("Branch information", where, marker)
+    parts = [f"{heading} {before} Use the session's configured repositories "
              "and repository access.",
              where,
-             "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
-             "WHERE IT STANDS (its last answer):\n" + (last["answer"][-3000:] if last else "(no answer yet)"),
+             "ORIGINAL TASK (the thread's first message):\n" + task,
+             "WHERE IT STANDS (its last answer):\n" + answer,
              "Files on the user's PC (paths like C:\\...) are out of reach here: work from the repositories. Commit "
              "and push your work to the branch; one pull request per task. You can't merge it from here: the board merges it for "
              "you when the repository allows it (see the merge rule at the end of this message)."]

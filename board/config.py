@@ -180,6 +180,7 @@ def setting(name: str, default: Any = None) -> Any:
       orch_where       where ORCH runs: "local" (default) or "cloud", independent of default_where (cloud.orch_place)
       auto_accept_complete  true to allow guarded auto-accept (immediate when auto_accept_complete_after_minutes is 0)
       auto_accept_complete_after_minutes  minutes before guarded auto-accept closes a verified complete thread (0 = off unless auto_accept_complete is true)
+      local_worktree  true: fetch origin and isolate new local Git work threads; false/missing: existing checkout
       local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: use default)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)

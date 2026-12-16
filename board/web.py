@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
 from . import adopt, pagefiles, quiet
+from . import local_worktree
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
@@ -681,6 +682,7 @@ class H(BaseHTTPRequestHandler):
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
                         or status.waiting_review(t) or status.asks_user(tid, t)):
                     continue
+                store.invalidate_decision(t)
                 t.update(status="done", complete=False, updated=store.now())
                 t.pop("snoozeUntil", None)
                 t.pop("parked", None)
@@ -707,6 +709,7 @@ class H(BaseHTTPRequestHandler):
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
         with store.lock:
+            store.invalidate_decision(t)
             t["status"], t["complete"], t["updated"] = to, False, store.now()
             t.pop("snoozeUntil", None)
             t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
@@ -728,6 +731,8 @@ class H(BaseHTTPRequestHandler):
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
                             orch_reason=f"probe {tid} was closed without a result")
+        if to == "done":
+            local_worktree.cleanup(tid)
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
         return self._json(200, {"ok": True})
@@ -1304,6 +1309,8 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
                                and textrules.close_request(text))
+            if self._user() and local_worktree.answer(tid, text):
+                return self._json(200, {"ok": True})
             if words_close:
                 # the user's own words tell the board to close the thread ("close this", "accept as done", "schließ das"):
                 # the same as the click on "accept as done", and nothing is sent to the agent
@@ -1422,11 +1429,13 @@ class H(BaseHTTPRequestHandler):
                     if holds.hold_of(t) and not self._user():
                         return self._json(409, {"error": f"{tid} is on hold"})
                 return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
-            with store.lock:
+
+            def admit(text):
+                """Under store.lock, return a new message or an immediate (status, body) reply."""
                 if key:
                     previous = next((m for m in reversed(store.state["messages"]) if m.get("sendKey") == key), None)
                     if previous:
-                        return self._json(200, {"ok": True, "queued": True, "id": previous["id"]})
+                        return (200, {"ok": True, "queued": True, "id": previous["id"]})
                 before = copy.deepcopy(t)
                 if compact:
                     msg = runs.compact_message(tid, text, **self._flags())
@@ -1437,15 +1446,15 @@ class H(BaseHTTPRequestHandler):
                         text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
                     h = holds.hold_of(t)
                     if ordered and h and h.get("by") == "user" and not self._user():
-                        return self._json(409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
+                        return (409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
                     if h and not self._user() and not ordered:
-                        return self._json(409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
+                        return (409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
                                                          "user writes to it or POST /api/threads/release lifts the hold",
                                                 "hold": h})
                     if payload.repeat(store.state["messages"], tid, text):
                         same = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m.get("ref")
                                      and m.get("state") in orders.OPEN and orders.norm(m.get("text")) == orders.norm(text)), None)
-                        return self._json(409, {"error": "you already sent exactly this since its last answer: it waits or "
+                        return (409, {"error": "you already sent exactly this since its last answer: it waits or "
                                                          "runs already, and isn't sent twice.",
                                                 **({"ref": same["ref"]} if same else {})})
                     if ordered:
@@ -1459,7 +1468,7 @@ class H(BaseHTTPRequestHandler):
                     if bs:                                       # the user's click changes the thread's settings
                         why = threads.apply_settings(tid, mode=bs.group(1), allow=bs.group(2), revoke=bs.group(3))
                         if why:
-                            return self._json(409, {"error": why})
+                            return (409, {"error": why})
                         text = f"The board changed this thread's settings ({text.split(':', 1)[1].strip()}). Retry what was blocked."
                     elif status.read_only_probe(t) and probes.CHANGE_REQUEST.match(text)                         and not re.match(r"(?i)^\s*(read-only:|independent \w+ review)", text):
                         # a read-only probe can't change files: offer a work thread instead of hitting permission walls
@@ -1471,7 +1480,7 @@ class H(BaseHTTPRequestHandler):
                         held = True
                     if held:
                         store.save_and_push()
-                        return self._json(200, {"ok": True, "held": True})
+                        return (200, {"ok": True, "held": True})
                     # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                     # decision engine, leave a thread alone while another's order to it is open
                     skip = self._user() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
@@ -1479,7 +1488,7 @@ class H(BaseHTTPRequestHandler):
                     verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
                     if other is not None:
                         store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
-                        return self._json(409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
+                        return (409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **self._flags()}       # not the user: see do_POST
@@ -1531,10 +1540,17 @@ class H(BaseHTTPRequestHandler):
                 except OSError:
                     t.clear()
                     t.update(before)
-                    return self._json(503, {"error": "could not save queued message"})
+                    return (503, {"error": "could not save queued message"})
                 store.state["messages"].append(msg)
                 payload.feed.publish_thread(store.state, tid)
                 store.persist()
+                return msg
+
+            with store.lock:
+                result = admit(text)
+            if isinstance(result, tuple):
+                return self._json(*result)
+            msg = result
             extra = _after_send(tid, msg)
             return self._json(200, {"ok": True, "queued": True, "id": msg["id"],
                                     **({"compact": True} if compact else {}), **extra})
@@ -1670,7 +1686,7 @@ class H(BaseHTTPRequestHandler):
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
                                      msg_flags=self._flags() or None, engine=engine, model=model,
-                                     on_created=made, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     on_created=made, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
             if lane == "intake":
