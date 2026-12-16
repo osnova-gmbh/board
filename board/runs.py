@@ -89,10 +89,7 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
 
 
 def agent_env(**extra):
-    env = dict(os.environ, **extra)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION", "BOARD_SESSION_FILE"):
-        env.pop(k, None)   # never inherit "I am a child session" markers: they can switch transcript saving off
-    return env
+    return config.clean_env(strip_session=True, **extra)
 
 
 def fail_start(tid, msg, why):
@@ -1077,6 +1074,12 @@ SANDBOX_HELP = ("Codex cannot start commands because the Windows app runtime pro
                 "Restart or repair the local Codex app and its sandbox service, then continue, or switch to cloud after pushing your changes.")
 
 
+SANDBOX_PHRASES = (
+    "app runtime provisioning service is unavailable",
+    "registered core launch requires an installed app",
+)
+
+
 def sandbox_failure(ev):
     kind = ev.get("type")
     error = ev.get("error")
@@ -1087,7 +1090,8 @@ def sandbox_failure(ev):
         error = item.get("aggregated_output") or item.get("aggregatedOutput")
     elif kind not in ("error", "turn.failed", "turn.completed"):
         return False
-    return "app runtime provisioning service is unavailable" in str(error or ev.get("message")).lower()
+    text = str(error or ev.get("message")).lower()
+    return any(phrase in text for phrase in SANDBOX_PHRASES)
 
 
 def _read_run(
@@ -1933,13 +1937,13 @@ def restart_blockers() -> list[str]:
 _restart_lock = threading.Lock()
 
 
-def restart_board():
+def restart_board(wait_s: float = 10.0):
     with _restart_lock:
         quiet.RESTARTING.set()
         try:
-            if quiet.wait_quiet(10):
-                logging.warning("Restart deferred while board work is in progress")
-                return
+            left = quiet.wait_quiet(wait_s)
+            if left:
+                logging.warning("Restarting after wait timeout (%s)", "; ".join(left))
             _restart_board()  # RESTARTING keeps new work out; never hold store.lock across subprocess I/O
         finally:
             quiet.RESTARTING.clear()
@@ -1954,6 +1958,7 @@ def _restart_board():
         store.flush(isolate_conflicts=True)
     runtime = config.DATA / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
+    config.LOGS.mkdir(parents=True, exist_ok=True)
     # Keep the hidden console policy: DETACHED_PROCESS can make later children flash windows.
     # Request job breakaway below, independently of console/process-group creation.
     flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0
@@ -1961,16 +1966,15 @@ def _restart_board():
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handoff:
             handoff.write(config.SESSION)
-        env = dict(os.environ, BOARD_SESSION_FILE=path)
-        env.pop("BOARD_SESSION", None)
+        env = config.clean_env(strip_session=True)
+        env["BOARD_SESSION_FILE"] = path
         from . import selfupdate
         command = [sys.executable, "-I", str(config.HERE / "server.py")]
         env.pop("BOARD_ROLLBACK_SHA", None)
         if selfupdate.ROLLBACK_SHA:
             env["BOARD_ROLLBACK_SHA"] = selfupdate.ROLLBACK_SHA
             command = selfupdate.supervisor_command()
-        with open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8") as log:
-            peers.detach_for_restart()
+        with open(config.LOGS / "board-server.log", "a", encoding="utf-8") as log:
             try:
                 subprocess.Popen(command, cwd=str(config.HERE),
                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -1983,6 +1987,11 @@ def _restart_board():
                 subprocess.Popen(command, cwd=str(config.HERE),
                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                  creationflags=flags, close_fds=True, env=env)
+        peers.detach_for_restart()
+        if store.background:
+            store.stop_writer()
+        from . import app
+        app.release_for_restart()
     except Exception:
         pathlib.Path(path).unlink(missing_ok=True)
         raise
