@@ -405,8 +405,9 @@
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
   const tabOf=t=>waitingPerms(t.id).length?(onHold(t)||snoozed(t)?"waiting":"need"):busy(t)?"working":t.status==="done"?"done":snoozed(t)?"waiting":!onHold(t)&&waitStart(t)&&t.startWhen.blocked?"need":(onHold(t)||t.held||t.startWhen||t.waitFor||t.handoff||t.parked||t.limit||t.waitingReview||t.waitingProbe)?"waiting":"need";
-  // Reuse the same user actions as each held row, including scheduled starts and legacy proposals.
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&(onHold(t)||t.held));
+  // Bulk resume is for the user's holds; orchestrator holds keep their own owner.
+  // Reuse each row's user action so scheduled start conditions remain in force.
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
   let resumingHeld=false;
   $("resume-held").onclick=async()=>{
     if(resumingHeld) return;
@@ -446,7 +447,7 @@
     let ok=false; try{ ok=document.execCommand("copy"); }catch(_){} ta.remove(); return ok; } }
 
   const openFull=new Set();
-  // a thread's earlier messages, fetched when you ask for them (GET /api/messages): {messages, permissions}. the live
+  // a thread's earlier messages, fetched when you ask for them (GET /api/history): {messages, permissions, next}. the live
   // updates carry only the latest of each thread's messages (board/payload.py); what was fetched stays while the
   // thread is open and is never wiped by an update
   const fetched={}, loadingOlder=new Map(), olderAutoTried=new Set();
@@ -464,11 +465,13 @@
   function msgById(id){ let m=S.messages.find(x=>x.id===id); if(m) return m;
     for(const f of Object.values(fetched)){ m=(f.messages||[]).find(x=>x.id===id); if(m) return m; } return null; }
   // "earlier messages": the thread's whole history, then PAGE more of it above what you see (your place stays)
-  async function loadOlder(tid,btn){ if(loadingOlder.has(tid)) return; const request={}; loadingOlder.set(tid,request); if(btn){ btn.disabled=true; btn.textContent="loading…"; }
-    try{ const r=await fetchWithin("/api/messages?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT); const j=await r.json().catch(()=>({}));
+  async function loadOlder(tid,btn){ if(loadingOlder.has(tid)||fetched[tid]?.next===null) return; const request={}; loadingOlder.set(tid,request); if(btn){ btn.disabled=true; btn.textContent="loading…"; }
+    try{ const r=await fetchWithin("/api/history?thread="+encodeURIComponent(tid)+(fetched[tid]?.next?"&before="+encodeURIComponent(fetched[tid].next):""),{cache:"no-store"},POST_WAIT); const j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error(r.status===404?(S.threads[tid]?OLD_SERVER:"no such thread"):(j.error||"failed"));
       if(loadingOlder.get(tid)!==request) return;
-      fetched[tid]={messages:j.messages||[],permissions:j.permissions||[]};
+      const prev=fetched[tid], by=new Map((prev?.messages||[]).map(m=>[m.id,m]));
+      (j.messages||[]).forEach(m=>by.set(m.id,m));
+      fetched[tid]={messages:[...by.values()].sort((a,b)=>String(a.at).localeCompare(String(b.at))||a.id.localeCompare(b.id)),permissions:j.permissions||[],next:j.next};
       loadingOlder.delete(tid);
       if(sel===tid){ const all=threadMsgs(tid), i=convFirst?all.findIndex(m=>m.id===convFirst):-1; convFirst=(all[Math.max(0,(i<0?all.length:i)-PAGE)]||{}).id||null; if(i>=0) convGrow=true; renderPanel(); }
       if(view==="screens"&&(sel===tid||scrPin===tid)) scrRender(true); }
@@ -513,10 +516,10 @@
       for(const id of olderAutoTried) if(!keep(id)) olderAutoTried.delete(id);
       for(const id of loadingOlder.keys()) if(!keep(id)) loadingOlder.delete(id);
     }
-    const all=threadMsgs(t.id), olderN=fetched[t.id]?0:(t.olderCount||0);
+    const all=threadMsgs(t.id), olderN=fetched[t.id]?(fetched[t.id].next?1:0):1;
     let from=convFirst?all.findIndex(m=>m.id===convFirst):-1;
     if(from<0){ from=Math.max(0,all.length-PAGE); convFirst=all[from]?all[from].id:null; }
-    convMore=from>0;
+    convMore=from>0||!!olderN;
     const perms=waitingPerms(t.id);
     showNote(perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "");   // what status() says shows here first, for a few seconds
     const onBoard=t.driver==="board";
@@ -543,11 +546,6 @@
       +(stands&&!orchT?`<p class="sc-now">where it stands: ${esc(stands)}</p>`:"")
       +(orchT?`<p class="sc-now rounds-line">${esc(roundsLine())}</p>`:"")
       +`<div class="sc-cta">👉 >> write a message, type / for a skill, or pick an action below</div></div>`);
-    const hi=hist[t.id];
-    if(hi && hi.items.length && !convMore){
-      html.push(`<details class="hist" data-hist="${esc(t.id)}"${histOpen[t.id]?" open":""}><summary>earlier in this thread (${hi.items.length})</summary>${hi.items.map(x=>`<div class="message${x.role==="user"?" user":""}"><span class="who">${x.role==="user"?"you":"agent"} · ${esc(hmd(x.at))}</span>${md(x.text)}</div>`).join("")}</details>`);
-    }
-    loadHist(t);
     // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
     // sticky to the bottom while it is on screen; an answer that got a reply or a newer message carries none
     let ansIdx=-1, ansRec=-1, ansRaw=false; const ansPos={};
@@ -569,7 +567,7 @@
       } else if(m.by_orch){
         const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
         html.push(`<div class="message orch"><span class="who">${m.decider==="engine"?"decision engine":"orchestrator"} ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
-      } else
+      } else if(m.text)
       html.push(`<div class="message user"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"an agent (not you)"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
       if(m.state==="steered" && m.reply){
         // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
@@ -747,7 +745,7 @@
     step(); }
   // load the PAGE messages before the first one shown
   function older(){ const t=S.threads[sel]; if(!t||!convMore||convGrow) return;
-    const all=threadMsgs(t.id), i=all.findIndex(m=>m.id===convFirst); if(i<=0) return;
+    const all=threadMsgs(t.id), i=all.findIndex(m=>m.id===convFirst); if(i<=0){ loadOlder(t.id); return; }
     convFirst=all[Math.max(0,i-PAGE)].id; convGrow=true; renderPanel(); }
 
   // under an orchestrator answer: the threads it talks about that have moved on since and now ask you something.
@@ -903,9 +901,9 @@
       } });
     // the new board has a new page token: reload once it answers again
     async function backAfterRestart(){
-      const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
+      const t0=Date.now(); await new Promise(r=>{setTimeout(r,1500);});
       while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ saveDrafts(); if(sel) history.replaceState(null,"","#"+sel); location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
-        await new Promise(r=>setTimeout(r,1000)); }
+        await new Promise(r=>{setTimeout(r,1000);}); }
       say("the board didn't come back within a minute: start it with start-board.cmd.");
     }
     btn.addEventListener("click",()=>{ if(!menu.hidden) loadUpdate(); });
@@ -1320,22 +1318,11 @@
 
   // right-click on selected text (or a whole message) -> new orchestrator thread from it
   let editing=null;
-  // the thread's earlier conversation (before the board drove it), fetched once a minute at most
-  const hist={}, histOpen={};
-  function hmd(iso){ const d=new Date(iso); return isNaN(d)?"":d.toLocaleDateString([], {day:"numeric",month:"short"})+" "+d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
-  function loadHist(t){
-    const h=hist[t.id]; if(!t.ccid || (h && (h.loading || Date.now()-h.at<60000))) return;
-    hist[t.id]={items:h?h.items:[], at:Date.now(), loading:true};
-    fetch("/api/history?thread="+encodeURIComponent(t.id)).then(r=>r.ok?r.json():{items:[]}).then(j=>{
-      const changed=JSON.stringify(j.items||[])!==JSON.stringify(hist[t.id].items);
-      hist[t.id]={items:j.items||[], at:Date.now(), loading:false}; if(changed && sel===t.id) renderPanel();
-    }).catch(()=>{ hist[t.id].loading=false; });
-  }
-  document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-hist]")) histOpen[d.dataset.hist]=d.open; },true);
   let ctx=null, convPending=false, convDrawn="", convTimer=null, userScrollAt=0; const seenAns={};
   // the chat shows the last PAGE messages; scrolling to the top loads PAGE more. convSel: the thread the chat shows now
   const PAGE=20; let convSel=null, convFirst=null, convMore=false, convGrow=false, jumpAt=0;
   $("conv").addEventListener("scroll",()=>{ if($("conv").scrollTop<80) older(); },{passive:true});
+  $("conv").addEventListener("touchmove",()=>{ if($("conv").scrollTop<80) older(); },{passive:true});
   $("conv").addEventListener("wheel",e=>{ if(e.deltaY<0 && $("conv").scrollTop<80) older(); },{passive:true});   // already at the very top: no scroll event
   // your own scrolling in the chat (wheel, touch, scrollbar drag, keys) holds back redraws for a moment
   ["wheel","touchmove","pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,e=>{ const c=$("conv"); if(!c||!c.contains(e.target)) return; if(ev==="keydown"&&!/^(Arrow|Page|Home|End| )/.test(e.key)) return; if(ev==="pointerdown"&&!(e.target===c&&e.clientX>c.getBoundingClientRect().left+c.clientWidth)) return; userScrollAt=Date.now(); },{passive:true,capture:true}));
@@ -1582,11 +1569,11 @@
   // one still runs, so the earlier one (listed first) is answered last, and its answer is the newest (13 Dec: the card kept
   // the later-listed, older answer under the thread's newer subtitle and buttons)
   const scrLast=tid=>{
-    const t=S.threads[tid], lazy=t?.status==="done"&&t.olderCount;
-    if(lazy&&view==="screens"&&(scrPin===tid||sel===tid)&&!fetched[tid]&&!olderAutoTried.has(tid)){
+    const t=S.threads[tid];
+    if(t&&view==="screens"&&(scrPin===tid||sel===tid)&&!fetched[tid]&&!olderAutoTried.has(tid)){
       olderAutoTried.add(tid); loadOlder(tid);
     }
-    let best=null; for(const m of lazy?threadMsgs(tid):S.messages){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
+    let best=null; for(const m of threadMsgs(tid)){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
     if(!best||String(m.answeredAt||m.at||"")>=String(best.answeredAt||best.at||"")) best=m; } return best; };
   // the summary's body as the card's lines: at most three, each cut at about n characters
   const scrBody=(s,n=240)=>String(s||"").split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3)
@@ -1602,7 +1589,7 @@
   // ...but not one you just snoozed here (T298): that thread leaves the deck at once, as you asked. a snooze that ends or
   // is lifted ("wake now") takes it off this list again
   const scrSnoozedAway=new Set();
-  const scrSnoozedWait=t=>snoozed(t)&&!scrSnoozedAway.has(t.id)&&(waitingPerms(t.id).length>0||(t.status==="need"&&!busy(t)));
+  const scrSnoozedWait=t=>snoozed(t)&&!scrSnoozedAway.has(t.id)&&tabOf({...t,snoozeUntil:null})==="need";
   const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&(tabOf(t)==="need"||scrSnoozedWait(t));
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
@@ -1664,7 +1651,7 @@
     let pre=out.findIndex(a=>a.primary&&!a.off); if(pre<0&&out.length===1&&out[0]===chat) pre=0;
     out.forEach((a,i)=>{ a.primary=i===pre; });
     return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
-      tag, title:head, sub, lines, warn, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
+      tag, title:head, sub, lines, warn, code:"", fullId:m&&!broke?m.id:null, full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
   // the cards: the orchestrator's and the opened thread's in front (head), then the open requests, and those answered or
   // seen here that are open no longer (grayed out), newest first. done: key -> the card as it was when you answered it
   // (chosen: its button, -1 for your own words); seen: key -> the card as last seen open. the oldest closed cards go,
@@ -1705,6 +1692,7 @@
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
       +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
+      +`<div class="scr-history" data-history="${esc(s.tid)}">${threadMsgs(s.tid).slice().reverse().map(m=>`<div class="message" data-history-id="${esc(m.id)}">${m.text?`<div class="user"><span class="who">you · ${esc(hm(m.at))}</span>${md(m.text)}</div>`:""}${m.answer&&m.id!==s.fullId?`<span class="who">agent</span>${md(m.answer)}`:""}${m.reply?md(m.reply):""}</div>`).join("")}</div>`
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
@@ -1837,7 +1825,10 @@
       let settle=null;
       // scrolling inside a card counts as reading: its place is kept, and updates wait until you stop for a moment
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
-        scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
+        scrScrollAt=Date.now();
+        const h=sc.querySelector("[data-history]");
+        if(h&&sc.scrollTop+sc.clientHeight>=sc.scrollHeight-100) loadOlder(h.dataset.history);
+        const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
       feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
         settle=setTimeout(()=>{ if(view!=="screens") return; const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
       scrWatch(feed);

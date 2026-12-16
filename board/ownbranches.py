@@ -5,6 +5,7 @@ A thread's branches are read from the commands its agent ran (git checkout -b, s
 <b>: policy.branches_made) and kept in data/own-branches/<thread>.json. A thread with no such file yet (a board that
 ran before this record existed) gets one from its run logs the first time it is asked. main, master, staging,
 release and production names are never anyone's own: the policy decides that from the name (policy._git_push)."""
+import logging
 import json
 import pathlib
 import re
@@ -108,8 +109,8 @@ def record(tid: str, command: str) -> None:
             new = [b for b in names if b not in now]
             if new:
                 _write(f, now + new)
-    except Exception:
-        pass
+    except Exception as error:
+        logging.getLogger(__name__).warning("record failed (%s)", type(error).__name__)
 
 
 def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: str) -> bool:

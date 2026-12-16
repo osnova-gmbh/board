@@ -1,4 +1,5 @@
 """The decision engine: exactly one decision for every finished run, checked against the hard rules and carried out."""
+import logging
 import re
 import threading
 import time
@@ -1769,12 +1770,15 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
     return out
 
 
-def redecide_waiting(why: str, only: list[str] | None = None, review_msg_id: str | None = None) -> list[str]:
+def redecide_waiting(why: str, only: list[str] | None = None, review_msg_id: str | None = None,
+                     expected_revision: int | None = None) -> list[str]:
     """Decide the waiting threads again, under the policy as it is now (after the user changed it, or when they ask
     for it): one after the other, in the background. A question that comes out the same makes no second notice.
     Returns the threads picked."""
     with store.lock:
         picked = waiting_threads(only, review_msg_id=review_msg_id)
+        if expected_revision is not None:
+            picked = [(tid, m) for tid, m in picked if store.state["threads"][tid].get("decisionRevision", 0) == expected_revision]
         for tid, _ in picked:
             _again.add(tid)                          # taken: not picked twice. Its row stays "needs you" until its turn
     if not picked:
@@ -1794,12 +1798,14 @@ def redecide_waiting(why: str, only: list[str] | None = None, review_msg_id: str
                 if still:
                     store.save_and_push()
                     summary = textrules.parse_summary(last.get("answer") or "")
-                    if review_msg_id:
-                        decide_next(tid, last, summary, expected_revision=last.get("reviewRevision", 0))
+                    if review_msg_id or expected_revision is not None:
+                        revision = last.get("reviewRevision", 0) if review_msg_id else expected_revision
+                        decide_next(tid, last, summary, expected_revision=revision)
                     else:
                         decide_next(tid, last, summary)
-            except Exception:
-                pass                                 # decide_next logs its own failures
+            except Exception as error:
+                logging.getLogger(__name__).warning("work failed (%s)", type(error).__name__)
+                # decide_next logs its own failures
             finally:
                 _again.discard(tid)
                 with store.lock:
@@ -1850,7 +1856,8 @@ def stale_deciding() -> list[str]:
 NOT_SETTLING = frozenset({
     "step", "engine-retry", "engine-fallback", "reason-returned", "ask-returned", "park-returned", "step-returned",
     "hold-returned", "notify", "notify-blocked", "agent-refused", "start-skipped", "queue-unstuck", "redecide",
-    "stale-deciding", "undecided", "go-ahead-taken-back", "order-held", "restart-note-dropped", "policy"})
+    "stale-deciding", "undecided", "go-ahead-taken-back", "order-held", "decision-held", "decision-rejected",
+    "restart-note-dropped", "policy"})
 UNDECIDED_GRACE = 180.0          # an answer this old (seconds) with no decision carried out on it is picked up again
 UNDECIDED_GAP = 600.0            # between two tries on the same answer
 UNDECIDED_TRIES = 3              # tries on one answer: after that it waits as it stands

@@ -146,7 +146,7 @@ class Codex:
             for line in r.stdout.splitlines():
                 try:
                     ev = json.loads(line)
-                except Exception:
+                except ValueError:
                     continue
                 it = ev.get("item") or {}
                 if ev.get("type") == "item.completed" and it.get("type") == "agent_message" and it.get("text"):

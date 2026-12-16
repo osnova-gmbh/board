@@ -1198,7 +1198,7 @@ class Screens(unittest.TestCase):
     the table, then one card per thread that needs the user, newest request first. A card has a short title, at most
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
-    HELP = "\n".join([const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
+    HELP = "\n".join(["const fetched={}, olderAutoTried=new Set(); let view=\"chat\",scrPin=null,sel=null;", func("threadMsgs"), const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
                       const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
@@ -1322,6 +1322,26 @@ class Screens(unittest.TestCase):
         self.assertIn("T7", deck)
         self.assertIn("T8", deck)
         self.assertNotIn("T9", deck)                                     # held (snoozed as well): no card
+
+    def test_snoozed_idle_waits_do_not_enter_the_needs_you_deck(self):
+        waits = {"handoff": {"item": "route work"}, "waitFor": {"text": "CI finishes"},
+                 "startWhen": {"text": "later"}, "parked": {"on": "outside", "note": "report"}}
+        th = {key: {"id": key, "status": "need", "driver": "board", "run": "idle", "needs": "",
+                    "snoozeUntil": "2999-01-01T00:00:00Z", key: value} for key, value in waits.items()}
+        th["question"] = {"id": "question", "status": "need", "driver": "board", "needs": "Choose a report", "run": "idle",
+                          "snoozeUntil": "2999-01-01T00:00:00Z"}
+        deck = self.ask(f"S.threads={json.dumps(th)}; S.messages=[]; S.permissions=[];"
+                        f"console.log(JSON.stringify({self.feed()}.map(s=>s.tid)));")
+        self.assertEqual(deck, ["question"])
+
+    def test_resume_held_targets_user_holds_only(self):
+        th = {"user": {"hold": {"by": "user"}}, "cloud": {"cloud": True, "hold": {"by": "orchestrator"}},
+              "board": {"hold": {"by": "board"}}, "proposal": {"held": True},
+              "done": {"status": "done", "hold": {"by": "user"}}, "ORCH": {"hold": {"by": "user"}}}
+        th = {tid: {"id": tid, "status": "need", "driver": "board", **fields} for tid, fields in th.items()}
+        got = page_run(f"S.threads={json.dumps(th)}; threads=Object.values(S.threads);"
+                       "console.log(JSON.stringify(resumableHeld().map(t=>t.id)));")
+        self.assertEqual(got, ["user"])
 
     def test_a_snoozed_thread_that_waits_for_you_gets_a_card_after_the_others_marked_snoozed(self):
         # the table lists a snoozed thread under "working"; the deck still shows it, last, with its own buttons

@@ -3,6 +3,7 @@ A separate process watches a restarted release so startup crashes can be rolled 
 """
 from __future__ import annotations
 
+import copy
 import http.client
 import json
 import os
@@ -397,7 +398,7 @@ def _probe(port: int, deadline: float) -> None:
 
 
 def _stop_canary(proc: subprocess.Popen[bytes]) -> None:
-    if os.name == "nt":
+    if sys.platform == "win32":
         with suppress(OSError, subprocess.SubprocessError):
             subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=5)
     else:
@@ -419,7 +420,9 @@ def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
             return False, f"worktree: {why[:200]}"
         data.mkdir()
         if config.STATE_FILE.is_file():
-            shutil.copyfile(config.STATE_FILE, data / "state.json")
+            with store.lock:
+                snapshot = copy.deepcopy(store.state)
+            (data / "state.json").write_text(json.dumps(snapshot), encoding="utf-8")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]

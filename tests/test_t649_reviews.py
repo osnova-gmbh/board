@@ -7,14 +7,15 @@ import time
 
 import pytest
 
-TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-review-return-"))
+_directory = tempfile.TemporaryDirectory(prefix="board-review-return-")
+TMP = pathlib.Path(_directory.name)
 os.environ["BOARD_DATA"] = str(TMP)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
 
-from board import config, decisions, limits, reviews, runs, store
+from board import config, decisions, limits, reviews, runs, status, store, threads
 
 assert config.DATA == TMP
 
@@ -101,3 +102,47 @@ def test_stopped_review_timer_cannot_restart_a_decision(parent):
     assert not limits.resume_due("9999")
     assert "limit" not in t
     assert "handoff" not in t
+
+
+def test_reviewer_question_blocks_automatic_resume(parent):
+    t, msg = parent
+    t.update(complete=True, waitingProbe="T2")
+    store.state["messages"].insert(0, dict(thread="T1", id="work", at=msg["at"], state="answered", answer="done"))
+    question = "Deploy to production now?"
+    reviews.deliver_review("T1", "R1", "quality", {"verdict": "ok", "needs": question}, "report", False)
+    assert status.asks_user("T1")
+    assert not t["complete"] and question in t["needs"]
+    assert threads.enqueue("T1", "Continue now", auto=True) is None
+    assert len(store.state["messages"]) == 2
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_standalone_findings_are_logged_for_actual_recipient(parent, closed):
+    t, _ = parent
+    store.state["messages"].clear()
+    t.update(status="done", complete=True, waitingProbe="T2", discarded=closed)
+    store.state["threads"]["ORCH"] = dict(id="ORCH", waitingProbe="T3")
+    reviews.deliver_review("T1", "R1", "quality", {"verdict": "stop", "must_fix": "Fix the typo"}, "report", False)
+    [queued] = store.state["messages"]
+    [entry] = [e for e in store.recent_decisions("T1") if e["decision"] == "review-findings"]
+    assert entry["to"] == queued["thread"] == ("ORCH" if closed else "T1")
+    assert entry["reopens"] is not closed
+    assert t["status"] == ("done" if closed else "working")
+
+
+@pytest.mark.parametrize("kind", ["engine", "brake", "stuck", "usage"])
+def test_non_review_timer_respects_stop_after_a_previous_revision(parent, kind):
+    t, msg = parent
+    t.pop("waitingReview")
+    for field in ("review", "reviewThread", "reviewRevision"):
+        msg.pop(field)
+    runs.stop_run("T1")
+    with store.lock:
+        if kind == "usage":
+            limits.hold("T1", t, msg, "decision")
+        else:
+            limits.rest("T1", t, msg, time.time(), kind, "try later", event=False)
+        assert limits.due("9999") == [("T1", t["limit"])]
+    runs.stop_run("T1")
+    assert not limits.resume_due("9999")
+    assert "limit" not in t and not t.get("deciding")

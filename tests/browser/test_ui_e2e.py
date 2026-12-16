@@ -89,7 +89,7 @@ def check_payload(page):
 
 
 def capture(page, screenshots, filename, view):
-    if view == "main":
+    if view in {"main", "waiting", "waiting mobile"}:
         page.locator(".toolbar").evaluate("el => el.scrollIntoView({block: 'start', behavior: 'instant'})")
     page.screenshot(path=OUT / filename, animations="disabled")
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
@@ -114,7 +114,14 @@ def check_waiting_tabs(page, screenshots):
         expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
         if key == "waiting":
             expect(resume).to_be_visible()
-            capture(page, screenshots, "09_desktop_1440_waiting.png", "waiting")
+            capture(page, screenshots, "11_desktop_1440_waiting.png", "waiting")
+            desktop_viewport = page.viewport_size
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(page.locator('[data-f="waiting"]')).to_have_attribute("aria-selected", "true")
+            assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
+            expect(resume).to_be_visible()
+            capture(page, screenshots, "12_mobile_390_waiting.png", "waiting mobile")
+            page.set_viewport_size(desktop_viewport)
         else:
             expect(resume).to_be_hidden()
     total = sum(len(tids) for tids in expected.values())
@@ -140,6 +147,7 @@ def check_waiting_tabs(page, screenshots):
         assert sent == [{"thread": "T512", "text": "The hold is lifted: continue where you stopped."}]
         state = page.request.get("/api/state").json()
         assert "hold" not in state["threads"]["T512"]
+        assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
     finally:
         page.unroute("**/api/send", resume_boundary)
     page.locator('[data-f="need"]').click()
@@ -201,7 +209,7 @@ def check_threads(page, zombie, screenshots):
     assert rows.locator(".pill").filter(has_text="complete").count() == 0
     assert "stale text" not in rows.text_content()
     assert rows.locator("tr:not(.orch) .row-wait").filter(has_text="you").count() == 0
-    with page.expect_response("**/api/messages?thread=T1") as history:
+    with page.expect_response("**/api/history?thread=T1") as history:
         rows.locator('[data-t="T1"] .row-name').click()
     assert history.value.status == 200 and history.value.request.method == "GET"
     conv = page.locator("#conv")
@@ -301,6 +309,7 @@ def test_board(tmp_path):
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
     threads = state["threads"]
     threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
+    threads["T513"]["hold"] = {"by": "orchestrator", "why": "keep this cloud thread held", "stop": True}
     for tid in ("T509", "T507"):
         threads[tid]["batch"] = "b1"
     threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
@@ -608,7 +617,8 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
             page.add_style_tag(content=':root{--sans:"DejaVu Sans",sans-serif}')
         row = page.locator('#rows [data-t="T510"]')
         button = row.locator(".accept-button")
-        button.scroll_into_view_if_needed()
+        # Trial clicks re-resolve detached rows during SSE redraws; a scroll handle does not.
+        button.click(trial=True)
         capture(page, screenshots, f"accept-row-{capture_width}.png", "row accept")
         assert_accept_text_fits(button)
         expect(button).to_have_text("accept")
@@ -625,7 +635,7 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
         button = card.locator(".accept-button")
         expect(button).to_have_count(1)
         expect(button).to_contain_text("ReconcileInvoiceTotalsAfterRefunds")
-        button.scroll_into_view_if_needed()
+        button.click(trial=True)
         capture(page, screenshots, f"accept-orchestrator-{capture_width}.png", "orchestrator accept")
         if width == 970:
             bulk = page.locator("#accept-done")
@@ -671,6 +681,57 @@ def test_orch_lost_receipt(tmp_path):
         expect(page.locator("#rows")).to_contain_text("without an answer", timeout=20000)
         messages = page.request.get(url + "/api/state").json()["messages"]
         assert [(m["thread"], m["id"], m["state"]) for m in messages] == [("ORCH", retry["id"], "failed")]
+        browser.close()
+
+
+def test_full_history_phone(tmp_path):
+    build(tmp_path)
+    state = json.loads((tmp_path / "state.json").read_text())
+    tid = 'T509'
+    state['messages'] = [m for m in state['messages'] if m.get('thread') != tid]
+    messages = [{'id': f'h{i:03}', 'thread': tid, 'at': f'2026-12-15T12:{i:02}:00Z',
+                 'state': 'answered', 'text': f'History question {i}',
+                 'answer': f'History answer {i} ' + ('long paragraph. ' * 500) + f' END-{i}'} for i in range(55)]
+    state['messages'].extend(messages[30:])
+    (tmp_path / 'archive').mkdir()
+    (tmp_path / 'archive' / 'clean.json').write_text(json.dumps({'thread': tid, 'messages': messages[:30]}))
+    (tmp_path / 'state.json').write_text(json.dumps(state))
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM') or None)
+        context = browser.new_context(base_url=url, viewport={'width': 390, 'height': 844})
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.add_init_script("if(!localStorage.getItem('board.view')) localStorage.setItem('board.view', 'chat')")
+        page.goto('/#' + tid)
+        expect(page.locator('#conv')).to_contain_text('History question 54')
+        # Real wheel interaction at the top loads pages and keeps the reading position.
+        for _ in range(12):
+            if page.locator('#conv .message.user').filter(has_text='History question 0').count():
+                break
+            page.locator('#conv').evaluate('(el) => { el.scrollTop=0; el.dispatchEvent(new Event("scroll")); }')
+            page.locator('#conv').hover()
+            page.mouse.wheel(0, -900)
+            page.wait_for_timeout(200)
+        expect(page.locator('#conv')).to_contain_text('History question 0')
+        expect(page.locator('#conv')).to_contain_text('END-0')
+        assert page.locator('#conv .message.user').filter(has_text='History question 0').count() == 1
+        page.evaluate("localStorage.setItem('board.view', 'screens')")
+        page.goto('/#' + tid)
+        page.reload()
+        timeline = page.locator(f'[data-history="{tid}"]').first
+        expect(timeline).to_contain_text('History question 54')
+        for _ in range(8):
+            if timeline.locator('[data-history-id="h000"]').count():
+                break
+            sc = timeline.locator('..')
+            sc.evaluate('(el) => { el.scrollTop=el.scrollHeight; el.dispatchEvent(new Event("scroll")); }')
+            page.wait_for_timeout(200)
+        expect(timeline).to_contain_text('History question 0')
+        expect(timeline).to_contain_text('END-0')
+        assert timeline.locator('[data-history-id]').count() == 55
+        page.screenshot(path=str(tmp_path / 'history-phone.png'))
+        assert not errors
         browser.close()
 
 

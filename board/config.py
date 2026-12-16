@@ -8,6 +8,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import time
 from typing import Any
 
@@ -336,7 +337,7 @@ def read_session_env() -> str:
             info = os.fstat(f.fileno())
             if not stat.S_ISREG(info.st_mode):
                 return ""
-            if os.name != "nt" and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600):
+            if sys.platform != "win32" and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600):
                 return ""
             session = f.read().strip()
         os.unlink(path)

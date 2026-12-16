@@ -67,7 +67,7 @@ def _lines(stream: Any, lines: queue.Queue[str | None]) -> None:
 def _interrupt(child: subprocess.Popen[str]) -> None:
     if child.poll() is not None:
         return
-    if os.name != "nt":
+    if sys.platform != "win32":
         try:
             os.killpg(child.pid, signal.SIGINT)
             child.wait(timeout=3)

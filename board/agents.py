@@ -1,5 +1,6 @@
 """Which agent CLI runs, with which arguments: Claude, Codex, Pi and Antigravity command lines, handovers between them,
 skill links."""
+import logging
 import hashlib
 import json
 import os
@@ -91,7 +92,8 @@ def edit_rules(never: bool = True) -> dict[str, list[str]]:
     pfile = os.environ.get("BOARD_POLICY") or ""
     if pfile and pfile not in policy.PRESETS:
         rights.append(pathlib.Path(pfile))
-    live = [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
+    live = [(config.DATA / name, "") for name in ("board.db", "board.db-wal", "board.db-shm", "state.pre-sqlite.json")]
+    live += [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
             (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**")]
     live += [(config.DATA, "/**"), (config.HERE / ".git", "/config"), (config.HERE / ".git", "/hooks/**")]
     deny = [rule(p, tail) for p, tail in live]
@@ -257,8 +259,8 @@ def codex_app_exe() -> str:
         exe = pathlib.Path(loc[-1]) / CODEX_APP_EXE if loc else None
         if exe and exe.is_file():
             return str(exe)
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError) as error:
+        logging.getLogger(__name__).debug("Codex desktop discovery unavailable (%s)", type(error).__name__)
     return ""
 
 

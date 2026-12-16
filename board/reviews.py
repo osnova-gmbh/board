@@ -5,6 +5,7 @@ import pathlib
 import re
 import threading
 import time
+from .shapes import Message, Thread
 from . import (agents, cloud, config, continuity, decisions, engines, events, fence, grants, holds, prompts, reviewgate, runs, startwhen, status,
                store, textrules, threads, usage, useronly, visual_review)
 
@@ -287,11 +288,11 @@ def review_handback(rtid, t, msg):
     return t.get("reviewOf"), s
 
 
-def _can_return(parent, pt, pm, revision):
+def _can_return(parent: str, pt: Thread, pm: Message | None, revision: int) -> bool:
     """A verdict can still be recorded after the parent moves on, but must not steer it."""
     # Standalone findings can reopen an already finished thread. A queued review request
     # cannot undo a later closure, including a closure followed by a manual reopen.
-    standalone = pm is not None and not pm.get("review") and "reviewRevision" not in pm
+    standalone = pm is None or (not pm.get("review") and "reviewRevision" not in pm)
     return (store.state["threads"].get(parent) is pt and pt.get("decisionRevision", 0) == revision
             and not (pt.get("waitFor") or pt.get("waitingReview") or pt.get("discarded") or pt.get("held")
                      or holds.hold_of(pt) or startwhen.waiting(pt) or status.asks_user(parent, pt))
@@ -362,7 +363,10 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             if not eligible() or pt.get("status") == "done":
                 return
             pt["needs"], pt["status"] = f"{kind} review ({rtid}): {ask}", "need"
-            pt["options"] = pt.get("options") or status.fallback_options(pt)
+            pt["complete"] = False
+            pt["lastDecision"] = {"kind": "ask-user", "words": "asks you", "short": textrules.short(ask, 70),
+                                  "reason": f"{kind} review ({rtid})", "at": store.now(), "source": "review"}
+            pt["options"] = status.fallback_options(pt)
         store.save_and_push()
         events.record_event(parent, "ask-user", f"{kind} review: {textrules.short(ask, 120)}", events.event_level("ask-user", ""))
         return
@@ -474,12 +478,15 @@ def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
         done = pt.get("status") == "done"
         if not closed and eligible and not eligible():
             return False
-    store.log_decision({"thread": parent, "decision": "review-findings", "from": rtid, "review": kind,
-                        "findings": labels, "to": "ORCH" if closed else parent, "reopens": done and not closed})
+
     def admitted():
-        reviewgate.findings_sent(pt)
-        if done and pt.get("status") == "done":
-            pt.update(complete=False, status="working")
+        reopens = not closed and done and pt.get("status") == "done"
+        store.log_decision({"thread": parent, "decision": "review-findings", "from": rtid, "review": kind,
+                            "findings": labels, "to": "ORCH" if closed else parent, "reopens": reopens})
+        if not closed:
+            reviewgate.findings_sent(pt)
+            if reopens:
+                pt.update(complete=False, status="working")
 
     msg = None
     if not closed:
@@ -492,7 +499,7 @@ def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
         why = "discarded" if pt.get("discarded") else "on hold" if holds.hold_of(pt) else "waiting for its start condition"
         threads.enqueue("ORCH", f"Review findings (board, {time.strftime('%H:%M')}): {parent} is {why}, so the board "
                         f"did not send it these findings. Route them: to {parent} when it may run again, or to a fix "
-                        "thread.\n" + text, event=True, auto=True, by_orch=True, orch_kind="review-findings")
+                        "thread.\n" + text, event=True, auto=True, by_orch=True, orch_kind="review-findings", on_admit=admitted)
     return bool(msg)
 
 

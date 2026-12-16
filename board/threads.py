@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 from collections.abc import Callable
 from . import agents, config, engines, events, grants, holds, orders, runs, startwhen, status, store, textrules
-from .shapes import Message
+from .shapes import Message, Thread
 
 SETTING_MODES = config.SETTING_MODES
 BOARD_SETTINGS = re.compile(r"(?i)^\s*board settings:\s*(?:mode\s+(\S+)|allow\s+(.+?)|revoke\s+(.+?))\s*\.?\s*$")
@@ -90,7 +90,7 @@ ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "ans
 
 def enqueue(tid: str, text: str, read_as: str | None = None, *,
             eligible: Callable[[], bool] | None = None, on_admit: Callable[[], None] | None = None,
-            consent: Callable[[], Message] | None = None, expected_wait: dict[str, Any] | None = None,
+            consent: Callable[[], Thread] | None = None, expected_wait: dict[str, Any] | None = None,
             **flags: Any) -> Message | None:
     """Add a message to a thread and start it if the thread is idle. Two backstops for messages the board itself writes:
     eligible, consent (a non-mutating thread preview) and on_admit run under the admission lock.
@@ -158,8 +158,9 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
                     current.pop("waitFor", None)
                 store.state["messages"].append(msg)
     if need:
-        if not eligible or flags.get("orch_kind") == "review-fix":
-            hold_for_user(tid, text, flags.get("orch_kind", ""), eligible)
+        # Consent may have changed after the engine screened the instruction. Recheck
+        # eligibility under lock before replacing the row with the user's question.
+        hold_for_user(tid, text, flags.get("orch_kind", ""), eligible)
         return None
     if held is not None:
         # one decider at a time (board/orders.py): a repeat of the sender's own open message is merged into it, the
@@ -213,37 +214,105 @@ def conversation_file(ccid):
     return None
 
 
-def history(t, limit=40):
-    """User and assistant TEXT from the thread's conversation, before the board started driving it:
-    no tool calls or results, no <system-reminder> blocks. Later turns are already on the board."""
-    p = conversation_file(t.get("ccid"))
-    if not p:
-        return []
+def history_page(t, before="", limit=40):
+    """One newest-first timeline, with an exclusive (timestamp, id) cursor.
+
+    Disk reads happen outside store.lock. Board records take precedence over mirrored
+    session turns; unmatched conversation text remains visible after board adoption.
+    """
+    import base64
+    import hashlib
+    import copy
+
+    limit = max(1, min(100, int(limit)))
     with store.lock:
-        board_start = min((m["at"] for m in store.state["messages"] if m["thread"] == t["id"]), default=None)
-    out = []
-    size = p.stat().st_size
-    with open(p, "rb") as f:
-        if size > 30_000_000:            # very long conversations: the tail is enough for the last 40
-            f.seek(size - 30_000_000)
-            f.readline()
-        for raw in f:
-            try:
-                e = json.loads(raw)
-            except Exception:
-                continue
-            if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
-                continue
-            ts = (e.get("timestamp") or "")[:19] + "Z"
-            if board_start and ts >= board_start:
-                continue
-            c = (e.get("message") or {}).get("content")
-            parts = [c] if isinstance(c, str) else [b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"]
-            text = REMINDER.sub("", "\n".join(x for x in parts if x)).strip()
-            if not text or text.startswith(("<command-", "<local-command", "[Request interrupted")):
-                continue
-            out.append({"role": e["type"], "at": ts, "text": text[:6000]})
-    return out[-limit:]
+        t = copy.deepcopy(t)
+        live = copy.deepcopy([m for m in store.state["messages"] if m.get("thread") == t["id"]])
+        permissions = copy.deepcopy([p for p in store.state["permissions"] if p.get("thread") == t["id"]])
+    records = {}
+    starts = {}
+    ccids = list(dict.fromkeys([*(t.get("oldCcids") or []), t.get("ccid")]))
+    for folder in (config.DATA / "archive", config.STATE_FILE.with_name("archive-messages")):
+        if not folder.exists():
+            continue
+        for path in sorted(folder.glob("*.json")):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            msgs = data if isinstance(data, list) else data.get("messages", [])
+            relevant = [m for m in msgs if isinstance(m, dict) and m.get("thread") == t["id"]]
+            if isinstance(data, dict) and data.get("thread") == t["id"] and data.get("ccid"):
+                cid = data["ccid"]
+                ccids.append(cid)
+                if relevant:
+                    starts[cid] = min(m.get("at", "") for m in relevant)
+            for m in relevant:
+                records[str(m["id"])] = m
+    for m in live:
+        if m.get("thread") == t["id"]:
+            records[str(m["id"])] = m
+    current = [m.get("at", "") for m in live if m.get("thread") == t["id"]]
+    if current and t.get("ccid"):
+        starts[t["ccid"]] = min(current)
+    board_start = min((m.get("at", "") for m in records.values()), default=None)
+    for cid in dict.fromkeys(ccids):
+        path = conversation_file(cid)
+        if not path:
+            continue
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
+                    continue
+                at = (e.get("timestamp") or "")[:19] + "Z"
+                c = (e.get("message") or {}).get("content")
+                parts = [c] if isinstance(c, str) else [x.get("text", "") for x in (c or [])
+                                                         if isinstance(x, dict) and x.get("type") == "text"]
+                text = REMINDER.sub("", "\n".join(parts)).strip()
+                if not text or text.startswith(("<command-", "<local-command", "[Request interrupted")):
+                    continue
+                # Board prompts frame the user's words and append a message id. The
+                # answer is mirrored verbatim. Keep other conversation-only text.
+                if board_start and at >= starts.get(cid, board_start):
+                    mirrored = False
+                    for m in records.values():
+                        if str(m.get("id", "")).startswith("conversation:"):
+                            continue
+                        fields = ("text",) if e["type"] == "user" else ("answer", "reply")
+                        if any(text == str(m.get(field) or "").strip() for field in fields):
+                            mirrored = True
+                            break
+                        if e["type"] == "user" and m.get("text") and m["text"] in text and str(m["id"]) in text:
+                            mirrored = True
+                            break
+                    if mirrored:
+                        continue
+                ident = "conversation:" + str(e.get("uuid") or hashlib.sha256(
+                    (str(cid) + line).encode()).hexdigest())
+                records[ident] = {"id": ident, "thread": t["id"], "at": at, "answeredAt": at,
+                                  "state": "answered", "summary": "",
+                                  "text": text if e["type"] == "user" else "",
+                                  "answer": text if e["type"] == "assistant" else ""}
+    key = lambda m: (str(m.get("at", "")), str(m["id"]))
+    boundary = None
+    if before:
+        try:
+            boundary = tuple(json.loads(base64.urlsafe_b64decode(before.encode())))
+            if len(boundary) != 2 or not all(isinstance(x, str) for x in boundary):
+                raise ValueError("invalid history cursor")
+        except Exception as ex:
+            raise ValueError("invalid history cursor") from ex
+    ordered = sorted((m for m in records.values() if m.get("state") != "deleted"
+                      and (boundary is None or key(m) < boundary)), key=key, reverse=True)
+    page = ordered[:limit]
+    cursor = base64.urlsafe_b64encode(json.dumps(key(page[-1])).encode()).decode() if len(ordered) > limit else None
+    return {"thread": t["id"], "messages": page, "permissions": permissions, "next": cursor}
+
+
+def history(t, limit=40):
+    """Compatibility for callers displaying conversation text."""
+    return history_page(t, limit=limit)["messages"]
 
 
 # the buttons of a thread an older board made held (proposed by an agent); new threads are never held
