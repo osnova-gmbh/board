@@ -14,7 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in list(sys.modules):
     if name == "board" or name.startswith("board."):
         del sys.modules[name]
-from board import config, decider, decisions, grants, holds, policy, reviewgate, runs, store, threads, waits
+from board import config, decider, decisions, grants, holds, policy, reviewgate, reviews, runs, status, store, threads, waits
 
 assert config.DATA == DATA
 REPORT = "Tests passed.\nDONE: verified\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
@@ -149,3 +149,53 @@ def test_prompt_displays_enforced_streak_after_rest(turn):
     decs.extend([decs[0]] * 3)
     prompt = decisions.engine_prompt("T1", t, msg, {}, [msg], decs)
     assert "Automatic continues since the user last wrote: 3 of 10." in prompt
+
+
+def test_consent_lost_at_admission_raises_protected_question(turn):
+    t, msg = turn
+    t["waitingProbe"] = "T2"
+    d = dict(decision="continue", reason="Explicit approval", classes="real-people", message="Email the customer",
+             user_said="real-people | Email the customer")
+    with interleave(threads.enqueue, "call", lambda: grants.card_refused(t, ["real-people"], msg["text"], msg["id"])):
+        assert decisions.apply_decision("T1", t, msg, {}, d, msg["at"]) == "rejected"
+    assert store.state["messages"] == [msg]
+    assert not grants.for_next(t)
+    assert status.asks_user("T1") and "Email the customer" in t["needs"]
+    assert threads.enqueue("T1", "Resume now", auto=True) is None
+    assert not decisions.lost_decision("T1", msg)
+
+
+def test_late_lease_rejection_does_not_settle_the_answer(turn):
+    t, msg = turn
+    t.update(status="need", waitingProbe="T2")
+    order = dict(msg, id="order", decider="orchestrator", state="steering", by_orch=True, text="Read the report")
+    store.state["messages"].insert(0, order)
+    d = dict(decision="continue", reason="Next step", message="Check the local fixture and report the total")
+    assert decisions.apply_decision("T1", t, msg, {}, d, msg["at"]) == "rejected"
+    assert [e["decision"] for e in store.recent_decisions("T1")] == ["decision-held", "decision-rejected"]
+    order["state"] = "deleted"
+    t.pop("waitingProbe")
+    assert decisions.lost_decision("T1", msg)
+    assert decisions.waiting_threads(["T1"]) == [("T1", msg)]
+
+
+def test_queued_review_is_independent_of_current_turn(turn):
+    t, msg = turn
+    review = dict(msg, id="r", review="quality", state="queued")
+    store.state["messages"].append(review)
+    assert decisions.current_turn("T1", t, msg, 0)
+    assert not decider.superseded_by_user("T1", msg, msg["at"])
+    review.pop("review")
+    assert not decisions.current_turn("T1", t, msg, 0)
+    assert decider.superseded_by_user("T1", msg, msg["at"])
+
+
+def test_late_stop_does_not_log_findings_as_sent(turn):
+    t, msg = turn
+    msg.update(reviewThread="R", review="quality", reviewRevision=0)
+    t["waitingProbe"] = "T2"
+    with interleave(threads.enqueue, "call", lambda: runs.stop_run("T1")):
+        reviews.deliver_review("T1", "R", "quality", {"verdict": "stop", "must_fix": "Fix the typo"}, "report", False)
+    assert store.state["messages"] == [msg]
+    assert "review-findings" not in [e["decision"] for e in store.recent_decisions("T1")]
+    assert "findingsAt" not in t
