@@ -391,7 +391,7 @@ class TheBoardAnswersTheSandbox(unittest.TestCase):
         answers, _, _ = self.run_runner([display(c) for c in scripts], approved=[(c, 5) for c in scripts])
         self.assertEqual(answers, {0: "accept", 1: "accept"})
 
-    def test_t609_worktree_receipt_matches_windows_display_and_cwd_once(self):
+    def test_worktree_receipt_matches_windows_display_and_cwd_once(self):
         script = ('git worktree add -b feat/sync-cogit-skills-from-foundation-skillplane '
                   '"$env:TEMP\\cogit-foundation-sync-wt" origin/main')
         display = json.dumps(TEST_SHELL) + ' -NoProfile -Command ' + json.dumps(script)
