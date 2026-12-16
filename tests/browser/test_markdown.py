@@ -1,6 +1,7 @@
 """Live Markdown rendering through Board's real disk, HTTP, Chat and Screens."""
 import json
 import os
+import re
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
@@ -67,6 +68,35 @@ def assert_markdown(scope):
     expect(scope).to_contain_text('foo_bar_baz')
 
 
+def assert_markdown_contrast(summary, dark):
+    # Resolve and measure in one browser task. Locator.evaluate first captures an
+    # ElementHandle which a live conversation redraw can detach before measurement.
+    sample = summary.evaluate_all("""els => {
+        const el=els[0], s=el && getComputedStyle(el);
+        return {count: els.length, connected: !!el?.isConnected,
+            visible: !!el?.getClientRects().length && s.visibility === 'visible',
+            heading: el?.querySelector('.md-h1')?.textContent,
+            dark: document.documentElement.classList.contains('dark'), ready: document.readyState,
+            stylesheets: [...document.styleSheets].map(s=>({href:s.href, disabled:s.disabled})),
+            palette: Object.fromEntries(['ink','muted','paper'].map(k=>[k,s?.getPropertyValue('--'+k).trim()]))};
+    }""")
+    assert sample['count'] == 1 and sample['connected'] and sample['visible'], sample
+    assert sample['heading'] == 'Compact heading' and sample['dark'] == dark, sample
+    palette = sample['palette']
+    for name, color in palette.items():
+        assert isinstance(color, str) and re.fullmatch(r'#[0-9a-fA-F]{6}', color), f'invalid --{name}: {sample}'
+
+    def luminance(color):
+        values = [int(color[n:n+2], 16)/255 for n in (1, 3, 5)]
+        values = [v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4 for v in values]
+        return sum(v*w for v, w in zip(values, [.2126, .7152, .0722], strict=True))
+
+    for name in ('ink', 'muted'):
+        fg, bg = luminance(palette[name]), luminance(palette['paper'])
+        ratio = (max(fg, bg)+.05)/(min(fg, bg)+.05)
+        assert ratio >= 4.5, f'low contrast --{name}: {ratio}, {sample}'
+
+
 @pytest.mark.parametrize('width', [1440, 390])
 def test_live_markdown(tmp_path, width):
     data = tmp_path / 'data'
@@ -100,14 +130,30 @@ def test_live_markdown(tmp_path, width):
         for dark in (False, True):
             page.locator('html').evaluate('(el, dark) => el.classList.toggle("dark", dark)', dark)
             summary = page.locator('#conv .sum-body')
-            palette = summary.evaluate("""el => { const s=getComputedStyle(el); return ['ink','muted','paper'].map(k=>s.getPropertyValue('--'+k).trim()); }""")
-            def luminance(color):
-                values = [int(color[n:n+2], 16)/255 for n in (1, 3, 5)]
-                values = [v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4 for v in values]
-                return sum(v*w for v, w in zip(values, [.2126, .7152, .0722], strict=True))
-            for color in palette[:2]:
-                fg, bg = luminance(color), luminance(palette[2])
-                assert (max(fg, bg)+.05)/(min(fg, bg)+.05) >= 4.5
+            expect(summary.locator('.md-h1')).to_have_text('Compact heading')
+            expect(summary).to_be_visible()
+            # A real view round trip replaces the summary. Keep an old handle to
+            # exercise the detached observation while measuring the current DOM.
+            old_summary = summary.element_handle()
+            page.locator('#panel-view').click()
+            page.locator('#panel-view').click()
+            expect(summary.locator('.md-h1')).to_have_text('Compact heading')
+            assert old_summary.evaluate('el => el.isConnected') is False
+            old_summary.dispose()
+            assert_markdown_contrast(summary, dark)
+            # Adverse controls use the real cascade and the same assertion, so
+            # missing/invalid colors and low contrast cannot pass through a retry.
+            controls = [(name, value, f'invalid --{name}') for name in ('ink', 'muted', 'paper')
+                        for value in ('initial', 'not-a-color')]
+            controls += [(name, 'var(--paper)', f'low contrast --{name}') for name in ('ink', 'muted')]
+            for name, value, failure in controls:
+                page.evaluate('([k,v]) => document.documentElement.style.setProperty("--"+k,v)', [name, value])
+                try:
+                    with pytest.raises(AssertionError, match=failure):
+                        assert_markdown_contrast(summary, dark)
+                finally:
+                    page.evaluate('k => document.documentElement.style.removeProperty("--"+k)', name)
+            assert_markdown_contrast(summary, dark)
 
             expect(page.locator('#conv .user .md-h1')).to_have_text('Request')
             assert_markdown(summary)
