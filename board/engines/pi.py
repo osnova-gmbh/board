@@ -3,7 +3,6 @@ prompt, and the board's gate as an extension (pi_gate.ts), because Pi itself ask
 import json
 import time
 import subprocess
-import os
 import pathlib
 import shutil
 import sys
@@ -107,9 +106,7 @@ class Pi:
             args.remove(PI_READ_TOOLS)
         kind = "summary" if summary_thread is not None else "decider"
         call_id = usage.record_call(kind, usage.facts_of(args), cwd, summary_thread or "")
-        env = dict(os.environ)
-        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-            env.pop(k, None)
+        env = config.clean_env(strip_session=True)
         final = ""
         try:
             if config.refused_exe(args[0]):

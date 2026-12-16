@@ -193,12 +193,29 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
             thread["cutOff"] = latest["id"]
 
 
+_active_claim: list[tuple[Server, IO[str]]] = []
+
+
+def release_for_restart() -> None:
+    """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
+    while _active_claim:
+        srv, lock = _active_claim.pop()
+        try:
+            srv.server_close()
+        except OSError:
+            pass
+        try:
+            lock.close()
+        except OSError:
+            pass
+
+
 def _run_startup_deferred() -> None:
     """Run post-bind startup recovery asynchronously so HTTP serving accepts connections immediately."""
     from . import cloudobserve
     from .engines import codex_cloud
-    for fn in (continue_cut_off, redecide_cut_off, trunk_webhooks.reconcile_startup, cloudobserve.tick,
-               codex_cloud.auto_provision):
+    for fn in (continue_cut_off, runs.free_slots, redecide_cut_off, trunk_webhooks.reconcile_startup,
+               cloudobserve.tick, codex_cloud.auto_provision):
         try:
             fn()
         except Exception as exc:
@@ -213,6 +230,7 @@ def main() -> None:
             canary.serve_forever()
         return
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
+    _active_claim[:] = [(srv, _lock)]
     store.board_store().recover_reservations()
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
     from .engines import codex_cloud
