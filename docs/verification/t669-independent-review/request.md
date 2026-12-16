@@ -2,7 +2,7 @@
 
 ## Read-only review instructions
 
-Use a subscription engine other than Codex: Claude or Antigravity/Gemini. Record the actual engine/model and reviewed revision. Do not impersonate a reviewer or substitute another GPT model for another engine.
+Decision lx2fkk3v supersedes the earlier different-engine restriction: a fresh Codex/GPT reviewer is accepted for independence. Use a separate reviewer context with no implementation role; record its identity, available model information and reviewed revision. Do not impersonate a reviewer or invent a model identity.
 
 Review application revision **a628a3b644009502b1e85f96748e29347f22a6f7** (merged PR #617). Its tree equals tested head **fe058fe7f4e266f1083e2247f9dcc43df2176b51**. Review the full original task below against actual source and behavioral evidence, independently of prior completion claims. This is a read-only quality review, not implementation authorization. Do not change application files, owner settings, production systems or remote queues. Do not retry the previously failed native-provider launch. Optional experiments must use isolated BOARD_DATA.
 
@@ -77,4 +77,4 @@ Merged source: https://github.com/osnova-gmbh/board/tree/a628a3b644009502b1e85f9
 
 ## Current dispatch status
 
-A qualifying independent verdict has NOT yet been obtained. Local command discovery finds only Codex; Claude, Antigravity and Gemini CLIs/auth configuration are absent. No BOARD_URL/remote Board config or listening local Board is configured. The subagent model catalog is GPT-only. The plugin directory search for Claude/Antigravity/Gemini returned no engine route. Do not mislabel these diagnostics as an independent quality verdict.
+A fresh, read-only Codex reviewer was dispatched for decision lx2fkk3v as /root/independent_settings_review, with no inherited conversation or implementation role. The prior availability diagnostics are historical: only Codex is available locally, and the user now explicitly accepts this GPT route. An explicit independent verdict is pending.
