@@ -138,9 +138,15 @@ class ReadableToolBoundary(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, BOARD_POLICY="hands-off"))
         seen = []
         def capture(prompt, cwd):
-            seen.append((prompt, cwd))
+            seen.append((prompt, cwd, threading.current_thread()))
             return "STEP: deny\nREASON: Synthetic decision boundary; no task may execute.\nSAY: Leave it blocked.", {}
         self.enterContext(mock.patch.object(decider, "ENGINE", capture))
+        def finish_decisions():
+            # The hook answer precedes the final persistence write; finish it before deleting BOARD_DATA.
+            for _prompt, _cwd, worker in seen:
+                worker.join(timeout=10)
+                self.assertFalse(worker.is_alive(), "synthetic decision thread did not finish")
+        self.addCleanup(finish_decisions)
         args = {"message": "Inspect local synthetic evidence. " * 40 + "END-OF-TASK: no uploads or mutations.",
                 "nested": {"read_only": True, "paths": ["synthetic/manifest.json"]}}
         proc, card = self.start_gate(args)
