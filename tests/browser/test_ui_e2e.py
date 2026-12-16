@@ -17,6 +17,7 @@ from playwright.sync_api import expect, sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests" / "fixtures"))
+from board.db import SqliteBoardStore
 from scale_state_500 import INTERNAL, PARENT, build
 
 OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
@@ -450,6 +451,90 @@ def test_board(tmp_path):
         "errors": errors,
     }
     (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("damage", ["readable", "torn", "empty"])
+def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage):
+    import hashlib
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    thread = state["threads"]["T509"]
+    thread.update(cloud=True, cloudProvider="codex", cloudSid="remote", cloudPick="saved-model",
+                  cloudModel="saved-model", cloudEnv="saved-env", cloudSessionEnv="saved-env",
+                  run="idle", runId="r1", status="need", cwd=str(tmp_path))
+    thread["hold"] = {"by": "user", "why": "wait for my decision", "at": thread["updated"], "stop": True}
+    state["messages"].append({"id": "queued-native-work", "thread": "T509", "state": "queued", "text": "work",
+                              "at": thread["updated"]})
+    state["messages"].append({"id": "native-request", "thread": "T509", "state": "failed", "text": "work",
+                              "answer": "native stream disconnected", "at": thread["updated"]})
+    path.write_text(json.dumps(state), encoding="utf-8")
+    cfg = {"thread": "T509", "message": "native-request", "run": "r1", "session": "remote",
+           "model": "saved-model", "environment": "saved-env",
+           "request_guard": str(tmp_path / "cloud-requests" / hashlib.sha256(b"T509").hexdigest())}
+    child = subprocess.run([sys.executable, "-c", "import json,sys; from board import cloudturns; cloudturns.claim(json.loads(sys.argv[1]))",
+                            json.dumps(cfg)], cwd=ROOT, env={**os.environ, "BOARD_DATA": str(tmp_path)},
+                           capture_output=True, text=True, timeout=15)
+    assert child.returncode == 0, child.stderr
+    guard = Path(cfg["request_guard"])
+    record = json.loads((guard / "request.json").read_text())
+    launch = tmp_path / "runs" / "T509-r1"
+    launch.mkdir(parents=True, exist_ok=True)
+    native = {**cfg, "codex": "unused", "standalone": False, "cwd": str(tmp_path), "text": "work",
+              "stop_file": str(launch / "stop")}
+    (launch / "run.json").write_text(json.dumps(native), encoding="utf-8")
+    (tmp_path / "logs").mkdir(exist_ok=True)
+    log_path = tmp_path / "logs" / "T509-r1.jsonl"
+    log_path.write_text("")
+    thread.update(pid=record["watcher_pid"], log=str(log_path))
+    path.write_text(json.dumps(state), encoding="utf-8")
+    if damage == "torn":
+        (guard / "request.json").write_text("{")
+    elif damage == "empty":
+        (guard / "request.json").unlink()
+    with server(tmp_path) as (url, _log), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context()
+        page = context.new_page()
+        page.goto(url)
+        body = {"thread": "T509", "run": "r1", "reason": "abandon local collection; remote state is unknown",
+                "acknowledge_remote_unknown": True}
+        anonymous = pw.request.new_context()
+        denied = anonymous.post(url + "/api/threads/cloud-request/abandon", data={**body, "source": "user"},
+                                headers={"Origin": url})
+        assert denied.status == 403
+        anonymous.dispose()
+        stale = context.request.post(url + "/api/threads/cloud-request/abandon", data={**body, "run": "stale"},
+                                     headers={"Origin": url})
+        assert stale.status == 409 and guard.exists()
+        page.locator('[data-f="waiting"]').click()
+        page.locator('tr[data-t="T509"]').click(button="right")
+        control = page.get_by_role("menuitem", name="abandon local cloud wait", exact=True)
+        expect(control).to_be_visible()
+        dialogs = []
+        def confirm_abandon(dialog):
+            dialogs.append(dialog.type)
+            dialog.accept("explicit browser decision") if dialog.type == "prompt" else dialog.accept()
+        page.on("dialog", confirm_abandon)
+        with page.expect_response(lambda response: response.url.endswith("/api/threads/cloud-request/abandon") and response.request.method == "POST") as response:
+            control.click()
+        outcome = response.value
+        assert outcome.status == 200 and outcome.json()["submitted"] is False
+        assert outcome.json()["remote_status"] == "unknown" and outcome.json()["held"] is True
+        assert dialogs == ["prompt", "confirm"]
+        saved = SqliteBoardStore(tmp_path / "board.db").read_state()
+        assert saved is not None
+        assert saved["threads"]["T509"]["hold"]["stop"] is True
+        assert saved["threads"]["T509"]["hold"]["why"] == "wait for my decision"
+        assert next(m for m in saved["messages"] if m["id"] == "queued-native-work")["state"] == "stopped"
+        assert saved["threads"]["T509"]["cloudSid"] == "remote"
+        assert not guard.exists()
+        archive = guard.parent / "abandoned" / (guard.name + "-" + hashlib.sha256(b"r1").hexdigest())
+        assert json.loads((archive / "request.json").read_text())["remote_status"] == "unknown"
+        assert (archive / "guard" / "request.json").is_file()
+        assert log_path.read_text() == ""
+        context.close()
+        browser.close()
 
 
 @pytest.mark.parametrize("viewport_width", [1440, 390])

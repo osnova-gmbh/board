@@ -5,6 +5,7 @@ Connections live for one operation so Windows never needs to replace an open dat
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -249,6 +250,61 @@ class SqliteBoardStore:
                         (seq, scope, principal_id, op, key, digest, "settled", encoded, canonical(receipt), utc_stamp(),
                          (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z"), envelope.get("expires_at")))
             return receipt
+
+    @staticmethod
+    def _verify_cloud_receipt_fence(con: sqlite3.Connection, fence_path: Path) -> None:
+        if not fence_path.exists():
+            return
+        try:
+            expected = json.loads(fence_path.read_text(encoding="utf-8"))["identity"]
+            found = con.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()
+            if not expected or not found or found[0] != expected:
+                raise ValueError("identity mismatch")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise sqlite3.DatabaseError("cloud request replay index fence is invalid") from error
+
+    @staticmethod
+    def cloud_receipt_exists(db_path: Path, fence_path: Path, kind: str, key: str, *, uncertain: bool) -> bool:
+        try:
+            con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+            try:
+                SqliteBoardStore._verify_cloud_receipt_fence(con, fence_path)
+                return con.execute("SELECT 1 FROM receipts WHERE kind=? AND key=?", (kind, key)).fetchone() is not None
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return uncertain  # never forget replay protection on an unreadable index
+
+    @staticmethod
+    def open_cloud_receipt_index(
+        db_path: Path,
+        fence_path: Path,
+        write_fence: Callable[[Path, dict[str, Any]], None],
+    ) -> sqlite3.Connection:
+        if fence_path.exists() and not db_path.exists():
+            raise sqlite3.DatabaseError("cloud request replay index is missing; restore it before cleanup")
+        con = sqlite3.connect(db_path, timeout=5)
+        try:
+            con.execute("PRAGMA synchronous=FULL")
+            SqliteBoardStore._verify_cloud_receipt_fence(con, fence_path)
+            con.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT)")
+            row = con.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()
+            identity = row[0] if row else uuid.uuid4().hex
+            con.execute("INSERT OR IGNORE INTO metadata VALUES ('identity', ?)", (identity,))
+            con.execute("CREATE TABLE IF NOT EXISTS receipts (kind TEXT, key TEXT, payload TEXT, PRIMARY KEY(kind,key))")
+            con.commit()
+            if not fence_path.exists():
+                write_fence(fence_path, {"identity": identity})
+            return con
+        except Exception:
+            con.close()
+            raise
+
+    @staticmethod
+    def put_cloud_receipts(con: Any, rows: list[tuple[str, str, str]]) -> None:
+        with con:
+            for row in rows:
+                con.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", row)
 
 
 def main() -> None:
