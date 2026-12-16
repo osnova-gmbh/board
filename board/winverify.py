@@ -621,9 +621,12 @@ def _remove_worktree(staging: pathlib.Path, wt_path: pathlib.Path) -> bool:
     wt_root = staging / ".worktrees"
     if _is_link_or_reparse(wt_root):
         return False
-    # Ensure wt_path is strictly a direct child of staging/.worktrees.
-    if os.path.normcase(os.path.abspath(str(wt_path.parent))) != os.path.normcase(str(wt_root)):
+    # Windows TEMP can use a short account name while staging_dir() resolves
+    # to the long path. Resolve parents only, never follow the worktree leaf.
+    wt_root = wt_root.resolve()
+    if wt_path.parent.resolve() != wt_root or wt_path.name in ("", ".", ".."):
         return False
+    wt_path = wt_root / wt_path.name
     if not os.path.lexists(wt_path):
         # The test process may already have removed the directory, leaving Git metadata.
         _git(staging, "worktree", "remove", "--force", str(wt_path), timeout=15.0)
@@ -638,7 +641,7 @@ def _remove_worktree(staging: pathlib.Path, wt_path: pathlib.Path) -> bool:
         _safe_scrub_links_and_writable(wt_path)
         rc, _out = _git(staging, "worktree", "remove", "--force", str(wt_path), timeout=30.0)
         if rc == 0 and not os.path.lexists(wt_path):
-            return True
+            return _unregistered(staging, wt_path)
         if time.monotonic() >= deadline:
             break
         time.sleep(0.15)

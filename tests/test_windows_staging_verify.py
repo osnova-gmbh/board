@@ -484,7 +484,7 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
             self.assertIn("cleanup failed", rec_cleanup_fail["reason"])
         finally:
             for wt in leaked_paths:
-                real_remove(self.staging_repo, wt)
+                self.assertTrue(real_remove(self.staging_repo, wt), wt)
 
         self._assert_checkouts_unmutated()
 
@@ -718,6 +718,17 @@ class WindowsStagingVerifyBehaviorTests(BoardCase):
         self.assertEqual(rec["sha"], win_sha)
         self.assertIn("win32-platform", rec["detection"]["markers"])
         self.assertIn("WINDOWS VERIFY RECEIPT: PASS", self.started_runs[-1][1]["text"])
+        self._assert_checkouts_unmutated()
+
+    def test_cleanup_accepts_equivalent_staging_paths_without_following_leaf(self) -> None:
+        root = self.staging_repo.resolve() / ".worktrees"
+        root.mkdir()
+        target = root / "wv-alias"
+        _git(self.staging_repo, "worktree", "add", "--detach", str(target), self.base_sha)
+        alias = self.staging_repo / "board" / ".."
+        self.assertTrue((target / ".git").is_file())
+        self.assertTrue(self.wv._remove_worktree(alias, target))
+        self.assertFalse(target.exists())
         self._assert_checkouts_unmutated()
 
     def test_parallel_fetch_preserves_staging_refs_and_requires_fresh_base(self) -> None:
