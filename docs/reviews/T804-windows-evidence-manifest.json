@@ -1,0 +1,16 @@
+{
+  "source": "https://github.com/osnova-gmbh/board/pull/722",
+  "retrieved_utc": "2026-12-16T04:41:02.365730+00:00",
+  "metadata": {
+    "headRefOid": "2304fcf7c3dc10d0c2b41ec2be37d9eadbe2ed47",
+    "mergedAt": null,
+    "state": "OPEN",
+    "updatedAt": "2026-12-16T04:38:25Z"
+  },
+  "hash_algorithm": "SHA-256",
+  "original_body_utf8_sha256": "d9b6ec8a637b2bb50936b2084c0273623457d0ab968f77ff4ce4bd414c505fe4",
+  "original_details_utf8_sha256": "2d04874ec185860ac842877b3899bc675ea30a479d1dda4b2acae6a691500b18",
+  "sanitized_details_utf8_sha256": "dff77ebde6f929f922f6e4c8f1bd49611729cfcebdfae1192620a42de0c8ed02",
+  "sanitization": "15 user-profile path components replaced with [PROFILE]; all other details bytes retained, including CRLF. Raw identifying body not persisted by this review. Hashes refer to API-decoded body/section encoded UTF-8, not GitHub transport JSON.",
+  "original_transport_json_sha256": "938a96950ac1802716a5b80ef02fdc858aa085287714ebbea1bd0bd166fbbaf2"
+}
