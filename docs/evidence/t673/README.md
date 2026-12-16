@@ -456,3 +456,24 @@ negative guarantees are retained through real tests: a local pushed-branch recor
 without native launch/completion binding gives the actionable refusal, and real
 protected/shared branches with persisted stale/duplicate claims remain refused.
 No internal ownership or authorization function is substituted.
+
+### Native ownership integration and provider lifetime
+
+Integrated main `2edf9f11` into task head `1a714ffa`. The cloud-merge
+replacement retains the new native-binding remedy and protected/shared-branch
+refusals using actual Git refs, bare remote pushes and persisted ownership
+records. All 12 cases and 17 subtests passed locally.
+
+At that head ordinary CI lint and all Ubuntu core shards passed. The browser
+gate reported 52 passes and one failure in the existing offline-worktree case:
+its `sys.executable` provider exited immediately, allowing legitimate worktree
+cleanup before observation. The replacement uses the external Claude executable
+boundary with a bounded slow reply, observes its actual working-directory
+receipt and cancels through production HTTP after Git assertions. It passed
+locally in 8.75 seconds. This is a provider-lifetime correction, not an internal
+launch substitute. The preceding snooze synchronization passed in CI.
+
+The seven button-grant cases now use the actual policy file and on-disk decision
+log instead of `policy.FORCED` and a replaced `store.log_decision`. Canonical
+SQLite persistence is checked after every case. All seven passed in 3.31 seconds.
+The broader inventory remains incomplete; this draft is not a completion claim.
