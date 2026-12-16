@@ -288,3 +288,20 @@ while its Python child actually held the file. The reader now reports its actual
 OS PID and the test checks its real ancestry before comparing Restart Manager's
 reported holder. No production holder lookup or warning output is replaced.
 Native retry/recovery still requires the subsequent successful Windows receipt.
+
+
+## Isolated brake boundary computations
+
+All 14 arithmetic/brake scenarios were moved out of the decision module's fake
+Base. The new test_brakes_behavior.py uses fresh real modules and temporary
+BOARD_DATA for each case, actual decision-log files and production computations.
+It does not replace dispatch, summaries, clocks, settings functions or providers.
+Distinct budget, running-total, out-of-order answer, hourly decision, streak/reset
+and unlimited fix-round boundaries are retained. The redundant old source-absence
+assertions in the fix-round case were removed after preserving its real computation.
+The two actual admission tests separately prove that these brakes gate real launch.
+
+The combined relocated/legacy/admission selection passed 173 tests and 16
+subtests in 44.71s. A final fixture cleanup keeps real modules on each case's
+instance; all 14 relocated cases passed again in 3.98s. Ruff passed. The old
+module still contains 157 scenarios and remains an incomplete replacement target.
