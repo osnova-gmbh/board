@@ -195,14 +195,16 @@ write_files:
           --arg br "${br}" \
           --arg subnet "${subnet}" \
           --arg slot "${slot}" \
-          '.[0]
-           | .Driver == "bridge"
-           and .Options["com.docker.network.bridge.name"] == $br
-           and .Options["com.docker.network.bridge.enable_icc"] == "false"
-           and ((.IPAM.Config // []) | any(.Subnet == $subnet))
-           and .Labels["managed-by"] == "osnova-gha-runner"
-           and .Labels["osnova.slot"] == $slot' <<< "${net_json}" >/dev/null; then
-          echo "ERROR: Existing Docker network '${net}' fails isolation validation (expected bridge=${br}, enable_icc=false, subnet=${subnet}, managed-by=osnova-gha-runner, osnova.slot=${slot})." >&2
+          'length == 1
+           and (.[0]
+                | .Driver == "bridge"
+                and (.EnableIPv6 // false) == false
+                and .Options["com.docker.network.bridge.name"] == $br
+                and .Options["com.docker.network.bridge.enable_icc"] == "false"
+                and ((.IPAM.Config // []) | length == 1 and .[0].Subnet == $subnet)
+                and .Labels["managed-by"] == "osnova-gha-runner"
+                and .Labels["osnova.slot"] == $slot)' <<< "${net_json}" >/dev/null; then
+          echo "ERROR: Existing Docker network '${net}' fails isolation validation (expected bridge=${br}, ipv6=false, enable_icc=false, sole subnet=${subnet}, managed-by=osnova-gha-runner, osnova.slot=${slot})." >&2
           exit 1
         fi
       }
@@ -280,18 +282,30 @@ write_files:
       fi
 
       CONTAINER_NAME="gha-slot-${SLOT}"
-      if ! CID_JSON="$(docker container inspect "${CONTAINER_NAME}" 2>/dev/null)"; then
-        exit 0
-      fi
-
-      if ! jq -e --arg slot "${SLOT}" \
-        '.[0].Config.Labels["managed-by"] == "osnova-gha-runner" and .[0].Config.Labels["osnova.slot"] == $slot' \
-        <<< "${CID_JSON}" >/dev/null; then
-        echo "ERROR: refusing to remove container '${CONTAINER_NAME}': missing expected ownership labels (managed-by=osnova-gha-runner, osnova.slot=${SLOT})." >&2
+      ERR_FILE="$(mktemp)"
+      trap 'rm -f "${ERR_FILE}"' EXIT
+      if ! CID_JSON="$(docker container inspect "${CONTAINER_NAME}" 2>"${ERR_FILE}")"; then
+        if grep -qiE 'no such (container|object)' "${ERR_FILE}"; then
+          exit 0
+        fi
+        echo "ERROR: failed to inspect container '${CONTAINER_NAME}': $(cat "${ERR_FILE}")" >&2
         exit 1
       fi
 
-      docker rm -f "${CONTAINER_NAME}" >/dev/null
+      if ! CID="$(jq -er --arg slot "${SLOT}" \
+        'if length == 1
+            and .[0].Config.Labels["managed-by"] == "osnova-gha-runner"
+            and .[0].Config.Labels["osnova.slot"] == $slot
+            and ((.[0].Id // "") | test("^[0-9a-f]{12,64}$"))
+         then .[0].Id
+         else empty
+         end' <<< "${CID_JSON}")"; then
+        echo "ERROR: refusing to remove container '${CONTAINER_NAME}': missing expected ownership labels (managed-by=osnova-gha-runner, osnova.slot=${SLOT}) or valid container ID." >&2
+        exit 1
+      fi
+
+      # Remove by verified immutable container ID (never by mutable container name) to avoid TOCTOU races.
+      docker rm -f "${CID}" >/dev/null
 
   - path: /usr/local/sbin/gha-jit-runner.sh
     permissions: "0750"
@@ -344,19 +358,21 @@ write_files:
       SLOT_BR="br-gha${SLOT}"
       SLOT_SUBNET="172.30.${SLOT}.0/29"
 
-      # Fail closed if the target slot network drifted from expected per-slot isolation.
+      # Fail closed if the target slot network drifted from expected per-slot isolation or has unexpected subnets.
       NET_JSON="$(docker network inspect "${SLOT_NET}")"
       if ! jq -e \
         --arg br "${SLOT_BR}" \
         --arg subnet "${SLOT_SUBNET}" \
         --arg slot "${SLOT}" \
-        '.[0]
-         | .Driver == "bridge"
-         and .Options["com.docker.network.bridge.name"] == $br
-         and .Options["com.docker.network.bridge.enable_icc"] == "false"
-         and ((.IPAM.Config // []) | any(.Subnet == $subnet))
-         and .Labels["managed-by"] == "osnova-gha-runner"
-         and .Labels["osnova.slot"] == $slot' <<< "${NET_JSON}" >/dev/null; then
+        'length == 1
+         and (.[0]
+              | .Driver == "bridge"
+              and (.EnableIPv6 // false) == false
+              and .Options["com.docker.network.bridge.name"] == $br
+              and .Options["com.docker.network.bridge.enable_icc"] == "false"
+              and ((.IPAM.Config // []) | length == 1 and .[0].Subnet == $subnet)
+              and .Labels["managed-by"] == "osnova-gha-runner"
+              and .Labels["osnova.slot"] == $slot)' <<< "${NET_JSON}" >/dev/null; then
         echo "ERROR: Slot network '${SLOT_NET}' failed isolation check before launch." >&2
         exit 1
       fi
