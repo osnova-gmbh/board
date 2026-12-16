@@ -1,0 +1,14 @@
+test_escaped_representation_limit_blocks_before_the_engine (__main__.ReadableToolBoundary.test_escaped_representation_limit_blocks_before_the_engine) ... ok
+test_exact_rendered_limit_preserves_the_whole_input_or_refuses_it (__main__.ReadableToolBoundary.test_exact_rendered_limit_preserves_the_whole_input_or_refuses_it) ... ok
+test_malformed_fences_cannot_erase_protected_actions_from_decision_evidence (__main__.ReadableToolBoundary.test_malformed_fences_cannot_erase_protected_actions_from_decision_evidence) ... ok
+test_non_object_arguments_are_refused_without_an_empty_decision (__main__.ReadableToolBoundary.test_non_object_arguments_are_refused_without_an_empty_decision) ... ok
+test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved (__main__.ReadableToolBoundary.test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved) ... ok
+test_oversize_tool_input_is_refused_before_decision_engine (__main__.ReadableToolBoundary.test_oversize_tool_input_is_refused_before_decision_engine) ... ok
+test_readable_task_and_ordinary_json_escaping_reach_decision_intact (__main__.ReadableToolBoundary.test_readable_task_and_ordinary_json_escaping_reach_decision_intact) ... ok
+test_real_request_runs_decision_prompt_with_complete_task (__main__.ReadableToolBoundary.test_real_request_runs_decision_prompt_with_complete_task) ... ok
+test_user_only_mutation_still_blocks_even_when_text_claims_permission (__main__.ReadableToolBoundary.test_user_only_mutation_still_blocks_even_when_text_claims_permission) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 10.216s
+
+OK
