@@ -144,8 +144,9 @@ class HTTPBoard(unittest.TestCase):
                     proc.wait(timeout=5)
             finally:
                 if job:
-                    handles = job.process_handles()
+                    handles = []
                     try:
+                        handles = job.process_handles()
                         job.check(job.api.TerminateJobObject(job.handle, 1))
                         deadline = time.monotonic() + 15
                         for handle in handles:
