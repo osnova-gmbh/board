@@ -75,7 +75,8 @@ class Codex:
             return False
         from ..runs import kill_tree
         with subprocess.Popen([exe, "app-server"], cwd=config.HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, start_new_session=os.name != "nt") as server:
+                              stderr=subprocess.DEVNULL, env=config.clean_env(strip_session=True),
+                              start_new_session=os.name != "nt") as server:
             timer = threading.Timer(20, kill_tree, args=(server,))
             timer.start()
             try:
@@ -134,9 +135,7 @@ class Codex:
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort)}", "-c", "service_tier=ultrafast",
                 "--skip-git-repo-check", "-s", "read-only", "-C", cwd, "--ephemeral", "-"]
         facts: dict[str, Any] = dict(usage.facts_of(args))
-        env = dict(os.environ)
-        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-            env.pop(k, None)
+        env = config.clean_env(strip_session=True)
         final, info, t0 = "", {}, time.time()
         spent = usage.TokenCount(fresh=True)               # what the call used, for the run ledger
         try:

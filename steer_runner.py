@@ -556,7 +556,10 @@ def run(cfg):
         emit({"type": "turn.failed", "error": f"the runner can't compact a {engine} conversation"})
         return 1
     env = dict(os.environ)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
+    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION", "BOARD_SESSION_FILE",
+              "CODEX_WINDOWS_REGISTERED_CORE", "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY", "CODEX_SANDBOX",
+              "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+              "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_WORK_DESKTOP"):
         env.pop(k, None)
     guard = None
     if engine == "antigravity":

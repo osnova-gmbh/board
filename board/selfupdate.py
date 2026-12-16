@@ -519,10 +519,13 @@ def _launch(supervised: bool = False) -> tuple[subprocess.Popen[bytes], pathlib.
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(config.SESSION)
-        env = dict(os.environ, BOARD_SESSION_FILE=path)
+        env = config.clean_env(strip_session=True)
+        env["BOARD_SESSION_FILE"] = path
         if supervised:
             env["BOARD_SUPERVISED"] = "1"
-        return subprocess.Popen([sys.executable, "-I", str(REPO / "server.py")], env=env), pathlib.Path(path)
+        flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0
+        return subprocess.Popen([sys.executable, "-I", str(REPO / "server.py")], cwd=str(REPO),
+                                stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True, env=env), pathlib.Path(path)
     except Exception:
         pathlib.Path(path).unlink(missing_ok=True)
         raise
