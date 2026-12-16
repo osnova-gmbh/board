@@ -46,3 +46,7 @@ Focused post-fix root run: **26 passed** in `tests/test_board_db.py` and `tests/
 - Backend/state settings and tested storage contracts are clean except the initial export defect. Unrelated real-user live UI/UX and instance health are **unverified**, not labelled clean.
 
 The implementation is Python storage code and behavioral tests. Prompts are unchanged, and passing prompt text or CI names were not used as proof of persistence behavior.
+
+## Independent fix re-review
+
+The same separate read-only reviewer examined implementation commit `0b90f737b014bbd02f95692f620cfa53a9530b5c` in detached worktree `/tmp/t640-independent-export-fix` and returned **PASS WITH LIMITATIONS**, with no remaining must-fix findings and no additional code changes requested. Its independent API/CLI/storage run passed all **26 tests in 7.65 seconds**. The reviewer confirmed escaped serialization, unique same-directory temporary output, fsync/close before replacement, cleanup on failure, round-trip re-import and preservation of the prior file. The previously listed architectural and operational qualifications remain; the verdict does not claim that those later or live-system trials were performed.
