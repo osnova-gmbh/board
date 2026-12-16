@@ -42,8 +42,7 @@ def normalize_workspace_versions(project: pathlib.Path) -> None:
 
 def source(folder: pathlib.Path) -> pathlib.Path:
     archive = folder / "source.zip"
-    url = f"https://codeload.github.com/openai/codex/zip/{COMMIT}"
-    urllib.request.urlretrieve(url, archive)  # fixed HTTPS origin and pinned archive digest
+    urllib.request.urlretrieve(f"https://codeload.github.com/openai/codex/zip/{COMMIT}", archive)  # pinned archive digest
     if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
         raise ValueError("OpenAI source checksum differs; refusing to build")
     with zipfile.ZipFile(archive) as bundle:
