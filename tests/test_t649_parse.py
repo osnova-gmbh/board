@@ -6,7 +6,8 @@ import tempfile
 
 import pytest
 
-TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-t649-parser-"))
+_directory = tempfile.TemporaryDirectory(prefix="board-t649-parser-")
+TMP = pathlib.Path(_directory.name)
 os.environ["BOARD_DATA"] = str(TMP)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:

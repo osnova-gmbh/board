@@ -1323,6 +1323,26 @@ class Screens(unittest.TestCase):
         self.assertIn("T8", deck)
         self.assertNotIn("T9", deck)                                     # held (snoozed as well): no card
 
+    def test_snoozed_idle_waits_do_not_enter_the_needs_you_deck(self):
+        waits = {"handoff": {"item": "route work"}, "waitFor": {"text": "CI finishes"},
+                 "startWhen": {"text": "later"}, "parked": {"on": "outside", "note": "report"}}
+        th = {key: {"id": key, "status": "need", "driver": "board", "run": "idle", "needs": "",
+                    "snoozeUntil": "2999-01-01T00:00:00Z", key: value} for key, value in waits.items()}
+        th["question"] = {"id": "question", "status": "need", "driver": "board", "needs": "Choose a report", "run": "idle",
+                          "snoozeUntil": "2999-01-01T00:00:00Z"}
+        deck = self.ask(f"S.threads={json.dumps(th)}; S.messages=[]; S.permissions=[];"
+                        f"console.log(JSON.stringify({self.feed()}.map(s=>s.tid)));")
+        self.assertEqual(deck, ["question"])
+
+    def test_resume_held_targets_user_holds_only(self):
+        th = {"user": {"hold": {"by": "user"}}, "cloud": {"cloud": True, "hold": {"by": "orchestrator"}},
+              "board": {"hold": {"by": "board"}}, "proposal": {"held": True},
+              "done": {"status": "done", "hold": {"by": "user"}}, "ORCH": {"hold": {"by": "user"}}}
+        th = {tid: {"id": tid, "status": "need", "driver": "board", **fields} for tid, fields in th.items()}
+        got = page_run(f"S.threads={json.dumps(th)}; threads=Object.values(S.threads);"
+                       "console.log(JSON.stringify(resumableHeld().map(t=>t.id)));")
+        self.assertEqual(got, ["user"])
+
     def test_a_snoozed_thread_that_waits_for_you_gets_a_card_after_the_others_marked_snoozed(self):
         # the table lists a snoozed thread under "working"; the deck still shows it, last, with its own buttons
         got = self.ask(self.state() +
@@ -1950,7 +1970,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
         run_state = "running" if status == "working" else "idle"
         body = "\n".join([
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
-            "const $=()=>el; let sel='T1', sending=false, connected=true; const pendingAtt={};",
+            "const $=()=>el; let sel='T1', sending=false, connected=true; const outbox=[], pendingAtt={};",
             "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
             f"const view='{view}';",
             "const setTimeout=()=>{};",

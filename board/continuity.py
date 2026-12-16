@@ -33,7 +33,15 @@ from .engines import wording
 from .shapes import Message, Thread
 
 SIDS = engines.sid_fields()      # each engine's conversation id field (engines/caps.py)
-ACCOUNT = {"cloud": "claude"}        # a cloud session spends the Claude account
+ACCOUNT = {
+    "cloud": engines.CLAUDE,              # legacy/Claude cloud spends the Claude account
+    "cloud:claude": engines.CLAUDE,
+    "cloud:codex": engines.CODEX,
+    "cloud:antigravity": engines.ANTIGRAVITY,
+    "claude-cloud": engines.CLAUDE,
+    "codex-cloud": engines.CODEX,
+    "antigravity-cloud": engines.ANTIGRAVITY,
+}
 MAX_TEXT = 600                       # a longer text is a report, not the CLI's notice
 KINDS = ("limit", "quota", "auth", "model")   # what ends a run on an account or its setting, not on the work
 WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed", "model": "model refused"}
@@ -45,7 +53,19 @@ UNCLASSIFIED = "unclassified-endings.jsonl"
 SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
     **wording.SIGNATURES,
 }
-SIGNATURES["cloud"] = SIGNATURES["claude"]       # a cloud session is Claude: the runner writes its lines as Claude's
+SIGNATURES["cloud"] = SIGNATURES[engines.CLAUDE]       # legacy/Claude cloud: the runner writes its lines as Claude's
+SIGNATURES["cloud:claude"] = SIGNATURES[engines.CLAUDE]
+SIGNATURES["cloud:codex"] = SIGNATURES[engines.CODEX]
+SIGNATURES["cloud:antigravity"] = SIGNATURES[engines.ANTIGRAVITY]
+SIGNATURES["claude-cloud"] = SIGNATURES[engines.CLAUDE]
+SIGNATURES["codex-cloud"] = SIGNATURES[engines.CODEX]
+SIGNATURES["antigravity-cloud"] = SIGNATURES[engines.ANTIGRAVITY]
+
+TRAILING_SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
+    **wording.TRAILING_SIGNATURES,
+}
+TRAILING_SIGNATURES["cloud:antigravity"] = TRAILING_SIGNATURES[engines.ANTIGRAVITY]
+TRAILING_SIGNATURES["antigravity-cloud"] = TRAILING_SIGNATURES[engines.ANTIGRAVITY]
 
 IN_MINUTES = re.compile(r"(?i)\b(?:try again|reset)s?\s+(?:in|after)\s+~?(?:(?P<h>\d+)\s*h)?\s*(?:(?P<m>\d+)\s*(?:m|min))?")
 
@@ -63,23 +83,45 @@ def _secs(stamp: str) -> float:
 
 # ---- detection -----------------------------------------------------------------------------------------------------
 
+def _match_notice(engine: str, kind: str, text: str) -> dict[str, Any]:
+    from . import limits                        # (limits imports runs, which imports this module)
+    rel = IN_MINUTES.search(text)
+    if rel and (rel.group("h") or rel.group("m")):
+        secs = int(rel.group("h") or 0) * 3600 + int(rel.group("m") or 0) * 60
+        return {"engine": engine, "kind": kind, "when": rel.group(0).strip(), "until": _stamp(time.time() + secs)}
+    when = limits.notice(text) if kind == "limit" else ""
+    when = "" if when == "unknown time" else when
+    return {"engine": engine, "kind": kind, "when": when, "until": limits.until(when) if when else ""}
+
+
+def classify_trailing(engine: str, text: str | None) -> dict[str, Any]:
+    """Detect engine-specific quota/limit banners appended to the tail of a turn (even when len(text) > MAX_TEXT or
+    the runner closed with is_error=False). Only the final tail is inspected so ordinary prose never matches."""
+    raw = (text or "").replace("\r\n", "\n").rstrip()
+    if not raw:
+        return {}
+    tail = raw[-MAX_TEXT:]
+    for kind, sig in TRAILING_SIGNATURES.get(engine, []):
+        m = sig.search(tail)
+        if m:
+            matched = " ".join(m.group(0).split())
+            return _match_notice(engine, kind, matched)
+    return {}
+
+
 def classify(engine: str, text: str | None) -> dict[str, Any]:
     """{} when text is no account notice of this engine; else {"engine", "kind", "when", "until"}: kind one of KINDS,
     when the reset as the notice says it ('' when it names none), until when the board would try this engine again."""
-    from . import limits                        # (limits imports runs, which imports this module)
-    text = " ".join((text or "").split())
-    text = re.sub(r"^the run ended with an error:\s*", "", text)        # how the Pi runner reports a model error
-    if not text or len(text) > MAX_TEXT:
+    trailing = classify_trailing(engine, text)
+    if trailing:
+        return trailing
+    collapsed = " ".join((text or "").split())
+    collapsed = re.sub(r"^the run ended with an error:\s*", "", collapsed)        # how the Pi runner reports a model error
+    if not collapsed or len(collapsed) > MAX_TEXT:
         return {}
     for kind, sig in SIGNATURES.get(engine, []):
-        if sig.search(text):
-            rel = IN_MINUTES.search(text)
-            if rel and (rel.group("h") or rel.group("m")):
-                secs = int(rel.group("h") or 0) * 3600 + int(rel.group("m") or 0) * 60
-                return {"engine": engine, "kind": kind, "when": rel.group(0).strip(), "until": _stamp(time.time() + secs)}
-            when = limits.notice(text) if kind == "limit" else ""
-            when = "" if when == "unknown time" else when
-            return {"engine": engine, "kind": kind, "when": when, "until": limits.until(when) if when else ""}
+        if sig.search(collapsed):
+            return _match_notice(engine, kind, collapsed)
     return {}
 
 
@@ -295,21 +337,31 @@ def model_unavailable(engine: str, model: str = "") -> str:
     return why
 
 
-def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "") -> str:
+def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cloud_only: bool = False) -> str:
     """The next engine after the failed one in the user's order (then from its start) that this PC can run, that
-    isn't out itself, whose model is available and that is within its cost cap; '' when none is left."""
+    isn't out itself, whose model is available and that is within its cost cap; '' when none is left.
+    With cloud_only=True, only eligible subscription cloud providers (claude, codex, antigravity) are returned:
+    never paid/metered pi and never a local fallback."""
     o = order(kind)
-    out = {f.get("from") for f in t.get("failovers") or [] if str(f.get("until") or "") > store.now()}
+    out = {account(str(f.get("from") or "")) for f in t.get("failovers") or [] if str(f.get("until") or "") > store.now()}
     at = o.index(failed) if failed in o else -1
     if at < 0:
         return ""                                    # an engine the user didn't put in the order: wait for it
     ro = agents.read_only(t)
     for e in o[at + 1:] + o[:at]:
+        if cloud_only and e not in cloud.PROVIDERS:
+            continue                                 # a cloud thread never fails over onto paid/metered pi
         if ro and e not in READ_ONLY_ENGINES:
             continue                                 # a read-only thread never moves where it could write
-        if e != failed and e not in out and not is_out(e) and not agents.engine_missing(e) and not over_cap(e, tid) \
-                and not model_unavailable(e, model_for(e, t)):
-            return e
+        if e == failed or e in out or is_out(e) or over_cap(e, tid):
+            continue
+        if cloud_only:
+            if not cloud.available(e):
+                continue
+        else:
+            if agents.engine_missing(e) or model_unavailable(e, model_for(e, t)):
+                continue
+        return e
     return ""
 
 
@@ -330,6 +382,19 @@ def model_for(engine: str, t: Thread) -> str:
     return ""
 
 
+def _cloud_default_model(tid: str, t: Thread, provider: str) -> str:
+    """Appropriate default model for a subscription cloud provider after failover, without leaking the old model."""
+    clean = {k: v for k, v in t.items() if k != "model"}
+    clean["engine"] = provider
+    if provider == engines.CLAUDE:
+        return cloud.spelled(agents.claude_route(tid, clean)) or cloud.MODEL
+    if provider == engines.CODEX:
+        return config.codex_model(clean)
+    if provider == engines.ANTIGRAVITY:
+        return config.agy_model(clean)
+    return ""
+
+
 # ---- the hand-over -------------------------------------------------------------------------------------------------
 
 def _git(cwd: str, *args: str, timeout: float = 20) -> tuple[int, str]:
@@ -341,7 +406,7 @@ def _git(cwd: str, *args: str, timeout: float = 20) -> tuple[int, str]:
     return p.returncode, (p.stdout or "").strip()
 
 
-PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release(?:[/-].*)?)$")
+PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release(?:[/-].*)?)$", re.I)
 
 
 def wip_commit(tid: str, t: Thread, why: str) -> str:
@@ -436,7 +501,8 @@ def history(tid: str) -> str:
     return "\n\n".join(parts)
 
 
-def handover_note(tid: str, t: Thread, old: str, new: str, why: str, wip: str = "", branch: str = "") -> str:
+def handover_note(tid: str, t: Thread, old: str, new: str, why: str, wip: str = "", branch: str = "",
+                  *, from_cloud: bool = False, to_cloud: bool = False) -> str:
     """What the next engine reads before the message: why it took over, where the work stands, and the history."""
     parts = [f"(board: {old} ended at its {why} at {time.strftime('%H:%M')}; you continue the same thread on {new}. "
              "Don't redo or undo what is done: check the files and the history first.)",
@@ -448,10 +514,23 @@ def handover_note(tid: str, t: Thread, old: str, new: str, why: str, wip: str = 
         parts.append(h)
     if wip:
         parts.append(f"(board: the work in progress was committed on the thread's branch as {wip}.)")
-    if branch:
+    if to_cloud:
+        if branch:
+            parts.append(
+                f"(board: the thread ran in a {old} cloud session; its pushed work is on branch {branch} on origin. "
+                f"Run `git fetch origin {branch}` and inspect the pushed branch and PR state first, then continue "
+                "cleanly without redoing completed work. Any unpushed edits inside the old provider's VM cannot be read.)"
+            )
+        else:
+            parts.append(
+                f"(board: the thread ran in a {old} cloud session with no recorded pushed branch yet. "
+                "Any unpushed edits inside the old provider's VM cannot be read, so inspect the pushed branch and PR "
+                "state first and continue cleanly without redoing completed work.)"
+            )
+    elif branch:
         parts.append(f"(board: the thread ran in a cloud session; its work is pushed to branch {branch} on origin. "
-                     f"Fetch it first (git fetch origin {branch}) and continue on it in a worktree of its own; anything "
-                     "after its last push is lost.)")
+                     f"Fetch it first (git fetch origin {branch}) and continue on it in a worktree of its own; any "
+                     "unpushed edits inside the old provider's VM cannot be read.)")
     return "\n".join(parts)
 
 
@@ -460,9 +539,42 @@ def take_note(t: Thread) -> str:
     return str(t.pop("handoverNote", "") or "")
 
 
+def _valid_branch(name: Any) -> str:
+    b = str(name or "").strip().removeprefix("refs/heads/")
+    if not b or PROTECTED.match(b) or any(c.isspace() for c in b):
+        return ""
+    return b
+
+
+def _pr_branch(item: Any) -> str:
+    if not isinstance(item, dict) or item.get("verified") is False:
+        return ""
+    return _valid_branch(item.get("headRefName") or item.get("branch"))
+
+
 def _cloud_branch(tid: str, t: Thread) -> str:
     own = sorted(b for b in ownbranches.of(tid) if not PROTECTED.match(b))
-    return own[-1] if own else ""
+    if own:
+        return own[-1]
+    # Fallback when ownbranches.of(tid) is empty: check verified PR head ref / branch fields recorded on the thread.
+    candidates: list[str] = [
+        _valid_branch(t.get("branch")),
+        _valid_branch(t.get("prHeadRef")),
+        _valid_branch(t.get("headRefName")),
+        _pr_branch(t.get("pr")),
+    ]
+    for key in ("prs", "verifiedPrs"):
+        items = t.get(key)
+        if isinstance(items, list):
+            for item in reversed(items):
+                candidates.append(_pr_branch(item))
+    moved = t.get("movedFrom")
+    if isinstance(moved, dict):
+        candidates.append(_valid_branch(moved.get("branch")))
+    for f in reversed(t.get("failovers") or []):
+        if isinstance(f, dict):
+            candidates.append(_valid_branch(f.get("branch")))
+    return next((b for b in candidates if b), "")
 
 
 # ---- the move ------------------------------------------------------------------------------------------------------
@@ -471,12 +583,10 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock."""
-    if t.get("cloud") and cloud.provider(t) in (engines.CODEX, engines.ANTIGRAVITY):
-        # A subscription-cloud failure cannot authorize spending elsewhere or restarting work on this PC.
-        # The cloud model is pinned to its session too: changing the local size route would only retry it unchanged.
-        return False
-    if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not t.get("hold") and not t.get("held") \
-            and t.get("engine") == CODEX_NAME and not config.own_model(t, CODEX_NAME):
+    from_cloud = bool(t.get("cloud"))
+    if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
+            and not t.get("hold") and not t.get("held") and t.get("engine") == CODEX_NAME \
+            and not config.own_model(t, CODEX_NAME):
         picked = config.codex_model(t)
         if picked != config.codex_model_last():
             # the account refuses the model chosen by size, not Codex: the same message starts again on the last-resort one
@@ -489,34 +599,45 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
             return True
     if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold") or t.get("held"):
         return False
-    mark_out(sig, tid)
+    src_cloud = cloud.provider(t) if from_cloud else ""
+    mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
+    mark_out(mark_sig, tid)
     kind = kind_of(tid, t)
     old = str(t.get("engine") or "claude")
     if wait_instead(sig):
         return False
-    from_cloud = bool(t.get("cloud"))
-    new = next_engine(t, "claude" if from_cloud else old, kind, tid)
+    branch = _cloud_branch(tid, t) if from_cloud else ""
+    # Legacy Claude sessions (pre-cloudProvider) with a pushed branch used local branch recovery.
+    legacy = bool(from_cloud and src_cloud == engines.CLAUDE and not t.get("cloudProvider") and t.get("cloudSid") and branch)
+    cloud_only = from_cloud and not legacy
+    failed = src_cloud if from_cloud else old
+    new = next_engine(t, failed, kind, tid, cloud_only=cloud_only)
     if not new:
+        return False
+    # Hard safety boundary: subscription cloud threads never fall back onto paid/metered pi or local PC.
+    if cloud_only and (new not in cloud.PROVIDERS or new == src_cloud):
         return False
     why = WHY[str(sig["kind"])]
     wip = "" if from_cloud else wip_commit(tid, t, why)
-    branch = ""
+    to_cloud = False
     if from_cloud:
-        branch = _cloud_branch(tid, t)
-        # Legacy Claude sessions with a pushed branch used local branch recovery.
-        legacy = not t.get("cloudProvider") and t.get("cloudSid") and branch
         for k in cloud.KEYS:
             t.pop(k, None)
-        if not legacy and new in (engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY):
+        if not legacy:
             t.update(cloud=True, cloudProvider=new)
-        old = "cloud"
+            to_cloud = True
+            old = src_cloud
+        else:
+            old = "cloud"
     # a conversation can't move between engines (threads.change_engine): the new one starts fresh with a hand-over;
     # the old engine's conversation id stays, so a return can resume it
     t.pop(SIDS[new], None)
-    t["engine"], t["model"], t["run"] = new, "" if new == CODEX_NAME else model_for(new, t), "idle"   # (Codex: by size, config.codex_pick)
-    t["handoverNote"] = handover_note(tid, t, old, new, why, wip, branch)
+    new_model = _cloud_default_model(tid, t, new) if to_cloud else ("" if new == CODEX_NAME else model_for(new, t))
+    t["engine"], t["model"], t["run"] = new, new_model, "idle"   # (local Codex: by size, config.codex_pick)
+    t["handoverNote"] = handover_note(tid, t, old, new, why, wip, branch, from_cloud=from_cloud, to_cloud=to_cloud)
     moved = {"from": old, "to": new, "why": why, "kind": sig["kind"], "when": sig.get("when", ""),
              "until": sig.get("until", ""), "at": store.now(), "msg": msg.get("id"),
+             **({"cloud": True} if to_cloud else {}),
              **({"wip": wip} if wip else {}), **({"branch": branch} if branch else {})}
     t.setdefault("failovers", []).append(moved)
     t["movedFrom"] = moved
@@ -527,6 +648,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     t["now"] = row_note(t)
     store.log_decision({"thread": tid, "decision": "failover", "from": old, "to": new, "kind": sig["kind"],
                         "order": kind, "resets": sig.get("when", ""), "source": "rule",
+                        **({"cloud": True} if to_cloud else {}),
                         **({"wip": wip} if wip else {}), **({"branch": branch} if branch else {}),
                         "reason": f"{old} ended at its {why}; the user's {kind} order goes on with {new}",
                         "inputs": {"run": msg.get("id")}})
@@ -571,7 +693,7 @@ def return_due(now: str | None = None) -> list[str]:
     with store.lock:
         for tid, t in store.state["threads"].items():
             m = t.get("movedFrom") or {}
-            if not m.get("from") or m.get("from") == "cloud" or t.get("engine") != m.get("to"):
+            if not m.get("from") or m.get("from") == "cloud" or m.get("cloud") or t.get("cloud") or t.get("engine") != m.get("to"):
                 continue
             if tid != "ORCH" and settings().get("return") != "return":
                 continue

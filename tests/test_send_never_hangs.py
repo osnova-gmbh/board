@@ -238,6 +238,7 @@ class PageNeverStuck(unittest.TestCase):
           post=async()=>({queued:true}); await send("next",true);
           console.log(JSON.stringify([request,before,during,failed,snapshot()]));
         """)
+        self.assertRegex(got[0][1].pop("request_id"), r"^\d+(-\d+){3}$")
         self.assertEqual(got, [["/api/send", {"thread": "T1", "text": "next", "by": "you", "via": "typed"}],
                                [False, False, "next"], [False, True, "next"], [False, False, "next"], [False, False, ""]])
 

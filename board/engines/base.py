@@ -5,6 +5,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -64,7 +65,7 @@ def json_line(value: Any) -> str:
 def kill_child_tree(child: Any) -> None:
     """Runner children own a POSIX session. Windows runners also inherit the board's job."""
     try:
-        if os.name != "nt":
+        if sys.platform != "win32":
             os.killpg(child.pid, signal.SIGKILL)
             return
         if child.poll() is not None:

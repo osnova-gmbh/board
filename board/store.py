@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Any
 from . import config, orders, payload as page_payload, peers, quiet
+from .db import BoardStore, SqliteBoardStore, verify_parity
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -82,6 +83,11 @@ def load() -> dict[str, Any]:
     """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
     open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
     A copy that doesn't parse (cut off mid-write) is passed over."""
+    database = config.STATE_FILE.with_name("board.db")
+    if database.exists():
+        saved = SqliteBoardStore(database).read_state()
+        if saved is not None:
+            return _recover(saved)
     found = []
     for f in (config.STATE_FILE, pending_file(), config.STATE_FILE.with_suffix(".tmp")):
         try:
@@ -96,6 +102,8 @@ def load() -> dict[str, Any]:
         if isinstance(got, dict) and isinstance(got.get("threads"), dict):
             if f != config.STATE_FILE:
                 print(f"state: loaded {f.name}, newer than state.json (a save could not replace it)", flush=True)
+            if got.get("boardStore") == "sqlite-v1":
+                raise RuntimeError("Compact state.json requires board.db; restore the database or import a full export")
             got.setdefault("messages", [])
             got.setdefault("permissions", [])
             return _recover(got)
@@ -370,6 +378,23 @@ def flush():
 
 
 def _write_snapshot(snap):
+    repository: BoardStore = SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
+    backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
+    if not backup.exists() and repository.read_state() is None:
+        # Preserve the complete recovered state before the first DB transaction.
+        backup_tmp = backup.with_suffix(".tmp")
+        with backup_tmp.open("w", encoding="utf-8") as f:
+            json.dump(snap, f)
+            f.flush()
+            os.fsync(f.fileno())
+        backup_tmp.replace(backup)
+    repository.write_state(snap)
+    if os.environ.get("BOARD_STORE_SHADOW") == "1":
+        verify_parity(repository, snap)
+    # The database commits first and is authoritative on restart, including when
+    # replacing the compatibility cache fails or the process dies before placement.
+    snap = {k: v for k, v in snap.items() if k != "messages"}
+    snap["boardStore"] = "sqlite-v1"
     tmp = config.STATE_FILE.with_suffix(".tmp")
     with tmp.open("w", encoding="utf-8") as f:
         f.write(json.dumps(snap))
