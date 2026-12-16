@@ -424,6 +424,8 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             store.preserve_finished(pm)
             pm["answer"] = (f"{rtid} ({kind} review) " + ("broke off without a verdict." if failed else "reported:\n\n" + answer))
             pm["answeredAt"] = store.now()
+            if not failed and (answer or "").strip():
+                pm["summarizing"] = True
         if pt.get("waitingReview") == rtid:
             pt.pop("waitingReview", None)
         # an ok verdict counts for the thread's latest work: "accept as done" may follow without this review again
@@ -435,6 +437,9 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             rt["reviewPassed"] = ok
         if failed and level and last.get("state") != "stopped":
             reviewgate.refund(pt, MAX_BROKEN)
+    if pm and pm.get("summarizing"):
+        from . import summaries
+        threading.Thread(target=summaries.summarize_then_settle, args=(pm,), daemon=True).start()
     # the review's outcome, for the stats (board/stats.py): how many must-fix and should-fix items it named, on which
     # level, and whether it broke off. Whether a fix followed is logged when the findings' run ends ("review-fixed").
     # every finding goes back by itself, should-fix too (the user, 13 Dec: never a "send the findings" button); a
