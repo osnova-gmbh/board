@@ -725,6 +725,8 @@ def start_review(tid, msg, kind):
     review_prompt as its message), behind the board's gate. The review thread's model and effort are its level's."""
     rt = store.state["threads"][tid]
     t = store.state["threads"][rt.get("reviewOf") or tid]
+    if rt.get("reviewLocal"):
+        t = {**t, "cwd": rt["cwd"]}
     prompt = review_prompt(tid, msg, kind)
     model, effort = str(rt.get("model") or ""), str(rt.get("effort") or "high")
     if rt.get("engine") == engines.CLAUDE:

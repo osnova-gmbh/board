@@ -642,6 +642,8 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
             return "deny", {"message": v.why, "by": "file policy", "classes": v.classes}
         if v.action == "allow":
             return "allow", {"by": "policy", "classes": v.classes, "why": v.why}
+        if t.get("engine") == "codex" and v.action == "user" and not secret_request(tool, inp):
+            return "card", {"policy": {"classes": v.classes, "why": v.why}}
     if secret_request(tool, inp) and not keys_read_by_policy(tool, inp):
         return keys_file(t, req)
     run = str(req.get("run") or "") or None

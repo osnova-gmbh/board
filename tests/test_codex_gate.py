@@ -429,7 +429,7 @@ class TheBoardAnswersTheSandbox(unittest.TestCase):
             answers, _, _ = self.run_runner([{"command": "git status", "cwd": cwd}], approved=[("git status", 5, cwd)])
             self.assertEqual(answers, {0: "decline"})
 
-    def test_a_file_change_request_is_declined(self):
+    def test_a_file_change_without_targets_is_declined(self):
         _, folder, _ = self.run_runner(["x"])
         self.assertEqual(json.loads((folder / "answer-950.json").read_text(encoding="utf-8"))["result"]["decision"], "decline")
 
