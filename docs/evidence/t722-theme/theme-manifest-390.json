@@ -1,8 +1,8 @@
 {
-  "revision": "64421ccc0784b3bd4b054044c901661187ccbbfd",
-  "url": "http://127.0.0.1:50503",
+  "revision": "f6eb04421107d65ced9f6eff989ef6ca6fe4c85b",
+  "url": "http://127.0.0.1:52689",
   "browser": "156.0.8078.79",
-  "data": "/tmp/pytest-of-agent/pytest-21/test_theme_surfaces_and_persis1",
+  "data": "/tmp/pytest-of-agent/pytest-22/test_theme_surfaces_and_persis1",
   "settings": {
     "ci_watch": false
   },
@@ -3434,7 +3434,7 @@
     },
     {
       "selector": "fv-where",
-      "text": "the thread's folder \u00b7 12/16/2026, 2:13:46 AM",
+      "text": "the thread's folder \u00b7 12/16/2026, 2:25:40 AM",
       "ink": [
         181,
         187,
@@ -3521,51 +3521,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report ORCH/24 verified. Invoice 0000-24-0: checked 35 entries, includ",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0000-24-1: checked 36 entries, including a 169.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0000-24-2: checked 37 entries, including a 170.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary local",
@@ -3748,51 +3703,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T501/3 verified. Invoice 0501-3-0: checked 17 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0501-3-1: checked 18 entries, including a 1535.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0501-3-2: checked 19 entries, including a 1536.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -3838,51 +3748,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T502/4 verified. Invoice 0502-4-0: checked 19 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0502-4-1: checked 20 entries, including a 1555.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0502-4-2: checked 21 entries, including a 1556.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -3926,51 +3791,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T504/3 verified. Invoice 0504-3-0: checked 20 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0504-3-1: checked 21 entries, including a 1574.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0504-3-2: checked 22 entries, including a 1575.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -4033,51 +3853,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T505/4 verified. Invoice 0505-4-0: checked 22 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0505-4-1: checked 23 entries, including a 1594.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0505-4-2: checked 24 entries, including a 1595.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b accept-button primary",
       "text": "accept",
       "ink": [
@@ -4121,51 +3896,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T507/3 verified. Invoice 0507-3-0: checked 23 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0507-3-1: checked 24 entries, including a 1613.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0507-3-2: checked 25 entries, including a 1614.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -4228,51 +3958,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T509/5 verified. Invoice 0509-5-0: checked 27 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0509-5-1: checked 28 entries, including a 1653.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0509-5-2: checked 29 entries, including a 1654.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -4333,51 +4018,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T510/3 verified. Invoice 0510-3-0: checked 26 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0510-3-1: checked 27 entries, including a 1652.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0510-3-2: checked 28 entries, including a 1653.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b accept-button primary",
       "text": "accept",
       "ink": [
@@ -4421,51 +4061,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T512/5 verified. Invoice 0512-5-0: checked 30 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0512-5-1: checked 31 entries, including a 1692.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0512-5-2: checked 32 entries, including a 1693.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -4528,51 +4123,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T513/3 verified. Invoice 0513-3-0: checked 29 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0513-3-1: checked 30 entries, including a 1691.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0513-3-2: checked 31 entries, including a 1692.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -4631,51 +4181,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T514/4 verified. Invoice 0514-4-0: checked 31 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0514-4-1: checked 32 entries, including a 1711.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0514-4-2: checked 33 entries, including a 1712.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -4738,51 +4243,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T515/5 verified. Invoice 0515-5-0: checked 33 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0515-5-1: checked 34 entries, including a 1731.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0515-5-2: checked 35 entries, including a 1732.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b accept-button primary",
       "text": "accept",
       "ink": [
@@ -4826,51 +4286,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T517/4 verified. Invoice 0517-4-0: checked 34 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0517-4-1: checked 35 entries, including a 1750.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0517-4-2: checked 36 entries, including a 1751.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -4933,51 +4348,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T518/5 verified. Invoice 0518-5-0: checked 36 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0518-5-1: checked 37 entries, including a 1770.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0518-5-2: checked 38 entries, including a 1771.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -5036,51 +4406,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T519/3 verified. Invoice 0519-3-0: checked 35 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0519-3-1: checked 36 entries, including a 1769.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0519-3-2: checked 37 entries, including a 1770.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -5143,51 +4468,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T520/4 verified. Invoice 0520-4-0: checked 37 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0520-4-1: checked 38 entries, including a 1789.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0520-4-2: checked 39 entries, including a 1790.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b accept-button primary",
       "text": "accept",
       "ink": [
@@ -5231,51 +4511,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T522/3 verified. Invoice 0522-3-0: checked 38 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0522-3-1: checked 39 entries, including a 1808.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0522-3-2: checked 40 entries, including a 1809.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -5338,51 +4573,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T523/4 verified. Invoice 0523-4-0: checked 40 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0523-4-1: checked 41 entries, including a 1828.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0523-4-2: checked 42 entries, including a 1829.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -5441,51 +4631,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T524/5 verified. Invoice 0524-5-0: checked 42 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0524-5-1: checked 43 entries, including a 1848.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0524-5-2: checked 44 entries, including a 1849.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -5548,51 +4693,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T525/3 verified. Invoice 0525-3-0: checked 41 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0525-3-1: checked 42 entries, including a 1847.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0525-3-2: checked 43 entries, including a 1848.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b accept-button primary",
       "text": "accept",
       "ink": [
@@ -5636,51 +4736,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T527/5 verified. Invoice 0527-5-0: checked 45 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0527-5-1: checked 46 entries, including a 1887.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0527-5-2: checked 47 entries, including a 1888.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -5743,51 +4798,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T528/3 verified. Invoice 0528-3-0: checked 44 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0528-3-1: checked 45 entries, including a 1886.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0528-3-2: checked 46 entries, including a 1887.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -5846,51 +4856,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T529/4 verified. Invoice 0529-4-0: checked 46 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0529-4-1: checked 47 entries, including a 1906.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0529-4-2: checked 48 entries, including a 1907.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -5953,51 +4918,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T530/5 verified. Invoice 0530-5-0: checked 48 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0530-5-1: checked 49 entries, including a 1926.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0530-5-2: checked 50 entries, including a 1927.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b accept-button primary",
       "text": "accept",
       "ink": [
@@ -6041,51 +4961,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T532/4 verified. Invoice 0532-4-0: checked 49 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0532-4-1: checked 50 entries, including a 1945.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0532-4-2: checked 51 entries, including a 1946.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -6148,51 +5023,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T533/5 verified. Invoice 0533-5-0: checked 51 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0533-5-1: checked 52 entries, including a 1965.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0533-5-2: checked 53 entries, including a 1966.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -6251,51 +5081,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T534/3 verified. Invoice 0534-3-0: checked 50 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0534-3-1: checked 51 entries, including a 1964.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0534-3-2: checked 52 entries, including a 1965.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -6358,51 +5143,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T535/4 verified. Invoice 0535-4-0: checked 52 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0535-4-1: checked 53 entries, including a 1984.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0535-4-2: checked 54 entries, including a 1985.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b accept-button primary",
       "text": "accept",
       "ink": [
@@ -6446,51 +5186,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T537/3 verified. Invoice 0537-3-0: checked 53 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0537-3-1: checked 54 entries, including a 2003.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0537-3-2: checked 55 entries, including a 2004.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -6553,51 +5248,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T538/4 verified. Invoice 0538-4-0: checked 55 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0538-4-1: checked 56 entries, including a 2023.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0538-4-2: checked 57 entries, including a 2024.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -6656,51 +5306,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T539/5 verified. Invoice 0539-5-0: checked 57 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0539-5-1: checked 58 entries, including a 2043.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0539-5-2: checked 59 entries, including a 2044.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -6763,51 +5368,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T540/3 verified. Invoice 0540-3-0: checked 56 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0540-3-1: checked 57 entries, including a 2042.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0540-3-2: checked 58 entries, including a 2043.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b accept-button primary",
       "text": "accept",
       "ink": [
@@ -6851,51 +5411,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T541/4 verified. Invoice 0541-4-0: checked 58 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0541-4-1: checked 59 entries, including a 2062.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0541-4-2: checked 60 entries, including a 2063.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -6943,51 +5458,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T542/5 verified. Invoice 0542-5-0: checked 60 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0542-5-1: checked 61 entries, including a 2082.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0542-5-2: checked 62 entries, including a 2083.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -7031,51 +5501,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T543/3 verified. Invoice 0543-3-0: checked 59 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0543-3-1: checked 60 entries, including a 2081.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0543-3-2: checked 61 entries, including a 2082.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -7123,51 +5548,6 @@
       "ratio": 10.618
     },
     {
-      "selector": "",
-      "text": "Report T544/4 verified. Invoice 0544-4-0: checked 61 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0544-4-1: checked 62 entries, including a 2101.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0544-4-2: checked 63 entries, including a 2102.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
       "selector": "scr-b primary",
       "text": "continue",
       "ink": [
@@ -7211,51 +5591,6 @@
         13
       ],
       "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T545/5 verified. Invoice 0545-5-0: checked 63 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0545-5-1: checked 64 entries, including a 2121.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0545-5-2: checked 65 entries, including a 2122.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
     },
     {
       "selector": "scr-b primary",
@@ -8279,7 +6614,7 @@
     },
     {
       "selector": "nt-cwd",
-      "text": "/tmp/pytest-of-agent/pytest-21/theme-work-3900",
+      "text": "/tmp/pytest-of-agent/pytest-22/theme-work-3900",
       "ink": [
         243,
         242,
@@ -8369,7 +6704,7 @@
     },
     {
       "selector": "",
-      "text": "2026-12-09 02:14 \u2013 2026-12-16 02:14 UTC",
+      "text": "2026-12-09 02:25 \u2013 2026-12-16 02:25 UTC",
       "ink": [
         181,
         187,
@@ -10634,51 +8969,6 @@
     },
     {
       "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
-    },
-    {
-      "selector": "",
       "text": "Tokens & generation",
       "ink": [
         243,
@@ -11503,6 +9793,6 @@
       "ratio": 17.157
     }
   ],
-  "video": "theme-videos/page@c06e22a16c32ea636b1065b504006cde.webm",
+  "video": "theme-videos/page@55c3d67920cc04479bdb098f75ed4ea9.webm",
   "errors": []
 }
