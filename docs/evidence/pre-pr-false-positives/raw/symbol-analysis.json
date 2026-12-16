@@ -7,7 +7,8 @@
         "thread_view"
       ],
       "files_selected_only_by_symbol_reasons": [],
-      "count": 0
+      "count": 0,
+      "symbol_only_files_in_default_batch": []
     },
     {
       "scenario": "private_helper",
@@ -15,7 +16,8 @@
         "thread_view"
       ],
       "files_selected_only_by_symbol_reasons": [],
-      "count": 0
+      "count": 0,
+      "symbol_only_files_in_default_batch": []
     },
     {
       "scenario": "store_comment",
@@ -32,7 +34,8 @@
         "tests/test_cloud_merge.py",
         "tests/test_real_state_persistence.py"
       ],
-      "count": 4
+      "count": 4,
+      "symbol_only_files_in_default_batch": []
     }
   ]
 }
