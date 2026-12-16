@@ -22,6 +22,9 @@ TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-restart-"))
 os.environ["BOARD_DATA"] = str(TMP / "unit")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tests"))
+from restart_runner_cleanup import RestartJob
+
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
 from board import config, intake, limits, runs, store
@@ -162,18 +165,28 @@ class SecondBoard(unittest.TestCase):
     RETRY = "Orchestrator: the last run broke off"
 
     def setUp(self):
-        self.data = pathlib.Path(tempfile.mkdtemp(prefix="board-second-"))
-        self.addCleanup(shutil.rmtree, self.data, True)
+        self.data = pathlib.Path(tempfile.mkdtemp(prefix="board-second-", dir=TMP))
+        self.data_root = self.data.resolve()
         self.port = free_port()
         self.proc = None
-        self.addCleanup(self.stop)
+        self.job = None
+        self.runner_handles = []
+        self.addCleanup(self.cleanup)
+        if os.name == "nt":
+            self.job = RestartJob()
 
-    def start(self):
+    def start(self, **env_overrides):
+        if self.proc and self.proc.poll() is None:
+            raise RuntimeError("crash the previous fixture server before restarting")
         env = dict(os.environ, BOARD_PORT=str(self.port), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0",
                    BOARD_CLAUDE=str(self.data / "no-such-agent.exe"), BOARD_SESSION="x")
+        env.update(env_overrides)
         with open(self.data / "out.log", "ab") as out:     # the board holds its own copy: this one closes now
             self.proc = subprocess.Popen([sys.executable, "-I", str(HERE / "server.py")], cwd=str(HERE), env=env,
-                                         stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                                         stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                         creationflags=0x08000004 if self.job else 0)  # hidden + suspended until contained
+        if self.job:
+            self.job.start(self.proc)
         for _ in range(150):
             if self.proc.poll() is not None:
                 self.fail("the second board stopped at start: " + (self.data / "out.log").read_text(encoding="utf-8", errors="replace")[-600:])
@@ -185,9 +198,36 @@ class SecondBoard(unittest.TestCase):
         self.fail("the second board did not come up")
 
     def stop(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.kill()                       # as when the PC restarts: no goodbye, no save
+        if self.job:
+            # Retain identity before the crash: dying children can leave job
+            # accounting before their process objects finish releasing file I/O.
+            # Do not wait for them or terminate the job until final cleanup.
+            self.runner_handles.extend(self.job.process_handles())
+        if self.proc:
+            if self.proc.poll() is None:
+                self.proc.kill()                   # as when the PC restarts: no goodbye, no save
             self.proc.wait(10)
+            if os.name == "nt":
+                self.proc._handle.Close()
+
+    def cleanup(self):
+        # This is final teardown only. stop() inside the scenario must not drain
+        # runners, request a graceful shutdown, or save state before the next start.
+        try:
+            self.stop()
+        finally:
+            if self.job:
+                try:
+                    handles, self.runner_handles = self.runner_handles, []
+                    self.job.drain(handles)
+                    if not self.job.profile_released(self.data_root):
+                        raise AssertionError(f"restart fixture still has a locked file: {self.data_root}")
+                finally:
+                    self.job.close()
+                    self.job = None
+        if self.data.resolve() != self.data_root or self.data_root.parent != TMP.resolve():
+            raise ValueError("restart fixture cleanup must stay inside its own temporary root")
+        shutil.rmtree(self.data_root)  # fail visibly if any handle or unexpected file remains
 
     def state(self):
         from board.db import SqliteBoardStore
