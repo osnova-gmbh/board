@@ -27,6 +27,7 @@ SCENARIOS = {
     'docs_skill': ('docs/probe/SKILL.md', '# Local documentation\n'),
     'script_helper': ('scripts/probe_latency_helper.py', '"""Standalone helper, no application imports."""\n'),
     'web_comment': ('board/web.py', '\n# Clarify handler documentation.\n'),
+    'route_comment': ('board/web.py', None),
     'payload_docstring': ('board/payload.py', None),
     'private_helper': ('board/payload.py', None),
     'static_comment': ('static/board.js', '\n// Clarify browser documentation.\n'),
@@ -103,7 +104,10 @@ def main():
             path = clone / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             before = path.read_text() if path.exists() else ''
-            if name == 'payload_docstring':
+            if name == 'route_comment':
+                anchor = '        elif url.path == \"/api/health\":\n'
+                content = before.replace(anchor, anchor + '            # Explain the health response.\n', 1)
+            elif name == 'payload_docstring':
                 content = before.replace('The live updates:', 'The current live updates:', 1)
             elif name == 'private_helper':
                 content = before.replace('    return json.dumps(x, separators=(",", ":"))',
