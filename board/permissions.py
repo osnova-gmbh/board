@@ -11,7 +11,7 @@ import subprocess
 import time
 import uuid
 from typing import Any
-from . import config, grants, intake, ownbranches, policy, store, textrules
+from . import config, fence, grants, intake, ownbranches, policy, store, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -358,7 +358,7 @@ def decision_text(req: dict[str, Any]) -> str:
     """Decision evidence, separate from the short display/refusal text. Never decode opaque task text."""
     if req.get("tool") in ("Bash", "PowerShell", *policy.FILE_TOOLS):
         return step_text(req)
-    return json.dumps(req.get("input") or {}, ensure_ascii=True, indent=2)
+    return fence.json_text(req.get("input") or {})
 
 
 def said_no(no: dict[str, Any], classes: list[str] | tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
