@@ -1,6 +1,8 @@
+> Completion checked under decision gq2kwedm: the review and exact-failure fallback reporting are complete. Current findings, limitations and existing owners are in the linked new-head report; historical delivery requests below are not pending T801 work.
+
 > Current authorized review: [782357ecc19343116ac610001713daec09722d39](head-782357ec/README.md), verdict **CONCERNS**, MUST FIX T801-1 reverified. The material below preserves the superseded e56047e0 review and its then-current stale notice. Order 5krw4l7v authorized continuation; see the linked report for current commands, cleanup evidence, delivery failure and owners.
 
-# T801 independent security review — work in progress
+# T801 historical security review — superseded head
 
 Target: PR 721, e56047e0d7abfb197c472d9841deacc997dad070. GitHub confirmed OPEN, unmerged, and exact head unchanged at review start. Dedicated worktree and branch only; no implementation edits.
 
