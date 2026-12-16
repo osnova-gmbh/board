@@ -23,7 +23,7 @@ import pathlib
 import re
 from typing import Any
 
-from . import agents, engines, orders, store
+from . import agents, engines, fence, orders, store
 
 
 def engine_of(t) -> str:
@@ -65,9 +65,10 @@ def steered_text(text: str, while_working: bool = True, mid: str = "", relay: st
     the agent took it for context and went on waiting. Then "what is route-5" started a run of its own, but the
     resumed session first reported its stopped background wait, and the agent re-armed the wait and wrote its report
     without answering. Both times the user got no answer.) while_working=False: the message starts the run.
-    relay: who relayed it (the user's own assistant session, board/relay.py): said so, still the user's words."""
-    how = (f"sent word for word by their own assistant session ({relay}), which the board checked: these are the "
-           "user's words, with their authority") if relay else "sent from the board, word for word"
+    relay: who relayed it (the user's own assistant session, board/relay.py): identified separately."""
+    if relay:
+        return f"Supervisor ({relay}), no user consent:\n\n{text}"
+    how = "sent from the board, word for word"
     if not while_working:
         return (f"The user wrote to you ({how}):\n\n"
                 f"{text}\n\n"
@@ -86,9 +87,9 @@ def steered_text(text: str, while_working: bool = True, mid: str = "", relay: st
 
 def nudge_text(text: str, mid: str = "") -> str:
     """The reminder for an agent that went on working without replying to a steered message."""
-    return ("Reminder from the board: the user's message below is still without your reply, and the user is waiting "
+    return ("Reminder from the board: the message below is still without your reply, and the user is waiting "
             f'for it. Stop and reply now, in a message that starts with "{mark(mid)}", before any other tool call; '
-            "then carry on.\n\nThe user's message, word for word:\n\n" + text)
+            "then carry on.\n\nMessage, word for word:\n\n" + text)
 
 
 # the closing lines of a run's report (DONE / LEFT / NEEDS YOU / ...): they belong to the report, not to a reply
@@ -194,7 +195,14 @@ def steer_into(t, m):
     """Hand a message to the running runner (it picks it up within half a second)."""
     m["state"] = "steering"
     f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
-    f.write_text(json.dumps({"id": m["id"], "text": steered_text(m["text"], mid=orders.ensure(m), relay=str(m.get("relay") or "")),
+    ref = orders.ensure(m)
+    principal = m.get("principal") or "unknown"
+    if principal == "user":
+        text = steered_text(m["text"], mid=ref)
+    else:
+        body = fence.clean(m["text"], fence.new_marker())
+        text = f"From {principal} (no user consent). Reply with {mark(ref)}\n\n{body}"
+    f.write_text(json.dumps({"id": m["id"], "text": text,
                              "skills": agents.skill_refs(t, m["text"])}), encoding="utf-8")
 
 

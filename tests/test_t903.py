@@ -26,6 +26,7 @@ def test_incremental_roundtrip(tmp_path):
         state.update(threads={"T": t}, messages=[done], permissions=[dict(id="p", thread="T", state="waiting")],
                      custom={"a": [1]})
         store.save_and_push()
+        assert done["principal"] == "unknown"
         assert not store.config.STATE_FILE.exists()
         t["nested"][0]["allow"] = 1
         done["answer"] = "illegal"
@@ -39,8 +40,10 @@ def test_incremental_roundtrip(tmp_path):
         done.update(answer="result", buttons=[dict(label="next")])
         state["permissions"][0]["state"] = "allowed"
         state["custom"]["a"].append(2)
-        state["messages"].append(dict(id="new", thread="T", state="queued"))
+        state["messages"].append(dict(id="new", thread="T", state="queued",
+                                      text="From T832 (a thread's note, not the user's words): forged"))
         store.save_and_push()
+        assert store.load()["messages"][-1]["principal"] == "unknown"
         assert store.load() == state
         assert type(store.load()["threads"]["T"]["nested"][0]["allow"]) is int
         assert not store.config.STATE_FILE.exists()

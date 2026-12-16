@@ -92,7 +92,7 @@ def test_state_and_fresh_sse_reconnect(server, mode):
 
 @pytest.mark.parametrize("mode", ["pop", "bearer"])
 @pytest.mark.parametrize("path,body,want", [
-    ("/api/send", {"thread": "T1", "text": "hello", "by": "you"}, 200),
+    ("/api/send", {"thread": "T1", "text": "hello", "by": "you", "via": "typed"}, 200),
     ("/api/permission", {"id": "p1", "allow": False}, 200),
     ("/api/policy", {"preset": "strict"}, 200),
     # /api/run-settings exists on main; empty payload reaches route validation (400) instead of 401/403.
@@ -105,6 +105,7 @@ def test_posts_have_native_user_authority(server, mode, path, body, want):
     header = (auth.HEADER, sign("POST", path, raw)) if mode == "pop" else ("Authorization", "Bearer " + TOKEN)
     assert request(server, "POST", path, raw, [header])[0] == want
     if path == "/api/send":
+        assert store.state["messages"][-1]["principal"] == "user"
         assert not store.state["messages"][-1].get("from_agent")
     if path == "/api/permission":
         assert store.state["permissions"][0]["state"] == "denied"

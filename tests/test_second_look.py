@@ -176,7 +176,7 @@ class TheUsersOwnWords(SecondLook):
     could only say "user" for a step that really publishes. Now it may point to the user's words."""
 
     def said(self, text, **kw):
-        m = {"id": f"u{len(store.state['messages'])}", "thread": "T1", "text": text, "at": stamp(), "state": "answered", **kw}
+        m = {"principal": "user", "id": f"u{len(store.state['messages'])}", "thread": "T1", "text": text, "at": stamp(), "state": "answered", **kw}
         store.state["messages"].append(m)
         return m
 

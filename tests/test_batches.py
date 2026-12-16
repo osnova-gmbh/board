@@ -27,8 +27,11 @@ PLAN = "Plan: build the shop. Task 1: the cart API. Task 2: the cart page. Task 
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, cookie=True, agent=""):
-        raw = json.dumps(body).encode()
+        raw = json.dumps({"via": "typed", **body}).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
                         "Host": f"127.0.0.1:{config.PORT}"}
@@ -59,7 +62,7 @@ class Batches(unittest.TestCase):
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.state["threads"]["ORCH"] = {"id": "ORCH", "title": "orchestrator", "goal": "g", "status": "working",
                                           "run": "running", "cwd": str(TMP), "driver": "board"}
-        store.state["messages"].append({"id": "orchmsg01", "thread": "ORCH", "text": PLAN, "at": store.now(),
+        store.state["messages"].append({"principal": "user", "id": "orchmsg01", "thread": "ORCH", "text": PLAN, "at": store.now(),
                                         "state": "running"})
         self.started, self.prs, self.asked = [], {}, []
 

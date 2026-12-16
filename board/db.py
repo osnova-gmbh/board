@@ -317,6 +317,15 @@ class SqliteBoardStore:
                 con.rollback()
                 raise
 
+    def backfill_principals(self) -> None:
+        """One-way metadata migration, including otherwise immutable finished rows."""
+        from .senders import legacy
+        with self._transaction() as con:
+            for rid, body in con.execute("SELECT id, body_json FROM messages WHERE json_extract(body_json, '$.principal') IS NULL").fetchall():
+                item = json.loads(body)
+                item["principal"] = legacy(item)
+                con.execute("UPDATE messages SET body_json=? WHERE id=?", (canonical(item), rid))
+
     def has_snapshot(self) -> bool:
         """Fast check whether a committed snapshot exists without reading all rows."""
         with self._connection() as con:

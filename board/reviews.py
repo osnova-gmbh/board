@@ -326,7 +326,7 @@ def spawn_review(tid, msg, kind):
             f"{kind} review of {tid} — {t.get('title') or tid} ({repo})",
             f"independent {kind} review of {tid}: {t.get('title', '')}", cwd, publish,
             f"{kind} review for {tid} · {pathlib.Path(cwd).name}",
-            msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
+            msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "requested on the board"},
             kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen, visionReview=kind == "quality" and bool(seen.get("uiFiles")),
             reviewLocal=bool(local), reviewClaim=key, start_when=wait, on_created=configure,
             **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
@@ -422,6 +422,7 @@ def deliver_review(parent, rtid, kind, s, answer, failed):
             rt["reviewDone"] = True
         if pm:
             store.preserve_finished(pm)
+            pm["answerPrincipal"] = f"thread:{rtid}"
             pm["answer"] = (f"{rtid} ({kind} review) " + ("broke off without a verdict." if failed else "reported:\n\n" + answer))
             pm["answeredAt"] = store.now()
             if not failed and (answer or "").strip():
@@ -595,12 +596,12 @@ def send_findings(parent, rtid, kind, parts, ask="", eligible=None):
                                        if done else text),
                               read_as="\n".join(x for x in (must, should) if x),   # the backstop reads the findings only
                               by_orch=True, orch_kind="review-fix", orch_reason=f"{labels} items from {rtid}",
-                              reviewFix=rtid, eligible=eligible, on_admit=admitted)
+                              principal=f"thread:{rtid}", reviewFix=rtid, eligible=eligible, on_admit=admitted)
     if closed:
         why = "discarded" if pt.get("discarded") else "on hold" if holds.hold_of(pt) else "waiting for its start condition"
         threads.enqueue("ORCH", f"Review findings (board, {time.strftime('%H:%M')}): {parent} is {why}, so the board "
                         f"did not send it these findings. Route them: to {parent} when it may run again, or to a fix "
-                        "thread.\n" + text, event=True, auto=True, by_orch=True, orch_kind="review-findings", on_admit=admitted)
+                        "thread.\n" + text, event=True, auto=True, by_orch=True, orch_kind="review-findings", principal=f"thread:{rtid}", on_admit=admitted)
     return bool(msg)
 
 
