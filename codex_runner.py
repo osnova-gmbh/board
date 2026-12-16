@@ -308,6 +308,16 @@ def patch_decision(changes, config, environ):
         return False, f"Board could not verify the patch targets or permission bridge ({type(exc).__name__})"
 
 
+def patch_response(method, params, patches, config, environ):
+    legacy = method == "applyPatchApproval"
+    key = (params.get("threadId"), params.get("turnId"), params.get("itemId"))
+    changes = params.get("fileChanges") if legacy else patches.pop(key, None)
+    ok, reason = patch_decision(changes, config, environ)
+    if legacy:
+        return ("approved" if ok else {"denied": {"rejection": reason}}), reason
+    return ("accept" if ok else "decline"), reason
+
+
 def on_request(msg):
     """The app-server asks the client something. A request to run a command outside what the sandbox allows is answered
     by the board's command check (board_approved): yes for a command the check approved, no for any other. File requests go through the same gate. Never refresh sign-in tokens."""
@@ -320,12 +330,8 @@ def on_request(msg):
         emit({"type": "board.note", "text": ("accepted" if ok else "declined") + f" an approval request ({m}): the board's check "
               + ("had approved the command" if ok else "had not approved the command")})
     elif m in ("item/fileChange/requestApproval", "applyPatchApproval"):
-        legacy = m == "applyPatchApproval"
-        key = (params.get("threadId"), params.get("turnId"), params.get("itemId"))
-        changes = params.get("fileChanges") if legacy else state.get("patches", {}).pop(key, None)
-        ok, reason = patch_decision(changes, cfg, os.environ)
-        decision = ("approved" if ok else "denied") if legacy else ("accept" if ok else "decline")
-        emit({"type": "board.note", "text": f"{decision} ({m}): {reason}"})
+        decision, reason = patch_response(m, params, state.get("patches", {}), cfg, os.environ)
+        emit({"type": "board.note", "text": f"{m}: {reason}"})
         send({"jsonrpc": "2.0", "id": rid, "result": {"decision": decision}})
     elif m == "execCommandApproval":
         send({"jsonrpc": "2.0", "id": rid, "result": {"decision": "denied"}})
@@ -379,6 +385,15 @@ def read_messages():
             on_request(msg)
             continue
         m, p = msg.get("method", ""), msg.get("params") or {}
+        if m == "item/fileChange/patchUpdated":
+            key = (p.get("threadId"), p.get("turnId"), p.get("itemId"))
+            state.setdefault("patches", {})[key] = p.get("changes")
+            continue
+        if m == "error" and "app runtime provisioning service is unavailable" in str(p.get("error")).lower():
+            state["error"] = p["error"]
+            state["status"] = "failed"
+            done.set()
+            return
         if m == "thread/compacted" or (m == "item/completed" and (p.get("item") or {}).get("type") == "contextCompaction"):
             state["compacted"] = True
             if cfg.get("compact"):
@@ -398,7 +413,8 @@ def read_messages():
                     patches.pop(key, None)
             if item.get("type") == "commandExecution" and item.get("status") == "failed":
                 if "app runtime provisioning service is unavailable" in str(item.get("aggregatedOutput")).lower():
-                    state["gate_failed"] = "Windows app runtime provisioning service is unavailable"
+                    state["error"] = "Windows app runtime provisioning service is unavailable"
+                    state["status"] = "failed"
                     done.set()
                     return
             it = to_exec_item(item)

@@ -155,7 +155,10 @@ class SecondLook(unittest.TestCase):
         what, rid = self.take(HASH)
         self.reply = "STEP: user\nREASON: it reads the sign-in file"
         steps.decide(rid)
-        permissions.card_answered(self.perm(rid), False)
+        card = self.perm(rid)
+        self.assertEqual(card["state"], "waiting")
+        card["state"] = "denied"  # /api/permission records the click before notifying the grants layer
+        permissions.card_answered(card, False)
         what, _ = self.take(HASH, rid="c" * 12)
         self.assertEqual(what, "deny")
         self.assertEqual(len(self.calls), 1)

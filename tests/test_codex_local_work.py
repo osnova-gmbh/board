@@ -37,10 +37,15 @@ class LocalCodex(unittest.TestCase):
                 gate = json.loads(agents.pi_gate("T902", "r1")["BOARD_PI_GATE"])
                 gate["rules"].update(port=port, card_wait=3)
                 env = dict(os.environ, BOARD_PI_GATE=json.dumps(gate))
-                for changes in ([{"path": "module/file.py", "kind": {"type": "update"}}],
-                                {"other.py": {"type": "update", "move_path": "new.py"}}):
-                    ok, reason = codex_runner.patch_decision(changes, self.t, env)
-                    self.assertTrue(ok, reason)
+                params = {"threadId": "s", "turnId": "u", "itemId": "i"}
+                patches = {("s", "u", "i"): [{"path": "module/file.py", "kind": {"type": "update"}}]}
+                modern = "item/fileChange/requestApproval"
+                reply, reason = codex_runner.patch_response(modern, params, patches, self.t, env)
+                self.assertEqual(reply, "accept", reason)
+                self.assertEqual(codex_runner.patch_response(modern, params, patches, self.t, env)[0], "decline")
+                legacy = {"fileChanges": {"other.py": {"type": "update", "move_path": "new.py"}}}
+                reply, reason = codex_runner.patch_response("applyPatchApproval", legacy, {}, self.t, env)
+                self.assertEqual(reply, "approved", reason)
                 cards = store.state["permissions"]
                 self.assertEqual([p["input"]["file_path"] for p in cards], ["module/file.py", "other.py", "new.py"])
                 self.assertTrue(all(p["state"] == "allowed" for p in cards))

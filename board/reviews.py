@@ -282,7 +282,7 @@ def spawn_review(tid, msg, kind):
                           if v.get("reviewOf") == tid and v.get("reviewKind") == kind
                           and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
             rt = store.state["threads"].get(child)
-        if rt and local and (rt.get("cloud") or rt.get("cwd") != local):
+        if rt and local and (rt.get("cloud") or rt.get("cwd", local) != local):
             rt = None
         if rt and rt.get("reviewPassed") and not (t.get("reviewFix") or {}).get(kind):
             msg.update(state="answered", answeredAt=store.now(), reviewThread=child, answer=f"{kind} already passed in {child}.")
