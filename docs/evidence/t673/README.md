@@ -188,3 +188,31 @@ then changed the dismiss width to 20px; the actual browser test failed with
 `AssertionError: 20 not greater than 40` (control-mutations/dismiss-width.log).
 The worktree was reset to 20f9c523, its production diff verified empty, and removed
 before committing task evidence. No mutant was pushed or added to task history.
+
+
+## Permission caller and intake replacements
+
+`test_caller_check.py` now uses actual child/grandchild TCP callers, real
+PID/start-time identity records, the production permission routes and persisted
+SQLite/refusal logs. Retry, changed-proof, cross-thread, stale-run, main/intake
+identity and restart-style process-record guarantees no longer stub persistence.
+The former synthetic intake-start test is replaced by actual HTTP admission while
+ORCH is busy: two provider-boundary executables make startup permission requests,
+production intake launches a distinct child, and both process/run identities are
+persisted. Actual stop-all cancels both. No native provider session/fork lineage
+is claimed. Fixture cleanup also stops/reaps an intake child after assertion
+failure. The combined caller/rename/refusal run passed 17 tests and 69 subtests
+in 63.91s; lint, typing, JavaScript and encoding checks passed.
+
+Removing intake's production PID/start-time registration in a detached worktree
+caused the startup scenario to fail because its real durable intake identity was
+missing. Both startup HTTP requests still returned 200 via the alternate live
+process lookup: the receipt demonstrates a persistence blind spot, not rejection
+of both requests. See caller-mutations/intake-pid.log. All mutated/copied files
+were restored, the production diff verified empty, and the worktree removed
+before committing task changes.
+
+The preceding complete local core run after the ACP isolation repair passed:
+3967 tests, 4839 subtests, 21 existing skips and six expected failures in 523.69s.
+It predates these caller replacements and collected the five subsequently removed
+source/HTML checks; it is not a full-suite receipt for this new head.

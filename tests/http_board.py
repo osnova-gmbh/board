@@ -38,7 +38,13 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
                 command = json.loads(path.read_text(encoding="utf-8"))
                 if command["op"] == "register":
                     with store.lock:
-                        store.state["threads"][command["thread"]].update(pid=command["pid"], run="running")
+                        from board import peers
+                        thread = store.state["threads"][command["thread"]]
+                        identity = dict(pid=command["pid"], pidStarted=peers.started(command["pid"]))
+                        if command.get("intake"):
+                            thread.setdefault("intakeLane", {})["cur"] = dict(identity, run=command["intake"], msgs=[])
+                        else:
+                            thread.update(identity, run="running")
                 elif command["op"] != "flush":
                     raise ValueError(command)
                 store.flush()
@@ -50,6 +56,11 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
         server.shutdown()
         worker.join(timeout=5)
         server.server_close()
+        from board import intake
+        intake_proc = intake._proc.get("p")
+        intake.stop("test fixture shutdown")
+        if intake_proc is not None:
+            intake_proc.wait(timeout=5)
         for proc in list(store.procs.values()):
             runs.kill_tree(proc)
             proc.wait(timeout=5)
@@ -57,10 +68,15 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
         faulthandler.cancel_dump_traceback_later()
 '''
 CALLER = r'''
-import http.client, json, sys
+import http.client, json, subprocess, sys
 print("ready", flush=True)
 for line in sys.stdin:
     request = json.loads(line)
+    if request.pop("descendant", False):
+        child = subprocess.run([sys.executable, "-I", "-c", sys.argv[1]], input=json.dumps(request) + "\n",
+                               capture_output=True, text=True, encoding="utf-8", timeout=65, check=True)
+        print(child.stdout.strip().splitlines()[-1], flush=True)
+        continue
     client = http.client.HTTPConnection("127.0.0.1", request["port"], timeout=60)
     try:
         client.request("POST", request["path"], json.dumps(request["body"]), request["headers"])
@@ -197,18 +213,18 @@ class HTTPBoard(unittest.TestCase):
         temporary.replace(path)
         self.assertEqual(json.loads(self.line(self.proc)), {"ok": True})
 
-    def caller(self, tid=None):
-        proc = self.process(CALLER)
+    def caller(self, tid=None, *, intake=None):
+        proc = self.process(CALLER, CALLER)
         self.assertEqual(self.line(proc).strip(), "ready")
         if tid:
-            self.command(op="register", thread=tid, pid=proc.pid)
+            self.command(op="register", thread=tid, pid=proc.pid, intake=intake)
         return proc
 
-    def post_as(self, proc, path, body, *, cookie=False, expected=200):
+    def post_as(self, proc, path, body, *, cookie=False, expected=200, descendant=False):
         headers = {"Origin": self.origin, "Content-Type": "application/json"}
         if cookie:
             headers["Cookie"] = self.cookie
-        proc.stdin.write(json.dumps({"port": self.port, "path": path, "body": body, "headers": headers}) + "\n")
+        proc.stdin.write(json.dumps({"port": self.port, "path": path, "body": body, "headers": headers, "descendant": descendant}) + "\n")
         proc.stdin.flush()
         code, result = json.loads(self.line(proc))
         self.assertEqual(code, expected, result)

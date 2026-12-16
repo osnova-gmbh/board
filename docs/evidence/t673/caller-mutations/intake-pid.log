@@ -1,0 +1,23 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ IntakeStartup.test_actual_intake_child_can_ask_at_startup_next_to_the_busy_main_run _
+
+self = <test_caller_check.IntakeStartup testMethod=test_actual_intake_child_can_ask_at_startup_next_to_the_busy_main_run>
+
+    def test_actual_intake_child_can_ask_at_startup_next_to_the_busy_main_run(self):
+        self.request('/api/send', {'thread': 'ORCH', 'text': 'Main work FAKE-SLOW 120', 'request_id': 'main'})
+        self.until(self.records, bool)
+        self.request('/api/send', {'thread': 'ORCH', 'text': 'Independent intake work FAKE-SLOW 120', 'request_id': 'intake'})
+        records = self.until(self.records, lambda rows: len(rows) == 2)
+        self.assertEqual([row['status'] for row in records], [200, 200], records)
+>       saved = self.until(self.snapshot, lambda state: bool(state['threads']['ORCH'].get('intakeLane', {}).get('cur', {}).get('pid')))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_caller_check.py:120: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_caller_check.py:112: in until
+    self.fail(f'intake did not reach expected state: {value}')
+E   AssertionError: intake did not reach expected state: {'logCarry': {'ORCH': {'commanded': False, 'cost': None, 'errored': False, 'final': None, 'finished': False, 'inReport': [], 'live': ['tick 1', 'tick 2', 'tick 3', 'tick 4', 'tick 5', 'tick 6', 'tick 7', 'tick 8', 'tick 9', 'tick 10', 'tick 11', 'tick 12', 'tick 13', 'tick 14', 'tick 15', 'tick 16', 'tick 17', 'tick 18', 'tick 19', 'tick 20', 'tick 21', 'tick 22', 'tick 23', 'tick 24'], 'offset': 3603, 'pending': {}, 'refused': {}, 'remotePending': False, 'run': '95d42278', 'sessionA': '', 'sessionB': '', 'tokens': {'agentTurns': 0, 'lastCum': {}, 'since': None, 'total': None, 'turns': 0, 'use': {}, 'useOk': True}, 'told': True, 'tools': [], 'uses': {}}}, 'threads': {'ORCH': {'bridge': 'http', 'claimsDone': False, 'complete': False, 'cwd': '/tmp/board-http-c9skm2i_', 'driver': 'board', 'engine': 'claude', 'goal': 'g', 'id': 'ORCH', 'intakeLane': {'ccid': '', 'cur': {'at': '2026-12-16T13:37:31Z', 'fork': '', 'log': '/tmp/board-http-c9skm2i_/logs/ORCH_intake-393ffe92.jsonl', 'made': [], 'msgs': ['197adfbff5'], 'run': '393ffe92'}, 'log': [], 'mainRun': '95d42278'}, 'kind': 'probe', 'lastOutputAt': '2026-12-16T13:38:18Z', 'log': '/tmp/board-http-c9skm2i_/logs/ORCH-95d42278.jsonl', 'logOffset': 3603, 'logOffsetRun': '95d42278', 'pid': 104693, 'pidStarted': 722759, 'run': 'running', 'runId': '95d42278', 'runner': False, 'status': 'working', 'title': 'orchestrator'}, 'T5': {'cwd': '/tmp/board-http-c9skm2i_', 'driver': 'board', 'goal': 'g', 'hold': {'by': 'user', 'why': 'test hold'}, 'id': 'T5', 'run': 'idle', 'status': 'need', 'title': 'the work'}, 'T6': {'cwd': '/tmp/board-http-c9skm2i_', 'driver': 'board', 'goal': 'g', 'hold': {'by': 'user', 'why': 'test hold'}, 'id': 'T6', 'run': 'idle', 'status': 'need', 'title': 'other work'}}, 'permissions': [], 'messages': [{'at': '2026-12-16T13:37:18Z', 'id': '794189fd1c', 'live': 'tick 1\ntick 2\ntick 3\ntick 4\ntick 5\ntick 6\ntick 7\ntick 8\ntick 9\ntick 10\ntick 11\ntick 12\ntick 13\ntick 14\ntick 15\ntick 16\ntick 17\ntick 18\ntick 19\ntick 20\ntick 21\ntick 22\ntick 23\ntick 24', 'ref': 'flbgtey6', 'sendKey': 'b424b0a27e459d2aa665d88113896c2d9f87c6d1b7bd1ef29a9f33500de79137', 'startedAt': '2026-12-16T13:37:18Z', 'state': 'running', 'text': 'Main work FAKE-SLOW 120', 'thread': 'ORCH'}, {'at': '2026-12-16T13:37:19Z', 'id': '197adfbff5', 'lane': 'intake', 'live': 'tick 1\ntick 2\ntick 3\ntick 4\ntick 5\ntick 6\ntick 7\ntick 8\ntick 9\ntick 10\ntick 11\ntick 12\ntick 13\ntick 14\ntick 15\ntick 16\ntick 17\ntick 18\ntick 19\ntick 20', 'ref': 'ew6bppv5', 'sendKey': 'e0797719e4f4910a18d75ef2f90e0faed536cc5120c32f1bf2a9ed68f6a42c1f', 'startedAt': '2026-12-16T13:37:31Z', 'state': 'intake', 'text': 'Independent intake work FAKE-SLOW 120', 'thread': 'ORCH'}]}
+=========================== short test summary info ============================
+FAILED tests/test_caller_check.py::IntakeStartup::test_actual_intake_child_can_ask_at_startup_next_to_the_busy_main_run
+1 failed in 76.46s (0:01:16)
