@@ -18,3 +18,5 @@ BOARD_POLICY=strict /tmp/t800-review-venv/bin/python -I tests/test_signals_telem
 ```
 
 The browser runner executes all tests/browser with `-vs --tb=long -p no:cacheprovider`; observes only test_board at line 457 to fsync its initiating exception before unchanged screenshot line 458, and separately retains screenshot-handler exceptions. It adds diagnostic Python overhead and does not fabricate an initiating exception if no failure occurs.
+
+Native Windows run discovered and head-bound: **49728065054**, workflow_dispatch on fix/readable-review-approval-20261216, head **3d7d34599ad4e707eea7b355d763ceac8ebbfedb**, in progress on the existing windows-latest full-backend workflow. windows-runs.json/windows-status.json retain actual metadata. No Windows claim is credited until completion/log review. The workflow command is `uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider`.

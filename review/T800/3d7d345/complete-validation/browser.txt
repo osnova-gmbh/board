@@ -34,3 +34,9 @@ the board: http://127.0.0.1:32945
 PASSED
 tests/browser/test_markdown.py::test_live_markdown[1440] made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:38279
+PASSED
+tests/browser/test_markdown.py::test_live_markdown[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:38091
+PASSED
+tests/browser/test_ui_e2e.py::test_board made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:55331
