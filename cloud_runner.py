@@ -365,7 +365,9 @@ def skills_loaded(check, lines):
     not."""
     expect = " ".join(str(check.get("expect") or "").split())
     if not expect:
-        return "the first sentence of " + str(check.get("skill")) + " was not found on this PC (BOARD_CORE_PLUGIN)"
+        skill_name = str(check.get("skill") or "")
+        env_hint = "BOARD_BOARD_PLUGIN" if skill_name.startswith("board:") else "BOARD_CORE_PLUGIN"
+        return f"the first sentence of {skill_name} was not found on this PC ({env_hint})"
     tools, reply, ended = first_turn(lines)
     if not ended:
         return "the session's first turn never ended"
