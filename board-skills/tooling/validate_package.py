@@ -118,6 +118,8 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
 
 def _unquote_yaml_scalar(raw: str) -> str:
     value = raw.strip()
+    if not value.startswith(('"', "'")):
+        value = re.split(r"\s+#", value, maxsplit=1)[0].strip()
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
         quote = value[0]
         inner = value[1:-1]

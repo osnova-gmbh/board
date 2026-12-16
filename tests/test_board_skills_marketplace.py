@@ -183,7 +183,7 @@ def test_foundation_tooling_rejects_invalid_behavioral_cases(
     assert expected_error in result.stderr
 
 
-@pytest.mark.parametrize("value", ["null", "~", "42", "1.5", "true", "false"])
+@pytest.mark.parametrize("value", ["null", "~", "42", "1.5", "true", "false", "null # comment", "42 # comment", "false # comment"])
 @pytest.mark.parametrize("field", ["id", "prompt", "expected"])
 @pytest.mark.parametrize("quoted", [False, True])
 def test_fallback_case_string_values(tmp_path: Path, value: str, field: str, quoted: bool) -> None:
