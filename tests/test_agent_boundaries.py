@@ -263,8 +263,7 @@ class FileHookApprovals(Base):
             card = store.state["permissions"][-1]
             self.assertEqual(card["state"], "waiting")
             self.assertEqual(card["input"], {key: payload["input"][key]})
-            saved = config.STATE_FILE.read_text(encoding="utf-8")
-            self.assertNotIn(private, saved)
+            self.assertFalse(config.STATE_FILE.exists())
             persisted = store.board_store().read_state()
             self.assertNotIn(private, json.dumps(persisted))
             disk_card = persisted["permissions"][-1]
