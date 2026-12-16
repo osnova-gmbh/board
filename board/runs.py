@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 from functools import wraps
+from typing import Any
 from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import local_worktree, quiet, skills_check
@@ -1000,7 +1001,15 @@ def _size(path):
         return 0
 
 
-def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
+def _read_run(
+    tid: str,
+    msg: dict[str, Any],
+    pid: int,
+    log_path: str | pathlib.Path,
+    act: RunActivity,
+    watch: steer.ReplyWatch,
+    resume: bool = False,
+) -> None:
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     call_id = call_kind = ""
@@ -1010,7 +1019,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
     cloud_run = bool(store.state["threads"][tid].get("cloud"))
     cloud_driver = engines.get(engines.CLOUD)
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
-    expected = skills_check.claude_plugins(msg.get("text")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
+    expected = skills_check.claude_plugins(str(msg.get("text") or "")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
     turn = skills_check.TurnOne()
     start, carry = resume_point(tid, run_id, log_path) if resume else (0, None)
     if carry is not None:
@@ -1257,6 +1266,27 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
     # lock: it runs git and gh, and only for a thread with a passed review)
     passed_now = set() if msg.get("review") else reviewgate.still_passed(tid, store.state["threads"].get(tid) or {})
     with store.lock:
+        t_snap = store.state["threads"].get(tid) or {}
+        is_cloud_thread = bool(t_snap.get("cloud"))
+        src_cloud_snap = cloud.provider(t_snap) if is_cloud_thread else ""
+        src_eng_snap = "cloud" if src_cloud_snap == engines.CLAUDE else (src_cloud_snap or str(t_snap.get("engine") or engines.CLAUDE))
+    need_cloud_probe = False
+    if is_cloud_thread and msg.get("state") != "stopped" and not msg.get("stalled"):
+        clean_answer = (
+            bool(final and textrules.split_closing(final).strip())
+            and not errored
+            and not (final or "").startswith("the run ended with an error:")
+            and not msg.get("ungated")
+            and not msg.get("limit")
+            and not msg.get("account")
+            and not limits.notice(final)
+            and not continuity.classify_trailing(src_eng_snap, final)
+            and not (expected and not all(turn.verified(name) for name in expected))
+        )
+        need_cloud_probe = not clean_answer
+    # Probe subscription cloud availability outside store.lock (runs CLI subprocess checks).
+    cloud_ready: frozenset[str] | None = cloud.available_providers() if need_cloud_probe else None
+    with store.lock:
         t = store.state["threads"][tid]
         # the thread's current run is the one the board holds (or, held by none, the one the state names). A second
         # run of the same thread that ends (13 Dec: started twice by a race) must not take the current run's process
@@ -1453,13 +1483,14 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             status.show_need(tid, t, msg, check_latest=False)
         moved = bool(not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
-            "until": limits.until(msg.get("limit"))}))
+            "until": limits.until(msg.get("limit"))}, available_cloud=cloud_ready))
         if not moved and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review that ended without a verdict because its engine failed starts again on another engine (Claude
             # first), whether or not continuity is on; the engine is out for reviews until its reset
             moved = reviews.engine_fallback(tid, t, msg, account or ({"engine": eng, "kind": "limit",
                     "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
-                    "until": limits.until(msg.get("limit"))} if msg.get("limit") else {}), eng)
+                    "until": limits.until(msg.get("limit"))} if msg.get("limit") else {}), eng,
+                    available_cloud=cloud_ready)
         if unresolved:
             t["needs"] = cloudturns.WAIT
             t.pop("autoContinue", None)
