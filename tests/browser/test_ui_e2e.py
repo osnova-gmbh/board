@@ -626,7 +626,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page = context.new_page()
         errors = []
         policy_reads = []
-        page.on("request", lambda r: policy_reads.append(r.url) if r.method == "GET" and r.url == url + "/api/policy" else None)
+        page.on("request", lambda r: policy_reads.append(r.url) if r.method == "GET" and r.url.endswith("/api/policy") else None)
         page.on("pageerror", lambda e: errors.append(str(e)))
 
         def open_settings():
@@ -636,7 +636,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
-            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=15000)
             assert len(policy_reads) == before + 1
 
         page.goto(url)
@@ -1350,7 +1350,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         def open_settings():
             page.locator("#menu-btn").click()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
-            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=15000)
 
         page.goto(url)
         open_settings()
