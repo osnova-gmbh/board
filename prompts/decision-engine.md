@@ -29,7 +29,8 @@ with real reasons. No fixed "keep going" text is ever sent again.
    - `continue`: one precise next instruction written for this thread, naming the concrete next step and how to check
      it. Never a generic "keep going".
    - `review`: an independent review of a named kind (security, quality, architecture, approach), with the reason.
-   - `ask-user`: a short question in plain words plus 2–3 OPTION buttons, when only the user may decide
+   - `ask-user`: a short question in plain words plus usually 3 OPTION buttons (up to 6 when distinct choices
+     genuinely help, primary recommended action first), when only the user may decide
      (the `USER_ONLY` list, money, business choices) or the authority file doesn't cover it.
    - `complete`: the goal looks reached. Mark the thread complete so the user confirms with "move to done".
      Don't send it more work.
@@ -37,7 +38,7 @@ with real reasons. No fixed "keep going" text is ever sent again.
      Stop, and tell the user in one line why it's stuck and what would unblock it.
 4. **Output contract**, parsed like `parse_decision`:
    `DECISION: continue | review | ask-user | complete | pause`, `REASON:` (one short sentence: the authority rule or the evidence),
-   `MESSAGE:` (for continue), `REVIEW:`, `ASK USER:`, `OPTION: label | message` (2–3, for ask-user; the label is 2–4 plain words, at most 30 characters), `NOTIFY:` (optional).
+   `MESSAGE:` (for continue), `REVIEW:`, `ASK USER:`, `OPTION: label | message` (prefer 3, up to 6 when distinct choices help, primary recommended action first; the label is 2–4 plain words, at most 30 characters), `NOTIFY:` (optional).
 
 ## Hard rules (keep or tighten what exists)
 
