@@ -15,3 +15,8 @@ CI watch output is retained verbatim; Windows and ui-gate jobs are skipped for t
 Full local Linux non-browser suite completed: **3860 passed, 2 skipped, 6 xfailed, 4750 subtests passed in 384.61s**. No unexpected failure or setup error in this run. This does not resolve or erase earlier 782357e timing failures: guard-reads test 1.4172628849999s versus 1.0s at tests/test_guard_reads_prohibitions.py:321, and test_board's 6000ms exception-handler screenshot timeout at tests/browser/test_ui_e2e.py:458 with initiating exception unknown. Those full runs remain unclean historical verification limits; neither is attributed to T798/T799. Current passing Linux coverage is not native Windows coverage.
 
 Assessment update/F2 carry-forward was attempted once through documented /api/send discovery/session protocol (assessment-message.txt). Session acquisition again failed at http://127.0.0.1:7820 with URLError `<urlopen error [Errno 111] Connection refused>`, before POST; delivery.txt retained for ORCH. No alternate route or duplicate implementation task. Existing accepted F1/F2 routing at older head remains separate from this undelivered correction-head update.
+
+
+## Completed correction assessment
+
+See [final-assessment.md](final-assessment.md): CONCERNS at 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c; F1 resolved in tested path, F2 persists. Full Linux backend 3860 passed (2 skipped, 6 xfailed), all 36 browser tests passed. Native Windows claims remain unverified from narrative-only evidence. Original timing caveats, exact owners and documented delivery failure retained. No implementation or landing work remains assigned to T800.
