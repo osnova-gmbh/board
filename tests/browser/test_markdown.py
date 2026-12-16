@@ -1,0 +1,103 @@
+"""Live Markdown rendering through Board's real disk, HTTP, Chat and Screens."""
+import json
+import os
+
+import pytest
+from playwright.sync_api import expect, sync_playwright
+
+from test_ui_e2e import OUT, build, capture, server
+
+MARKDOWN = '''# Compact heading
+## Section
+### Detail
+#### Small detail
+
+**bold** *italic* _also italic_ ~~removed~~ foo_bar_baz `inline`
+
+- first item
+  continuation
+  3. nested item
+     + deep item
+- second item
+
+> quoted text
+> - quoted list
+
+---
+
+```python
+print("safe <script>")
+```
+
+| Left | Center | Right |
+| :--- | :---: | ---: |
+| **cell** | middle | 12 |
+
+[source](board/web.py#L67) #T509 [web](https://example.com)
+<script>window.markdownXss=1</script>
+[bad](javascript:alert(1)) <img src=x onerror="window.markdownXss=2">
+'''
+
+
+def assert_markdown(scope):
+    expect(scope.locator('.md-h1')).to_have_text('Compact heading')
+    expect(scope.locator('.md-h4')).to_have_text('Small detail')
+    expect(scope.locator('em')).to_have_count(2)
+    expect(scope.locator('del')).to_have_text('removed')
+    expect(scope.locator('ul ol ul li')).to_contain_text('deep item')
+    expect(scope.locator('blockquote li')).to_contain_text('quoted list')
+    expect(scope.locator('pre code')).to_have_text('print("safe <script>")')
+    expect(scope.locator('th.md-align-center')).to_have_text('Center')
+    expect(scope.locator('td.md-align-right')).to_have_text('12')
+    expect(scope.locator('[data-fpath="board/web.py#L67"]')).to_have_text('source')
+    expect(scope.locator('[data-go="T509"]')).to_have_text('#T509')
+    expect(scope.locator('script,img,[href^="javascript:"]')).to_have_count(0)
+    expect(scope).to_contain_text('foo_bar_baz')
+
+
+@pytest.mark.parametrize('width', [1440, 390])
+def test_live_markdown(tmp_path, width):
+    build(tmp_path)
+    path = tmp_path / 'state.json'
+    state = json.loads(path.read_text())
+    state['threads'] = {k: v for k, v in state['threads'].items() if k in ('ORCH', 'T509')}
+    state['permissions'] = []
+    state['messages'] = [dict(id='markdown', thread='T509', state='answered', at='2026-01-01T00:00:00Z',
+                              answeredAt='2026-01-01T00:01:00Z', text='Render this report', title='Markdown report',
+                              summary=MARKDOWN, answer=MARKDOWN)]
+    state['threads']['T509'].update(title='Markdown verification', needs='Review the formatted answer', run='idle')
+    path.write_text(json.dumps(state))
+    OUT.mkdir(parents=True, exist_ok=True)
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+        context = browser.new_context(base_url=url, viewport={'width': width, 'height': 1000},
+                                      record_video_dir=OUT / 'markdown-videos')
+        page = context.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto('/')
+        page.locator('[data-t="T509"] .row-name').click()
+        for dark in (False, True):
+            page.locator('html').evaluate('(el, dark) => el.classList.toggle("dark", dark)', dark)
+            summary = page.locator('#conv .sum-body')
+            assert_markdown(summary)
+            detail = page.locator('#conv details.full')
+            detail.locator('summary').click()
+            assert_markdown(detail)
+            capture(page, [], f'markdown-chat-{width}-{dark}.png', 'Markdown Chat')
+            detail.locator('summary').click()
+            page.locator('#panel-view').click()
+            card = page.locator('#scr-feed section[data-key]').filter(has=page.locator('[data-scr-open="T509"]'))
+            # The selected thread may follow the orchestrator in the feed.
+            card.scroll_into_view_if_needed()
+            assert_markdown(card.locator('.scr-body'))
+            assert card.locator('.scr-body').evaluate('(el)=>el.clientHeight <= parseFloat(getComputedStyle(el).fontSize)*17+1')
+            card.locator('.scr-full > summary').click()
+            assert_markdown(card.locator('.scr-fulltext'))
+            capture(page, [], f'markdown-screens-{width}-{dark}.png', 'Markdown Screens')
+            assert page.evaluate('window.markdownXss') is None
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            card.locator('[data-scr-open="T509"]').click()
+        assert not errors
+        context.close()
+        browser.close()

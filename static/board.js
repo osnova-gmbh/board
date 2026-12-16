@@ -117,7 +117,7 @@
   // Parse source tokens before generating HTML: raw HTML is always text, never markup.
   const md=s=>{
     const src=String(s??"");
-    const plain=t=>linkBare(esc(t)).replace(/(^|[^\w])#(T\d+)\b/g,'$1<a href="/#$2" data-go="$2">#$2</a>');
+    const plain=t=>linkBare(esc(t)).replace(/<a href="([^"]+)" target="_blank" rel="noopener noreferrer">([^<]+)<\/a>/g,(all,u,label)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${label}</a>`:all).split(/(<a\b[^>]*>[\s\S]*?<\/a>)/g).map((part,i)=>i%2?part:part.replace(/(^|[^\w])#(T\d+)\b/g,'$1<a href="/#$2" data-go="$2">#$2</a>')).join('');
     const format=(text,depth=0)=>{
       if(depth>32) return esc(text);
       let out="", i=0, buf="";
@@ -1772,7 +1772,10 @@
     let best=null; for(const m of threadMsgs(tid)){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
     if(!best||String(m.answeredAt||m.at||"")>=String(best.answeredAt||best.at||"")) best=m; } return best; };
   // Keep block structure intact; the card viewport bounds previews, full answer stays available.
-  const scrBody=(s,n=240)=>{ const text=String(s||""); return text?[text.slice(0,n*12)]:[]; };
+  const scrBody=(s,n=240)=>{ const text=String(s||"");
+    if(/^(?: {0,3}(?:#{1,4}\s|[-*+]\s|\d+[.)]\s|>|`{3,}|~{3,}|\|)|\s*[-*_]{3,}\s*$)/m.test(text)) return [text.slice(0,n*12)];
+    return text.split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3).map(l=>l.length>n?l.slice(0,n-1).replace(/\s+\S*$/,"")+"…":l);
+  };
   // the board's fixed "the goal looks reached: accept as done" is no news: the tag and the accept button say it
   const FIXED_NEED=/^the goal looks reached\b/i;
   // a message that deletes or removes something (the same list as DESTRUCTIVE in board/buttons.py)
