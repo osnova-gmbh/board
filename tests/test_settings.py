@@ -112,9 +112,9 @@ class Rules(WithSettings):
         self.use()
         # A checkout path is repeated in permissions and every hook. Keep the 12,000 regression budget on a
         # real temporary installation outside the checkout; exercise a long installation against Windows' limit.
-        with tempfile.TemporaryDirectory(prefix="board-cmd-") as folder:
-            for name in ("short", "long checkout " + "x" * 90):
-                with self.subTest(installation=name):
+        with tempfile.TemporaryDirectory(prefix="b-") as folder:
+            for name in ("", "long checkout " + "x" * 90):
+                with self.subTest(installation=name or "short"):
                     home = pathlib.Path(folder) / name
                     for source in (*agents.RUNTIME_FILES, "prompts/orchestrator-prompt.md"):
                         target = home / source
@@ -129,7 +129,7 @@ class Rules(WithSettings):
                     self.assertNotIn("--append-system-prompt", args)
                     prompt = pathlib.Path(args[args.index("--append-system-prompt-file") + 1])
                     self.assertIn("ORCHESTRATOR", prompt.read_text(encoding="utf-8"))
-                    if name == "short":
+                    if not name:
                         self.assertLess(sum(len(a) + 3 for a in args), 12000)
                     # Popen serializes argv with list2cmdline on Windows. CreateProcessW counts UTF-16 code
                     # units, including the terminating NUL, rather than the old per-argument estimate.
