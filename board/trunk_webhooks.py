@@ -1,0 +1,1396 @@
+"""Trunk Merge Queue webhooks (Svix HMAC-SHA256) and offline REST reconciler.
+
+Hybrid Ramp / Trunk pattern for both local and cloud threads:
+  1. Event-driven fast path: POST /webhooks/trunk verifies Svix signatures
+     (svix-id, svix-timestamp, svix-signature; 300s replay window; constant-time
+     compare; fail closed when unconfigured or invalid), deduplicates deliveries
+     idempotently by svix-id and PR/head/action state, and handles:
+       - pull_request.queued: record queued state so the owning thread sits in
+         waiting (not needs you).
+       - pull_request.removed / pull_request.failed / ejection: extract the
+         failure reason and temporary testing PR URL/number, then wake the
+         owning thread (or escalate to ORCH if already done or bloated).
+       - pull_request.merged: mark the PR merged on the owning thread and
+         immediately trigger startwhen/waits checks without waiting for a poll.
+  2. Offline safety net: on startup and every trunk_reconcile_minutes (default
+     15 min), ONLY when threads have tracked open queued PRs, query canonical
+     PR/check/comment status via gh (and optional Trunk API) to self-heal
+     webhooks missed while Board was offline.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+import json
+import os
+import re
+import threading
+import time
+from collections.abc import Callable
+from typing import Any
+
+from . import config, events, fence, ghcalls, ownbranches, policy, rounds, startwhen, store, textrules, threads, waits
+
+REPLAY_WINDOW_S = 300
+DEFAULT_RECONCILE_MINUTES = 15
+DEFAULT_MAX_THREAD_TURNS = 40
+MAX_DELIVERIES_KEPT = 2000
+MAX_PR_EVENTS_KEPT = 2000
+DELIVERY_TTL_S = 7 * 86400
+RECONCILE_TIMEOUT_S = 30
+
+TRUNK_PARK_WHY = "waiting for Trunk Merge Queue"
+
+_PR_URL_RE = re.compile(r"https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)\b", re.I)
+_TRUNK_URL_RE = re.compile(r"https://app\.trunk\.io/[^\s)\]>\"']+", re.I)
+_TEMP_PR_TEXT_RE = re.compile(
+    r"(?i)(?:testing\s+(?:on\s+)?PR|temp(?:orary)?\s+(?:testing\s+)?PR|draft\s+PR|trunk-merge/pr-\d+[^\n]*?#)"
+    r"\s*(?:\[#(\d+)\]\((https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/pull/\d+)\)|#(\d+))"
+)
+_HASH_PR_RE = re.compile(r"(?<!\w)#(\d{1,7})\b")
+_TRUNK_CHECK_RE = re.compile(r"(?i)^(?:trunk-merge|trunk merge queue\b)")
+_TRUNK_REMOVED_TEXT_RE = re.compile(
+    r"(?i)(?:removed from the merge queue|failed to merge|could not be merged|ejected from|merge queue failure|❌)"
+)
+_TRUNK_QUEUED_TEXT_RE = re.compile(
+    r"(?i)(?:running tests on this pull request|waiting to start tests|submitted to the merge queue|queued for merge|testing on PR|🧪|⏳)"
+)
+_TRUNK_MERGED_TEXT_RE = re.compile(r"(?i)(?:this pull request was merged|merged successfully|successfully merged|😎)")
+_TRUNK_AUTHORS = frozenset({"trunk-io", "trunk-io[bot]", "trunk[bot]"})
+_FAIL_CONCLUSIONS = frozenset({"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR", "STALE"})
+_ACTIVE_STATUSES = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "RUNNING", "WAITING", "REQUESTED"})
+
+_MERGED_EVENTS = frozenset({
+    "pull_request.merged",
+    "pr.merged",
+    "merge_queue.pull_request.merged",
+    "merged",
+})
+_REMOVED_EVENTS = frozenset({
+    "pull_request.removed",
+    "pull_request.failed",
+    "pull_request.ejected",
+    "pull_request.dequeued",
+    "pull_request.canceled",
+    "pull_request.cancelled",
+    "pull_request.test_failed",
+    "pull_request.testing_failed",
+    "pr.removed",
+    "pr.failed",
+    "pr.ejected",
+    "merge_queue.pull_request.removed",
+    "merge_queue.pull_request.failed",
+    "merge_queue.pull_request.ejected",
+    "removed",
+    "failed",
+    "ejected",
+})
+_QUEUED_EVENTS = frozenset({
+    "pull_request.queued",
+    "pull_request.entered_queue",
+    "pull_request.enqueued",
+    "pull_request.submitted",
+    "pull_request.testing",
+    "pull_request.pending",
+    "pr.queued",
+    "pr.submitted",
+    "merge_queue.pull_request.queued",
+    "queued",
+})
+
+_reconcile_busy = threading.Lock()
+_process_lock = threading.Lock()
+
+
+def _default_view(repo: str, pr: int) -> dict[str, Any] | None:
+    """Read canonical PR state, checks, and comments from GitHub via ghcalls."""
+    data = ghcalls.json_call(
+        "trunk_webhooks",
+        [
+            "pr", "view", str(pr), "-R", repo, "--json",
+            "number,state,headRefName,headRefOid,url,mergedAt,mergeCommit,comments,statusCheckRollup",
+        ],
+        timeout=RECONCILE_TIMEOUT_S,
+        ttl=0,
+    )
+    return data if isinstance(data, dict) else None
+
+
+# Tests may replace VIEW(repo, pr) -> dict | None, CLOCK() -> float, and REPO_OF(cwd) -> str.
+VIEW: Callable[[str, int], dict[str, Any] | None] = _default_view
+CLOCK: Callable[[], float] = time.time
+REPO_OF: Callable[[str], str] = policy.repo_identity
+BRANCHES: Callable[[str], frozenset[str]] = ownbranches.of
+RECONCILE_BACKGROUND = True
+
+
+def _box() -> dict[str, Any]:
+    """Persistent state box under store.state['trunkWebhooks']. Call under store.lock."""
+    b = store.state.setdefault("trunkWebhooks", {})
+    if not isinstance(b, dict):
+        b = {}
+        store.state["trunkWebhooks"] = b
+    for key in ("deliveries", "prEvents", "tracked"):
+        if not isinstance(b.get(key), dict):
+            b[key] = {}
+    return b
+
+
+def webhook_secret(settings: dict[str, Any] | None = None) -> str:
+    """Configured Svix webhook secret from env BOARD_TRUNK_WEBHOOK_SECRET or board-settings.json."""
+    env_val = (os.environ.get("BOARD_TRUNK_WEBHOOK_SECRET") or "").strip()
+    if env_val:
+        return env_val
+    cfg = config.settings() if settings is None else settings
+    if not isinstance(cfg, dict):
+        return ""
+    direct = cfg.get("trunk_webhook_secret")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    for section_key, field_key in (("trunk_webhooks", "secret"), ("merge_queue", "webhook_secret"), ("merge_queue", "trunk_webhook_secret")):
+        sec = cfg.get(section_key)
+        if isinstance(sec, dict):
+            val = sec.get(field_key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    return ""
+
+
+def reconcile_interval_s(settings: dict[str, Any] | None = None) -> float:
+    """Periodic reconciliation interval in seconds (0 disables periodic reconciliation)."""
+    env_raw = os.environ.get("BOARD_TRUNK_RECONCILE_MINUTES")
+    raw: Any = env_raw if (env_raw is not None and env_raw.strip() != "") else None
+    if raw is None:
+        cfg = config.settings() if settings is None else settings
+        if isinstance(cfg, dict):
+            if "trunk_reconcile_minutes" in cfg:
+                raw = cfg.get("trunk_reconcile_minutes")
+            elif isinstance(cfg.get("trunk_webhooks"), dict) and "reconcile_minutes" in cfg["trunk_webhooks"]:
+                raw = cfg["trunk_webhooks"].get("reconcile_minutes")
+            elif isinstance(cfg.get("merge_queue"), dict) and "reconcile_minutes" in cfg["merge_queue"]:
+                raw = cfg["merge_queue"].get("reconcile_minutes")
+    if raw is None:
+        return float(DEFAULT_RECONCILE_MINUTES * 60)
+    if isinstance(raw, bool):
+        return float(DEFAULT_RECONCILE_MINUTES * 60) if raw else 0.0
+    try:
+        mins = float(str(raw).strip())
+    except ValueError:
+        return float(DEFAULT_RECONCILE_MINUTES * 60)
+    return max(0.0, mins * 60.0)
+
+
+def max_thread_turns(settings: dict[str, Any] | None = None) -> int:
+    """Answered turn threshold above which an ejected PR escalates instead of waking the bloated thread."""
+    cfg = config.settings() if settings is None else settings
+    raw = cfg.get("trunk_max_thread_turns") if isinstance(cfg, dict) else None
+    try:
+        val = int(raw) if raw is not None else DEFAULT_MAX_THREAD_TURNS
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_THREAD_TURNS
+    return max(1, val)
+
+
+def _decode_svix_secret(secret: str) -> bytes | None:
+    s = secret.strip()
+    if not s:
+        return None
+    if s.startswith("whsec_"):
+        b64 = s[len("whsec_"):]
+        if not b64:
+            return None
+        try:
+            padded = b64 + "=" * (-len(b64) % 4)
+            key = base64.b64decode(padded, validate=True)
+        except (binascii.Error, ValueError):
+            return None
+        return key if key else None
+    return s.encode("utf-8")
+
+
+def sign_svix(raw_body: bytes, secret: str, *, svix_id: str, svix_timestamp: int | str) -> dict[str, str]:
+    """Build standard Svix headers (svix-id, svix-timestamp, svix-signature) for raw_body."""
+    key = _decode_svix_secret(secret)
+    if not key:
+        raise ValueError("invalid webhook secret")
+    ts_str = str(svix_timestamp).strip()
+    signed = svix_id.encode("utf-8") + b"." + ts_str.encode("utf-8") + b"." + raw_body
+    digest = hmac.new(key, signed, hashlib.sha256).digest()
+    sig = base64.b64encode(digest).decode("ascii")
+    return {
+        "svix-id": svix_id,
+        "svix-timestamp": ts_str,
+        "svix-signature": f"v1,{sig}",
+    }
+
+
+def _get_header(headers: Any, name: str) -> str:
+    """Case-insensitive header lookup supporting both dict and http.client.HTTPMessage."""
+    if hasattr(headers, "get"):
+        val = headers.get(name)
+        if val is not None:
+            return str(val).strip()
+    target = name.lower()
+    if hasattr(headers, "items"):
+        for k, v in headers.items():
+            if str(k).lower() == target:
+                return str(v).strip()
+    return ""
+
+
+def verify_svix_signature(
+    raw_body: bytes,
+    headers: Any,
+    *,
+    secret: str | None = None,
+    now_s: float | None = None,
+    tolerance_s: int = REPLAY_WINDOW_S,
+) -> tuple[bool, str]:
+    """Verify Svix HMAC-SHA256 webhook signature (fail closed).
+
+    Checks:
+      - Secret configured and decodable
+      - svix-id, svix-timestamp, svix-signature headers present
+      - svix-timestamp integer within +/- tolerance_s (default 300s) of now_s
+      - At least one v1,<base64> token matches HMAC-SHA256(key, "{id}.{ts}.{body}") in constant time
+    """
+    sec = webhook_secret() if secret is None else secret
+    key = _decode_svix_secret(sec)
+    if not key:
+        return False, "webhook secret not configured"
+    svix_id = _get_header(headers, "svix-id")
+    svix_ts = _get_header(headers, "svix-timestamp")
+    svix_sig = _get_header(headers, "svix-signature")
+    if not svix_id or not svix_ts or not svix_sig:
+        return False, "missing required svix signature headers"
+    if not re.fullmatch(r"-?\d+", svix_ts):
+        return False, "invalid svix-timestamp"
+    ts_int = int(svix_ts)
+    now_val = CLOCK() if now_s is None else now_s
+    if abs(now_val - ts_int) > tolerance_s:
+        return False, "svix-timestamp outside replay window"
+    signed = svix_id.encode("utf-8") + b"." + svix_ts.encode("utf-8") + b"." + raw_body
+    expected = base64.b64encode(hmac.new(key, signed, hashlib.sha256).digest()).decode("ascii")
+    for token in svix_sig.split():
+        version, sep, candidate = token.partition(",")
+        if sep and version == "v1" and candidate and hmac.compare_digest(candidate, expected):
+            return True, ""
+    return False, "invalid svix signature"
+
+
+def _canonical_action(raw_event: str) -> str:
+    ev = raw_event.strip().lower().replace("-", "_").replace(":", ".")
+    if ev in _MERGED_EVENTS:
+        return "merged"
+    if ev in _REMOVED_EVENTS:
+        return "removed"
+    if ev in _QUEUED_EVENTS:
+        return "queued"
+    if ev.endswith(".merged"):
+        return "merged"
+    if ev.endswith((".removed", ".failed", ".ejected", ".dequeued", ".canceled", ".cancelled")):
+        return "removed"
+    if ev.endswith((".queued", ".enqueued", ".submitted", ".entered_queue")):
+        return "queued"
+    return ""
+
+
+def _extract_repo(obj: Any) -> str:
+    if isinstance(obj, str):
+        s = obj.strip()
+        m = _PR_URL_RE.search(s)
+        if m:
+            return m.group(1)
+        m2 = re.search(r"https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)", s, re.I)
+        if m2:
+            return m2.group(1).removesuffix(".git")
+        if re.fullmatch(r"[\w.-]+/[\w.-]+", s):
+            return s
+        return ""
+    if isinstance(obj, dict):
+        full = obj.get("full_name") or obj.get("fullName") or obj.get("repo") or obj.get("repository")
+        if isinstance(full, str) and re.fullmatch(r"[\w.-]+/[\w.-]+", full.strip()):
+            return full.strip()
+        owner = obj.get("owner")
+        if isinstance(owner, dict):
+            owner = owner.get("login") or owner.get("name")
+        name = obj.get("name")
+        if isinstance(owner, str) and isinstance(name, str) and owner.strip() and name.strip():
+            return f"{owner.strip()}/{name.strip()}"
+        for url_key in ("html_url", "url", "repositoryUrl", "repository_url"):
+            u = obj.get(url_key)
+            if isinstance(u, str):
+                got = _extract_repo(u)
+                if got:
+                    return got
+    return ""
+
+
+def _to_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    s = str(value).strip().lstrip("#")
+    if s.isdigit():
+        n = int(s)
+        return n if n > 0 else None
+    return None
+
+
+def _extract_temp_pr(repo: str, *sources: Any) -> tuple[int | None, str]:
+    """Extract temporary testing PR (number, url) from structured fields or reason text."""
+    temp_num: int | None = None
+    temp_url = ""
+    for src in sources:
+        if isinstance(src, dict):
+            for key in ("temp_pr", "testing_pr", "test_pr", "merge_pr", "draft_pr",
+                        "temporary_pr", "temporary_testing_pr", "testingPullRequest", "tempPullRequest"):
+                val = src.get(key)
+                if isinstance(val, dict):
+                    temp_num = temp_num or _to_int(val.get("number") or val.get("pr_number") or val.get("id"))
+                    u = str(val.get("html_url") or val.get("url") or "").strip()
+                    if u and _PR_URL_RE.search(u):
+                        temp_url = temp_url or u
+                        m = _PR_URL_RE.search(u)
+                        if m and not temp_num:
+                            temp_num = int(m.group(2))
+                elif isinstance(val, str):
+                    m = _PR_URL_RE.search(val)
+                    if m:
+                        temp_url = temp_url or m.group(0)
+                        temp_num = temp_num or int(m.group(2))
+                    else:
+                        temp_num = temp_num or _to_int(val)
+                elif isinstance(val, int) and not isinstance(val, bool):
+                    temp_num = temp_num or (val if val > 0 else None)
+            for key in ("temp_pr_number", "testing_pr_number", "test_pr_number", "testingPrNumber", "tempPrNumber"):
+                temp_num = temp_num or _to_int(src.get(key))
+            for key in ("temp_pr_url", "testing_pr_url", "test_pr_url", "testingPrUrl", "tempPrUrl"):
+                u = str(src.get(key) or "").strip()
+                if u and _PR_URL_RE.search(u):
+                    temp_url = temp_url or u
+                    m = _PR_URL_RE.search(u)
+                    if m and not temp_num:
+                        temp_num = int(m.group(2))
+        elif isinstance(src, str) and src.strip():
+            m = _TEMP_PR_TEXT_RE.search(src)
+            if m:
+                if m.group(1):
+                    temp_num = temp_num or int(m.group(1))
+                if m.group(2):
+                    temp_url = temp_url or m.group(2)
+                if m.group(3):
+                    temp_num = temp_num or int(m.group(3))
+            if not temp_url:
+                for mu in _PR_URL_RE.finditer(src):
+                    num = int(mu.group(2))
+                    if temp_num is None or num == temp_num:
+                        temp_url = mu.group(0)
+                        temp_num = temp_num or num
+                        break
+    if temp_num and not temp_url and repo:
+        temp_url = f"https://github.com/{repo}/pull/{temp_num}"
+    return temp_num, temp_url
+
+
+def parse_event(payload: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a Trunk Merge Queue webhook payload into a canonical event dict."""
+    raw_event = str(payload.get("type") or payload.get("event") or payload.get("event_type") or "").strip()
+    action = _canonical_action(raw_event)
+    raw_data = payload.get("data")
+    data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+    raw_inner = payload.get("payload")
+    inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else {}
+    pr_obj: dict[str, Any] = {}
+    for container in (data, inner, payload):
+        for k in ("pull_request", "pullRequest", "pr"):
+            cand = container.get(k)
+            if isinstance(cand, dict):
+                pr_obj = cand
+                break
+        if pr_obj:
+            break
+
+    repo = ""
+    for candidate in (
+        data.get("repository"), data.get("repo"),
+        inner.get("repository"), inner.get("repo"),
+        payload.get("repository"), payload.get("repo"),
+        pr_obj.get("repository"), pr_obj.get("repo"),
+        pr_obj.get("html_url"), pr_obj.get("url"),
+        data.get("repositoryUrl"), data.get("repository_url"),
+        payload.get("repositoryUrl"), payload.get("repository_url"),
+    ):
+        repo = _extract_repo(candidate)
+        if repo:
+            break
+    if not repo:
+        # Handle {"owner": "...", "repo": "..."} flat layout
+        for container in (data, inner, payload, pr_obj):
+            o = container.get("owner") or container.get("repo_owner")
+            n = container.get("repo_name") or container.get("repo") or container.get("name")
+            if isinstance(o, str) and isinstance(n, str) and o.strip() and n.strip() and "/" not in n:
+                repo = f"{o.strip()}/{n.strip()}"
+                break
+
+    pr_num: int | None = None
+    for candidate in (
+        pr_obj.get("number"), pr_obj.get("pr_number"), pr_obj.get("prNumber"),
+        data.get("pr_number"), data.get("pull_request_number"), data.get("pullRequestNumber"), data.get("number"),
+        inner.get("pr_number"), inner.get("number"),
+        payload.get("pr_number"), payload.get("pull_request_number"), payload.get("number"),
+    ):
+        pr_num = _to_int(candidate)
+        if pr_num:
+            break
+    if not pr_num:
+        for url_str in (pr_obj.get("html_url"), pr_obj.get("url"), data.get("pr_url"), payload.get("pr_url")):
+            if isinstance(url_str, str):
+                m = _PR_URL_RE.search(url_str)
+                if m:
+                    repo = repo or m.group(1)
+                    pr_num = int(m.group(2))
+                    break
+
+    raw_head = pr_obj.get("head")
+    head_obj: dict[str, Any] = raw_head if isinstance(raw_head, dict) else {}
+    head_sha = ""
+    for candidate in (
+        pr_obj.get("head_sha"), pr_obj.get("headSha"), pr_obj.get("headRefOid"), pr_obj.get("sha"),
+        head_obj.get("sha"),
+        data.get("head_sha"), data.get("headSha"), data.get("headRefOid"), data.get("sha"), data.get("commit_sha"),
+        inner.get("head_sha"), inner.get("sha"),
+        payload.get("head_sha"), payload.get("sha"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            head_sha = candidate.strip().lower()
+            break
+
+    branch = ""
+    for candidate in (
+        pr_obj.get("head_branch"), pr_obj.get("headBranch"), pr_obj.get("headRefName"), pr_obj.get("branch"),
+        head_obj.get("ref"),
+        data.get("head_branch"), data.get("head_ref"), data.get("branch"),
+        inner.get("branch"), payload.get("branch"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            branch = candidate.strip()
+            break
+
+    merge_commit = ""
+    for candidate in (
+        pr_obj.get("merge_commit_sha"), pr_obj.get("mergeCommitSha"),
+        (pr_obj.get("mergeCommit") or {}).get("oid") if isinstance(pr_obj.get("mergeCommit"), dict) else "",
+        data.get("merge_commit_sha"), data.get("mergeCommitSha"), data.get("merge_sha"),
+        inner.get("merge_commit_sha"), payload.get("merge_commit_sha"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            merge_commit = candidate.strip().lower()
+            break
+
+    reason = ""
+    for container in (data, inner, pr_obj, payload):
+        for key in ("reason", "failure_reason", "failureReason", "removal_reason", "removalReason",
+                    "error", "message", "status_message", "details"):
+            val = container.get(key)
+            if isinstance(val, str) and val.strip():
+                reason = val.strip()
+                break
+            if isinstance(val, dict):
+                sub = val.get("message") or val.get("reason") or val.get("description") or val.get("code")
+                if isinstance(sub, str) and sub.strip():
+                    reason = sub.strip()
+                    break
+        if reason:
+            break
+
+    trunk_url = ""
+    for container in (data, inner, pr_obj, payload):
+        for key in ("trunk_url", "trunkUrl", "details_url", "detailsUrl", "dashboard_url", "url"):
+            val = container.get(key)
+            if isinstance(val, str):
+                mt = _TRUNK_URL_RE.search(val)
+                if mt:
+                    trunk_url = mt.group(0)
+                    break
+        if trunk_url:
+            break
+    if not trunk_url and reason:
+        mt = _TRUNK_URL_RE.search(reason)
+        if mt:
+            trunk_url = mt.group(0)
+
+    failed_checks: list[str] = []
+    for container in (data, inner, pr_obj, payload):
+        raw_checks = container.get("failed_checks") or container.get("failedChecks") or container.get("checks")
+        if isinstance(raw_checks, list):
+            for item in raw_checks:
+                if isinstance(item, str) and item.strip():
+                    failed_checks.append(item.strip())
+                elif isinstance(item, dict):
+                    concl = str(item.get("conclusion") or item.get("status") or item.get("state") or "").upper()
+                    name = str(item.get("name") or item.get("context") or "").strip()
+                    if name and (not concl or concl in _FAIL_CONCLUSIONS or concl == "FAILED"):
+                        failed_checks.append(name)
+            if failed_checks:
+                break
+
+    temp_pr, temp_pr_url = _extract_temp_pr(repo, data, inner, pr_obj, payload, reason)
+    if temp_pr == pr_num:
+        # Don't mistake the main PR itself for the temporary testing PR.
+        temp_pr, temp_pr_url = None, ""
+
+    return {
+        "raw_event": raw_event,
+        "action": action,
+        "repo": repo,
+        "pr": pr_num,
+        "head_sha": head_sha,
+        "branch": branch,
+        "merge_commit": merge_commit,
+        "reason": reason,
+        "temp_pr": temp_pr,
+        "temp_pr_url": temp_pr_url,
+        "trunk_url": trunk_url,
+        "failed_checks": list(dict.fromkeys(failed_checks))[:20],
+    }
+
+
+def _pr_key(repo: str, pr: int) -> str:
+    return f"{repo.lower()}#{pr}"
+
+
+def _thread_mentions_pr(tid: str, repo_lower: str, pr: int) -> bool:
+    """True when tid's messages or metadata mention repo#pr. Call under store.lock."""
+    t = store.state["threads"].get(tid) or {}
+    tq = t.get("trunkQueue")
+    if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo_lower and int(tq.get("pr") or 0) == pr:
+        return True
+    wf = t.get("waitFor")
+    if isinstance(wf, dict):
+        for c in wf.get("conds") or []:
+            if isinstance(c, dict) and str(c.get("pr") or "").lower() == f"{repo_lower}#{pr}":
+                return True
+    texts = [str(t.get("done") or ""), str(t.get("left") or ""), str(t.get("goal") or "")]
+    for m in store.state["messages"]:
+        if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted" and not m.get("review"):
+            texts.append(str(m.get("answer") or ""))
+            texts.append(str(m.get("text") or ""))
+    joined = "\n".join(texts)
+    for r, n in rounds.PR_URL.findall(joined):
+        if r.lower() == repo_lower and int(n) == pr:
+            return True
+    if re.search(rf"(?i)\b{re.escape(repo_lower)}#{pr}\b", joined):
+        return True
+    return False
+
+
+def find_owning_thread(repo: str, pr: int, *, branch: str = "") -> str:
+    """Resolve the owning thread (local or cloud) for repo#pr. Safe to call without store.lock."""
+    repo_lower = repo.lower()
+    key = _pr_key(repo, pr)
+
+    with store.lock:
+        box = _box()
+        tracked = box["tracked"].get(key)
+        tracked_tid = str(tracked.get("thread") or "") if isinstance(tracked, dict) else ""
+        if tracked_tid and tracked_tid != "ORCH" and tracked_tid in store.state["threads"]:
+            return tracked_tid
+
+        # 1. Explicit trunkQueue metadata on any thread (prefer open threads)
+        candidates = [
+            (tid, dict(t)) for tid, t in store.state["threads"].items()
+            if isinstance(t, dict) and tid != "ORCH" and t.get("kind") not in ("review", "probe")
+        ]
+        # Prefer open threads before done threads
+        candidates.sort(key=lambda item: (item[1].get("status") == "done", str(item[1].get("updated") or "")))
+        open_first = sorted(
+            candidates,
+            key=lambda item: (0 if item[1].get("status") != "done" else 1, -(store.ts(item[1].get("updated")) or 0.0)),
+        )
+        for tid, t in open_first:
+            tq = t.get("trunkQueue")
+            if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo_lower and int(tq.get("pr") or 0) == pr:
+                return tid
+
+        mention_hits = [tid for tid, _t in open_first if _thread_mentions_pr(tid, repo_lower, pr)]
+
+    # 2. Branch ownership via ownbranches (disk read outside store.lock)
+    if branch and branch not in ("main", "master"):
+        for tid, t in open_first:
+            cwd = str(t.get("cwd") or "")
+            if cwd and REPO_OF(cwd) not in ("", repo_lower):
+                continue
+            if branch in BRANCHES(tid):
+                return tid
+
+    # 3. PR reference in answers/messages/done/left (prefer open threads in matching repo)
+    if mention_hits:
+        for tid in mention_hits:
+            cwd = str(dict(open_first).get(tid, {}).get("cwd") or "")
+            if cwd and REPO_OF(cwd) == repo_lower:
+                return tid
+        return mention_hits[0]
+
+    return ""
+
+
+def _thread_turn_count(tid: str) -> int:
+    """Count non-deleted, non-review answered turns on tid. Call under store.lock."""
+    return sum(
+        1 for m in store.state["messages"]
+        if isinstance(m, dict)
+        and m.get("thread") == tid
+        and m.get("state") == "answered"
+        and not m.get("review")
+        and not m.get("compact")
+    )
+
+
+def _prune_box(box: dict[str, Any], now_s: float) -> None:
+    """Keep persisted dedup maps bounded. Call under store.lock."""
+    deliveries = box["deliveries"]
+    if len(deliveries) > MAX_DELIVERIES_KEPT:
+        cutoff = now_s - DELIVERY_TTL_S
+        stale = [k for k, v in deliveries.items() if isinstance(v, dict) and float(v.get("ts") or 0) < cutoff]
+        for k in stale:
+            deliveries.pop(k, None)
+        while len(deliveries) > MAX_DELIVERIES_KEPT:
+            deliveries.pop(next(iter(deliveries)), None)
+    pr_events = box["prEvents"]
+    while len(pr_events) > MAX_PR_EVENTS_KEPT:
+        pr_events.pop(next(iter(pr_events)), None)
+
+
+def _dedup_key(repo: str, pr: int, head_sha: str, action: str, *, temp_pr: int | None = None, reason: str = "") -> str:
+    base = _pr_key(repo, pr)
+    if action == "merged":
+        return f"{base}:merged"
+    sha = head_sha.strip().lower()
+    if sha:
+        return f"{base}:{sha}:{action}"
+    extra = f"temp={temp_pr or ''}|r={hashlib.sha256(reason.encode('utf-8', 'replace')).hexdigest()[:12]}"
+    return f"{base}:no-sha:{action}:{extra}"
+
+
+def record_queued(
+    repo: str,
+    pr: int,
+    *,
+    head_sha: str = "",
+    branch: str = "",
+    tid: str = "",
+    source: str = "cloudmerge",
+    trunk_url: str = "",
+    temp_pr: int | None = None,
+    temp_pr_url: str = "",
+    park: bool = True,
+    log: bool = True,
+) -> dict[str, Any]:
+    """Track an enqueued PR (from cloudmerge, webhook, or reconciler) and optionally park its thread in waiting."""
+    key = _pr_key(repo, pr)
+    owner = tid or find_owning_thread(repo, pr, branch=branch)
+    now_iso = store.now()
+    parked = False
+    with store.lock:
+        box = _box()
+        prev = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
+        if prev.get("state") == "merged":
+            return {"ok": True, "ignored": True, "reason": "already merged", "thread": owner}
+        entry = {
+            **prev,
+            "repo": repo,
+            "pr": pr,
+            "ref": f"{repo}#{pr}",
+            "thread": owner or str(prev.get("thread") or ""),
+            "head": head_sha or str(prev.get("head") or ""),
+            "branch": branch or str(prev.get("branch") or ""),
+            "state": "queued",
+            "queuedAt": str(prev.get("queuedAt") or now_iso),
+            "updatedAt": now_iso,
+            "source": source,
+        }
+        if trunk_url:
+            entry["trunkUrl"] = trunk_url
+        if temp_pr:
+            entry["tempPr"] = temp_pr
+        if temp_pr_url:
+            entry["tempPrUrl"] = temp_pr_url
+        box["tracked"][key] = entry
+
+        t = store.state["threads"].get(owner) if owner else None
+        if isinstance(t, dict) and t.get("status") != "done":
+            tq = dict(t.get("trunkQueue") or {}) if isinstance(t.get("trunkQueue"), dict) else {}
+            tq.update({
+                "repo": repo,
+                "pr": pr,
+                "ref": f"{repo}#{pr}",
+                "head": entry["head"],
+                "branch": entry["branch"],
+                "state": "queued",
+                "queuedAt": entry["queuedAt"],
+                "updatedAt": now_iso,
+            })
+            if trunk_url:
+                tq["trunkUrl"] = trunk_url
+            if temp_pr:
+                tq["tempPr"] = temp_pr
+            if temp_pr_url:
+                tq["tempPrUrl"] = temp_pr_url
+            t["trunkQueue"] = tq
+            t["updated"] = now_iso
+            running = owner in store.procs or t.get("run") == "running" or any(
+                isinstance(m, dict) and m.get("thread") == owner and m.get("state") in ("queued", "running", "steering")
+                for m in store.state["messages"]
+            )
+            if park and not running and not t.get("startWhen"):
+                t["status"] = "need"
+                t["needs"] = ""
+                t["complete"] = False
+                note = f"Queued in Trunk Merge Queue ({repo}#{pr})"
+                if temp_pr:
+                    note += f" (testing PR #{temp_pr})"
+                t["parked"] = {"note": textrules.short(note, 240), "at": now_iso, "on": "outside", "why": TRUNK_PARK_WHY}
+                parked = True
+    if log:
+        store.log_decision({
+            "thread": owner or "BOARD",
+            "decision": "trunk-pr-queued",
+            "source": source,
+            "repo": repo,
+            "pr": pr,
+            "head": head_sha,
+            "parked": parked,
+        })
+    store.save_and_push()
+    return {"ok": True, "action": "queued", "repo": repo, "pr": pr, "thread": owner, "parked": parked}
+
+
+def _build_ejection_message(ev: dict[str, Any], *, is_cloud: bool) -> str:
+    """Build a fenced repair prompt for a PR ejected/failed in the Trunk Merge Queue."""
+    repo = str(ev["repo"])
+    pr = int(ev["pr"])
+    head = str(ev.get("head_sha") or "")
+    temp_pr = ev.get("temp_pr")
+    temp_pr_url = str(ev.get("temp_pr_url") or "")
+    trunk_url = str(ev.get("trunk_url") or "")
+    reason = str(ev.get("reason") or "").strip()
+    failed_checks = [str(c) for c in (ev.get("failed_checks") or []) if str(c).strip()]
+
+    lines = [
+        f"Trunk Merge Queue ejected PR {repo}#{pr}" + (f" (head {head[:10]})" if head else "") + ".",
+    ]
+    if temp_pr and temp_pr_url:
+        lines.append(f"Failing temporary testing PR: #{temp_pr} ({temp_pr_url})")
+    elif temp_pr:
+        lines.append(f"Failing temporary testing PR: #{temp_pr}")
+    elif temp_pr_url:
+        lines.append(f"Failing temporary testing PR: {temp_pr_url}")
+    if trunk_url:
+        lines.append(f"Trunk queue details: {trunk_url}")
+
+    if is_cloud:
+        requeue_hint = (
+            f"Inspect the failure (including any failing temporary testing PR checks/logs), rebase onto latest origin/main, "
+            f"fix the root cause, wait for green CI on your updated head, and re-queue by ending with "
+            f"`MERGE REQUEST: {repo}#{pr} <new-40-char-sha>`."
+        )
+    else:
+        requeue_hint = (
+            f"Inspect the failure (including any failing temporary testing PR checks/logs), rebase onto latest origin/main, "
+            f"fix the root cause, verify checks are green, and re-queue PR #{pr} in Trunk."
+        )
+    lines.append(requeue_hint)
+
+    untrusted_parts: list[str] = []
+    if reason:
+        untrusted_parts.append(f"Failure reason: {reason}")
+    if failed_checks:
+        untrusted_parts.append("Failed checks: " + ", ".join(failed_checks))
+    if not untrusted_parts:
+        untrusted_parts.append("Trunk did not include a detailed failure message; check the PR comments and GitHub Actions logs.")
+
+    marker = fence.new_marker()
+    lines.append("")
+    lines.append(fence.RULE)
+    lines.append(fence.block("Trunk Merge Queue failure details", "\n".join(untrusted_parts), marker))
+    return "\n".join(lines)
+
+
+def process_event(
+    ev: dict[str, Any],
+    *,
+    svix_id: str = "",
+    source: str = "webhook",
+    now_s: float | None = None,
+) -> dict[str, Any]:
+    """Process one normalized Trunk event idempotently for local or cloud threads."""
+    now_val = CLOCK() if now_s is None else now_s
+    action = str(ev.get("action") or "")
+    raw_event = str(ev.get("raw_event") or action)
+    if not action:
+        return {"ok": True, "ignored": True, "event": raw_event}
+
+    repo = str(ev.get("repo") or "").strip()
+    pr = ev.get("pr")
+    if not repo or not isinstance(pr, int) or pr <= 0:
+        return {"ok": False, "error": "missing repository or pull request number", "event": raw_event}
+
+    head_sha = str(ev.get("head_sha") or "").strip().lower()
+    branch = str(ev.get("branch") or "").strip()
+    merge_commit = str(ev.get("merge_commit") or "").strip().lower()
+    reason = str(ev.get("reason") or "").strip()
+    temp_pr = ev.get("temp_pr") if isinstance(ev.get("temp_pr"), int) else None
+    temp_pr_url = str(ev.get("temp_pr_url") or "").strip()
+    trunk_url = str(ev.get("trunk_url") or "").strip()
+
+    key = _pr_key(repo, pr)
+    dkey = _dedup_key(repo, pr, head_sha, action, temp_pr=temp_pr, reason=reason)
+    owner = find_owning_thread(repo, pr, branch=branch)
+
+    with _process_lock:
+        with store.lock:
+            box = _box()
+            _prune_box(box, now_val)
+            if svix_id and svix_id in box["deliveries"]:
+                return {"ok": True, "duplicate": True, "svix_id": svix_id, "action": action, "repo": repo, "pr": pr}
+            tracked = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
+            if tracked.get("state") == "merged" and action != "merged":
+                if svix_id:
+                    box["deliveries"][svix_id] = {"at": store.now(), "ts": now_val, "event": raw_event, "pr": key, "ignored": "already-merged"}
+                store.save_and_push()
+                return {"ok": True, "duplicate": True, "ignored": True, "reason": "already merged", "action": action, "repo": repo, "pr": pr}
+            if dkey in box["prEvents"]:
+                is_requeue = (
+                    action == "queued"
+                    and tracked.get("state") in ("removed", "failed")
+                )
+                if not is_requeue:
+                    if svix_id:
+                        box["deliveries"][svix_id] = {"at": store.now(), "ts": now_val, "event": raw_event, "pr": key, "dedup": dkey}
+                    store.save_and_push()
+                    return {"ok": True, "duplicate": True, "dedup_key": dkey, "action": action, "repo": repo, "pr": pr}
+
+            now_iso = store.now()
+            if svix_id:
+                box["deliveries"][svix_id] = {"at": now_iso, "ts": now_val, "event": raw_event, "pr": key, "action": action}
+            box["prEvents"][dkey] = {"at": now_iso, "svix_id": svix_id, "thread": owner, "source": source}
+            if action == "queued" and head_sha:
+                # Re-queuing the same SHA after a prior removal allows a subsequent ejection to wake again.
+                box["prEvents"].pop(f"{key}:{head_sha}:removed", None)
+
+        if action == "queued":
+            return record_queued(
+                repo, pr,
+                head_sha=head_sha,
+                branch=branch,
+                tid=owner,
+                source=source,
+                trunk_url=trunk_url,
+                temp_pr=temp_pr,
+                temp_pr_url=temp_pr_url,
+                park=True,
+            )
+
+        if action == "merged":
+            now_iso = store.now()
+            with store.lock:
+                box = _box()
+                prev = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
+                box["tracked"][key] = {
+                    **prev,
+                    "repo": repo,
+                    "pr": pr,
+                    "ref": f"{repo}#{pr}",
+                    "thread": owner or str(prev.get("thread") or ""),
+                    "head": head_sha or str(prev.get("head") or ""),
+                    "branch": branch or str(prev.get("branch") or ""),
+                    "state": "merged",
+                    "mergedAt": now_iso,
+                    "mergeCommit": merge_commit or str(prev.get("mergeCommit") or ""),
+                    "updatedAt": now_iso,
+                    "source": source,
+                }
+                t = store.state["threads"].get(owner) if owner else None
+                if isinstance(t, dict):
+                    tq = dict(t.get("trunkQueue") or {}) if isinstance(t.get("trunkQueue"), dict) else {}
+                    tq.update({
+                        "repo": repo,
+                        "pr": pr,
+                        "ref": f"{repo}#{pr}",
+                        "head": head_sha or str(tq.get("head") or ""),
+                        "branch": branch or str(tq.get("branch") or ""),
+                        "state": "merged",
+                        "mergedAt": now_iso,
+                        "mergeCommit": merge_commit or str(tq.get("mergeCommit") or ""),
+                        "updatedAt": now_iso,
+                    })
+                    t["trunkQueue"] = tq
+                    park = t.get("parked")
+                    if isinstance(park, dict) and park.get("why") == TRUNK_PARK_WHY:
+                        t.pop("parked", None)
+                    t["updated"] = now_iso
+            store.log_decision({
+                "thread": owner or "BOARD",
+                "decision": "trunk-pr-merged",
+                "source": source,
+                "repo": repo,
+                "pr": pr,
+                "head": head_sha,
+                "merge_commit": merge_commit,
+            })
+            store.save_and_push()
+            # Event-driven fast path: mark matching PR conditions merged and immediately unlock deferred threads & waits.
+            startwhen.apply_pr_state(f"{repo}#{pr}", "MERGED", checks="green", now_s=now_val)
+            unlocked = startwhen.due(now_val)
+            woken_waits = waits.due(now_val)
+            return {
+                "ok": True,
+                "action": "merged",
+                "repo": repo,
+                "pr": pr,
+                "thread": owner,
+                "merge_commit": merge_commit,
+                "unlocked_threads": unlocked,
+                "woken_waits": woken_waits,
+            }
+
+        # action == "removed" (ejection / failure)
+        now_iso = store.now()
+        escalate_why = ""
+        is_cloud = False
+        with store.lock:
+            box = _box()
+            prev = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
+            box["tracked"][key] = {
+                **prev,
+                "repo": repo,
+                "pr": pr,
+                "ref": f"{repo}#{pr}",
+                "thread": owner or str(prev.get("thread") or ""),
+                "head": head_sha or str(prev.get("head") or ""),
+                "branch": branch or str(prev.get("branch") or ""),
+                "state": "removed",
+                "reason": textrules.short(reason, 400),
+                "tempPr": temp_pr,
+                "tempPrUrl": temp_pr_url,
+                "trunkUrl": trunk_url or str(prev.get("trunkUrl") or ""),
+                "ejectedAt": now_iso,
+                "updatedAt": now_iso,
+                "source": source,
+            }
+            t = store.state["threads"].get(owner) if owner else None
+            if not isinstance(t, dict):
+                escalate_why = "no owning thread found"
+            else:
+                is_cloud = bool(t.get("cloud"))
+                tq = dict(t.get("trunkQueue") or {}) if isinstance(t.get("trunkQueue"), dict) else {}
+                tq.update({
+                    "repo": repo,
+                    "pr": pr,
+                    "ref": f"{repo}#{pr}",
+                    "head": head_sha or str(tq.get("head") or ""),
+                    "branch": branch or str(tq.get("branch") or ""),
+                    "state": "removed",
+                    "reason": textrules.short(reason, 400),
+                    "tempPr": temp_pr,
+                    "tempPrUrl": temp_pr_url,
+                    "trunkUrl": trunk_url or str(tq.get("trunkUrl") or ""),
+                    "ejectedAt": now_iso,
+                    "updatedAt": now_iso,
+                })
+                t["trunkQueue"] = tq
+                park = t.get("parked")
+                if isinstance(park, dict) and park.get("why") == TRUNK_PARK_WHY:
+                    t.pop("parked", None)
+                t["updated"] = now_iso
+                turns = _thread_turn_count(owner)
+                limit = max_thread_turns()
+                if t.get("status") == "done":
+                    escalate_why = "owning thread is already done"
+                    tq["escalated"] = True
+                elif turns >= limit:
+                    escalate_why = f"owning thread has {turns} turns (limit {limit}); open a fresh fix thread"
+                    tq["escalated"] = True
+
+        woke = False
+        msg_id = ""
+        if not escalate_why and owner:
+            repair_text = _build_ejection_message(ev, is_cloud=is_cloud)
+            msg = threads.enqueue(
+                owner,
+                repair_text,
+                auto=True,
+                by_orch=True,
+                trunk_event="removed",
+                trunk_pr=f"{repo}#{pr}",
+            )
+            if msg is not None:
+                woke = True
+                msg_id = str(msg.get("id") or "")
+            else:
+                escalate_why = "owning thread could not be woken automatically (held, asking user, or waiting to start)"
+
+        if escalate_why:
+            detail_parts = [f"PR {repo}#{pr} was ejected from Trunk Merge Queue ({escalate_why})."]
+            if temp_pr_url:
+                detail_parts.append(f"Temporary testing PR: #{temp_pr or '?'} ({temp_pr_url})")
+            if reason:
+                detail_parts.append(f"Reason: {textrules.short(reason, 400)}")
+            events.record_event(
+                owner or "BOARD",
+                "trunk-ejection",
+                textrules.short(f"PR {repo}#{pr} ejected from Trunk Merge Queue ({escalate_why})", 200),
+                "now",
+                detail="\n".join(detail_parts),
+            )
+            store.log_decision({
+                "thread": owner or "BOARD",
+                "decision": "trunk-ejection-escalated",
+                "source": source,
+                "repo": repo,
+                "pr": pr,
+                "head": head_sha,
+                "temp_pr": temp_pr,
+                "reason": textrules.short(reason, 300),
+                "escalation": escalate_why,
+            })
+            store.save_and_push()
+        else:
+            store.log_decision({
+                "thread": owner,
+                "decision": "trunk-ejection-woke",
+                "source": source,
+                "repo": repo,
+                "pr": pr,
+                "head": head_sha,
+                "temp_pr": temp_pr,
+                "message_id": msg_id,
+                "reason": textrules.short(reason, 300),
+            })
+        return {
+            "ok": True,
+            "action": "removed",
+            "repo": repo,
+            "pr": pr,
+            "thread": owner,
+            "woke": woke,
+            "message_id": msg_id,
+            "escalated": bool(escalate_why),
+            "escalation_reason": escalate_why,
+            "temp_pr": temp_pr,
+            "temp_pr_url": temp_pr_url,
+        }
+
+
+def handle_http(
+    raw_body: bytes,
+    headers: Any,
+    *,
+    now_s: float | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """HTTP entrypoint for POST /webhooks/trunk. Returns (status_code, json_body)."""
+    ok, why = verify_svix_signature(raw_body, headers, now_s=now_s)
+    if not ok:
+        store.log_decision({
+            "thread": "BOARD",
+            "decision": "trunk-webhook-rejected",
+            "source": "webhook",
+            "reason": why,
+        })
+        return 401, {"ok": False, "error": why}
+    try:
+        payload = json.loads(raw_body.decode("utf-8") if raw_body else "{}")
+    except (UnicodeDecodeError, ValueError):
+        return 400, {"ok": False, "error": "invalid json payload"}
+    if not isinstance(payload, dict):
+        return 400, {"ok": False, "error": "webhook payload must be a JSON object"}
+
+    svix_id = _get_header(headers, "svix-id")
+    ev = parse_event(payload)
+    res = process_event(ev, svix_id=svix_id, source="webhook", now_s=now_s)
+    if not res.get("ok"):
+        return 400, res
+    return 200, res
+
+
+# ---------------------------------------------------------------------------
+# Offline Safety Net: Startup & Periodic REST Reconciler
+# ---------------------------------------------------------------------------
+
+def _is_trunk_check(check: dict[str, Any]) -> bool:
+    name = str(check.get("name") or check.get("context") or "").strip()
+    url = str(check.get("detailsUrl") or check.get("targetUrl") or "").strip()
+    return bool(_TRUNK_CHECK_RE.search(name)) or "app.trunk.io" in url.lower()
+
+
+def _is_trunk_comment(comment: dict[str, Any]) -> bool:
+    author = comment.get("author")
+    login = str(author.get("login") if isinstance(author, dict) else author or "").strip().lower()
+    body = str(comment.get("body") or "")
+    return (
+        login in _TRUNK_AUTHORS
+        or "<!-- trunk merge -->" in body.lower()
+        or ("app.trunk.io" in body.lower() and "merge-queue" in body.lower())
+    )
+
+
+def _extract_comment_reason(body: str) -> str:
+    """Pull a concise failure explanation from a Trunk bot PR comment."""
+    cleaned = re.sub(r"<!--.*?-->", " ", body or "", flags=re.S)
+    first_block = cleaned.split("To merge this pull request", 1)[0].strip()
+    first_line = next((ln.strip() for ln in first_block.splitlines() if ln.strip()), "")
+    # Remove markdown link formatting [text](url) -> text for readable reason summary
+    readable = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1 (\2)", first_line)
+    readable = re.sub(r"\s+", " ", readable).strip()
+    return textrules.short(readable, 500)
+
+
+def parse_pr_status(repo: str, info: dict[str, Any]) -> dict[str, Any]:
+    """Derive canonical Trunk Merge Queue status from a `gh pr view` JSON object."""
+    pr_num = _to_int(info.get("number")) or 0
+    state = str(info.get("state") or "").upper()
+    head_sha = str(info.get("headRefOid") or "").strip().lower()
+    branch = str(info.get("headRefName") or "").strip()
+    mc = info.get("mergeCommit")
+    merge_commit = str(mc.get("oid") or "").strip().lower() if isinstance(mc, dict) else ""
+
+    checks = policy.latest_checks(info.get("statusCheckRollup"))
+    trunk_checks = [c for c in checks if isinstance(c, dict) and _is_trunk_check(c)]
+    trunk_check = trunk_checks[-1] if trunk_checks else None
+    failed_checks = [
+        str(c.get("name") or c.get("context") or "").strip()
+        for c in checks
+        if isinstance(c, dict)
+        and str(c.get("conclusion") or c.get("state") or "").upper() in _FAIL_CONCLUSIONS
+    ]
+
+    comments = [c for c in (info.get("comments") or []) if isinstance(c, dict)]
+    trunk_comments = [c for c in comments if _is_trunk_comment(c)]
+    latest_trunk_comment = trunk_comments[-1] if trunk_comments else None
+    comment_body = str((latest_trunk_comment or {}).get("body") or "")
+
+    trunk_url = ""
+    if isinstance(trunk_check, dict):
+        du = str(trunk_check.get("detailsUrl") or trunk_check.get("targetUrl") or "")
+        mt = _TRUNK_URL_RE.search(du)
+        if mt:
+            trunk_url = mt.group(0)
+    if not trunk_url and comment_body:
+        mt = _TRUNK_URL_RE.search(comment_body)
+        if mt:
+            trunk_url = mt.group(0)
+
+    temp_pr, temp_pr_url = _extract_temp_pr(repo, comment_body)
+    if temp_pr == pr_num:
+        temp_pr, temp_pr_url = None, ""
+
+    out: dict[str, Any] = {
+        "repo": repo,
+        "pr": pr_num,
+        "pr_state": state,
+        "head_sha": head_sha,
+        "branch": branch,
+        "merge_commit": merge_commit,
+        "status": "open",
+        "reason": "",
+        "temp_pr": temp_pr,
+        "temp_pr_url": temp_pr_url,
+        "trunk_url": trunk_url,
+        "failed_checks": failed_checks,
+        "trunk_check": trunk_check,
+        "trunk_comment_excerpt": textrules.short(" ".join(comment_body.split()), 240) if comment_body else "",
+    }
+
+    if state == "MERGED":
+        out["status"] = "merged"
+        return out
+    if state == "CLOSED":
+        out["status"] = "closed"
+        return out
+
+    # OPEN PR: inspect Trunk check status first, then Trunk bot comment
+    check_status = str((trunk_check or {}).get("status") or "").upper()
+    check_state = str((trunk_check or {}).get("state") or "").upper()
+    check_concl = str((trunk_check or {}).get("conclusion") or "").upper()
+
+    if check_status in _ACTIVE_STATUSES or check_state in _ACTIVE_STATUSES:
+        out["status"] = "queued"
+        return out
+
+    if check_concl in _FAIL_CONCLUSIONS or check_state in _FAIL_CONCLUSIONS:
+        out["status"] = "removed"
+        out["reason"] = _extract_comment_reason(comment_body) or f"Trunk Merge Queue check ended {check_concl or check_state}"
+        return out
+
+    if comment_body:
+        if _TRUNK_QUEUED_TEXT_RE.search(comment_body) and not _TRUNK_REMOVED_TEXT_RE.search(comment_body):
+            out["status"] = "queued"
+            return out
+        if _TRUNK_REMOVED_TEXT_RE.search(comment_body):
+            out["status"] = "removed"
+            out["reason"] = _extract_comment_reason(comment_body)
+            return out
+        if _TRUNK_MERGED_TEXT_RE.search(comment_body):
+            out["status"] = "merged"
+            return out
+
+    return out
+
+
+def tracked_open_prs() -> list[dict[str, Any]]:
+    """Return tracked open queued PRs across both local and cloud threads. Safe to call without store.lock."""
+    out: dict[str, dict[str, Any]] = {}
+    with store.lock:
+        box = _box()
+        for key, item in box["tracked"].items():
+            if not isinstance(item, dict) or item.get("state") != "queued":
+                continue
+            repo = str(item.get("repo") or "").strip()
+            pr = _to_int(item.get("pr"))
+            if repo and pr:
+                out[key] = {"repo": repo, "pr": pr, "thread": str(item.get("thread") or ""), "head": str(item.get("head") or "")}
+        for tid, t in store.state["threads"].items():
+            if not isinstance(t, dict) or tid == "ORCH" or t.get("status") == "done":
+                continue
+            tq = t.get("trunkQueue")
+            if not isinstance(tq, dict) or tq.get("state") != "queued":
+                continue
+            repo = str(tq.get("repo") or "").strip()
+            pr = _to_int(tq.get("pr"))
+            if repo and pr:
+                out.setdefault(_pr_key(repo, pr), {"repo": repo, "pr": pr, "thread": tid, "head": str(tq.get("head") or "")})
+    return list(out.values())
+
+
+def reconcile_pr(
+    repo: str,
+    pr: int,
+    *,
+    view: Callable[[str, int], dict[str, Any] | None] | None = None,
+    apply: bool = True,
+    now_s: float | None = None,
+) -> dict[str, Any]:
+    """Query canonical GitHub PR status via gh and optionally reconcile Board state."""
+    viewer = VIEW if view is None else view
+    info = viewer(repo, pr)
+    if not isinstance(info, dict):
+        return {"ok": False, "repo": repo, "pr": pr, "error": "could not fetch PR via gh"}
+    parsed = parse_pr_status(repo, info)
+    result: dict[str, Any] = {"ok": True, "parsed": parsed, "applied": None}
+    if not apply:
+        return result
+
+    st = parsed["status"]
+    if st in ("merged", "removed", "queued"):
+        ev = {
+            "raw_event": f"reconcile.pull_request.{st}",
+            "action": st,
+            "repo": repo,
+            "pr": pr,
+            "head_sha": parsed["head_sha"],
+            "branch": parsed["branch"],
+            "merge_commit": parsed["merge_commit"],
+            "reason": parsed["reason"],
+            "temp_pr": parsed["temp_pr"],
+            "temp_pr_url": parsed["temp_pr_url"],
+            "trunk_url": parsed["trunk_url"],
+            "failed_checks": parsed["failed_checks"],
+        }
+        result["applied"] = process_event(ev, source="reconciler", now_s=now_s)
+    elif st == "closed":
+        key = _pr_key(repo, pr)
+        owner = find_owning_thread(repo, pr, branch=parsed["branch"])
+        now_iso = store.now()
+        with store.lock:
+            box = _box()
+            prev = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
+            box["tracked"][key] = {**prev, "repo": repo, "pr": pr, "state": "closed", "updatedAt": now_iso, "source": "reconciler"}
+            t = store.state["threads"].get(owner) if owner else None
+            if isinstance(t, dict):
+                tq = t.get("trunkQueue")
+                if isinstance(tq, dict):
+                    tq.update(state="closed", updatedAt=now_iso)
+                park = t.get("parked")
+                if isinstance(park, dict) and park.get("why") == TRUNK_PARK_WHY:
+                    t.pop("parked", None)
+                t["updated"] = now_iso
+        store.log_decision({"thread": owner or "BOARD", "decision": "trunk-pr-closed", "source": "reconciler", "repo": repo, "pr": pr})
+        store.save_and_push()
+        startwhen.apply_pr_state(f"{repo}#{pr}", "CLOSED", now_s=now_s)
+        startwhen.due(now_s)
+        waits.due(now_s)
+        result["applied"] = {"ok": True, "action": "closed", "repo": repo, "pr": pr, "thread": owner}
+    return result
+
+
+def reconcile_once(
+    *,
+    now_s: float | None = None,
+    view: Callable[[str, int], dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
+    """Reconcile all tracked open queued PRs once. Makes zero gh calls when none are tracked."""
+    now_val = CLOCK() if now_s is None else now_s
+    targets = tracked_open_prs()
+    summary: dict[str, Any] = {"checked": 0, "results": [], "at": store.now()}
+    if not targets:
+        return summary
+    for item in targets:
+        res = reconcile_pr(item["repo"], item["pr"], view=view, apply=True, now_s=now_val)
+        summary["checked"] += 1
+        summary["results"].append(res)
+    with store.lock:
+        box = _box()
+        box["lastReconcileAt"] = now_val
+        box["lastReconcile"] = {"at": summary["at"], "checked": summary["checked"]}
+    store.save_and_push()
+    return summary
+
+
+def _reconcile_worker(now_val: float) -> None:
+    try:
+        reconcile_once(now_s=now_val)
+    except Exception as exc:
+        print("trunk reconciler:", type(exc).__name__, exc, flush=True)
+    finally:
+        _reconcile_busy.release()
+
+
+def reconcile_startup() -> bool:
+    """Startup safety-net sweep: only runs if tracked open queued PRs exist."""
+    if not tracked_open_prs():
+        return False
+    now_val = CLOCK()
+    if not RECONCILE_BACKGROUND:
+        reconcile_once(now_s=now_val)
+        return True
+    if not _reconcile_busy.acquire(blocking=False):
+        return False
+    threading.Thread(target=_reconcile_worker, args=(now_val,), daemon=True, name="trunk-reconcile-startup").start()
+    return True
+
+
+def reconcile_tick(now_s: float | None = None) -> bool:
+    """Periodic watch callback for orch.WATCHES. Zero-cost no-op unless tracked open queued PRs exist."""
+    interval = reconcile_interval_s()
+    if interval <= 0:
+        return False
+    if not tracked_open_prs():
+        return False
+    now_val = CLOCK() if now_s is None else now_s
+    with store.lock:
+        box = _box()
+        last_at = float(box.get("lastReconcileAt") or 0.0)
+        if last_at and now_val - last_at < interval:
+            return False
+        box["lastReconcileAt"] = now_val
+    if not RECONCILE_BACKGROUND:
+        reconcile_once(now_s=now_val)
+        return True
+    if not _reconcile_busy.acquire(blocking=False):
+        return False
+    threading.Thread(target=_reconcile_worker, args=(now_val,), daemon=True, name="trunk-reconcile").start()
+    return True
