@@ -663,7 +663,7 @@ def flush(*, cache=True, isolate_conflicts=False):
         placed = False
         for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
             try:
-                placed = _write_snapshot(snap, cache=cache, repository=repository)
+                placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
                 break
             except FinishedMessageConflict as exc:
                 if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
