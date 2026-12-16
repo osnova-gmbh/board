@@ -58,8 +58,12 @@ def assert_markdown(scope):
 
 @pytest.mark.parametrize('width', [1440, 390])
 def test_live_markdown(tmp_path, width):
-    build(tmp_path)
-    path = tmp_path / 'state.json'
+    data = tmp_path / 'data'
+    build(data)
+    source = tmp_path / 'board' / 'web.py'
+    source.parent.mkdir()
+    source.write_text(''.join(f'# source line {n}\n' for n in range(1, 81)))
+    path = data / 'state.json'
     state = json.loads(path.read_text())
     state['threads'] = {k: v for k, v in state['threads'].items() if k in ('ORCH', 'T509')}
     state['permissions'] = []
@@ -68,10 +72,10 @@ def test_live_markdown(tmp_path, width):
                               summary=MARKDOWN, answer=MARKDOWN),
                          dict(id='reply', thread='T509', state='steered', at='2026-01-01T00:02:00Z',
                               text='A follow-up', reply=MARKDOWN)]
-    state['threads']['T509'].update(title='Markdown verification', needs='Review the formatted answer', run='idle')
+    state['threads']['T509'].update(title='Markdown verification', needs='Review the formatted answer', run='idle', cwd=str(tmp_path))
     path.write_text(json.dumps(state))
     OUT.mkdir(parents=True, exist_ok=True)
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
+    with server(data) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
         context = browser.new_context(base_url=url, viewport={'width': width, 'height': 1000},
                                       record_video_dir=OUT / 'markdown-videos')
@@ -86,6 +90,14 @@ def test_live_markdown(tmp_path, width):
             page.locator('html').evaluate('(el, dark) => el.classList.toggle("dark", dark)', dark)
             summary = page.locator('#conv .sum-body')
             assert_markdown(summary)
+            file_link = summary.locator('[data-fpath="board/web.py#L67"]')
+            expect(file_link).to_have_attribute('data-fok', '1')
+            file_link.click()
+            expect(page.locator('#fv')).to_be_visible()
+            expect(page.locator('#fv-body')).to_contain_text('# source line 67')
+            page.locator('#fv-x').click()
+            summary.locator('[data-go="T509"]').click()
+            expect(page.locator('[data-t="T509"]')).to_have_attribute('aria-selected', 'true')
             assert_markdown(page.locator('#conv [data-mid="reply"]'))
             detail = page.locator('#conv details.full')
             detail.locator('summary').click()
@@ -104,6 +116,8 @@ def test_live_markdown(tmp_path, width):
             expect(card.locator('.scr-fulltext')).to_be_visible()
             assert_markdown(card.locator('.scr-fulltext'))
             capture(page, [], f'markdown-screens-{width}-{dark}.png', 'Markdown Screens')
+            card.locator('.scr-fulltext .md-t').scroll_into_view_if_needed()
+            capture(page, [], f'markdown-table-{width}-{dark}.png', 'Markdown code and table')
             assert page.evaluate('window.markdownXss') is None
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             card.locator('[data-scr-open="T509"]').click()
