@@ -787,6 +787,25 @@ def start_writer():
     atexit.register(_shutdown_flush)
 
 
+def stop_writer() -> None:
+    """Stop deferred timers and flush the final SQLite + compatibility cache before exit/restart."""
+    global background
+    with _soon_lock:
+        soon = _soon[0]
+        _soon[0] = None
+    if soon is not None:
+        soon.cancel()
+    with lock:
+        retry = _retry[0]
+        _retry[0] = None
+    if retry is not None:
+        retry.cancel()
+    _writer_stop.set()
+    _dirty.set()
+    flush(cache=True, isolate_conflicts=True)
+    background = False
+
+
 # Windows: replacing state.json fails while another program has it open without sharing delete (a virus scanner or
 # the indexer for a moment; on 13 Dec an agent's grep over it, for 50 minutes). A save that can't replace it keeps the
 # state beside it (state.pending.json, which load() prefers when newer), keeps trying, and after SAVE_WARN_S says so:

@@ -2195,10 +2195,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": "not now: " + "; ".join(blockers)})
             state = selfupdate.run_once(force=True)
             return self._json(200, {**selfupdate.view(), "state": state})
-        if self.path == "/api/restart":            # the settings menu: restart the board process itself
-            blockers = runs.restart_blockers()
-            if blockers:
-                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
+        if self.path == "/api/restart":            # the settings menu: restart the board process itself (decisions and starts are recovered on restart)
             threading.Timer(0.5, runs.restart_board).start()
             return self._json(200, {"ok": True})
         if self.path == "/api/permission":

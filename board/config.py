@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Mapping
 from typing import Any
 
 # Windows: a process without a console (the board after a menu restart, agents) gives every console program it starts
@@ -348,6 +349,37 @@ def read_session_env() -> str:
 
 _INHERITED = read_session_env()
 os.environ.pop("BOARD_AGENT_RUN", None)       # a board started from an agent run's shell: neither it nor its browser is one
+# Strip inherited Codex Desktop / agent sandbox markers at Board startup so child runs and restarts stay isolated.
+INHERITED_AGENT_ENV = (
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CODEX_WINDOWS_REGISTERED_CORE",
+    "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID",
+    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+    "CODEX_WORK_DESKTOP",
+)
+for _k in INHERITED_AGENT_ENV:
+    if _k.startswith("CODEX_"):
+        os.environ.pop(_k, None)
+
+
+def clean_env(base: Mapping[str, str] | None = None, *, strip_session: bool = False, **extra: str) -> dict[str, str]:
+    """Copy an environment without parent agent/desktop sandbox markers (and optionally Board session secrets)."""
+    env = dict(os.environ if base is None else base)
+    env.update(extra)
+    for key in INHERITED_AGENT_ENV:
+        env.pop(key, None)
+    if strip_session:
+        env.pop("BOARD_SESSION", None)
+        env.pop("BOARD_SESSION_FILE", None)
+    return env
+
+
 SESSION = _INHERITED or secrets.token_urlsafe(32)
 RESTARTED = bool(_INHERITED)                        # started from the board's menu: browsers are signed in already
 CLAUDE = os.environ.get("BOARD_CLAUDE") or shutil.which("claude") or "claude"
