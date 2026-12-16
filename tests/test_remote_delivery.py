@@ -76,7 +76,9 @@ def exercise(phase):
             assert decisions.auto_accept_guard_violation(tid, t, "")[0] == "user_pending"
             with sqlite3.connect(config.DATA / "board.db") as db:
                 assert db.execute("SELECT outcome FROM outbox").fetchall() == [("waiting for remote turn",)]
-                assert db.execute("SELECT idempotency_key FROM inbox").fetchall() == [(msg["id"],)]
+                assert db.execute("SELECT idempotency_key FROM inbox WHERE op='deliver'").fetchall() == [(msg["id"],)]
+                assert db.execute("SELECT idempotency_key FROM inbox WHERE op='send' ORDER BY seq").fetchall() == [("first",), ("second",)]
+                assert db.execute("SELECT count(*) FROM inbox WHERE op='continue'").fetchone() == (1,)
             info = cloudturns.request_info(tid)
             assert info["can_abandon"], info
             record = delivery.rejected(tid, t, msg)

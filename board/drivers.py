@@ -111,6 +111,11 @@ class Principal:
     folders: list[str] = field(default_factory=list)      # customer: where it may start threads
 
     @property
+    def identity(self):
+        from . import actor
+        return actor.resolve(driver=self)
+
+    @property
     def authority(self) -> str:
         """What its words are on this board: "user", "orchestrator" or "customer" (never a go-ahead)."""
         return AUTHORITY[self.role]

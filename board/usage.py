@@ -32,6 +32,7 @@ GUESS_FIELD = {"repo": "cwd"}                  # a repository is a guess when th
 PERIODS = {"day": (24, 3600), "week": (7, 86400), "month": (30, 86400)}   # buckets, seconds per bucket
 _lock = threading.Lock()
 _repo_cache: dict[str, str] = {}
+_active: dict[str, dict[str, Any]] = {}
 
 
 def now_s() -> float:
@@ -42,6 +43,10 @@ def _append(rows: Iterable[dict[str, Any]]) -> None:
     with _lock, open(LEDGER, "a", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            if r.get("ev") == "start" and not r.get("backfilled"):
+                _active[r["run"]] = dict(r)
+            elif r.get("ev") == "update" and r.get("run") in _active:
+                merge_row(_active, r)
 
 
 def _safe(fn: Callable[[], Any]) -> Any:
@@ -599,11 +604,32 @@ class TokenCount:
         return {"tokens": self.turns, "cum": False} if self.turns else {}
 
 
+def _audit_end(run_id: str, msg: dict[str, Any], row: dict[str, Any]) -> None:
+    with _lock:
+        facts = _active.pop(run_id, None)
+    if facts is None:  # reattached after a restart
+        facts = load()[0].get(run_id, {})
+    tid = str(facts.get("thread") or msg.get("thread") or "")
+    counts = list(row.get("use", {}).values())
+    start = facts.get("at")
+    ext = {
+        "engine": facts.get("engine"), "model": facts.get("model"), "reasoning_effort": facts.get("effort"),
+        "cloud": facts["where"] == "cloud" if "where" in facts else None,
+        "input_tokens": sum(u["in"] + u["cw"] for u in counts) if counts else None,
+        "output_tokens": sum(u["out"] for u in counts) if counts else None,
+        "cached_tokens": sum(u["cr"] for u in counts) if counts else None,
+        "cost_usd": row.get("spend", row.get("cost") if facts.get("engine") != "claude" else None),
+        "duration_ms": max(0, round((row["end"] - start) * 1000)) if start is not None else None,
+    }
+    store.board_store().event(tid, "peer:" + tid, "run.finished", run_id, str(msg.get("id") or run_id), ext)
+
+
 def record_end(run_id: str, msg: dict[str, Any], tokens: TokenCount | None = None) -> None:
     cost = msg.get("cost")
     row = {"ev": "end", "run": run_id, "end": now_s(), "outcome": str(msg.get("state") or ""),
            "cost": cost if isinstance(cost, (int, float)) else None, **(tokens.fields() if tokens else {})}
     _safe(lambda: _append([row]))
+    _safe(lambda: _audit_end(run_id, msg, row))
 
 
 def log_tokens(path: pathlib.Path) -> dict[str, Any]:
