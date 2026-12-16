@@ -535,7 +535,7 @@
     groupBatches=!groupBatches;
     try{ localStorage.setItem("groupBatches",groupBatches?"1":"0"); }catch(e){}
     syncGroupButton();
-    renderTable();
+    renderTable(); scrRender(true);
   });
 
   const batchMembers=bid=>{
@@ -1016,7 +1016,7 @@
   function status(text,err,ms){ clearTimeout(errTimer); note=text?{text:String(text),err:!!err,until:Date.now()+(ms||(err?9000:4000))}:null;
     if(note) errTimer=setTimeout(()=>{ note=null; showNote(); },note.until-Date.now()); showNote(); }
   function showNote(base){ const v=$("p-sub"); if(!v) return; if(base!=null) v.dataset.base=base;
-    const n=note&&Date.now()<note.until?note:null; v.textContent=n?n.text:(v.dataset.base||""); v.style.color=n&&n.err?"var(--warn-ink)":""; v.classList.toggle("said",!!n); }
+    const n=note&&Date.now()<note.until?note:null; v.textContent=n?n.text:(v.dataset.base||""); v.style.color=n&&n.err?"var(--warn-ink)":""; v.classList.toggle("said",!!n); v.classList.toggle("error",!!n&&n.err); }
 
   // first-sight notes: the first time a control the board added is on the page, one line under the panel's title says
   // what it is and why. each shows once, then the browser remembers it. a new control adds one entry here (its id, the
@@ -1532,7 +1532,7 @@
   async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
     optOnWay.set(k,Date.now()); render();
-    try{ const j=await post("/api/send",{thread:tid,text,by:"you",via:"button"});
+    try{ const j=await scrPost(tid,"/api/send",{thread:tid,text,by:"you",via:"button"});
       status(j.queued?tid+": queued. it starts when the current run ends.":j.held?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
     catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
     finally{ optOnWay.delete(k); render(); } }
@@ -1560,7 +1560,6 @@
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
       if(sentAtts) clearAttachments(tid,atts); $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       scrWritten(tid,text);
-      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
@@ -1720,13 +1719,13 @@
     const wy=e.target.closest("[data-why]"); if(wy){ e.stopPropagation(); const id=wy.dataset.why; if(openWhy.has(id)){ openWhy.delete(id); moreWhy.delete(id); } else openWhy.set(id,wy.dataset.dec); renderTable(); return; }
     const pn=e.target.closest("[data-pin]"); if(pn){ e.stopPropagation(); try{ await post("/api/pin",{thread:pn.dataset.pin,on:pn.dataset.on==="1"}); }catch(err){ status(err.message,true); } return; }
     const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); scrRender(true); return; }
-    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); if(Number(sz.dataset.snooze)>0) scrLeave(sz.dataset.thread); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ scrSnoozedAway.delete(sz.dataset.thread); scrRender(true); status(err.message,true); } return; }
+    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ scrSnoozedAway.delete(sz.dataset.thread); scrRender(true); status(err.message,true); } return; }
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
-    const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
-    const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
+    const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await scrPost(as.dataset.thread,"/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
+    const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await scrPost(ac.dataset.actCont,"/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
     const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; stopAsked.set(tid,Date.now()); renderTable();
-      try{ await post("/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
-    const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
+      try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
+    const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
       if(sel!==t.id){ selectThread(t.id); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
@@ -1738,7 +1737,7 @@
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
-    const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; render(); return; }
+    const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; scrPin=null; scrFresh=true; render(); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ status(""); selectThread(row.dataset.t);
       if(view==="chat"&&!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
@@ -1842,7 +1841,7 @@
   // swiping sideways, the arrow keys or the ‹ › buttons move one card; a long card scrolls up and down inside itself.
   // a choice grays the card's buttons out and moves on to the next card that still needs you. the switch in the tab
   // bar turns the panel from the chat to the screens and back; the table stays the table. the choice is kept here
-  const VIEW_KEY="board.view", SCR_KEEP=30;
+  const VIEW_KEY="board.view";
   // a thread's latest message, and its latest answer (what its card shows)
   const scrLastMsg=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.state!=="deleted") return m; } return null; };
   // the board's own placeholders ("the quality review runs independently in T287 …", "compacted: …") are no answer:
@@ -1936,27 +1935,21 @@
     out.forEach((a,i)=>{ a.primary=i===pre; });
     return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
       tag, title:head, sub, lines, warn, code:"", fullId:m&&!broke?m.id:null, full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
-  // the cards: the orchestrator's and the opened thread's in front (head), then the open requests, and those answered or
-  // seen here that are open no longer (grayed out), newest first. done: key -> the card as it was when you answered it
-  // (chosen: its button, -1 for your own words); seen: key -> the card as last seen open. the oldest closed cards go,
-  // but never keep (the one you are looking at). pin: the thread opened from the table, or none
-  function scrFeed(list,done,seen,keep,pin){
-    // Once the server confirms the snooze, its timestamp owns expiry and wake-up.
+  // The caller supplies the table's grouped, unfolded rows. An explicit link
+  // outside the tab gets its own card without displacing any visible row.
+  function scrFeed(list,done,pin,tab="need"){
     list.forEach(t=>{ if(snoozed(t)) scrSnoozedAway.delete(t.id); });
-    const excluded=new Set(list.filter(scrHidden).map(t=>t.id));
-    for(const [key,s] of seen) if(excluded.has(s.tid)){ seen.delete(key); done.delete(key); }
-    const live=new Set();
-    list.filter(scrNeeds).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
-    const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
-      .sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));
-    let n=0;
-    const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
-    const head=[], o=list.find(t=>isOrch(t)&&!excluded.has(t.id)), p=pin&&!isOrch(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
-    [o,p].forEach(t=>{ if(!t) return; const s=scrOf(t); head.push(t!==p&&done.has(s.key)?{...done.get(s.key),head:true,state:"answered"}:{...s,head:true,state:"open"}); });
-    return head.concat(needs).filter((c,i,all)=>all.findIndex(x=>x.key===c.key)===i); }   // one card per key
-  // the next card that still needs you after index i (then from the top), or -1: nothing does. the cards in front
-  // (the orchestrator's, the opened thread's) are not waited for
-  const scrNext=(feed,i)=>{ const ok=k=>feed[k].state==="open"&&!feed[k].head; for(let k=i+1;k<feed.length;k++) if(ok(k)) return k; for(let k=0;k<i&&k<feed.length;k++) if(ok(k)) return k; return -1; };
+    const rows=list.filter(t=>isOrch(t)||(tab==="need"?scrNeeds(t):!scrSnoozedAway.has(t.id)));
+    if(pin&&!rows.some(t=>t.id===pin.id)) rows.push(pin);
+    const cards=rows.map(t=>{
+      const s=scrOf(t), choice=done.get(s.key);
+      const head=isOrch(t)||t===pin&&!list.includes(t);
+      return choice?{...choice,head,state:"answered"}:{...s,head,state:"open"}; });
+    const keys=new Set(cards.map(s=>s.key));
+    for(const key of done.keys()) if(!keys.has(key)) done.delete(key);
+    return cards; }
+  // Capture the following thread IDs before a request can change the table.
+  const scrNext=(feed,i)=>feed.slice(i+1).filter(s=>s.state==="open"&&!s.head).map(s=>s.tid);
   // a card's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
   // your own messages to a card's thread that wait or run: said on the thread's newest card, outside its gray, so a
   // message you sent is never shown nowhere (13 Dec: sent from the deck while the thread ran, it was on no card at all)
@@ -1994,7 +1987,7 @@
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
       +scrMineHtml(mine||[]); }
   let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
-  const scrDone=new Map(), scrSeen=new Map(), scrErr=new Map();
+  const scrDone=new Map(), scrPending=new Set(), scrFollowing=new Map();
   // the panel opens as the deck: the orchestrator's panel is where every thread that waits for you shows. the chat
   // only when you chose it
   try{ if(localStorage.getItem(VIEW_KEY)==="chat") view="chat"; }catch(e){}
@@ -2041,21 +2034,19 @@
     for(const id of scrSnoozedAway) if(snoozed(S.threads[id])) scrSnoozedAway.delete(id);
     if(!on) return;
     if(!force&&!scrFresh&&!scrList.some(s=>S.threads[s.tid]&&scrHidden(S.threads[s.tid]))&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
-    const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
-    // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
-    // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)
-    // a card that is answered, snoozed or otherwise closed leaves the deck as soon as you are not looking at it
-    // A new snooze dismisses the card, including a snooze from another tab.
-    // An explicit later selection can still pin the snoozed thread for reading.
-    if(!scrFresh&&scrPin&&S.threads[scrPin]&&scrHidden(S.threads[scrPin])&&scrList.some(s=>s.tid===scrPin&&!s.zz)) scrPin=null;
-    scrList=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]).filter(s=>s.state==="open"||s.key===aKey);
+    const at=scrIndex(), anchor=scrList[at], aKey=anchor?.key;
+    const following=scrFollowing.get(anchor?.tid)||scrNext(scrList,at);
+    // Use current state even when a history response precedes the next table redraw.
+    const rows=groupRows(visibleThreads()).filter(t=>t.id).map(t=>S.threads[t.id]).filter(Boolean);
+    if(!scrFresh&&scrPin&&scrList.some(s=>s.tid===scrPin&&!s.head)) scrPin=null;
+    const pin=scrPin&&S.threads[scrPin];
+    scrList=scrFeed(rows,scrDone,pin,filter);
     // Reload must not turn a dismissed card back into an explicit selection.
     if(!scrFresh&&location.hash==="#"+sel&&!scrList.some(s=>s.tid===sel&&s.state==="open"))
       history.replaceState(null,"",location.pathname+location.search);
     const n=scrList.length;
-    const mineOn=new Set();   // your waiting or running messages go on the first (newest) card of their thread only
-    const want=scrList.map((s,i)=>{ const mine=mineOn.has(s.tid)?[]:(mineOn.add(s.tid),scrMine(s.tid));
-      return {key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key),mine,openFull.has("scr-hist:"+s.tid))}; });
+    const want=scrList.map((s,i)=>{ const mine=scrMine(s.tid);
+      return {key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,"","",openFull.has("scr:"+s.key),mine,openFull.has("scr-hist:"+s.tid))}; });
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
       if(el) have.delete(w.key);
@@ -2066,39 +2057,54 @@
     have.forEach(el=>el.remove());
     if(scrFresh&&scrPin&&!S.threads[scrPin]) return;   // the create response can arrive before its SSE update
     if(scrFresh&&dataAt){ scrFresh=false; const i=scrStart(scrList,sel); scrTop(i); scrGo(i,false); }   // scrGo also points the text box at that card's thread
-    else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey), keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0;   // a leftover offset is never carried over
-      if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+keep))>1) feed.scrollLeft=a.offsetLeft+keep; }
+    else if(anchor&&scrList.length){
+      let i=scrList.findIndex(s=>s.key===aKey);
+      if(i<0) i=scrList.findIndex(s=>s.tid===anchor.tid);
+      if(i<0) i=scrSuccessor(following);
+      // A reordered deck can snap to a different element while nodes move.
+      // Settle on the old thread, even when its newest message changed its key.
+      scrGo(i<0?Math.min(at,scrList.length-1):i,false);
+    }
     scrActions(scrIndex()); scrAlign(); }
   // The active card's actions stay outside the horizontally scrolling feed.
   function scrActions(i){ const dock=$("scr-actions"), s=scrList[i]; if(!dock) return;
-    const html=s?scrButtons(s):"";
+    const html=s?scrButtons(scrPending.has(s.key)?{...s,state:"pending"}:s):"";
     dock.dataset.key=s?s.key:"";
     if(dock._h!==html){ dock.innerHTML=html; dock._h=html; } }
-  // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
-  // opens the card again and says why, on the card and in the panel's line
-  // stay: words written in the text box keep the card and the sent message in view.
-  function scrMark(s,k,text,stay){ const key=s.key;
-    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""});
-    if(!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
-    scrRender(true);
-    if(stay) return;
-    setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); setTimeout(()=>scrRender(true),600); },450); }
-  // a thread left the deck's needs-you list on your word (snoozed, or a message sent): move off its closed card, then
-  // drop it. soft: only when there is a next card to go to.
-  function scrLeave(tid,soft){ setTimeout(()=>{ const at=scrList.findIndex(x=>x.tid===tid&&x.state!=="open"&&!x.head), i=scrNext(scrList,at);
-    if(at<0||(soft&&i<0)) return;
-    if(scrIndex()===at) scrGo(i<0?scrList.length:i,true);
-    let tries=0; const t=setInterval(()=>{ if(scrIndex()!==at||++tries>20){ clearInterval(t); scrRender(true); } },100); },450); }
+  function scrSuccessor(ids){
+    const positions=new Map(scrList.map((s,i)=>[s.tid,i]));
+    for(const id of ids){ const i=positions.get(id); if(i!=null&&scrList[i].state==="open") return i; }
+    return -1; }
+  // Navigation belongs to the successful action. A later selection wins, and
+  // neither a delayed response nor an SSE reorder can redirect it by index.
+  async function scrPost(tid,path,body,wait){
+    const at=scrIndex(), active=view==="screens"&&scrList[at]?.tid===tid;
+    const following=active?scrNext(scrList,at):[];
+    if(active) scrFollowing.set(tid,following);
+    let result;
+    try{ result=await post(path,body,wait); }
+    finally{ if(scrFollowing.get(tid)===following) scrFollowing.delete(tid); }
+    if(active&&view==="screens"&&scrList[scrIndex()]?.tid===tid){
+      const i=scrSuccessor(following);
+      if(i>=0) scrGo(i,false);
+    }
+    return result; }
+  function scrMark(s,k,text){
+    scrDone.set(s.key,{...s,chosen:k,said:k<0?text:""});
+    if(scrPin===s.tid) scrPin=null;
+    scrRender(true); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
-  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text,true); }
+  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text); }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
     if(s.state!=="open") return false;
-    scrMark(s,k,text);
-    try{ await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
-    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
+    if(scrPending.has(key)) return false;
+    scrPending.add(key); scrActions(scrIndex());
+    try{ await scrPost(s.tid,a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
+    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; status(s.tid+": not sent: "+why,true); return false; }
+    finally{ scrPending.delete(key); scrActions(scrIndex()); } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
     else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
@@ -2128,7 +2134,7 @@
         const in_=!dx&&e.target.closest&&e.target.closest(".scr-scroll");
         if(in_&&(v>0 ? in_.scrollTop+in_.clientHeight<in_.scrollHeight-2 : in_.scrollTop>2)) return;
         e.preventDefault(); const now=Date.now(), quiet=now-wheelAt>450; wheelAt=now;
-        if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),true); },{passive:false});
+        if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),false); },{passive:false});
       document.addEventListener("click",e=>{
         const b=e.target.closest("[data-scr-act]"); if(b){ scrSend($("scr-actions").dataset.key,+b.dataset.scrAct); return; }
         const o=e.target.closest("[data-scr-open]"); if(o&&S.threads[o.dataset.scrOpen]) selectThread(o.dataset.scrOpen); });
