@@ -114,6 +114,14 @@ class Parse(Base):
         self.assertIsNone(followups.parse("```follow-ups\nnot json\n```"))
         self.assertIsNone(followups.parse('```follow-ups\n["a"]\n```'))
 
+    def test_list_fields_read_as_sentences(self):
+        # T670 (16 Dec) gave found/recommends/costs as lists; the page showed "['a', 'b']".
+        got = followups.parse('```follow-ups\n{"found": ["One.", "Two."], "recommends": ["Do it."], '
+                              '"costs": [], "actions": []}\n```')
+        self.assertEqual(got["found"], "One. Two.")
+        self.assertEqual(got["recommends"], "Do it.")
+        self.assertEqual(got["costs"], "")
+
     def test_unknown_after_is_dropped_and_the_last_block_wins(self):
         a = '```follow-ups\n{"actions":[{"id":"1","title":"a","after":["9","1"]}]}\n```'
         b = '```follow-ups\n{"actions":[{"id":"7","title":"b","after":["7"]}]}\n```'

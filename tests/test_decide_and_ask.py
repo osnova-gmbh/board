@@ -28,8 +28,14 @@ def stamp(ago_s=0):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        store.state.clear()
-        store.state.update({"threads": {}, "messages": [], "permissions": []})
+        with store.lock:
+            store._save_generation += 1
+            store._dirty.clear()
+            store.state.clear()
+            store.state.update({"threads": {}, "messages": [], "permissions": []})
+        if config.STATE_FILE.with_name("board.db").exists():
+            with store._disk:
+                store.board_store().write_state({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
         decisions._engine_busy.clear()
         if store.DECISIONS_LOG.exists():

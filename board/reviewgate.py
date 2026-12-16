@@ -1072,6 +1072,9 @@ def decide_limit(tid: str, t: dict[str, Any], choice: str, text: str, why: str, 
         return 'a "change" decision needs the new task in "text"', ""
     if choice in ("fix", "change") and (tid in store.procs or t.get("run") == "running"):
         return f"{tid} is running: send the decision when its run has ended", ""
+    from . import delivery
+    if choice == "accept" and delivery.pending(tid):
+        return "user message pending", ""
     t.pop("handoff", None)
     t.pop("parked", None)
     t["needs"] = ""
