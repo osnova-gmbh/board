@@ -114,27 +114,93 @@
   const linkBare=h=>h.replace(/(<a\b[^>]*>[\s\S]*?<\/a>)|\bhttps?:\/\/(?:[^\s<>"&`]|&amp;)+|(?<![\w\/\\:])[A-Za-z]:\\(?:[^\s<>"&*?|`]|&amp;)+/g,(m,a,off,all)=>{ if(a) return a; const u=trimTail(m), rest=m.slice(u.length); if(!u||/^(https?:\/\/|[A-Za-z]:\\)$/i.test(u)) return m;
     if(!/^https?:/i.test(u)&&/^ [^\n`]*?(?<![A-Za-z]:)\\/.test(all.slice(off+m.length).split("\n")[0])) return m;
     return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" title="${u}">${u}</a>`)+rest; });
-  // tiny markdown: only **bold**, [text](http-link or path) and bare links; everything else stays plain, escaped text
+  // Parse source tokens before generating HTML: raw HTML is always text, never markup.
   const md=s=>{
-    // Keep explicit link destinations intact. Only code tokens get wrappers, never generated HTML.
-    const tokens=String(s??"").split(/(`[^`\n]+`|\[[^\]\n]+\]\((?:https?:\/\/|[A-Za-z]:[\\\/]|\\\\)[^)\n]+\))/g);
-    const plain=text=>linkBare(esc(text).split(location.origin+"/#").map((part,i,a)=>i===0?part:a[i-1].endsWith("(")?location.origin+"/#"+part:part.replace(/^([A-Za-z0-9]+)/,(m,id)=>`[${id}](${location.origin}/#${id})`)).join("").replace(/\*\*([^*\n]+?)\*\*/g,"<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s"<>]+)\)/g,(m,t,u)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${t}</a>`:`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`).replace(/\[([^\]\n]+)\]\(((?:[A-Za-z]:[\\\/]|\\\\)[^)\n"<>]+)\)/g,(m,t,u)=>`<a href="#" class="loc" data-open="${u}" title="${u}">${t}</a>`));
-    return tokens.map((text,i)=>i%2&&text.startsWith("`")?'<code class="ic">'+linkBare(esc(text.slice(1,-1)))+'</code>':plain(text)).join("");
+    const src=String(s??"");
+    const plain=t=>linkBare(esc(t)).replace(/<a href="([^"]+)" target="_blank" rel="noopener noreferrer">([^<]+)<\/a>/g,(all,u,label)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${label}</a>`:all).split(/(<a\b[^>]*>[\s\S]*?<\/a>)/g).map((part,i)=>i%2?part:part.replace(/(^|[^\w])#(T\d+)\b/g,'$1<a href="/#$2" data-go="$2">#$2</a>')).join('');
+    const format=(text,depth=0)=>{
+      if(depth>32) return esc(text);
+      let out="", i=0, buf="";
+      const flush=()=>{ out+=plain(buf); buf=""; };
+      while(i<text.length){
+        const rest=text.slice(i); let m;
+        if((m=rest.match(/^\\([\\`*_[\]~])/))){ flush(); out+=esc(m[1]); i+=m[0].length; continue; }
+        if((m=rest.match(/^(`+)([^\n]*?)\1(?!`)/))){ flush(); out+='<code class="ic">'+linkBare(esc(m[2]))+'</code>'; i+=m[0].length; continue; }
+        if((m=rest.match(/^\[([^\]\n]+)\]\(([^\n]*?)\)/))){
+          flush(); const label=esc(m[1]), url=m[2].trim();
+          if(/^https?:\/\/[^\s<>"']+$/i.test(url)){
+            const go=url.startsWith(location.origin+'/#')?url.split('#')[1]:null;
+            out+=`<a href="${esc(url)}" ${go?`data-go="${esc(go)}"`:'target="_blank" rel="noopener noreferrer"'}>${label}</a>`;
+          }else if(/^(?:[A-Za-z]:[\\/]|\\\\)[^<>"']+$/.test(url)) out+=`<a href="#" class="loc" data-open="${esc(url)}" title="${esc(url)}">${label}</a>`;
+          else if(/^(?!\/\/)(?![A-Za-z][\w+.-]*:)[\w.@+~/#% -]+(?:\.[\w]+|#L\d+)(?:#L\d+(?:-L?\d+)?)?$/.test(url)) out+=`<span class="fpath" data-fpath="${esc(url)}">${label}</span>`;
+          else out+=esc(m[0]);
+          i+=m[0].length; continue;
+        }
+        const mark=['**','__','~~','*','_'].find(x=>rest.startsWith(x));
+        if(mark){
+          const prev=text[i-1]||'', next=text[i+mark.length]||'';
+          if(next&&!/\s/.test(next)&&!(mark.includes('_')&&/\w/.test(prev))){
+            let end=text.indexOf(mark,i+mark.length);
+            while(end>=0&&(/\s/.test(text[end-1])||(mark.includes('_')&&/\w/.test(text[end+mark.length]||'')))) end=text.indexOf(mark,end+mark.length);
+            if(end>i+mark.length){ flush(); const tag=mark==='~~'?'del':mark.length===2?'b':'em'; out+=`<${tag}>${format(text.slice(i+mark.length,end),depth+1)}</${tag}>`; i=end+mark.length; continue; }
+          }
+        }
+        buf+=text[i++];
+      }
+      flush(); return out;
+    };
+    return format(src);
   };
 
-  // block markdown: ``` code fences, | tables |, `inline code`; everything else goes through md()
   const inl=t=>fileMark(md(t));
-  function mdb(src){
-    const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
+  // Block parsing is recursive for list items and quotes, and never accepts HTML.
+  function mdb(src,depth=0){
+    if(depth>32) return `<div class="md-p">${esc(src)}</div>`;
+    const lines=String(src||"").replace(/\t/g,'    ').split(/\r?\n/), out=[]; let i=0, para=[];
+    const li=/^( *)([-+*]|\d{1,9}[.)]) +(.*)$/;
+    const hr=l=>/^ {0,3}([-*_])(?:\s*\1){2,}\s*$/.test(l);
+    const cells=r=>r.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(c=>c.trim().replace(/\\\|/g,'|'));
     const flush=()=>{ if(para.length){ out.push(`<div class="md-p">${inl(para.join("\n"))}</div>`); para=[]; } };
     while(i<lines.length){
-      const l=lines[i];
-      if(/^\s*(```|~~~)/.test(l)){ flush(); const fence=l.trim().slice(0,3), body=[]; i++; while(i<lines.length && !lines[i].trim().startsWith(fence)) body.push(lines[i++]); i++; out.push(`<pre class="md-code">${esc(body.join("\n"))}</pre>`); continue; }
-      if(/^\s*\|.*\|\s*$/.test(l)){ flush(); const rows=[]; while(i<lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
-        const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim());
-        const body=rows.filter(r=>!/^\s*\|[\s:|-]+\|\s*$/.test(r));
-        const head=body.shift();
-        out.push(`<div class="md-tw"><table class="md-t"><thead><tr>${cells(head||"").map(c=>`<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${body.map(r=>`<tr>${cells(r).map(c=>`<td>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`); continue; }
+      const l=lines[i]; let m;
+      if(!l.trim()){ flush(); i++; continue; }
+      if((m=l.match(/^ {0,3}(`{3,}|~{3,})(.*)$/))){
+        flush(); const fence=m[1], lang=m[2].trim().split(/\s/)[0], body=[]; i++;
+        while(i<lines.length&&!new RegExp('^ {0,3}'+fence[0]+'{'+fence.length+',}\\s*$').test(lines[i])) body.push(lines[i++]);
+        if(i<lines.length) i++;
+        out.push(`${lang?`<div class="md-lang">${esc(lang)}</div>`:''}<pre class="md-code"><code>${esc(body.join('\n'))}</code></pre>`); continue;
+      }
+      if((m=l.match(/^ {0,3}(#{1,4})\s+(.*?)\s*#*\s*$/))){ flush(); const n=m[1].length; out.push(`<h${n+2} class="md-h${n}">${inl(m[2])}</h${n+2}>`); i++; continue; }
+      if(hr(l)){ flush(); out.push('<hr class="md-hr">'); i++; continue; }
+      if(/^ {0,3}>/.test(l)){ flush(); const q=[]; while(i<lines.length&&/^ {0,3}>/.test(lines[i])) q.push(lines[i++].replace(/^ {0,3}> ?/,'')); out.push(`<blockquote class="md-quote">${mdb(q.join('\n'),depth+1)}</blockquote>`); continue; }
+      if(l.includes('|')&&i+1<lines.length&&cells(lines[i+1]).every(c=>/^:?-{3,}:?$/.test(c))&&cells(l).length===cells(lines[i+1]).length){
+        flush(); const head=cells(l), aligns=cells(lines[i+1]).map(c=>c.startsWith(':')&&c.endsWith(':')?'center':c.endsWith(':')?'right':'left'); i+=2;
+        const row=(cs,tag)=>'<tr>'+head.map((_,k)=>`<${tag} class="md-align-${aligns[k]}">${inl(cs[k]||'')}</${tag}>`).join('')+'</tr>', rows=[];
+        while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')) rows.push(row(cells(lines[i++]),'td'));
+        out.push(`<div class="md-tw"><table class="md-t"><thead>${row(head,'th')}</thead><tbody>${rows.join('')}</tbody></table></div>`); continue;
+      }
+      if((m=l.match(li))){
+        flush(); const indent=m[1].length, ordered=/\d/.test(m[2]), tag=ordered?'ol':'ul', items=[], start=ordered?parseInt(m[2],10):1;
+        while(i<lines.length){
+          const item=lines[i].match(li);
+          if(!item||item[1].length!==indent||/\d/.test(item[2])!==ordered||hr(lines[i])) break;
+          const content=[item[3]], pad=item[0].length-item[3].length; i++;
+          while(i<lines.length){
+            const next=lines[i], match=next.match(li);
+            if(match&&match[1].length<=indent) break;
+            if(!next.trim()){
+              let k=i+1; while(k<lines.length&&!lines[k].trim()) k++;
+              if(k===lines.length||lines[k].search(/\S/)<pad) break;
+              content.push(''); i++; continue;
+            }
+            if(next.search(/\S/)<pad) break;
+            content.push(next.slice(pad)); i++;
+          }
+          items.push(`<li>${mdb(content.join('\n'),depth+1)}</li>`);
+          if(!lines[i]?.trim()&&lines[i+1]?.match(li)?.[1].length===indent) i++;
+        }
+        out.push(`<${tag} class="md-list"${ordered&&start!==1?` start="${start}"`:''}>${items.join('')}</${tag}>`); continue;
+      }
       para.push(l); i++;
     }
     flush(); return out.join("");
@@ -676,7 +742,7 @@
         // all, as the last thing on the page); its closing lines never show here
         const rp=m.replyIn?msgById(m.replyIn):null, rep=rp&&rp.summary?rp:null, said=mdb(stripSummary(m.reply)||m.reply);
         html.push(rep
-          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
+          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="sum-body">${mdb(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
           : `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
       }
       if((m.state==="running"||m.state==="intake") && m.live && t.run==="running"){
@@ -686,7 +752,7 @@
       if(m.answer){
         const full=mdb(stripSummary(m.answer)||m.answer);
         html.push(m.summary
-          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
+          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="sum-body">${mdb(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
           : (m.state==="stopped"||m.state==="failed")
             ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
             : sumWait(m)
@@ -1339,9 +1405,12 @@
   // attachments
   function attUrl(path){ const i=path.replace(/\\/g,"/").lastIndexOf("/uploads/"); return i<0?null:path.replace(/\\/g,"/").slice(i); }
   function withAtt(text){
-    return esc(text).replace(/\[attached: ([^\]\n]+)\]/g,(m,p)=>{ const raw=p.replace(/&amp;/g,"&"), u=attUrl(raw); if(!u) return m;
-      const name=raw.split(/[\\/]/).pop().replace(/^\d{8}-\d{6}_/,""); const img=/\.(png|jpe?g|gif|webp)$/i.test(raw);
-      return `<a class="att" href="${esc(u)}" target="_blank" rel="noopener">${img?`<img src="${esc(u)}" alt="">`:"📎"} ${esc(name)}</a>`; });
+    return String(text||"").split(/(\[attached: [^\]\n]+\])/g).map((part,i)=>{
+      if(i%2===0) return mdb(part);
+      const raw=part.slice(11,-1), u=attUrl(raw); if(!u) return mdb(part);
+      const name=raw.split(/[\\/]/).pop().replace(/^\d{8}-\d{6}_/,""), img=/\.(png|jpe?g|gif|webp)$/i.test(raw);
+      return `<a class="att" href="${esc(u)}" target="_blank" rel="noopener">${img?`<img src="${esc(u)}" alt="">`:"📎"} ${esc(name)}</a>`;
+    }).join("");
   }
   // pending attachments per thread, shown as thumbnails above the box until the message is sent
   const pendingAtt={};
@@ -1705,9 +1774,11 @@
     }
     let best=null; for(const m of threadMsgs(tid)){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
     if(!best||String(m.answeredAt||m.at||"")>=String(best.answeredAt||best.at||"")) best=m; } return best; };
-  // the summary's body as the card's lines: at most three, each cut at about n characters
-  const scrBody=(s,n=240)=>String(s||"").split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3)
-    .map(l=>l.length>n ? l.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : l);
+  // Keep block structure intact; the card viewport bounds previews, full answer stays available.
+  const scrBody=(s,n=240)=>{ const text=String(s||"");
+    if(/^(?: {0,3}(?:#{1,4}\s|[-*+]\s|\d+[.)]\s|>|`{3,}|~{3,}|\|)|\s*[-*_]{3,}\s*$)/m.test(text)) return [text.slice(0,n*12)];
+    return text.split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3).map(l=>l.length>n?l.slice(0,n-1).replace(/\s+\S*$/,"")+"…":l);
+  };
   // the board's fixed "the goal looks reached: accept as done" is no news: the tag and the accept button say it
   const FIXED_NEED=/^the goal looks reached\b/i;
   // a message that deletes or removes something (the same list as DESTRUCTIVE in board/buttons.py)
@@ -1816,11 +1887,11 @@
     return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll" data-tid="${esc(s.tid)}"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
-      +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
+      +(s.lines.length?`<div class="scr-body">${mdb(s.lines.join("\n"))}</div>`:"")
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
       +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
-      +`<div class="scr-history" data-history="${esc(s.tid)}">${threadMsgs(s.tid).slice().reverse().map(m=>`<div class="message" data-history-id="${esc(m.id)}">${m.text?`<div class="user"><span class="who">you · ${esc(hm(m.at))}</span>${md(m.text)}</div>`:""}${m.answer&&m.id!==s.fullId?`<span class="who">agent</span>${md(m.answer)}`:""}${m.reply?md(m.reply):""}</div>`).join("")}</div>`
+      +`<div class="scr-history" data-history="${esc(s.tid)}">${threadMsgs(s.tid).slice().reverse().map(m=>`<div class="message" data-history-id="${esc(m.id)}">${m.text?`<div class="user"><span class="who">you · ${esc(hm(m.at))}</span>${mdb(m.text)}</div>`:""}${m.answer&&m.id!==s.fullId?`<span class="who">agent</span>${mdb(m.answer)}`:""}${m.reply?mdb(m.reply):""}</div>`).join("")}</div>`
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
