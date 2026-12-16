@@ -194,6 +194,8 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
     status.park(tid, t, msg, f"{REST_WORDS.get(kind, kind)}: the board goes on by itself at {at}", check_latest=False,
                 ground={"on": "board", "why": textrules.short(why_text, 200) + ". Nothing for you to do"}, ask=False)
     t["needs"] = ""
+    if kind == "brake" and brakes.is_continue_brake(why_text):
+        t["options"] = status.recovery_options(why_text, t.get("options"), rec=False)
     t["lastDecision"] = {"kind": "park", "words": "rests", "short": f"rests until {at}: {textrules.short(why_text, 50)}",
                          "reason": why_text, "at": store.now(), "source": "rule", "rest": kind}
     store.log_decision({"thread": tid, "decision": "rest", "rest": kind, "what": what, "until": t["limit"]["until"],

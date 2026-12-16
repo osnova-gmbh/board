@@ -75,6 +75,9 @@ def prompt_rule(tid: str, t: dict[str, Any]) -> str:
 
 
 def _clip(v: Any, n: int = FIELD_MAX) -> str:
+    # An agent may give a field as a list of sentences; keep the sentences, never a Python list repr ("['a', 'b']").
+    if isinstance(v, (list, tuple)):
+        v = " ".join(str(x) for x in v if x not in (None, ""))
     return textrules.short(" ".join(str(v or "").split()), n)
 
 

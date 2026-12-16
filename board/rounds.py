@@ -315,10 +315,10 @@ def attention(now_s: float | None = None, user: list[str] | None = None) -> list
         listed = {      # the pull requests the threads' own lines name (pr_problem)
             m.lower() for x in out for m in re.findall(r"pull request ([\w.-]+/[\w.-]+#\d+)", str(x["line"]))}
         for x in CI_OPEN():                          # what the CI watch found red and is still red (ciwatch.py)
-            if str(x.get("key") or "").lower() in listed:
+            if not x.get("sweep") and str(x.get("key") or "").lower() in listed:
                 continue                             # its thread's line names that pull request already
             out.append({"thread": f"CI {x['key']}", "kinds": ["ci"], "sig": str(x.get("sig") or ""),
-                        "line": "still red (CI watch): " + str(x.get("line") or x["key"]).splitlines()[0]})
+                        "line": ("PR watch: " if x.get("sweep") else "still red (CI watch): ") + str(x.get("line") or x["key"]).splitlines()[0]})
     return out
 
 
@@ -388,6 +388,7 @@ def reconcile_handoffs(now_s: float) -> bool:
             t["status"], t["complete"] = "need", False
             t["needs"] = ("The orchestrator left this handoff unresolved after three review rounds: " + item
                           + ". Please decide how to continue; no run or explicit wait was started.")
+            t["options"] = status.recovery_options(item, t.get("options"), rec=True)
             t["updated"] = store.now()
             t["lastDecision"] = {"kind": "ask-user", "source": "rule", "at": store.now(),
                                  "reason": t["needs"]}

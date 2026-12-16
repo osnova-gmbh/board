@@ -786,6 +786,9 @@ class H(BaseHTTPRequestHandler):
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
                         or status.waiting_review(t) or status.asks_user(tid, t)):
                     continue
+                from . import delivery
+                if delivery.pending(tid):
+                    continue
                 cycle.close(tid, t, "bulk", True)
                 store.invalidate_decision(t)
                 t.update(status="done", complete=False, updated=store.now())
@@ -802,19 +805,31 @@ class H(BaseHTTPRequestHandler):
     def _set_status(self, tid: str, to: Any, by: Any, *, acceptance: str = "") -> None:
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request."""
+        manual_done = to == "done" and (by == "you" or bool(acceptance))
+        stop_active = False
         with store.lock:
             t = store.state["threads"].get(tid)
             if not t or to not in ("done", "need"):
                 return self._json(400, {"error": "unknown thread or status"})
-            if t.get("run") == "running":
-                return self._json(409, {"error": "it's still running"})
+            if t.get("run") == "running" or tid in store.procs:
+                if not manual_done or tid == "ORCH":
+                    return self._json(409, {"error": "it's still running"})
+                stop_active = True
             if startwhen.waiting(t):
                 if to == "need":
                     return self._json(409, {"error": "it waits to start: start it now or discard it"})
+        if stop_active:
+            runs.stop_run(tid)
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
+        dismiss_guard = None
         with store.lock:
             if to == "done":
+                from . import delivery
+                if manual_done:
+                    dismiss_guard = delivery.dismiss(tid, release_guard=False)
+                elif delivery.pending(tid):
+                    return self._json(409, {"error": "user message pending"})
                 cycle.close(tid, t, acceptance or "manual", bool(acceptance))
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
@@ -837,6 +852,9 @@ class H(BaseHTTPRequestHandler):
                              f"out yourself, with read-only checks in your own folder, what it was to find out "
                              f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
                              "your goal and report.")
+        if dismiss_guard is not None:
+            from . import delivery
+            delivery.release_dismissed_guard(*dismiss_guard)
         store.save_and_push()
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
@@ -1451,7 +1469,7 @@ class H(BaseHTTPRequestHandler):
                 if tid in store.procs:
                     return self._json(409, {"error": "it's already running"})
                 self._lift_hold(tid, t)
-                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", "at": store.now(), "state": "queued"}
+                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", "auto": True, "at": store.now(), "state": "queued"}
                 store.state["messages"].append(msg)
             runs.start_run(tid, msg)
             return self._json(200, {"ok": True})
@@ -1649,6 +1667,8 @@ class H(BaseHTTPRequestHandler):
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **self._flags()}       # not the user: see do_POST
+                    if t.get("cloud") and self._user() and text == message_text.strip():
+                        msg["text"] = message_text
                     if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
                         msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
                     if sender and sender not in ("ORCH", peers.UNKNOWN):
@@ -1674,12 +1694,15 @@ class H(BaseHTTPRequestHandler):
                     if t.get("status") == "done" and not msg.get("review") and tid != "ORCH":
                         t["episodeId"] = uuid.uuid4().hex
                         measurements.emit("created", thread=tid, episodeId=t["episodeId"])
+                    if self._user() and not msg.get("review"):
+                        t.update(complete=False, claimsDone=False)
                     if own_words and not msg.get("review"):
                         # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
                         # asked, so its card goes at once, and the thread is working from here (its run starts now, or one
                         # is going): 13 Dec, the card stayed through the run their message started. A click keeps the
                         # buttons, marked sent on the page, until the run it starts sets new ones
-                        t["options"], t["needs"], t["status"] = [], "", "working"
+                        waiting_remote = any(m["thread"] == tid and m.get("remoteWait") for m in store.state["messages"])
+                        t["options"], t["needs"], t["status"] = [], t.get("needs", "") if waiting_remote else "", "working"
                     if not msg.get("review") and tid != "ORCH":
                         if self._user():
                             # the user's own words: their go-ahead for the steps they name (a no takes it back)

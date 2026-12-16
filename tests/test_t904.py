@@ -1,0 +1,508 @@
+"""Zero-mock behavioral tests for T904: forced-restart auto-resume across engines, Windows owner_access
+fast-path/caching, PID-reuse hardening, pre-receipt --board-observe recovery, and non-blocking HTTP startup."""
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import socket
+import stat
+import subprocess
+import sys
+import textwrap
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+DEAD_PID = 2 ** 30 + 9
+
+
+def _run_board(data: Path, code: str, *, extra_env: dict[str, str] | None = None, settings: dict | None = None) -> None:
+    cfg = data / "settings.json"
+    cfg.write_text(json.dumps(settings or {"local_runs_max": 1, "cloud_runs_max": {"claude": 1, "antigravity": 1, "codex": 1}}),
+                   encoding="utf-8")
+    env = dict(os.environ, BOARD_DATA=str(data), BOARD_SETTINGS=str(cfg), BOARD_CANARY="0", **(extra_env or {}))
+    subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import os, sys; sys.path.insert(0, '.')\n"
+         "from board import agents, app, cloudobserve, cloudturns, config, peers, runs, store\n"
+         + textwrap.dedent(code)],
+        cwd=ROOT, env=env, check=True,
+    )
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def test_forced_restart_reconciliation_across_all_engines(tmp_path: Path) -> None:
+    """Forced-restart reconciliation marks un-reattached interrupted runs across every local and cloud engine
+    for safe auto-resume, while respecting holds, user stops, done threads, and active Codex Cloud guards."""
+    threads = {
+        "T_CODEX": {"id": "T_CODEX", "engine": "codex", "run": "running", "status": "working", "driver": "board",
+                    "pid": DEAD_PID, "pidStarted": 11111, "log": str(tmp_path / "codex.jsonl"), "cwd": str(tmp_path)},
+        "T_CLAUDE": {"id": "T_CLAUDE", "engine": "claude", "run": "running", "status": "working", "driver": "board",
+                     "pid": DEAD_PID, "pidStarted": 11112, "log": str(tmp_path / "claude.jsonl"), "cwd": str(tmp_path)},
+        "T_AGY": {"id": "T_AGY", "engine": "antigravity", "run": "running", "status": "working", "driver": "board",
+                  "pid": DEAD_PID, "pidStarted": 11113, "log": str(tmp_path / "agy.jsonl"), "cwd": str(tmp_path)},
+        "T_PI": {"id": "T_PI", "engine": "pi", "run": "running", "status": "working", "driver": "board",
+                 "pid": DEAD_PID, "pidStarted": 11114, "log": str(tmp_path / "pi.jsonl"), "cwd": str(tmp_path)},
+        "T_CLAUDE_CLOUD": {"id": "T_CLAUDE_CLOUD", "engine": "claude", "cloud": True, "cloudProvider": "claude",
+                           "run": "running", "status": "working", "driver": "board",
+                           "pid": DEAD_PID, "pidStarted": 11115, "log": str(tmp_path / "cc.jsonl"), "cwd": str(tmp_path)},
+        "T_AGY_CLOUD": {"id": "T_AGY_CLOUD", "engine": "antigravity", "cloud": True, "cloudProvider": "antigravity",
+                        "run": "running", "status": "working", "driver": "board",
+                        "pid": DEAD_PID, "pidStarted": 11116, "log": str(tmp_path / "ac.jsonl"), "cwd": str(tmp_path)},
+        "T_CODEX_CLOUD_FREE": {"id": "T_CODEX_CLOUD_FREE", "engine": "codex", "cloud": True, "cloudProvider": "codex",
+                               "run": "running", "status": "working", "driver": "board",
+                               "pid": DEAD_PID, "pidStarted": 11117, "log": str(tmp_path / "ccf.jsonl"), "cwd": str(tmp_path)},
+        "T_CODEX_CLOUD_GUARDED": {"id": "T_CODEX_CLOUD_GUARDED", "engine": "codex", "cloud": True, "cloudProvider": "codex",
+                                  "run": "running", "status": "working", "driver": "board",
+                                  "pid": DEAD_PID, "pidStarted": 11118, "log": str(tmp_path / "ccg.jsonl"), "cwd": str(tmp_path)},
+        "T_STRANDED": {"id": "T_STRANDED", "engine": "codex", "run": "idle", "status": "need", "driver": "board",
+                       "cwd": str(tmp_path)},
+        "T_MISSING_LOG": {"id": "T_MISSING_LOG", "engine": "claude", "run": "running", "status": "working", "driver": "board",
+                          "pid": DEAD_PID, "log": str(tmp_path / "does-not-exist.jsonl"), "cwd": str(tmp_path)},
+        "T_HELD": {"id": "T_HELD", "engine": "claude", "run": "running", "status": "working", "driver": "board",
+                   "pid": DEAD_PID, "pidStarted": 11119, "hold": {"stop": True, "by": "user", "why": "paused"},
+                   "cwd": str(tmp_path)},
+        "T_STOPPED": {"id": "T_STOPPED", "engine": "codex", "run": "idle", "status": "need", "driver": "board",
+                      "cwd": str(tmp_path)},
+        "T_DONE": {"id": "T_DONE", "engine": "codex", "run": "running", "status": "done", "driver": "board",
+                   "pid": DEAD_PID, "pidStarted": 11120, "cwd": str(tmp_path)},
+    }
+    messages = [
+        {"id": f"m-{tid}", "thread": tid, "state": "running", "text": "work"}
+        for tid in threads if tid != "T_STOPPED"
+    ]
+    messages.append({"id": "m-T_STOPPED", "thread": "T_STOPPED", "state": "stopped", "text": "work",
+                     "answer": "stopped by you."})
+    (tmp_path / "state.json").write_text(json.dumps({"threads": threads, "messages": messages}), encoding="utf-8")
+
+    # Guard on disk for T_CODEX_CLOUD_GUARDED simulates an active/uncertain remote Codex Cloud turn.
+    guard = tmp_path / "cloud-requests" / hashlib.sha256(b"T_CODEX_CLOUD_GUARDED").hexdigest()
+    guard.mkdir(parents=True)
+    (guard / "request.json").write_text(json.dumps({
+        "thread": "T_CODEX_CLOUD_GUARDED", "message": "m-T_CODEX_CLOUD_GUARDED", "run": "r-g",
+        "provider": "codex", "session": "sess-g", "status": "unknown", "watcher_pid": DEAD_PID,
+    }), encoding="utf-8")
+
+    _run_board(tmp_path, """
+        import subprocess
+        app.reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
+        ts = store.state["threads"]
+        assert store.REATTACH == [], store.REATTACH
+        assert ts["T_STRANDED"].get("cutOff") == "m-T_STRANDED"
+        assert ts["T_MISSING_LOG"].get("cutOff") == "m-T_MISSING_LOG"
+        # Occupy local and per-provider cloud slots with real sleeping processes so enqueue exercises
+        # real slotWait admission without launching any external agent binary.
+        holders = {
+            "_LOC": {"id": "_LOC", "driver": "board", "run": "running"},
+            "_CL": {"id": "_CL", "driver": "board", "run": "running", "cloud": True, "cloudProvider": "claude"},
+            "_AG": {"id": "_AG", "driver": "board", "run": "running", "cloud": True, "cloudProvider": "antigravity"},
+            "_CX": {"id": "_CX", "driver": "board", "run": "running", "cloud": True, "cloudProvider": "codex"},
+        }
+        ts.update(holders)
+        procs = []
+        try:
+            for key in holders:
+                p = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+                procs.append(p)
+                store.procs[key] = p
+            resumed = set(app.continue_cut_off())
+            expected = {
+                "T_CODEX", "T_CLAUDE", "T_AGY", "T_PI",
+                "T_CLAUDE_CLOUD", "T_AGY_CLOUD", "T_CODEX_CLOUD_FREE",
+                "T_STRANDED", "T_MISSING_LOG",
+            }
+            assert resumed == expected, f"resumed={resumed} expected={expected}"
+            assert ts["T_CODEX_CLOUD_GUARDED"].get("cutOff") == "m-T_CODEX_CLOUD_GUARDED"
+            assert ts["T_HELD"].get("cutOff") == "m-T_HELD"
+            assert "cutOff" not in ts["T_STOPPED"]
+            assert "cutOff" not in ts["T_DONE"]
+            # Lifting the hold allows the held thread to auto-resume cleanly.
+            del ts["T_HELD"]["hold"]
+            assert app.continue_cut_off() == ["T_HELD"]
+            for key in holders:
+                ts.pop(key, None)
+                store.procs.pop(key, None)
+            store.flush()
+        finally:
+            for p in procs:
+                if p.stdin:
+                    p.stdin.close()
+                p.terminate()
+                p.wait(timeout=5)
+    """)
+
+    # Reopen from SQLite in a second fresh interpreter to verify durability and idempotency.
+    _run_board(tmp_path, """
+        queued_threads = {m["thread"] for m in store.state["messages"] if m.get("state") == "queued"}
+        expected = {
+            "T_CODEX", "T_CLAUDE", "T_AGY", "T_PI",
+            "T_CLAUDE_CLOUD", "T_AGY_CLOUD", "T_CODEX_CLOUD_FREE",
+            "T_STRANDED", "T_MISSING_LOG", "T_HELD",
+        }
+        assert queued_threads == expected, queued_threads
+        assert store.state["threads"]["T_CODEX_CLOUD_GUARDED"].get("cutOff") == "m-T_CODEX_CLOUD_GUARDED"
+        assert app.continue_cut_off() == []
+    """)
+
+
+def test_pid_reuse_guard_and_watcher_liveness(tmp_path: Path) -> None:
+    """runs.pid_alive and cloudturns.request_info detect PID reuse via process start timestamp using a real child."""
+    _run_board(tmp_path, """
+        import json, subprocess
+        child = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+        try:
+            started = peers.started(child.pid)
+            assert started is not None, "platform must report process start timestamp"
+            assert runs.pid_alive(child.pid) is True
+            assert runs.pid_alive(child.pid, started=started) is True
+            assert runs.pid_alive(child.pid, started=started - 1) is False
+
+            # tail() with a missing log and mismatched start timestamp exits cleanly instead of raising.
+            assert list(runs.tail(config.DATA / "absent.jsonl", child.pid, started=started - 1)) == []
+
+            # cloudturns.request_info must block while the real watcher is alive, but allow when PID was reused.
+            tid = "T_PID"
+            t = {"id": tid, "cloud": True, "cloudProvider": "codex", "run": "idle", "runId": "r1",
+                 "status": "need", "cwd": str(config.DATA)}
+            store.state["threads"][tid] = t
+            guard = cloudturns.guard(tid)
+            guard.mkdir(parents=True)
+            base = {"thread": tid, "message": "m1", "run": "r1", "provider": "codex",
+                    "session": "sess-1", "status": "unknown", "watcher_pid": child.pid}
+
+            # Same PID and matching watcher_started -> genuinely alive -> blocked.
+            (guard / "request.json").write_text(json.dumps({**base, "watcher_started": started}), encoding="utf-8")
+            assert cloudturns.request_info(tid)["can_abandon"] is False
+
+            # Same live PID, different watcher_started (PID reuse) -> verifiably gone -> allowed.
+            (guard / "request.json").write_text(json.dumps({**base, "watcher_started": started - 1}), encoding="utf-8")
+            assert cloudturns.request_info(tid)["can_abandon"] is True
+
+            # Pre-patch request.json lacking watcher_started falls back to thread.pidStarted.
+            (guard / "request.json").write_text(json.dumps(base), encoding="utf-8")
+            t.update(pid=child.pid, pidStarted=started)
+            assert cloudturns.request_info(tid)["can_abandon"] is False
+            t["pidStarted"] = started - 1
+            assert cloudturns.request_info(tid)["can_abandon"] is True
+
+            # Even if the reused PID now belongs to Board itself, mismatched watcher_started proves dead watcher.
+            me_started = peers.started(os.getpid())
+            assert me_started is not None
+            (guard / "request.json").write_text(json.dumps({
+                **base, "watcher_pid": os.getpid(), "watcher_started": me_started - 1,
+            }), encoding="utf-8")
+            assert cloudturns.request_info(tid)["can_abandon"] is True
+        finally:
+            if child.stdin:
+                child.stdin.close()
+            child.terminate()
+            child.wait(timeout=5)
+        assert runs.pid_alive(child.pid) is False
+    """)
+
+
+def test_windows_owner_access_fast_path_and_caching(tmp_path: Path) -> None:
+    """agents.owner_access skips recursive icacls /grant when effective access exists and caches folder checks."""
+    fast_dir = tmp_path / "cogit-core"
+    owner_only_dir = tmp_path / "owner-only"
+    fast_dir.mkdir()
+    owner_only_dir.mkdir()
+
+    extra_env: dict[str, str] = {"USERNAME": "alice"}
+    posix_check = ""
+    if sys.platform != "win32":
+        bin_dir = tmp_path / "fake-bin"
+        bin_dir.mkdir()
+        invocations = tmp_path / "icacls-calls.log"
+        # Real executable fake `icacls` script on PATH; no unittest.mock used.
+        fake_icacls = bin_dir / "icacls"
+        fake_icacls.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import pathlib, sys
+            log = pathlib.Path({str(invocations)!r})
+            with log.open("a", encoding="utf-8") as f:
+                f.write(" ".join(sys.argv[1:]) + "\\n")
+            folder = sys.argv[1]
+            if "/grant" in sys.argv:
+                print("processed file:", folder)
+                raise SystemExit(0)
+            if pathlib.Path(folder).name == "cogit-core":
+                print(folder + r" NT AUTHORITY\\Authenticated Users:(I)(M)")
+                print(r"               BUILTIN\\Administrators:(I)(F)")
+                print(r"               BUILTIN\\Users:(I)(RX)")
+            else:
+                print(folder + r" OWNER RIGHTS:(OI)(CI)(F)")
+        """), encoding="utf-8")
+        fake_icacls.chmod(fake_icacls.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        extra_env["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+        posix_check = f"""
+        agents._OWNER_ACCESS_CACHE.clear()
+        assert agents.owner_access({str(fast_dir)!r}, sid=sid) is True
+        assert agents.owner_access({str(fast_dir)!r}, sid=sid) is True  # cache hit: zero extra icacls calls
+        calls = pathlib.Path({str(invocations)!r}).read_text(encoding="utf-8").splitlines()
+        assert len(calls) == 1, calls
+        assert "/grant" not in calls[0], calls
+
+        # OWNER RIGHTS-only folder still runs /grant once and caches the result.
+        assert agents.owner_access({str(owner_only_dir)!r}, sid=sid) is True
+        assert agents.owner_access({str(owner_only_dir)!r}, sid=sid) is True  # cache hit
+        calls = pathlib.Path({str(invocations)!r}).read_text(encoding="utf-8").splitlines()
+        assert len(calls) == 3, calls
+        assert "/grant" in calls[2] and f"*{{sid}}:(OI)(CI)(M)" in calls[2], calls
+        """
+    else:
+        posix_check = f"""
+        agents._OWNER_ACCESS_CACHE.clear()
+        assert agents.owner_access({str(fast_dir)!r}) is True
+        key = (os.path.normcase(str(pathlib.Path({str(fast_dir)!r}).resolve())), agents.user_sid())
+        assert key in agents._OWNER_ACCESS_CACHE and agents._OWNER_ACCESS_CACHE[key][1] is True
+        assert agents.owner_access({str(fast_dir)!r}) is True
+        """
+
+    body = textwrap.dedent("""
+        import pathlib
+        # Direct ACL parser verification for English, German, read-only, OWNER RIGHTS, and DENY ACEs.
+        sid = "S-1-5-21-100-200-300-1001"
+        assert agents._acl_grants_access(r"C:\\cogit\\cogit-core NT AUTHORITY\\Authenticated Users:(I)(M)", sid, "alice")
+        assert agents._acl_grants_access(r"C:\\cogit\\cogit-core BUILTIN\\Administrators:(I)(F)", sid, "alice")
+        assert agents._acl_grants_access(r"C:\\cogit\\cogit-core NT-AUTORITÄT\\Authentifizierte Benutzer:(I)(OI)(CI)(M)", sid, "alice")
+        assert agents._acl_grants_access(r"C:\\work PC\\alice:(OI)(CI)(M)", sid, "alice")
+        assert not agents._acl_grants_access(r"C:\\Temp\\acl-1 OWNER RIGHTS:(OI)(CI)(F)", sid, "alice")
+        assert not agents._acl_grants_access(r"C:\\ro BUILTIN\\Users:(I)(RX)", sid, "alice")
+        deny_acl = "C:\\\\deny PC\\\\alice:(DENY)(M)\\nNT AUTHORITY\\\\Authenticated Users:(I)(M)"
+        assert not agents._acl_grants_access(deny_acl, sid, "alice")
+    """) + "\n" + textwrap.dedent(posix_check)
+    _run_board(tmp_path, body, extra_env=extra_env)
+
+
+def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
+    """Pre-receipt Codex Cloud sessions with a dead watcher stay blocked while any remote turn is inProgress,
+    and collect or reconcile cleanly without forcing hold once --board-observe confirms every turn is completed."""
+    observe_payload = tmp_path / "observe-response.json"
+    fake_exe = tmp_path / "codex-exec"
+    if sys.platform != "win32":
+        fake_exe.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import pathlib, sys
+            if len(sys.argv) == 2 and sys.argv[1] == "--board-observe":
+                print("board-history-v1")
+                raise SystemExit(0)
+            if len(sys.argv) >= 3 and sys.argv[1] == "--board-observe":
+                print(pathlib.Path({str(observe_payload)!r}).read_text(encoding="utf-8"))
+                raise SystemExit(0)
+            raise SystemExit(2)
+        """), encoding="utf-8")
+        fake_exe.chmod(fake_exe.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    def run_observe_expr() -> str:
+        if sys.platform != "win32":
+            return f"cloudobserve.observe(tid, {str(fake_exe)!r})"
+        return (
+            "info = cloudturns.request_info(tid); "
+            "rec = json.loads((cloudturns.guard(tid) / 'request.json').read_text(encoding='utf-8')); "
+            f"cloudobserve._apply_history(tid, info, rec, json.loads(pathlib.Path({str(observe_payload)!r}).read_text(encoding='utf-8')))"
+        )
+
+    step = run_observe_expr()
+
+    # Case 1 & 2: inProgress stays blocked, then completed pre-receipt collects result without forcing hold.
+    _run_board(tmp_path, f"""
+        import json, pathlib
+        payload_file = pathlib.Path({str(observe_payload)!r})
+        tid = "T_PRE1"
+        t = {{"id": tid, "cloud": True, "cloudProvider": "codex", "cloudSid": "sess-pre1",
+             "run": "idle", "runId": "r1", "status": "need", "driver": "board",
+             "cwd": str(config.DATA), "needs": cloudturns.WAIT, "cutOff": "m1"}}
+        msg = {{"id": "m1", "thread": tid, "state": "stopped", "text": "ship fix",
+               "answeredAt": store.now(), "answer": store.CUT_OFF_ANSWER}}
+        store.state.update(threads={{tid: t}}, messages=[msg])
+        store.flush()
+
+        guard = cloudturns.guard(tid)
+        guard.mkdir(parents=True)
+        # Pre-patch request.json: lacks both turn and client_message.
+        (guard / "request.json").write_text(json.dumps({{
+            "thread": tid, "message": "m1", "run": "r1", "provider": "codex",
+            "session": "sess-pre1", "status": "unknown", "watcher_pid": {DEAD_PID},
+        }}), encoding="utf-8")
+
+        # While any remote turn is inProgress, safety guard MUST stay closed.
+        payload_file.write_text(json.dumps({{
+            "session": "sess-pre1",
+            "history": [
+                {{"turn": {{"id": "turn-2", "status": "inProgress"}}, "items": []}},
+                {{"turn": {{"id": "turn-1", "status": "completed"}}, "items": [
+                    {{"turnId": "turn-1", "item": {{"type": "agentMessage", "phase": "final_answer", "text": "older"}}}}
+                ]}},
+            ],
+        }}), encoding="utf-8")
+        {step}
+        assert guard.exists()
+        assert t.get("observingCloud") is True
+        assert cloudturns.reason(tid, t)
+
+        # Once --board-observe confirms EVERY remote turn is completed, collect result without forcing hold.
+        payload_file.write_text(json.dumps({{
+            "session": "sess-pre1",
+            "history": [
+                {{"turn": {{"id": "turn-2", "status": "completed"}}, "items": [
+                    {{"turnId": "turn-2", "item": {{"type": "agentMessage", "phase": "final_answer",
+                                                    "text": "Remote fix complete.\\nDONE: fixed\\nLEFT: nothing\\nNEEDS YOU: nothing"}}}}
+                ]}},
+                {{"turn": {{"id": "turn-1", "status": "completed"}}, "items": [
+                    {{"turnId": "turn-1", "item": {{"type": "agentMessage", "phase": "final_answer", "text": "older"}}}}
+                ]}},
+            ],
+        }}), encoding="utf-8")
+        {step}
+        assert not guard.exists()
+        assert not t.get("hold")
+        assert "cutOff" not in t
+        assert cloudturns.reason(tid, t) == ""
+        assert not t.get("needs") or "unresolved" not in t["needs"].lower()
+        saved = store.load()
+        assert any(m.get("state") == "answered" and "Remote fix complete." in (m.get("answer") or "")
+                   for m in saved["messages"])
+    """)
+
+    # Case 3: Pre-receipt where watcher died before creating a new turn (latest completed turn already in history)
+    # reconciles cleanly without duplicating the old answer and without forcing hold.
+    data2 = tmp_path / "case3"
+    data2.mkdir()
+    _run_board(data2, f"""
+        import json, pathlib
+        payload_file = pathlib.Path({str(observe_payload)!r})
+        tid = "T_PRE2"
+        t = {{"id": tid, "cloud": True, "cloudProvider": "codex", "cloudSid": "sess-pre2",
+             "run": "idle", "runId": "r2", "status": "need", "driver": "board",
+             "cwd": str(config.DATA), "needs": cloudturns.WAIT, "cutOff": "m2"}}
+        m1 = {{"id": "m1", "thread": tid, "state": "answered", "text": "first",
+              "answeredAt": store.now(), "answer": "Already collected answer"}}
+        m2 = {{"id": "m2", "thread": tid, "state": "stopped", "text": "second",
+              "answeredAt": store.now(), "answer": store.CUT_OFF_ANSWER}}
+        store.state.update(threads={{tid: t}}, messages=[m1, m2])
+        store.flush()
+
+        guard = cloudturns.guard(tid)
+        guard.mkdir(parents=True)
+        (guard / "request.json").write_text(json.dumps({{
+            "thread": tid, "message": "m2", "run": "r2", "provider": "codex",
+            "session": "sess-pre2", "status": "unknown", "watcher_pid": {DEAD_PID},
+        }}), encoding="utf-8")
+
+        payload_file.write_text(json.dumps({{
+            "session": "sess-pre2",
+            "history": [
+                {{"turn": {{"id": "turn-1", "status": "completed"}}, "items": [
+                    {{"turnId": "turn-1", "item": {{"type": "agentMessage", "phase": "final_answer",
+                                                    "text": "Already collected answer"}}}}
+                ]}},
+            ],
+        }}), encoding="utf-8")
+        {step}
+        assert not guard.exists()
+        assert not t.get("hold")
+        assert cloudturns.reason(tid, t) == ""
+        assert t.get("needs") == ""
+        # Old answer was NOT duplicated onto m2; m2 remains cutOff so continue_cut_off can now safely resume it.
+        answered = [m for m in store.load()["messages"] if m.get("state") == "answered"]
+        assert len(answered) == 1 and answered[0]["id"] == "m1"
+        assert t.get("cutOff") == "m2"
+    """)
+
+    # Case 4: Explicit user stop stays terminal and is NOT overwritten by pre-receipt observation.
+    data3 = tmp_path / "case4"
+    data3.mkdir()
+    _run_board(data3, f"""
+        import json, pathlib
+        payload_file = pathlib.Path({str(observe_payload)!r})
+        tid = "T_PRE3"
+        t = {{"id": tid, "cloud": True, "cloudProvider": "codex", "cloudSid": "sess-pre3",
+             "run": "idle", "runId": "r3", "status": "need", "driver": "board",
+             "cwd": str(config.DATA), "needs": cloudturns.WAIT}}
+        m1 = {{"id": "m1", "thread": tid, "state": "stopped", "text": "work",
+              "answeredAt": store.now(), "answer": "stopped watching; the remote task may still be running."}}
+        store.state.update(threads={{tid: t}}, messages=[m1])
+        store.flush()
+
+        guard = cloudturns.guard(tid)
+        guard.mkdir(parents=True)
+        (guard / "request.json").write_text(json.dumps({{
+            "thread": tid, "message": "m1", "run": "r3", "provider": "codex",
+            "session": "sess-pre3", "status": "unknown", "watcher_pid": {DEAD_PID},
+        }}), encoding="utf-8")
+        payload_file.write_text(json.dumps({{
+            "session": "sess-pre3",
+            "history": [
+                {{"turn": {{"id": "turn-1", "status": "completed"}}, "items": [
+                    {{"turnId": "turn-1", "item": {{"type": "agentMessage", "phase": "final_answer", "text": "Remote result"}}}}
+                ]}},
+            ],
+        }}), encoding="utf-8")
+        {step}
+        assert guard.exists()
+        assert m1["state"] == "stopped"
+    """)
+
+
+def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: Path) -> None:
+    """Server HTTP port responds immediately without waiting on slow deferred startup tasks."""
+    port = _free_port()
+    marker = tmp_path / "deferred-started"
+    script = textwrap.dedent(f"""\
+        import pathlib, sys, time
+        sys.path.insert(0, '.')
+        from board import app
+        orig = app.continue_cut_off
+        def slow_continue():
+            pathlib.Path({str(marker)!r}).write_text("started", encoding="utf-8")
+            time.sleep(5.0)
+            return orig()
+        app.continue_cut_off = slow_continue
+        app.main()
+    """)
+    env = dict(os.environ, BOARD_DATA=str(tmp_path), BOARD_PORT=str(port),
+               BOARD_NO_BROWSER="1", BOARD_CLEANUP="0", BOARD_CANARY="0")
+    proc = subprocess.Popen([sys.executable, "-I", "-c", script], cwd=ROOT, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        t0 = time.monotonic()
+        deadline = t0 + 3.5
+        status_code = 0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                out = proc.stdout.read() if proc.stdout else ""
+                raise AssertionError(f"server exited early ({proc.returncode}): {out}")
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.5)
+                try:
+                    conn.request("GET", "/")
+                    resp = conn.getresponse()
+                    status_code = resp.status
+                    resp.read()
+                finally:
+                    conn.close()
+                if status_code in (200, 303):
+                    break
+            except OSError:
+                time.sleep(0.05)
+        elapsed = time.monotonic() - t0
+        assert status_code in (200, 303), f"server did not respond in time (status={status_code}, elapsed={elapsed:.2f}s)"
+        # HTTP must bind and serve well before the 5s slow continue_cut_off completes.
+        assert elapsed < 3.5, f"HTTP blocked on deferred startup ({elapsed:.2f}s)"
+        wait_marker = time.monotonic() + 2.0
+        while not marker.exists() and time.monotonic() < wait_marker:
+            time.sleep(0.05)
+        assert marker.exists(), "deferred startup thread never started"
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)

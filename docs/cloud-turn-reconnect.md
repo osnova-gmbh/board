@@ -12,10 +12,30 @@ It accepts one terminal final answer bound to the saved session and exact turn I
 ID when acknowledgement was lost. Board persists the recovered answer before retiring the submission guard.
 User holds, stopped messages, changed runs and closed threads stay untouched.
 
-An active-turn refusal can refer to **someone else's submission**. With no trustworthy ID, Board can observe
-activity but cannot assign the result to the rejected request. Missing history, unsupported clients, ambiguous
-or failed results and interrupted reviews retain the guard. Use the existing abandonment flow only after
-checking remote status. No timed resubmission is authorized.
+## Active-turn refusals and delivery
+
+The pinned client's exact stderr preflight error, before any native event on resume, establishes that
+the client did not call TurnStart. The relay records `refused-active` on the existing guard. Board keeps
+the original message ID, send key, text and attachment markers in the queue. SQLite projects that message
+into inbox and outbox in the same transaction. The messages table remains the source for dispatch.
+
+The observer waits for terminal history from the same session, including the blocking turn ID if seen.
+It retires only the refused run. The ordinary queue then starts the oldest owner message, ahead of
+automatic continues. Board never assigns another turn's answer to the refused message. Uncertain
+acknowledgements, partial streams and quoted errors still require T721's matching result or explicit
+abandonment. There is no timer-based resume or guarantee of remote exactly-once execution after an
+ambiguous provider response.
+
+After two minutes without usable history for a proven refusal, the observer checks subscription-cloud
+continuity. If there is no eligible alternative it records a single warning and keeps observing.
+A known running turn stays guarded. Startup checks the Codex auth file for a ChatGPT account ID and
+logs `native-auth-account-id-missing` once per launch if unavailable. Refresh the ChatGPT subscription
+login for the account running Board and ensure the patched standalone client is installed. File checks
+cannot verify keyring-only credentials. No token is logged.
+
+Startup also surfaces failed owner instructions mentioning active turns or thread/resume failure unless
+a later answer to identical text exists. It reopens completed threads for attention and never resends
+historical failures on the strength of an error string alone.
 
 ## Baseline guard and unmodified client investigation
 

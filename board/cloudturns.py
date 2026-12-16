@@ -109,9 +109,43 @@ def guard_version(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def _watcher_identity(record: dict[str, Any], t: dict[str, Any], expected_run: str) -> tuple[Any, int | None]:
+    raw_pid = record.get("watcher_pid")
+    if raw_pid:
+        raw_started = record.get("watcher_started")
+        if not isinstance(raw_started, int) and t.get("runId") == expected_run and t.get("pid") == raw_pid:
+            raw_started = t.get("pidStarted")
+        return raw_pid, raw_started if isinstance(raw_started, int) else None
+    if t.get("runId") == expected_run:
+        raw_started = t.get("pidStarted")
+        return t.get("pid"), raw_started if isinstance(raw_started, int) else None
+    return None, None
+
+
+def _watcher_alive(pid: Any, started: int | None) -> bool:
+    """True unless the recorded watcher process is verifiably gone (including PID reuse via start timestamp)."""
+    from . import peers, runs
+    if not isinstance(pid, int) or pid <= 0:
+        return True
+    if pid == os.getpid():
+        if started is not None:
+            actual = peers.started(pid)
+            if actual is not None and actual != started:
+                return False
+        return True
+    if started is not None:
+        try:
+            return bool(runs.pid_alive(pid, started=started))
+        except TypeError:
+            actual = peers.started(pid)
+            if actual is not None and actual != started:
+                return False
+    return bool(runs.pid_alive(pid))
+
+
 def request_info(tid: str) -> dict[str, Any]:
     """Read-only page description; its version is required to recover a damaged guard."""
-    from . import cloud, runs
+    from . import cloud
     t = store.state["threads"].get(tid) or {}
     path = guard(tid)
     out: dict[str, Any] = {"available": False, "can_abandon": False, "remote_status": "unknown"}
@@ -143,9 +177,9 @@ def request_info(tid: str) -> dict[str, Any]:
         out["error"] = "no trusted native launch identity for this guard; it remains blocked"
         return out
     out["run"] = record["run"]
-    pid = record.get("watcher_pid") or (t.get("pid") if t.get("runId") == record["run"] else None)
+    pid, started = _watcher_identity(record, t, str(record["run"]))
     if (tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or t.get("held")
-            or not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or runs.pid_alive(pid)):
+            or _watcher_alive(pid, started)):
         out["error"] = "the local watcher must be verifiably gone; closed or proposed work cannot be changed here"
         return out
     out["can_abandon"] = True
@@ -157,7 +191,7 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
 
     Permanent message tombstones prevent replay. The archived receipt records unknown remote status.
     """
-    from . import cloud, holds, runs
+    from . import cloud, holds
     t = store.state["threads"].get(tid)
     if not t or not t.get("cloud") or cloud.provider(t) != "codex":
         return "no native Codex cloud thread"
@@ -179,8 +213,10 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
     if (not isinstance(record, dict) or record.get("thread") != tid or record.get("provider") != "codex"
             or not expected_run or record.get("run") != expected_run):
         return "the unresolved request changed or has no matching receipt"
-    pid = record.get("watcher_pid") or (t.get("pid") if t.get("runId") == expected_run else None)
-    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or runs.pid_alive(pid):
+    if record.get("status") == "refused-active":
+        return "the instruction is queued for delivery, not an uncertain submission"
+    pid, started = _watcher_identity(record, t, expected_run)
+    if _watcher_alive(pid, started):
         return "the local watcher must be verifiably gone before local abandonment"
     if not why.strip() or len(why) > 500:
         return "provide a reason of 1 to 500 characters"
@@ -218,6 +254,7 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
             msg.update(state="stopped", remoteAbandoned=True)
     t.pop("limit", None)
     t.pop("autoContinue", None)
+    t.pop("cutOff", None)
     t["needs"] = "Request abandoned locally; remote status unknown. The thread remains on hold."
     return ""
 
@@ -241,6 +278,32 @@ def finish_abandon(tid: str, expected_run: str) -> str:
     return ""
 
 
+def reconcile_pre_receipt(tid: str, expected_run: str, turn_id: str = "") -> bool:
+    """Retire a pre-receipt guard after --board-observe confirmed every remote turn is completed (not inProgress),
+    without forcing the thread into hold."""
+    path = guard(tid)
+    if not path.exists():
+        return True
+    try:
+        record = json.loads((path / "request.json").read_text(encoding="utf-8"))
+        if (not isinstance(record, dict) or record.get("run") != expected_run
+                or record.get("turn") or record.get("client_message")):
+            return False
+        archive = abandoned_run(path, expected_run)
+        if archive.exists():
+            archive = archive.with_name(f"{archive.name}-{time.time_ns()}")
+        archive.mkdir(parents=True, exist_ok=True)
+        now = store.now()
+        audit = {**record, "status": "reconciled", "remote_status": "completed", "by": "observer",
+                 "at": now, **({"turn": turn_id} if turn_id else {})}
+        _write_json(archive / "request.json", audit)
+        _write_json(archive / "released.json", {"run": expected_run, "reason": "pre-receipt-completed", "at": now})
+        path.rename(archive / "guard")
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def _write_json(path: pathlib.Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -253,19 +316,23 @@ def _write_json(path: pathlib.Path, record: dict[str, Any]) -> None:
 
 def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
     """Atomic across relay processes. An empty/torn record still blocks, including after a crash."""
+    from . import peers
     if not cfg.get("request_guard"):
         return None  # older run configs and standalone relay callers
     path = pathlib.Path(cfg["request_guard"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    if seen(path, str(cfg.get("message") or "")):
+    if retired(path, str(cfg.get("run") or "")) or seen(path, str(cfg.get("message") or "")):
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     path.mkdir()  # FileExistsError: another run owns this thread, even if its watcher died
     # Completion can race the first archive check and release the guard just before mkdir.
-    if seen(path, str(cfg.get("message") or "")):
+    if retired(path, str(cfg.get("run") or "")) or seen(path, str(cfg.get("message") or "")):
         path.rmdir()
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     record = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
+    watcher_started = peers.started(os.getpid())
     record.update(provider="codex", status="unknown", watcher_pid=os.getpid())
+    if watcher_started is not None:
+        record["watcher_started"] = watcher_started
     with (path / "request.json").open("w", encoding="utf-8") as out:
         json.dump(record, out)
         out.flush()
@@ -278,6 +345,8 @@ def receipt(path: pathlib.Path | None, **facts: Any) -> None:
         return
     record_file = path / "request.json"
     record = json.loads(record_file.read_text(encoding="utf-8"))
+    if "watcher_pid" in facts and "watcher_started" not in facts and facts["watcher_pid"] != record.get("watcher_pid"):
+        record.pop("watcher_started", None)
     record.update(facts)
     temporary = path / "request.tmp"
     with temporary.open("w", encoding="utf-8") as out:

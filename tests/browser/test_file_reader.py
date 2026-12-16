@@ -53,6 +53,7 @@ def test_file_reader(tmp_path, monkeypatch):
                 page.on("request", lambda r, external=external: external.append(r.url) if "bad.invalid" in r.url else None)
                 page.goto(url + "/#T624", wait_until="domcontentloaded")
                 page.locator('[data-scr-open="T624"]').first.click()
+                page.locator("#panel-view").click()
                 chat = page.locator("#conv")
                 local = chat.locator('[data-fpath="docs/local.md:100"].flink')
                 expect(local).to_be_visible()

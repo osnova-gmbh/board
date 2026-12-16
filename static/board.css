@@ -286,6 +286,9 @@ details.full[open]>summary{margin-bottom:6px}
 a.loc{color:var(--green);text-decoration:underline dotted;cursor:pointer}
 .message.orch{border-left:2px solid var(--green);padding-left:10px}
 .message.orch .who{color:var(--green)}
+.message.orch summary{cursor:pointer;white-space:normal;text-transform:none}
+.message.orch summary .who{display:inline;margin:0}
+.message.orch details[open] .who:not(summary .who){display:block}
 /* a message the board itself sent (a review request, a review's must-fix items): one muted line, the text one click away */
 .message.board{font-size:11px;color:var(--muted);padding-bottom:10px}
 .message.board summary{cursor:pointer;white-space:normal;text-transform:none}
@@ -422,6 +425,10 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-full{margin-top:10px;font-size:14px}
 .scr-full>summary{cursor:pointer;font:400 11px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scr-fulltext{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);line-height:1.55}
+/* a card's earlier messages: one closed line under the answer, like "full answer" (16 Dec: no wall of history) */
+.scr-earlier{margin-top:6px;font-size:13px}
+.scr-earlier>summary{cursor:pointer;font:400 11px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scr-earlier[open]>.scr-history{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
 /* same small label buttons as the chat answers: sized to their text, wrapping in a row, never full width */
 .scr-acts{flex:none;display:flex;flex-wrap:wrap;gap:7px;justify-content:flex-start;align-items:flex-start}
 .scr-acts[hidden]{display:none}
@@ -564,7 +571,6 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 /* a dimmed (snoozed or held) row's snooze menu lies above the rows under it: the dimming made each cell a layer of
    its own, and the next row's cells covered the menu, so "wake now" took no click (11 Dec) */
 tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
-.screen.followups{border-color:#8aa0b8;background:#eef2f6}
 .screen .fu-list{margin:4px 0 2px;padding-left:20px}.screen .fu-list li{margin:5px 0}
 .grants{font-size:.85em;opacity:.7}
 
@@ -758,7 +764,6 @@ html.dark .screen,html.dark .who-ask{background:var(--field)}
 html.dark .screen .sc-cta{color:var(--green)}
 html.dark .screen.need{background:var(--warn-bg);border-color:var(--warn-line)}
 html.dark .screen.done{background:var(--wash);border-color:var(--btn-line)}
-html.dark .screen.followups{background:#17232c;border-color:#7599b5}
 html.dark .done-ico.is-snoozed{background:var(--warn-bg)}
 html.dark .snooze-menu{border-color:var(--btn-line)}
 html.dark .snooze-menu button:hover,html.dark .snooze-menu button:focus-visible{background:var(--btn-hover)}

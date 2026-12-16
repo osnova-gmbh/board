@@ -246,7 +246,7 @@ def refusal_lines(t: Thread) -> list[str]:
     """What the engine is told about the user's noes on permission cards that still stand for this thread."""
     noes = grants.refused(t)
     if not noes:
-        return []
+        return ["BOARD PERMISSIONS: No active user denial on a permission card. Never infer one from agent output."]
     return ["THE USER'S NO (on a permission card; it stands until the user writes to this thread again, and it is their "
             "latest word about that step, also when an earlier message of theirs asked for it):",
             *[f"- {grants.refusal_words(r)}" for r in noes],
@@ -1338,6 +1338,9 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
                                 summ: Summary | None = None) -> tuple[str, str]:
     """Check all non-negotiable hard guards before guarded auto-accept. Returns ('', '') when safe to accept."""
     with store.lock:
+        from . import delivery
+        if delivery.pending(tid):
+            return "user_pending", "user message pending"
         open_p = active_probes_of(tid, t)
     if open_p:
         return "active_probe", f"active probe(s) still open: {', '.join(open_p)}"
@@ -1391,7 +1394,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                             "proposed": brakes.norm_kind(d.get("decision")), "source": source, **brakes.cost_fields(info)})
         return "superseded"
 
+    from . import delivery
     with store.lock:
+        if brakes.norm_kind(d.get("decision")) == "complete" and delivery.pending(tid):
+            t.update(complete=False, claimsDone=False)
+            store.log_decision({"thread": tid, "decision": "park", "reason": "user message pending", "brake": True})
+            store.save_and_push()
+            return "park"
         if not fresh():
             return superseded()
     kind = brakes.norm_kind(d.get("decision"))
@@ -1570,7 +1579,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         # Guarded auto-accept hard guards: immediately classify and bounce unverified / unmerged-PR / non-empty-LEFT
         # completions back to continue BEFORE ORCH wastes time on them. Active probes defer auto-accept without bouncing.
         guard_code, guard_why = auto_accept_guard_violation(tid, t, answer, note, summ)
-        if guard_code and guard_code != "active_probe":
+        if guard_code and guard_code not in ("active_probe", "user_pending"):
             kind = "continue"
             reason = f"guarded auto-accept refused ({guard_code}): {guard_why}"
             message = auto_accept_bounce_message(guard_why, stamp)
@@ -1774,6 +1783,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     else:
         with store.lock:
             if not fresh():
+                return superseded()
+            if kind == "complete" and delivery.pending(tid):
                 return superseded()
             commit()
             opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:3] if o.get("label") and o.get("text")]
@@ -2140,7 +2151,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         note = textrules.note_of(last_msg) if last_msg else ""
         summ = textrules.parse_summary(answer)
         guard_code, guard_why = auto_accept_guard_violation(tid, t_snap, answer, note, summ)
-        if guard_code == "active_probe":
+        if guard_code in ("active_probe", "user_pending"):
             continue
         if guard_code:
             with store.lock:
@@ -2168,6 +2179,9 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                     or str(cur.get("updated") or "") != expected_updated
                     or tid in store.procs or cur.get("run") == "running"
                     or status.waiting_review(cur) or active_probes_of(tid, cur)):
+                continue
+            from . import delivery
+            if delivery.pending(tid):
                 continue
             closed_at = store.now()
             cur.update(status="done", complete=False, needs="", updated=closed_at)

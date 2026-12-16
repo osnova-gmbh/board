@@ -595,6 +595,8 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
     Under the lock. Callers holding store.lock pass pre-probed `available_cloud`."""
+    if t.get("adoptedPr"):
+        return False  # Autonomous PR repair is restricted to Codex Cloud.
     from_cloud = bool(t.get("cloud"))
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
             and not t.get("hold") and not t.get("held") and t.get("engine") == CODEX_NAME \
@@ -610,11 +612,12 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             msg.update(state="queued", now=True)
             t["run"], t["needs"] = "idle", ""
             return True
-    if not enabled() or not sig or sig.get("kind") not in KINDS or t.get("hold") or t.get("held"):
+    if not enabled() or not sig or (sig.get("kind") not in KINDS and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
         return False
     src_cloud = cloud.provider(t) if from_cloud else ""
     mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
-    mark_out(mark_sig, tid)
+    if sig["kind"] != "observation":
+        mark_out(mark_sig, tid)
     kind = kind_of(tid, t)
     old = str(t.get("engine") or "claude")
     if wait_instead(sig):
@@ -629,7 +632,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     # paid/metered pi or local PC.
     if cloud_only and (new not in cloud.PROVIDERS or new == src_cloud):
         return False
-    why = WHY[str(sig["kind"])]
+    why = "native history unavailable" if sig["kind"] == "observation" else WHY[str(sig["kind"])]
     wip = "" if from_cloud else wip_commit(tid, t, why)
     to_cloud = False
     if from_cloud:
