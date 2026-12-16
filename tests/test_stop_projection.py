@@ -246,7 +246,7 @@ def test_real_child_setters_project_wait_before_stale_parent_fields(tmp_path, mo
     with store.lock:
         store.save_and_push()
     before = copy.deepcopy(store.state)
-    disk = (config.DATA / "state.json").read_bytes()
+    assert not (config.DATA / "state.json").exists()
 
     def saved_database():
         database = sqlite3.connect((config.DATA / "board.db").as_uri() + "?mode=ro", uri=True)
@@ -260,7 +260,7 @@ def test_real_child_setters_project_wait_before_stale_parent_fields(tmp_path, mo
     assert (value["blocker"], value["kind"], value["owner"]) == ("wait", child_kind, "board")
     assert child in value["why"]
     assert store.state == before
-    assert (config.DATA / "state.json").read_bytes() == disk
+    assert not (config.DATA / "state.json").exists()
     assert saved_database() == saved
 
 

@@ -236,23 +236,27 @@ class Persistence(BoardCase):
             archive, = (self.data / "archive").glob("T05-*.json")
             self.assertEqual(json.loads(archive.read_text(encoding="utf-8"))["messages"], seed["messages"])
 
-    def test_message_history_is_absent_from_compact_cache(self):
+    def test_flush_and_save_write_zero_bytes_to_state_json(self):
         from test_board_db import fixture_state
         self.store.state = fixture_state()
-        full = json.dumps(self.store.state)
+        self.path.unlink(missing_ok=True)
         self.store.flush()
-        cache = self.path.read_text(encoding="utf-8")
-        self.assertNotIn("messages", json.loads(cache))
-        self.assertLess(len(cache), len(full) * .2)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.store.pending_file().exists())
         self.assertEqual(self.store.load(), self.store.state)
+        # Pre-existing legacy state.json stays byte-for-byte untouched on normal saves.
+        sentinel = b'{"legacy": true}'
+        self.path.write_bytes(sentinel)
+        self.store.state["threads"]["T0"]["status"] = "need"
+        self.store.save_and_push()
+        self.assertEqual(self.path.read_bytes(), sentinel)
+        self.assertEqual(self.store.load()["threads"]["T0"]["status"], "need")
 
-    def test_database_commit_survives_death_before_cache_write(self):
+    def test_pre_sqlite_backup_and_database_durability(self):
         self.store.save_and_push()
         before = self.disk_state()
         self.store.state["messages"].append(dict(id="new", thread="T", state="queued", text="durable"))
-        with patch.object(self.store, "_place", side_effect=RuntimeError("power loss")):
-            with self.assertRaises(RuntimeError):
-                self.store.flush()
+        self.store.flush()
         self.assertEqual(self.store.load(), self.store.state)
         self.assertNotEqual(self.store.load(), before)
         self.assertEqual(json.loads((self.data / "state.pre-sqlite.json").read_text(encoding="utf-8")), before)
@@ -260,6 +264,7 @@ class Persistence(BoardCase):
     def test_compact_cache_without_database_fails_closed(self):
         self.store.save_and_push()
         (self.data / "board.db").unlink()
+        self.path.write_text(json.dumps({"threads": {}, "boardStore": "sqlite-v1"}), encoding="utf-8")
         with self.assertRaisesRegex(RuntimeError, "requires board.db"):
             self.store.load()
 
