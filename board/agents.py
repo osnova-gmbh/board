@@ -231,7 +231,9 @@ def _acl_grants_access(acl: str, sid: str, username: str) -> bool:
             continue
         if _ACL_DENY.search(rights):
             return False
-        if _ACL_MODIFY.search(rights):
+        tokens = {part.strip().upper() for grp in re.findall(r"\(([^)]+)\)", rights) for part in grp.split(",")}
+        if (_ACL_MODIFY.search(rights) or "GA" in tokens
+                or {"W", "R"} <= tokens or {"WD", "RD"} <= tokens or {"GW", "GR"} <= tokens):
             granted = True
     return granted
 

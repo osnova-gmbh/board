@@ -1675,7 +1675,8 @@ def _read_run(
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
         if (current and msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
-                and (tid != "ORCH" or resume) and not stop_held(t) and t.get("status") != "done"):
+                and (tid != "ORCH" or resume) and not stop_held(t) and not isinstance(t.get("hold"), dict)
+                and not t.get("held") and t.get("status") != "done"):
             n = int(msg.get("autoRetry") or 0) + 1        # a board continue that broke off again counts on
             if n <= len(AUTO_BACKOFF):
                 retry = (AUTO_BACKOFF[n - 1], n)
@@ -2063,7 +2064,7 @@ def auto_continue(tid, mid, n):
             if t.get("status") != "done" and not stop_held(t):
                 t["needs"] = blocked
             return
-        if stop_held(t) or t.get("limit") or t.get("status") == "done":
+        if stop_held(t) or isinstance(t.get("hold"), dict) or t.get("held") or t.get("limit") or t.get("status") == "done":
             t["status"], t["needs"] = "need", "the run broke off: continue it, or ask where it stood"
             should_save = True
     if should_save:
