@@ -236,7 +236,7 @@ def history_page(t, before="", limit=40):
         live = copy.deepcopy([m for m in store.state["messages"] if m.get("thread") == t["id"]])
         permissions = copy.deepcopy([p for p in store.state["permissions"] if p.get("thread") == t["id"]])
     records = {}
-    starts = {}
+    starts: dict[str, str] = {}
     ccids = list(dict.fromkeys([*(t.get("oldCcids") or []), t.get("ccid")]))
     for folder in (config.DATA / "archive", config.STATE_FILE.with_name("archive-messages")):
         if not folder.exists():
