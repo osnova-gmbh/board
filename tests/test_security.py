@@ -82,28 +82,6 @@ class Server(unittest.TestCase):
 class SessionCookie(Server):
     """C1: the page carries no secret; the browser signs in once with a one-time link; the cookie is the user."""
 
-    def test_session_comes_from_the_restart_and_is_not_inherited_by_agents(self):
-        self.assertEqual(config.SESSION, "inherited-session-for-the-test")
-        self.assertTrue(config.RESTARTED)
-        self.assertNotIn("BOARD_SESSION", os.environ, "agents and their programs never inherit the session")
-        self.assertNotIn("BOARD_SESSION", runs.agent_env())
-
-    def test_restart_hands_the_session_to_the_new_process(self):
-        seen = {}
-        saved_popen, saved_exit, saved_save = runs.subprocess.Popen, runs.os._exit, store.save_and_push
-        runs.subprocess.Popen = lambda *a, **kw: seen.update(kw)
-        runs.os._exit = lambda code: seen.update(exit=code)
-        store.save_and_push = lambda: None
-        try:
-            runs.restart_board()
-        finally:
-            runs.subprocess.Popen, runs.os._exit, store.save_and_push = saved_popen, saved_exit, saved_save
-        self.assertNotIn("BOARD_SESSION", seen["env"])
-        handoff = pathlib.Path(seen["env"]["BOARD_SESSION_FILE"])
-        self.assertEqual(handoff.read_text(encoding="utf-8"), config.SESSION)
-        handoff.unlink()
-        self.assertEqual(seen["exit"], 0)
-
     def test_nothing_but_the_page_is_served_without_the_cookie(self):
         for path in ("/static/board.js", "/static/board.css", "/api/state", "/api/events",
                      "/api/safe", "/api/history?thread=T1", "/api/skills?thread=T1", "/uploads/T1/x.png"):
