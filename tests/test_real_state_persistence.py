@@ -101,7 +101,7 @@ class Persistence(BoardCase):
 
     def test_finished_guard_and_clear_survive_real_server_restart(self):
         from board.db import FinishedMessageConflict, SqliteBoardStore
-        from test_followups_http import request, running
+        from test_followups_http import request, running, wait_for
         seed = {"threads": {"T05": {"id": "T05", "title": "isolated persistence trial", "driver": "board",
                                      "status": "done", "run": "idle", "cwd": str(self.data), "ccid": "old"}},
                 "messages": [{"id": "finished", "thread": "T05", "state": "answered", "text": "request",
@@ -116,7 +116,7 @@ class Persistence(BoardCase):
                 repository.write_state(changed)
             self.assertEqual(repository.read_state(), before)
             self.assertIn("T05", request(url, "/api/state")["threads"])
-        with running(self.data) as (url, _):
+        with running(self.data) as (url, log):
             self.assertEqual(self.disk_state()["messages"], seed["messages"])
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
             with opener.open(url + "/login", timeout=5) as response:
@@ -126,6 +126,7 @@ class Persistence(BoardCase):
             with opener.open(clear, timeout=5) as response:
                 self.assertEqual(response.status, 200)
                 self.assertEqual(json.load(response), {"ok": True, "archived": 1})
+            wait_for(lambda: self.disk_state()["messages"] == [], log)
         with running(self.data) as (url, _):
             self.assertEqual(self.disk_state()["messages"], [])
             self.assertFalse(any(m["thread"] == "T05" for m in request(url, "/api/state")["messages"]))
