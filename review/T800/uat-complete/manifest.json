@@ -167,10 +167,67 @@
         "height": 1000
       },
       "view": "Settings: Runs"
+    },
+    {
+      "path": "settings-390-decisions.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Decisions"
+    },
+    {
+      "path": "settings-390-limits.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Limits & Safety"
+    },
+    {
+      "path": "settings-390-paths.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Never Touch Paths"
+    },
+    {
+      "path": "settings-390-repository-error.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: visible repository error"
+    },
+    {
+      "path": "settings-390-repository.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: repository controls"
+    },
+    {
+      "path": "settings-390-reviews.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Reviews"
+    },
+    {
+      "path": "settings-390-runs.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Runs"
     }
   ],
   "videos": [
-    "settings-videos/page@1211cdb6213d48cd7494740404c5c503.webm"
+    "settings-videos/page@1211cdb6213d48cd7494740404c5c503.webm",
+    "settings-videos/page@343e8d278d4caa6075732afd3f6e6647.webm"
   ],
   "timings_ms": {
     "cold_load_samples": [
@@ -194,6 +251,15 @@
       "policy_file": "/tmp/pytest-of-agent/pytest-5/test_settings_four_tabs_persis0/policy.json",
       "browser_errors": [],
       "video": "settings-videos/page@1211cdb6213d48cd7494740404c5c503.webm",
+      "restart_persistence": "pass"
+    },
+    "390": {
+      "revision": "3e637ffd7210aa86a684023cc0469c2bcd6fbf5f",
+      "url": "http://127.0.0.1:48717",
+      "settings_file": "/tmp/pytest-of-agent/pytest-5/test_settings_four_tabs_persis1/settings.json",
+      "policy_file": "/tmp/pytest-of-agent/pytest-5/test_settings_four_tabs_persis1/policy.json",
+      "browser_errors": [],
+      "video": "settings-videos/page@343e8d278d4caa6075732afd3f6e6647.webm",
       "restart_persistence": "pass"
     }
   }
