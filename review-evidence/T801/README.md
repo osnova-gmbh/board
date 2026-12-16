@@ -1,3 +1,5 @@
+> Final status under order 2vdg5vjp: independent review complete, **CONCERNS** at 782357ecc19343116ac610001713daec09722d39. ORCH confirms Board delivered MUST FIX T801-1 to T793; remediation is active under T793 decision z4ftenvw. No T801 assessment or delivery requirement remains unmet. Findings and limitations remain preserved below and in the current report. No PASS or landing approval.
+
 > Completion checked under decision gq2kwedm: the review and exact-failure fallback reporting are complete. Current findings, limitations and existing owners are in the linked new-head report; historical delivery requests below are not pending T801 work.
 
 > Current authorized review: [782357ecc19343116ac610001713daec09722d39](head-782357ec/README.md), verdict **CONCERNS**, MUST FIX T801-1 reverified. The material below preserves the superseded e56047e0 review and its then-current stale notice. Order 5krw4l7v authorized continuation; see the linked report for current commands, cleanup evidence, delivery failure and owners.
