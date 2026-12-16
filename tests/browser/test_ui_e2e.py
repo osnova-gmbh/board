@@ -521,6 +521,9 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
     threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
                      "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+    # Keep the real event loop running without launching an unrelated provider.
+    threads["ORCH"] = {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
+                       "hold": {"by": "user", "why": "isolated projection trial", "at": stamp}}
     messages = [{"id": f"m{tid}", "thread": tid, "text": "waiting turn", "state": state}
                 for tid, state in (("T4", "pending"), ("T5", "queued"), ("T7", "queued"), ("T9", "queued"))]
     path = tmp_path / "state.json"
