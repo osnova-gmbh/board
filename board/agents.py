@@ -91,7 +91,8 @@ def edit_rules(never: bool = True) -> dict[str, list[str]]:
     pfile = os.environ.get("BOARD_POLICY") or ""
     if pfile and pfile not in policy.PRESETS:
         rights.append(pathlib.Path(pfile))
-    live = [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
+    live = [(config.DATA / name, "") for name in ("board.db", "board.db-wal", "board.db-shm", "state.pre-sqlite.json")]
+    live += [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
             (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**")]
     live += [(config.DATA, "/**"), (config.HERE / ".git", "/config"), (config.HERE / ".git", "/hooks/**")]
     deny = [rule(p, tail) for p, tail in live]
