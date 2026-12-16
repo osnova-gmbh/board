@@ -17,9 +17,9 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
-from . import adopt, pagefiles, quiet
 from . import local_worktree
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import cycle, measurements, scorecard, statscache, adopt, pagefiles, quiet
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -42,9 +42,9 @@ _STATS_LOCK = threading.Lock()
 _STATS_TTL = 60.0
 
 
-def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[str, Any]:
+def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=None) -> dict[str, Any]:
     with _STATS_LOCK:
-        if not store.CANARY:
+        if facts is None and not store.CANARY:
             usage.ensure_backfill()
         # Run and decision logs are appended independently of state saves.
         versions: list[tuple[int, int] | None] = []
@@ -55,14 +55,24 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[
             except OSError:
                 versions.append(None)
         cache_key = (period, by, tuple((d, tuple(filters[d])) for d in usage.DIMS),
-                     payload.feed.stats_version, *versions)
+                     payload.feed.stats_version, *versions, facts["version"] if facts else None)
         hit = _STATS_CACHE.get(cache_key)
         if hit and time.monotonic() - hit[0] < _STATS_TTL:
             return hit[1]
-        out = usage.stats(period, by, filters)
-        out["metrics"] = stats.report(period, filters)
-        out["usage"] = usage.summary()
-        out["cleanup"] = cleanup.totals()
+        if facts is None:
+            out = usage.stats(period, by, filters)
+            out.update(metrics=stats.report(period, filters), usage=usage.summary(), cleanup=cleanup.totals())
+        else:
+            data = facts["stats"]
+            if facts["inSig"][0] != payload.feed.stats_version:
+                # A permission can change between background builds. Refresh from memory only.
+                snap = stats.snapshot()
+                seen = {msg.get("id") for msg in snap["messages"]}
+                snap["messages"].extend(msg for msg in facts["archive"] if msg.get("id") not in seen)
+                data = stats.gather(snap, facts["runs"], facts["decisions"])
+            out = usage.stats(period, by, filters, facts["runs"], facts["at"])
+            out.update(metrics=stats.report(period, filters, data, facts["at"], facts["legacy"]),
+                       usage=facts["usage"], cleanup=facts["cleanup"])
         if len(_STATS_CACHE) > 24:
             _STATS_CACHE.clear()
         _STATS_CACHE[cache_key] = (time.monotonic(), out)
@@ -72,7 +82,8 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]]) -> dict[
 def warm_stats() -> None:
     """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
     try:
-        _stats_payload("week", "engine", {d: [] for d in usage.DIMS})
+        statscache.start()
+        # The builder precomputes the default scorecards without a competing ledger scan.
     except Exception:
         pass
 
@@ -89,6 +100,8 @@ UNNAMED = "-"         # a message to a thread whose sender the board can't name 
 # only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them; and
 # the board's own GitHub call counts and limits (board/ghcalls.py).
 AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github"}
+# how the page says the user answered: a click on a button of the board, or words typed into the text box
+VIA = ("button", "typed")
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
                "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
@@ -265,6 +278,9 @@ class H(BaseHTTPRequestHandler):
         use_gzip = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
         if use_gzip:
             body = gzip.compress(body, compresslevel=4)
+        if getattr(self,"_sample_stats",False):
+            measurements.emit("statsLatencyMs", phase=self._sample_stats, fixture="live", cacheAge=self._cache_age,
+                              value=(time.perf_counter()-self._received)*1000)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         if use_gzip:
@@ -402,6 +418,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
             return self._json(503, {"error": "restarting"})
         if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", *STATIC}:
@@ -551,16 +568,31 @@ class H(BaseHTTPRequestHandler):
                 return self._json(500, {"error": f"couldn't list skills: {type(e).__name__}"})
             self._json(200, {"skills": [{"name": s["name"], "description": " ".join(s["description"].split())[:160]}
                                         for s in found]})
-        elif url.path == "/api/stats/quality":
-            return self._json(200, quality.summary())
-        elif url.path == "/api/stats":
+        elif url.path == "/api/stats/tokens":
+            from . import tokenstats
+            try:
+                return self._json(200, tokenstats.report())
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't count the tokens: {type(e).__name__}"})
+        elif url.path in ("/api/stats", "/api/stats/quality"):
             # the stats page: runs and threads by dimension (board/usage.py) and the 7-day metrics (board/stats.py),
             # counts only, never what a run said. ?period=day|week|month&by=<dimension>&engine=claude&repo=...
             pq = parse_qs(url.query)
             try:
                 period, by = (pq.get("period") or ["week"])[0], (pq.get("by") or ["engine"])[0]
                 filters = {d: pq.get(d) or [] for d in usage.DIMS}
-                out = _stats_payload(period, by, filters)
+                warm = statscache.current() is not None
+                facts = statscache.ensure(wait=1.5)
+                progress = statscache.progress()
+                if not facts:
+                    return self._json(200, {"building": True, "progress": progress})
+                card = scorecard.report(facts, 1 if period == "day" else 7, filters, (pq.get("baseline") or [""])[0])
+                if url.path.endswith("/quality"):
+                    return self._json(200, {**facts["legacy"], "scorecard": card})
+                out = _stats_payload(period, by, filters, facts)
+                self._sample_stats = "warm" if warm else "building"
+                self._cache_age = time.time()-facts["at"]
+                out = dict(out, scorecard=card, progress=progress, stale=self._cache_age>65 or bool(progress.get("error")))
             except Exception as e:
                 return self._json(500, {"error": f"couldn't count the runs: {type(e).__name__}"})
             self._json(200, out)
@@ -635,7 +667,9 @@ class H(BaseHTTPRequestHandler):
                             break
                     try:
                         data = q.get(timeout=15)
-                        self.wfile.write(f"data: {data}\n\n".encode())
+                        frame = f"data: {data}\n\n".encode()
+                        self.wfile.write(frame)
+                        measurements.emit("ssePayloadKB", value=len(frame)/1000, fixture="live", eventType="state")
                     except queue.Empty:
                         self.wfile.write(b"event: ping\ndata: 1\n\n")
                     self.wfile.flush()
@@ -682,6 +716,7 @@ class H(BaseHTTPRequestHandler):
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
                         or status.waiting_review(t) or status.asks_user(tid, t)):
                     continue
+                cycle.close(tid, t, "bulk", True)
                 store.invalidate_decision(t)
                 t.update(status="done", complete=False, updated=store.now())
                 t.pop("snoozeUntil", None)
@@ -694,7 +729,7 @@ class H(BaseHTTPRequestHandler):
                 orch.user_answered(tid, "moved it to done")
         return self._json(200, {"ok": True, "closed": closed})
 
-    def _set_status(self, tid: str, to: Any, by: Any) -> None:
+    def _set_status(self, tid: str, to: Any, by: Any, *, acceptance: str = "") -> None:
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request."""
         with store.lock:
@@ -709,6 +744,11 @@ class H(BaseHTTPRequestHandler):
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
         with store.lock:
+            if to == "done":
+                cycle.close(tid, t, acceptance or "manual", bool(acceptance))
+            elif t.get("status") == "done":
+                t["episodeId"] = uuid.uuid4().hex
+                measurements.emit("created", thread=tid, episodeId=t["episodeId"])
             store.invalidate_decision(t)
             t["status"], t["complete"], t["updated"] = to, False, store.now()
             t.pop("snoozeUntil", None)
@@ -1270,7 +1310,8 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/accept-done":
             return self._accept_done(body.get("threads"))
         if self.path == "/api/status":
-            return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"))
+            return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"),
+                                    acceptance="single" if self._authed and body.get("by") == "you" else "")
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
@@ -1302,7 +1343,7 @@ class H(BaseHTTPRequestHandler):
                 # the same as the click on "accept as done", and nothing is sent to the agent
                 store.log_decision({"thread": tid, "decision": "close-in-words", "source": "user",
                                     "message": textrules.short(text, 200)})
-                return self._set_status(tid, "done", "you")
+                return self._set_status(tid, "done", "you", acceptance="words")
             with store.lock:
                 sw = startwhen.waiting(t)
                 hw = holds.hold_of(t)
@@ -1486,6 +1527,8 @@ class H(BaseHTTPRequestHandler):
                         msg["from_thread"] = peer
                     if ordered:
                         msg["stop_order"] = True
+                    if self._authed and body.get("via") in VIA:
+                        msg["via"] = body["via"]
                     rv = re.match(r"(?i)^independent (security|quality|architecture|approach) review", text)
                     if rv:
                         msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
@@ -1498,6 +1541,9 @@ class H(BaseHTTPRequestHandler):
                             t["approvals"].append(ok.group(1).strip())
                         store.log_decision({"thread": tid, "decision": "standing-approval", "message": ok.group(1).strip()})
                     t.pop("escalated", None)
+                    if t.get("status") == "done" and not msg.get("review") and tid != "ORCH":
+                        t["episodeId"] = uuid.uuid4().hex
+                        measurements.emit("created", thread=tid, episodeId=t["episodeId"])
                     if own_words and not msg.get("review"):
                         # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
                         # asked, so its card goes at once, and the thread is working from here (its run starts now, or one
