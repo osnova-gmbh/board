@@ -15,6 +15,7 @@ It reads only counts: nothing a run said.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 import os
 import threading
 import time
@@ -103,7 +104,7 @@ def window(runs: dict[str, dict[str, Any]], calls: list[dict[str, Any]], uses: l
             row["runs"] += 1
             _add(row, u)
             _add(total, u)
-    def unique(rows):
+    def unique(rows: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
         seen = set()
         for row in rows:
             key = row.get("callId")

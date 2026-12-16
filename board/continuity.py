@@ -338,11 +338,12 @@ def model_unavailable(engine: str, model: str = "") -> str:
     return why
 
 
-def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cloud_only: bool = False) -> str:
+def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cloud_only: bool = False,
+                available_cloud: frozenset[str] | set[str] | None = None) -> str:
     """The next engine after the failed one in the user's order (then from its start) that this PC can run, that
     isn't out itself, whose model is available and that is within its cost cap; '' when none is left.
     With cloud_only=True, only eligible subscription cloud providers (claude, codex, antigravity) are returned:
-    never paid/metered pi and never a local fallback."""
+    never paid/metered pi and never a local fallback. Callers holding store.lock pass pre-probed `available_cloud`."""
     o = order(kind)
     out = {account(str(f.get("from") or "")) for f in t.get("failovers") or [] if str(f.get("until") or "") > store.now()}
     at = o.index(failed) if failed in o else -1
@@ -357,7 +358,8 @@ def next_engine(t: Thread, failed: str, kind: str = "work", tid: str = "", *, cl
         if e == failed or e in out or is_out(e) or over_cap(e, tid):
             continue
         if cloud_only:
-            if not cloud.available(e):
+            ready = (e in available_cloud) if available_cloud is not None else cloud.available(e)
+            if not ready:
                 continue
         else:
             if agents.engine_missing(e) or model_unavailable(e, model_for(e, t)):
@@ -554,9 +556,12 @@ def _pr_branch(item: Any) -> str:
 
 
 def _cloud_branch(tid: str, t: Thread) -> str:
-    own = sorted(b for b in ownbranches.of(tid) if not PROTECTED.match(b))
-    if own:
-        return own[-1]
+    allowed = {b for b in ownbranches.of(tid) if not PROTECTED.match(b)}
+    if allowed:
+        for b in ownbranches.newest(tid, n=ownbranches.MAX):
+            if b in allowed:
+                return b
+        return sorted(allowed)[-1]
     # Fallback when ownbranches.of(tid) is empty: check verified PR head ref / branch fields recorded on the thread.
     candidates: list[str] = [
         _valid_branch(t.get("branch")),
@@ -580,10 +585,11 @@ def _cloud_branch(tid: str, t: Thread) -> str:
 
 # ---- the move ------------------------------------------------------------------------------------------------------
 
-def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
+def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
+             available_cloud: frozenset[str] | set[str] | None = None) -> bool:
     """msg's run ended at sig: when the user turned continuity on and an engine is next in line for the thread's kind,
     the thread moves there and the same message starts again (True). False leaves it to the wait for the reset.
-    Under the lock."""
+    Under the lock. Callers holding store.lock pass pre-probed `available_cloud`."""
     from_cloud = bool(t.get("cloud"))
     if sig and sig.get("kind") == "model" and sig.get("engine") == CODEX_NAME and not from_cloud \
             and not t.get("hold") and not t.get("held") and t.get("engine") == CODEX_NAME \
@@ -608,14 +614,13 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     if wait_instead(sig):
         return False
     branch = _cloud_branch(tid, t) if from_cloud else ""
-    # Legacy Claude sessions (pre-cloudProvider) with a pushed branch used local branch recovery.
-    legacy = bool(from_cloud and src_cloud == engines.CLAUDE and not t.get("cloudProvider") and t.get("cloudSid") and branch)
-    cloud_only = from_cloud and not legacy
+    cloud_only = from_cloud
     failed = src_cloud if from_cloud else old
-    new = next_engine(t, failed, kind, tid, cloud_only=cloud_only)
+    new = next_engine(t, failed, kind, tid, cloud_only=cloud_only, available_cloud=available_cloud)
     if not new:
         return False
-    # Hard safety boundary: subscription cloud threads never fall back onto paid/metered pi or local PC.
+    # Hard safety boundary: subscription cloud threads (including legacy Claude cloud sessions) never fall back onto
+    # paid/metered pi or local PC.
     if cloud_only and (new not in cloud.PROVIDERS or new == src_cloud):
         return False
     why = WHY[str(sig["kind"])]
@@ -624,12 +629,9 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any]) -> bool:
     if from_cloud:
         for k in cloud.KEYS:
             t.pop(k, None)
-        if not legacy:
-            t.update(cloud=True, cloudProvider=new)
-            to_cloud = True
-            old = src_cloud
-        else:
-            old = "cloud"
+        t.update(cloud=True, cloudProvider=new)
+        to_cloud = True
+        old = src_cloud
     # a conversation can't move between engines (threads.change_engine): the new one starts fresh with a hand-over;
     # the old engine's conversation id stays, so a return can resume it
     t.pop(SIDS[new], None)
