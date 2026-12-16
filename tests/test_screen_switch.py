@@ -33,9 +33,12 @@ class StepsAreLight(unittest.TestCase):
         self.assertNotIn('aria-selected="${', table, "a row's html does not depend on the selection: the table keeps its html")
         self.assertIn("markSel();", table)
 
-    def test_steps_by_button_and_key_land_at_once(self):
-        self.assertIn("scrGo(scrIndex()+(+st.dataset.scrStep),false)", PAGE)
-        self.assertIn("scrGo(i+d,false)", func("scrStep"))
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_steps_by_key_land_at_once(self):
+        got = run("const $=()=>({}), scrIndex=()=>2, scrActions=()=>{}, steps=[];"
+                  "const scrGo=(i,smooth)=>steps.push([i,smooth]);" + func("scrStep") +
+                  "scrStep(1,'ArrowRight'); scrStep(-1,'ArrowLeft'); console.log(JSON.stringify(steps));")
+        self.assertEqual(got, [[3, False], [1, False]])
 
     @unittest.skipUnless(NODE, "node is not installed")
     def test_markSel_changes_two_rows_only(self):
