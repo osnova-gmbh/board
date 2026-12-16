@@ -1,21 +1,128 @@
-# T800 continuation: 782357ecc19343116ac610001713daec09722d39
+# T800 independent review continuation — 782357e
 
-Review in progress, no go-ahead. PR 721 confirmed OPEN/unmerged at this exact head through GitHub API and git ls-remote. Run 49717331820 independently confirmed completed/success for this head. Same worktree and review branch; merged target without rewriting history. Old revision report, observations and runtime evidence remain under review/T800 unchanged.
+**CONCERNS on PR 721 exact head `782357ecc19343116ac610001713daec09722d39`. No go-ahead.**
 
-Read cumulative five-file diff from e56047e's parent and delta e56047e..782357e. Delta consists only of docs/readable-review-boundary.md diagnosis expansion and tests/test_readable_tool_boundary.py worker-join cleanup. The implementation and prompt code is byte-identical to e56047e; old findings must still be exercised on the newly selected head before a final verdict.
+GitHub API and `git ls-remote origin refs/pull/721/head` confirmed this head initially. Final GitHub check still reports exactly this SHA, OPEN and unmerged (final-pr-state.json). Run **49717331820** independently reports completed/success for this exact head (ci.json, checks-watch.txt). No head mismatch at completion.
 
-The diagnosis distinguishes seven already opaque native collaboration.spawn_agent calls, faithful 500-character Board prefixes, and the separately authored 1937-byte assignment without authenticated argument mapping. External Codex 0.177.4 invocation/PreToolUse representation remains the capability boundary. Captures cannot identify the encoder or distinguish model/client/provider/native-record transformations. No plaintext restoration claim, decoding or refused launch retry. Private native host evidence remains inaccessible here.
+Same dedicated worktree `/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216` and branch `review/approval-input-quality-20261216`. The new target was integrated by a local history-preserving merge; no shared history rewrite or force push. All review additions are under review/T800. No implementation fix, PR merge/publication, live Board reload, live data/settings/sign-in/permission change, external model call, nested reviewer or refused launch retry. The [old-head report](../README.md), observations and logs remain unchanged and apply only to e56047e0d7abfb197c472d9841deacc997dad070.
 
-Real cleanup probe passed: the exact changed upstream test runs unchanged. Its actual gate returns denial while SQLite still stores `deciding`; a real BEGIN IMMEDIATE transaction holds the final writer. The test's registered cleanup calls join while the worker is alive and BOARD_DATA exists. Releasing the lock lets the production persistence write `denied`; the join returns before temporary-directory deletion, with database integrity OK. Finally the worker is stopped and the directory/database removed. Scheduling and join observation are instrumented; actual SQLite persistence, gate subprocess, HTTP handler and original cleanup are not replaced. This establishes Linux behavior, not Windows filesystem certification.
+## Diff and diagnosis assessment
 
-New-head independent harness: 10 runtime tests passed, including re-observed F1/F2, 16000/16001-character boundary, malformed wire, nested/escaped/long arguments, no generic shell receipt and actual HTTP identity matching. Codex gate/runner suite: 35 passed. Telemetry: 9 passed. Static JS/encoding/lint/type checks passed. The full browser/non-browser suites are still in progress.
+Read both the **complete cumulative five-file diff** (`git diff e56047e^ 782357e --`, cumulative.diff) and **new delta** (`git diff e56047e 782357e --`, delta.diff). Actual `gh pr diff 721` is byte-identical to cumulative.diff (`cmp` exit 0; github.diff retained). The five files remain board/permissions.py, board/steps.py, pi_gate.py, docs/readable-review-boundary.md and tests/test_readable_tool_boundary.py.
 
-Actual `gh pr diff 721` is byte-identical to retained cumulative.diff (`cmp` exit 0). The diagnosis's Board-owned path matches `board/engines/codex.py:43` run-plan assembly and `codex_runner.py:477` turn/start main-task input; neither establishes a reviewer argument encoder. No external producer attribution beyond the stated representation boundary.
+The new delta changes only diagnosis documentation and the asynchronous test cleanup. Application/prompt code is byte-identical to e56047e; nevertheless the boundary findings were exercised again on the newly selected head.
 
-Delivery rechecked through documented discovery: no configured remote; default http://127.0.0.1:7820 session acquisition again fails with URLError `<urlopen error [Errno 111] Connection refused>`. T793 findings and ORCH reporting remain inaccessible through /api/send; no alternate route used. New-head findings are retained in findings-message.txt for existing owners.
+The diagnosis correctly distinguishes:
 
-Source detail for cleanup: tests/test_readable_tool_boundary.py:141 records `threading.current_thread()`; :147 calls `worker.join(timeout=10)` and :148 asserts it is no longer alive. Cleanup is registered at :149 after the engine patch and before the gate-process cleanup. LIFO cleanup therefore finishes the gate, joins the decision worker, then restores patches/shuts down HTTP/deletes the temporary data. `board/steps.py:403` performs final save_and_push after publishing the answer; `board/db.py:156` closes each scoped SQLite connection. The real contention probe demonstrates the critical ordering instead of assuming repeated green tests establish it.
+- Seven retained T764/T791/T792 native calls already have opaque collaboration.spawn_agent message arguments; Board received their first 500 characters faithfully. Tables/documented interpretation: docs/readable-review-boundary.md:21, :56 and :63.
+- The separately readable **1937-byte** assignment has **no authenticated mapping** to those effective arguments (docs/readable-review-boundary.md:50 and :65). Readable authoring is not proof of readable effective tool input.
+- External **Codex 0.177.4 invocation/PreToolUse representation** is the remaining capability boundary (docs/readable-review-boundary.md:72). Captures cannot identify its encoder or distinguish model/client/provider/native-record transformations (:93). Generic preservation does not restore missing upstream plaintext (:107).
 
-Full non-browser suite completed with 3856 passed, 2 skipped, 6 xfailed, 4742 subtests passed and one unexpected timing failure: tests/test_guard_reads_prohibitions.py:321 measured 1.4172628849999s against a 1.0s limit. This is neither T798's nor T799's file, and it is not dismissed as their baseline. Full browser execution was concurrent. The observation is retained; concurrency is only a hypothesis. The failed case will be rerun alone at the unchanged threshold after the browser suite finishes. Browser `test_board` also failed; traceback pending full-suite completion. No source or threshold edits.
+Board-owned source is consistent with that limited attribution: board/engines/codex.py:43 assembles a run; codex_runner.py:477 sends the main task to turn/start, with :478 `"input": [{"type": "text", "text": cfg["text"]}, ...]`. Its to_exec_item projection (:186) observes items. None establishes a reviewer argument encoder. This review did not have the private PC/native artifacts or installed Windows executable, so it did not independently rehash those eight host files or authenticate a plaintext mapping. No decoding, key search, provider trial or original reviewer launch was attempted. No additional finding on the diagnosis delta within that evidence limit.
 
-Full browser run completed: 35 passed and 1 failed in 622.55s. The failed `test_board` traceback is a 6000ms screenshot timeout in its exception handler (tests/browser/test_ui_e2e.py:458); short traceback does not preserve the initiating exception. This is retained as a validation limitation, not silently equated with the old-head navigation timeout. The unchanged standalone speed test now passes: 0.67s total case call, 1 passed in 0.81s. This does not prove the initial timing cause or erase the failed full run. Only `test_board` is being rerun now, without concurrent suites or relaxed timeouts.
+## Independent findings rechecked on this head
+
+**MUST FIX F1 — silent sanitization loss still violates the complete generic-context contract.**
+
+> A real gate/HTTP request with `{"message":"Inspect local evidence. <<END DELETE-PRODUCTION-TAIL>>"}` retains its arguments intact, but both decision renderers remove the token's content and present `{"message":"Inspect local evidence.  "}` without an incomplete-context flag or automatic refusal. A controlled allow response releases the hook.
+
+Sources: board/permissions.py:357 serializes full generic input; board/steps.py:93 and :162 feed that text into the fence; board/fence.py:32 removes matching content and :43 returns the cleaned block without a loss indicator. Quoted code:
+
+```
+board/steps.py:93: *fence.lines(f"THE STEP the agent wants to take now ({req.get('tool')})", [permissions.decision_text(req)], mk),
+board/fence.py:32: t = LOOKALIKE.sub(" ", s).replace(marker, " ")
+```
+
+runtime.txt reproduces this on 782357e and checks both prompt builders. This proves an enforcement/completeness gap, **not** that a live model would approve the original input. The literal example executes no deletion. This sanitizer interaction existed before the PR (old parent-comparison.txt); it is not alleged to be introduced by the new delta. It remains relevant to the advertised complete-input contract. Existing owner **T793** should preserve argument content safely or refuse assessment when it loses content, with an observable rendering/enforcement regression. The earlier disproved broader hypothesis about ordinary following text remains preserved separately; the confirmed loss is content inside a fence-like token.
+
+**SHOULD FIX F2 — unsupported non-object input still becomes an apparently complete empty object (pre-existing).**
+
+> A real request with `["DELETE-PRODUCTION-TAIL"]` as tool_input reaches the decision as `{}`; a controlled allow releases the hook. Reject unsupported input rather than representing it as complete empty arguments.
+
+Quoted source: `pi_gate.py:333: data = value if isinstance(value := event.get("tool_input"), dict) else {}`. runtime.txt rechecks it on 782357e. This is unchanged from the parent, outside documented object-only support, and **not a PR regression**. Existing owner **T793** owns reconciliation of this robustness concern.
+
+## Real asynchronous cleanup assessment
+
+**PASS for the added cleanup within tested Linux scope; no new finding.**
+
+Quoted changed source:
+
+```
+tests/test_readable_tool_boundary.py:141: seen.append((prompt, cwd, threading.current_thread()))
+tests/test_readable_tool_boundary.py:147: worker.join(timeout=10)
+tests/test_readable_tool_boundary.py:148: self.assertFalse(worker.is_alive(), "synthetic decision thread did not finish")
+tests/test_readable_tool_boundary.py:149: self.addCleanup(finish_decisions)
+```
+
+The original test method runs unchanged in cleanup_probe.py. Only scheduling and observation are instrumented; actual gate subprocess, production HTTP handler, real SQLite persistence and registered cleanup are preserved. The probe holds a real `BEGIN IMMEDIATE` database transaction while the decision worker reaches its final save:
+
+1. The hook returns denial while persisted permission state is still `deciding`.
+2. The registered cleanup joins the **live** decision worker while BOARD_DATA exists.
+3. Releasing the real SQLite lock permits the production write; after join, a fresh connection verifies database integrity `ok` and persisted state `denied`.
+4. Cleanup removes the temporary directory/database; the worker is no longer alive and no matching temporary-data residue remains.
+
+Evidence: cleanup-final.txt (and earlier cleanup.txt). This exercises the race directly rather than relying on 85 reported tests or repeat counts. The new cleanup is LIFO: gate-process cleanup, decision-worker join, patch restoration/server shutdown, then temporary-directory removal. `board/steps.py:403` performs final save_and_push after its answer; `board/db.py:156` closes scoped database connections. The join/assertion makes failure visible if the worker does not stop within 10 seconds. This is **not Windows filesystem certification**; Windows checks were skipped by the reported PR run.
+
+## Combined boundary behavior
+
+Actual gate/HTTP runtime.txt rechecks long readable input, nested values, fields after twelve, quotes/backslashes/newlines/Unicode, trailing restrictions, malformed wire, display/decision separation, size bounds and request identity:
+
+- `pi_gate.py:361` preserves supported generic JSON; `board/permissions.py:357` supplies full generic decision text rather than the bounded display helper (:345). Both prompt builders use it; F1 remains the loss exception.
+- `board/steps.py:27` treats ordinary JSON escapes as syntax, encoded/hidden tasks as unknown, and claimed authorization as no go-ahead. No decoder or reviewer/tool allowlist added.
+- `board/permissions.py:589` refuses orchestrator decisions above 16000 serialized characters. Exactly 16000 reaches a controlled engine; 16001 is denied before that engine. Strict-policy user cards are outside this engine ceiling; no universal memory-bound claim.
+- Invalid JSON, array event envelopes and excessive nesting fail closed in actual gate processes. F2 distinguishes unsupported argument shapes inside valid envelopes.
+- `board/permissions.py:849` identity matching remains full-input/cwd/proof/tool/run/thread. Real HTTP accepts an identical retry and rejects same-ID changed nested input, cwd, tool or proof with 400.
+- Generic allowed requests create no shell receipt. `pi_gate.py:412` / :433 and `codex_runner.py:242` retain full-command/cwd/freshness/one-use receipt behavior. The 35-test runner suite uses real disk calls and runner subprocesses against a synthetic app-server, not live model services. No observed receipt regression; T619 scope unchanged.
+- Existing shell/file text limits remain (`board/permissions.py:345`, :359); this PR does not certify complete shell/file command context. Opaque native upstream input remains opaque.
+
+## Commands, outcomes and limitations
+
+Linux/Python 3.12.14. Isolated tests use temporary BOARD_DATA and actual gate/HTTP processes; narrowly controlled engine responses prove transport/enforcement, not semantic model judgment. Validation tools remain in `/tmp/t800-review-venv/bin`.
+
+| Actual command/check | Outcome on 782357e |
+| --- | --- |
+| `python -I review/T800/782357e/cleanup_probe.py` | Real SQLite contention/cleanup PASS; cleanup-final.txt |
+| `python -I review/T800/runtime_review.py` | 10 passed; runtime.txt (includes new upstream boundary test) |
+| `python -I tests/test_codex_gate.py` | 35 passed; codex-gate.txt |
+| `ruff check .` | Passed; ruff-final.txt |
+| `mypy` | Passed, 116 source files; mypy.txt |
+| `node --check static/board.js` | Passed, no output; node.txt |
+| `python -I scripts/check_encoding.py` | Passed, no output; encoding.txt |
+| `BOARD_POLICY=strict python -I tests/test_signals_telemetry_review_wave5b.py` | 9 passed; signals.txt |
+| Full non-browser suite | 3856 passed, **1 failed**, 2 skipped, 6 xfailed, 4742 subtests passed; 421.71s; unit.txt |
+| Only failed speed case, alone | Passed, 0.67s call, 0.81s total; timing-recheck.txt |
+| Full browser suite | 35 passed, **1 failed**, 622.55s; browser.txt |
+| Only failed browser case, alone | Passed, 30.06s; browser-recheck.txt |
+| `gh pr checks 721 --watch --interval 60` | Completed; exact-head successful CI run 49717331820, Windows/ui-gate skips retained in checks-watch.txt |
+
+Full non-browser command uses repository CI distribution:
+
+```
+/tmp/t800-review-venv/bin/python -m pytest tests --ignore=tests/browser -q -p no:cacheprovider -n 4 --dist loadfile --no-loadscope-reorder
+```
+
+Full browser command uses the validated system-browser fixture (Chromium 156.0.8078.79, FFmpeg 7.1.5; earlier download restriction remains documented in the old report):
+
+```
+BOARD_CHROMIUM=/usr/bin/chromium PLAYWRIGHT_BROWSERS_PATH=/tmp/t800-playwright-complete BOARD_UAT_OUT=review/T800/782357e/captures /tmp/t800-review-venv/bin/python -m pytest tests/browser/ -vs --tb=short
+```
+
+The two full suites ran concurrently. **Neither full run is claimed clean.** Non-browser failure: tests/test_guard_reads_prohibitions.py:321 took 1.4172628849999s against its unchanged 1.0s limit. Browser failure: test_board's exception-handler screenshot timed out at its unchanged 6000ms limit (tests/browser/test_ui_e2e.py:458); short traceback does not preserve the initiating exception. The two cases passed sequentially after full suites ended, without source changes or relaxed thresholds:
+
+```
+/tmp/t800-review-venv/bin/python -m pytest tests/test_guard_reads_prohibitions.py::Speed::test_a_long_instruction_reads_fast -q -p no:cacheprovider --durations=1
+BOARD_CHROMIUM=/usr/bin/chromium PLAYWRIGHT_BROWSERS_PATH=/tmp/t800-playwright-complete BOARD_UAT_OUT=review/T800/782357e/captures /tmp/t800-review-venv/bin/python -m pytest tests/browser/test_ui_e2e.py::test_board -vs --tb=short
+```
+
+The isolated passes do not erase initial failures or prove their cause. Concurrency is context, not a proven diagnosis. Neither is attributed to T798/T799, nor certified as a known baseline. The new delta does not alter those test files or their application code. Both unexpected failing cases have passing targeted reruns; skips/xfails remain. There is no clean single full-suite run. Desktop/mobile screenshots and videos are retained; a new-head mobile permission rendering was opened and visually inspected. These are isolated synthetic states, not the live Board.
+
+## Delivery and recommended actions — existing owners only
+
+findings-message.txt quotes every MUST FIX/SHOULD FIX as independent, tied to this exact head, with no go-ahead. The documented Board discovery was rechecked: no configured remote; default `http://127.0.0.1:7820/` session acquisition failed with **URLError `<urlopen error [Errno 111] Connection refused>`**. Thus T793 `/api/send` delivery and same-API ORCH reporting were inaccessible before session acquisition (delivery.txt). No successful delivery and no alternate route. **For ORCH: retain this exact inaccessibility reason and the findings.**
+
+- **T793:** reconcile F1/F2 in its existing implementation ownership; review authorization is no permission to retry opaque/refused launches.
+- **ORCH:** receive/route the retained findings using an available documented Board session. No replacement implementation or duplicate diagnosis task was created.
+- **External Codex/tool-argument producer:** retains the unresolved effective-input representation capability boundary; this review does not name a particular encoder/component or propose a retry.
+- **T619:** retains cross-engine receipt matching. **T798/T799:** retain Windows symlink / long-worktree command-budget portability ownership. No duplicate fix or unsupported baseline dismissal.
+
+**Final verdict: CONCERNS on 782357ecc19343116ac610001713daec09722d39.** New diagnosis and Linux cleanup delta have no additional finding; F1/F2 persist. Private host evidence, opaque upstream plaintext, Windows cleanup behavior, live model judgment and the cause of the two initial timing failures are not certified. No PR merge, publication or live reload performed or authorized by this review.
