@@ -771,7 +771,7 @@
           "thread_view"
         ]
       },
-      "discovery_seconds": 1.22,
+      "discovery_seconds": 1.614,
       "working_tree_clean_before": false,
       "list": {
         "command": [
@@ -782,10 +782,10 @@
           "origin/main",
           "--list"
         ],
-        "seconds": 1.382,
+        "seconds": 1.318,
         "exit_code": 0,
         "timeout": false,
-        "log": "initial/payload_docstring.list.log"
+        "log": "long-ui/payload_docstring.list.log"
       },
       "gate": {
         "command": [
@@ -795,20 +795,20 @@
           "--base",
           "origin/main"
         ],
-        "seconds": 180.011,
-        "exit_code": -9,
-        "timeout": true,
-        "log": "initial/payload_docstring.gate.log"
+        "seconds": 538.054,
+        "exit_code": 1,
+        "timeout": false,
+        "log": "long-ui/payload_docstring.gate.log"
       },
       "working_tree_clean_after": false,
+      "pass_cache_present": false,
       "pass_cache_written": false,
       "cached": null,
-      "pass_cache_present": true,
-      "source_run": "initial",
+      "source_run": "long-ui",
       "unit_files_discovered": 15,
       "unit_files_selected_by_default": 15,
       "browser_batch_started": true,
-      "browser_batch_completed": false,
+      "browser_batch_completed": true,
       "cached_hit": false
     },
     {

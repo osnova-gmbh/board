@@ -37,7 +37,7 @@
     "path": "board/payload.py",
     "before_sha256": "85485f979c2ca870c53bea2003b9e8531bbb40099bbb78bce582746f82533348",
     "after_sha256": "3e41f4c61a8fa0e244241f17c22923774e119a23859e7b80dfad49ac64cc8688",
-    "diff": "initial/payload_docstring.diff"
+    "diff": "long-ui/payload_docstring.diff"
   },
   "private_helper": {
     "path": "board/payload.py",

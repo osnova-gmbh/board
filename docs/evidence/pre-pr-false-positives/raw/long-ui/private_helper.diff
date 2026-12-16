@@ -1,0 +1,18 @@
+diff --git a/board/payload.py b/board/payload.py
+index 18af7ec9..e9bf8822 100644
+--- a/board/payload.py
++++ b/board/payload.py
+@@ -147,11 +147,12 @@ def thread_view(state: dict[str, Any], tid: str) -> dict[str, Any]:
+                          if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"],
+             "permissions": [p for p in state.get("permissions") or [] if isinstance(p, dict) and p.get("thread") == tid]}
+ 
+ 
+ def _dumps(x: Any) -> str:
+-    return json.dumps(x, separators=(",", ":"))
++    encoded = json.dumps(x, separators=(",", ":"))
++    return encoded
+ 
+ 
+ class Feed:
+     """The live updates: what the pages last got (each entry's JSON), and the open pages' queues. Used under store.lock."""
+ 

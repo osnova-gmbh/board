@@ -7,7 +7,6 @@
   "before_hashes_match_pinned_git_revision": true,
   "new_file_after_hashes_match_content": true,
   "completion_pending": [
-    "payload_docstring",
     "private_helper",
     "static_comment"
   ]

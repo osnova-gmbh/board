@@ -1,0 +1,47 @@
+[pre-pr-check] Comparing HEAD (768541c5c294) vs origin/main (merge-base 768541c5c294): 1 changed file(s), 15 affected test file(s).
+[pre-pr-check]   * tests/test_antigravity_approval_boundary.py (imports board.payload)
+[pre-pr-check]   * tests/test_approval_metadata_boundary.py (imports board.payload)
+[pre-pr-check]   * tests/test_durability_wave3a.py (imports board.payload)
+[pre-pr-check]   * tests/test_frontend_wave5a.py (imports board.payload)
+[pre-pr-check]   * tests/test_fuzz_invariants.py (imports board.payload)
+[pre-pr-check]   * tests/test_page_payload.py (imports board.payload; symbol thread_view)
+[pre-pr-check]   * tests/test_queued_message_and_card.py (imports board.payload)
+[pre-pr-check]   * tests/test_real_http_lifecycle.py (imports board.payload)
+[pre-pr-check]   * tests/test_review_rounds.py (imports board.payload)
+[pre-pr-check]   * tests/test_stagnant_waiting_surface.py (imports board.payload)
+[pre-pr-check]   * tests/test_state_size.py (imports board.payload; path board/payload.py; file payload.py)
+[pre-pr-check]   * tests/test_stats.py (imports board.payload)
+[pre-pr-check]   * tests/test_stop_projection.py (imports board.payload)
+[pre-pr-check]   * tests/test_trunk_webhooks.py (imports board.payload)
+[pre-pr-check]   * tests/test_cloud_reviews_t625.py (path board/payload.py; file payload.py)
+[pre-pr-check] ==> ruff: ruff check .
+All checks passed!
+[pre-pr-check] ==> mypy==2.5.0: uvx --with pydantic mypy==2.5.0
+Success: no issues found in 123 source files
+[pre-pr-check] ==> mypy==2.5.0 --platform win32: uvx --with pydantic mypy==2.5.0 --platform win32
+Success: no issues found in 123 source files
+[pre-pr-check] ==> node --check static/board.js: node --check static/board.js
+[pre-pr-check] ==> check_encoding.py: /workspace/osnova-gmbh/board/.venv/bin/python -I scripts/check_encoding.py
+[pre-pr-check] ==> check_test_quality.py: /workspace/osnova-gmbh/board/.venv/bin/python -I scripts/check_test_quality.py origin/main HEAD
+Tests: total=0, pure source-grep=0, FakeRequest=0, real HTTP/subprocess/browser=0
+Production lines changed: 0. Added assertions: 0 (0 source greps).
+[pre-pr-check] ==> strict telemetry (wave5b): /workspace/osnova-gmbh/board/.venv/bin/python -I tests/test_signals_telemetry_review_wave5b.py
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 1.074s
+
+OK
+[pre-pr-check] ==> pytest batch 1/1 (15 files): /workspace/osnova-gmbh/board/.venv/bin/python -m pytest tests/test_antigravity_approval_boundary.py tests/test_approval_metadata_boundary.py tests/test_durability_wave3a.py tests/test_frontend_wave5a.py tests/test_fuzz_invariants.py tests/test_page_payload.py tests/test_queued_message_and_card.py tests/test_real_http_lifecycle.py tests/test_review_rounds.py tests/test_stagnant_waiting_surface.py tests/test_state_size.py tests/test_stats.py tests/test_stop_projection.py tests/test_trunk_webhooks.py tests/test_cloud_reviews_t625.py -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+bringing up nodes...
+bringing up nodes...
+
+uu...uuu.uu.u.......u.u...................u......uu.uuuuuuuuuuuuuuu.u... [ 17%]
+....u.u.u.u.uuuuuu.uuuu.u.uuuuuuuuuu.u.uu.u.uuuu.u.uu.uu.uuuuuuuuu.....u [ 27%]
+.u.u..u.uu.u.uuuuuuuuuuuuuu.....uuuuuu.uuuuuuu........uuuuu.u.uuuuuuuuuu [ 36%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uu............uuuuuu..................u [ 48%]
+u...u.uuuuuuuuuuuuuu.................................................... [ 70%]
+........................................................................ [ 99%]
+..                                                                       [100%]
+251 passed, 183 subtests passed in 24.09s
+[pre-pr-check] ==> browser tests (9 files): /workspace/osnova-gmbh/board/.venv/bin/python -m pytest tests/browser/test_answer_controls.py tests/browser/test_concurrency_steering_ui.py tests/browser/test_file_reader.py tests/browser/test_local_worktree.py tests/browser/test_markdown.py tests/browser/test_relay_provenance.py tests/browser/test_rename.py tests/browser/test_senders.py tests/browser/test_ui_e2e.py -q -p no:cacheprovider
+.
