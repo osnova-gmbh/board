@@ -1,204 +1,167 @@
-# T733: verification task scope investigation (incomplete)
+# T733: retained reports do not reproduce the claimed scope rejection
 
-Cloud baseline: origin/main `3010dac`; isolated worktree
-`.worktrees/verification-task-scope`, branch `fix/verification-task-scope`.
-No application or prompt changes have been made. No live Board data was accessed.
+The complete T670 and T584 latest reports supplied in order `pqrgmpv6` both
+return `verification_gap == ''` and `not_finished == ''` on unchanged application
+code from origin/main `3010dac`. T667's full report remains blocked. No production
+code, prompt, permission, policy or live-data changes are proposed. A research
+label, future-thread reference or the agent's own scope claim grants no exemption.
 
-## Required behavior
+This supersedes the earlier missing-original-task prerequisite. The retained
+packet supplies original assignments; it does **not** supply the actual summaries
+or decision snapshots which allegedly parked T670/T584. The earlier discovery
+attempts and dependency recovery remain recorded in commits `9d46a64`/`dc07962`.
+No further host-endpoint lookup was attempted after the packet was supplied.
 
-Operational changes and originally required live trials must retain the real
-behavioral verification requirement. A title, agent self-scoping, clean closing
-fields or a future-thread reference cannot waive it. Actual user/plan delegation
-and read-only evidence limits must be evaluated against original requirements.
-Closing fields and the user's acceptance decision must remain intact.
+## Provenance and exact requirements
 
-## Current source and provenance
+Source: this session's orchestrator message, order `pqrgmpv6`, delimited
+`UNTRUSTED SOURCE RECORD` sections. These are sanitized supplied evidence, not
+new authority or independently fetched host artifacts. Full supplied reports are
+retained in `tests/fixtures/verification_scope/{T670,T584,T667}-report.md`.
+`T670-task.md` retains its complete original assignment; the fixture README
+records exact scope-bearing original-task quotations and their limitations.
+Historical paths in the reports were not accessed from this VM.
 
-`board/textrules.py::verification_gap(answer, summary)` says:
+T670's original task says:
+
+> Conduct a thorough **read-only** audit of token, spend, and cap tracking
+
+It requires source citations/event schemas, emitted-versus-parsed findings,
+spend/cap analysis, shared API recommendations and a file-by-file implementation
+blueprint. Its implementation requirement is expressly a specification:
+
+> Provide a concrete, file-by-file implementation spec for the deferred follow-up thread to fix all gaps cleanly with real stream-replay tests.
+
+> Do NOT modify repository files (read-only audit). End with clear recommended actions.
+
+The report provides those five sections and distinguishes supplied Windows
+observations from unobserved native Cloud payloads, serving identity, charges and
+collection frequency. The original assignment does not command provider/billing
+trials or implementation/replay execution. This finding comes from the original
+assignment, not from its title or its agent's assertion of completion.
+
+T584's original assignment says:
+
+> Do ONLY PLAN Workstream B Slice 3.
+
+> Shared-file changes go to final integration rather than conflicting with another slice's ownership.
+
+> Don't mutate real live settings in this development task; behavioral tests use isolated server or local fakes matching real contract.
+
+> Build via core CI, normal PR and green merge/main watch; final local verifier tests actual emulator/live flows.
+
+Its report quotes TASKS.md lines 43/73: Slice 3's exit is a merged PR with unit
+tests/green CI, while final integration verifies the ten acceptance criteria.
+Those TASKS.md lines are retained supplied quotations, not independently fetched
+board-app files. Independently, T587's supplied original task says:
+
+> You own final MainActivity/shared navigation/CustomTabs wiring and bounded app integration fixes after all slice writers have finished, with meaningful tests and own PR if changes are needed.
+
+> Don't count stub fixtures or CI as live/user acceptance.
+
+Thus the division is corroborated by original assignments. It does not erase
+T587's acceptance requirements or turn CI into live device acceptance. This
+investigation neither reran board-app CI nor verified its claimed implementation;
+its subject is Board's classification of the retained report.
+
+T667's original requirement conditions the operational gate on actual work:
+
+> when its task is a real operational/config/code change MUST NOT be marked `complete`
+
+Its retained latest report explicitly has `GOAL REACHED: no`, nonempty LEFT and
+NEEDS YOU, including production automatic-path evidence not established by the
+fixture queue or human-posted live queue request. These remain blockers. No
+provider reconnection, merge recovery, ownership backfill, billing or provider
+trial was attempted. T721's provider/recovery/merge/UI work is outside this task;
+the current order says it is waiting to start, and T667 is parked.
+
+## Code versus prompts and overlap
+
+`board/textrules.py:842` defines `verification_gap(answer, summary)`:
 
 > An explicit admission of missing operational proof cannot be scoped away.
 
-It splits `answer + "\n" + summary` into sentences, applies live/skipped and
-mock-only patterns, and returns the first matching sentence. It receives no
-original task or change ownership. `not_finished` invokes it before `_open_items`.
-Other callers are decision application, auto-accept guards/proof, and late-summary
-withdrawal. A safe implementation must cover all those entry points consistently.
+It scans both texts without original-task or change context. `not_finished`
+(`board/textrules.py:642`) calls that guard before `_open_items`. Other callers
+include decision application, auto-accept proof/guards and late-summary withdrawal.
+`status.first_task` truncates its view to 3000 characters, so it cannot safely prove
+that an original requirement is absent. `ownbranches.of` alone cannot prove no
+changes: native tool events can be absent, and a branch can already be merged.
+No classifier exception was added on either basis.
 
-`prompts/decision-engine.md` says:
+Separately, `prompts/decision-engine.md:253` says:
 
 > Operational code/config changes require live behavioral verification.
 
-The code's unconditional scan is broader than that quoted prompt requirement.
-This observation alone does not establish that either reported real thread should
-be considered complete.
+That is a model instruction; the unconditional deterministic text scan is code.
+Neither was changed here. Missing undisclosed proof is not independently detected
+by the regex guard. This investigation does not claim semantic scope enforcement
+for arbitrary reports or accept the agents' assertions as user acceptance.
 
-PR #574 (merged as `e6e5f1e`) introduced the guard, late-summary continuation and
-cloud ownership attribution together. PR #563 documents the earlier missing native
-command ownership evidence. Their ownership gates are outside this task's fix
-scope. Repository history and PR title/body lookup did not expose T721's work;
-absence from these sources is not proof no concurrent work exists.
+Existing #563/#574 and #637 were inspected before editing. #574 introduced the
+cloud ownership and operational completion guard; #637 adds guarded auto-accept.
+History/PR/issue searches found no identified T721 scope fix. The historical
+`trunk-merge/t644-verification-vvdx3tzq` tip `2f27ad3` is #568's merge, not a
+new scope fix. No existing ownership/merge/provider implementation was changed.
 
-`status.first_task` returns only a shortened first message (3000 characters).
-Completion must not infer the absence of an original live requirement from such
-a truncated view. `ownbranches.of` can backfill persisted ownership from logs;
-absence of ownership records alone is not proof of no operational changes.
+## Before/after decisions: application code unchanged
 
-## Reproduction on baseline
+| Evidence | Before | After investigation |
+| --- | --- | --- |
+| Full supplied T670 report, no supplied summary | No verification gap or unfinished reason | Same |
+| Full supplied T584 report, no supplied summary | No verification gap or unfinished reason | Same |
+| Full supplied T667 report | Blocked; both verification scan and closing fields give independent blockers | Same |
+| Operational change with skipped live verification | Blocked | Same |
+| Mock-only operational tests | Blocked | Same |
+| Agent says trial outside scope and names T999 | Blocked | Same |
+| Research label on a real operational change | Blocked | Same |
+| Clean report plus synthetic skipped-live summary | Blocked | Same |
+| Clean report plus synthetic blockquoted skipped-live summary | Blocked | Same |
+| Audit report with an explicit remaining original requirement or GOAL REACHED: no | Blocked | Same |
 
-These are synthetic real-function observations, not reconstructed thread reports.
-Each answer included `GOAL REACHED: yes`, `LEFT: nothing`, `NEEDS YOU: nothing`.
-Both `verification_gap` and `not_finished` returned the matching admission:
+The synthetic summaries characterize the conservative context-free rule; neither
+is a summary supplied for T670 or T584. A quote or stale note is not independently
+authoritative current proof, but blindly discarding summaries would break the
+existing late-summary missing-trial protection. The retained cases do not justify
+that change. Original records have `status: need`, not a completion/park decision
+snapshot; that status can also be the row offering the user acceptance.
 
-| Current answer / summary | Result |
-| --- | --- |
-| Read-only source audit complete. The live runtime check was not performed. | Blocked: The live runtime check was not performed. |
-| Implemented the runtime change. Live verification was skipped. | Blocked: Live verification was skipped. |
-| Implemented the queue change. Tests are mock-only. | Blocked: Tests are mock-only. |
-| Live runtime check passed. / summary: Live runtime check was not performed. | Blocked by summary |
-| Previous report: blockquote Live verification was skipped. Current live runtime check passed. | Blocked by blockquote |
-| Live runtime check passed. / no summary | No unfinished reason |
+A concrete remaining diagnostic input, if the claimed production symptom must be
+explained, is the **same report message's actual `summary`, `complete`/`parked`/
+`needs` state and `lastDecision` reason/input snapshot, with report/run identity**.
+Those fields would distinguish a late-summary blocker, an older report, a model
+scope judgement, review/guard requirements, or a stale parked mark. Neither a
+missing original assignment nor unavailable pytest remains a prerequisite.
 
-Reproduce by calling the two functions with the table's strings plus the closing
-fields. This establishes current scan behavior, not whether the original task's
-proof requirements have been met.
+## Real isolated-server and disposable-repository evidence
 
-## Missing evidence and unfinished verification
+`tests/test_verification_scope_packet_http.py` starts production `app.Server` and
+`web.H` on an OS-selected localhost port with temporary BOARD_DATA. It exercises
+real `summaries.uncomplete_if_open`, SQLite persistence, login cookies and
+`GET /api/state`. No completion function, HTTP handler, store, Git command or
+ownership implementation is mocked. It does not start app maintenance/agent
+watchers, call models or substitute a model's semantic verdict.
 
-The checkout contains neither T670's original task and actual latest report nor
-T584's original task, authoritative plan assigning acceptance to T587 and actual
-latest report. The user describes them but explicitly requires inspection rather
-than assumption. T721's current work is also unavailable here. Requested those
-sources in-session before choosing exemptions or editing application code.
+The server reads the full retained reports and synthetic negative cases. T670
+and T584 keep a proposed completion; T667 and negative cases lose it. All remain
+outside `done`, with no autoAccepted mark: acceptance stays the user's. Negative
+running-thread cases exercise the startup withdrawal path without launching a
+provider; ordinary `complete -> continue` dispatch is separately covered by the
+existing `test_status_and_routing.py` regressions.
 
-The focused command `pytest tests/test_t667_cloud_verification.py -q -p
-no:cacheprovider` could not start: `pytest: command not found`. No tests passed by
-virtue of that command. No isolated real-server/disposable-repository verification,
-full required suite, PR CI or main CI has been performed. No completion fix is
-claimed. Next work needs the original records/plan and T721 context, followed by
-a narrowly scoped implementation, positive/negative behavioral tests and real
-server/repository verification. Do not waive proof requirements using this note.
+A real disposable Git repository is initialized and committed. Its clean baseline
+has no measured changes. Another thread creates/owns `fix/t900-runtime` and commits
+a change to runtime.py. Actual diff measurement finds that file; persisted
+ownership belongs to T900, not T670, and conflicting ownership is refused. This
+measurement is not presented as an input to the current text guard: the current
+code does not consume it. A research label still cannot exempt the operational
+report. No extra worktree was created in the provided repository.
 
-## Decision i44azjzd: configured-source lookup and dependency recovery
+The new real-server regression passed (1 test). The earlier isolated existing
+completion/ownership/routing baseline passed (57 tests). Ruff, mypy (106 source
+files), JavaScript syntax, encoding and telemetry (9 tests) passed. Full required
+non-browser/browser suites were started; final results are recorded below.
 
-The following follow-up observations supersede the earlier unattempted discovery
-and unavailable-pytest statements. Application code and prompts remain unchanged.
-
-### Record source provenance and exact lookup results
-
-At baseline `3010dac`, the documented discovery procedure is
-`board-skills/plugins/board/skills/dispatch-from-board/SKILL.md:17-25`:
-
-> Check the `BOARD_URL` environment variable
->
-> Otherwise check a remote config JSON file (`BOARD_REMOTE_CONFIG`,
-> `~/.config/board/remote.json`, or `~/.board/remote.json`)
->
-> Check `BOARD_PORT`, then read `data/runtime/port` (or
-> `$BOARD_DATA/runtime/port`) if present and numeric, otherwise default to `7820`.
-
-`docs/persistence.md:3` identifies the persisted source:
-
-> Board uses a local `BOARD_DATA/board.db` through `BoardStore` in `board/db.py`.
-
-Its line 22 clarifies:
-
-> After the first successful database commit, **the database is authoritative**.
-
-Read-only discovery in this Cloud environment found:
-
-- No environment keys starting with `BOARD_`; specifically `BOARD_URL`,
-  `BOARD_REMOTE_CONFIG`, `BOARD_DATA` and `BOARD_PORT` are unset.
-- `/home/agent/.config/board/remote.json` and
-  `/home/agent/.board/remote.json` do not exist. Additional repository-local
-  `board.remote.json` and `.board/remote.json` do not exist.
-- The original checkout has no `.env`, `board-settings.json`, `data` directory,
-  `runtime/port`, `data/runtime/port`, `data/state.json` or `data/board.db`.
-  These checks read only path existence; no original-checkout files were changed.
-- Before tests, the task worktree likewise had no runtime port or persisted data.
-- `urllib.request.urlopen('http://127.0.0.1:7820/api/update', timeout=5)` failed
-  with `URLError: <urlopen error [Errno 111] Connection refused>`.
-- The same read-only GET to `http://127.0.0.1:7820/api/state` failed identically.
-  No authentication bypass, policy change, remote dispatch or live write was tried.
-- `rg --files --hidden --no-ignore /workspace`, filtered to `board.db`,
-  `state.json`, `remote.json` and filenames containing T670/T584/T587/T721,
-  found only the task worktree's newly test-generated `data/state.json` and
-  `data/board.db`. Reading that JSON showed only the synthetic T667 fixture from
-  `tests/test_t667_cloud_verification.py`, not a live T667 record. Those files
-  did not exist before the test run and are not original-task evidence.
-
-Thus no configured live Board source was located here. T670/T584 original tasks,
-actual reports, T584's authoritative T587 delegation plan and current T721 work
-remain inaccessible. Existing T667 code/PR evidence is available, but its live
-thread record is not. Do not treat this absence as proof of source-only work or
-an exemption from a required trial.
-
-### Overlap checks
-
-Read-only GitHub lookups used the environment's configured repository access:
-
-- `gh pr list --repo osnova-gmbh/board --state all --search T721 --limit 30
-  --json number,title,headRefName,state` returned `[]`; T670 and T584 queries
-  also returned `[]`.
-- `gh api search/issues -X GET -f 'q=repo:osnova-gmbh/board is:issue T721'`
-  returned `total_count: 0`; equivalent T670 and T584 queries also returned 0.
-  The initial queries without `is:issue` failed HTTP 422 with `Query must include
-  'is:issue' or 'is:pull-request'`; they were corrected, not interpreted as empty.
-- `git log --all --oneline --grep='T667\|T721\|verification' -25`, plus
-  path history for textrules/summaries/decisions, found the already merged #574
-  guard and #637 guarded-auto-accept additions. #563 remains the preceding
-  missing-ownership diagnostic investigation. These are relevant existing work,
-  not authorization to change attribution or auto-accept settings.
-- `gh pr list ... --search verification` identified those existing PRs and no
-  specifically named task-scope fix; search results cannot establish absence of
-  unnamed concurrent work.
-- `git ls-remote --heads origin '*721*' '*667*' '*verification*'` returned
-  `fix/t667-cloud-ownership` at `2d40869cea1bee0606f0e92dcc0e4b8621a1b533`,
-  this task branch, and `trunk-merge/t644-verification-vvdx3tzq` at
-  `2f27ad3627251ed9076db293c289431c28efda95`. The latter was fetched for
-  inspection without another worktree. Its tip is the historical merge of #568,
-  not an identified T721 task-scope fix. The first fetch failed because the
-  sandbox was read-only; the authorized escalated retry succeeded.
-
-Exact PR sources:
-https://github.com/osnova-gmbh/board/pull/563,
-https://github.com/osnova-gmbh/board/pull/574,
-https://github.com/osnova-gmbh/board/pull/637.
-#574 describes its completion change as:
-
-> Operational reports admitting skipped/deferred/out-of-scope live trials or
-> mock-only testing now receive a live-verification continuation
-
-Its source and prompt changes must be distinguished from the still-unimplemented
-scope correction described above.
-
-### Dependency recovery and validation
-
-`README.md:235` documents:
-
-```sh
-uv run --python 3.11 --with pytest python -m pytest tests -q -p no:cacheprovider
-```
-
-Used that setup with a focused test target. It downloaded CPython 3.11.18,
-created `.venv` only in this worktree and resolved project dependencies plus pytest.
-`tests/test_t667_cloud_verification.py`: **20 passed in 1.50s**.
-This suite includes real disposable Git repository and local HTTP transport
-checks, but its HTTP server impersonates GitHub; it is **not** the required real
-Board server proof of a new completion fix. A subsequent baseline run explicitly
-sets temporary `BOARD_DATA` to avoid imports persisting fixture state in the
-worktree's default data directory.
-
-No application change is justified yet by the missing original-task evidence.
-No claim is made that the real T670/T584 decisions are false positives, and no
-PR or merge request is appropriate for this incomplete investigation. The next
-required input is a Cloud-reachable read-only Board source or authoritative
-export of the named records/plan; pytest is no longer the blocker.
-
-The explicit-isolation baseline finished: `tests/test_t667_cloud_verification.py`
-and `tests/test_status_and_routing.py` together **57 passed in 53.10s**, with
-`BOARD_DATA=/tmp/board-t733-baseline-fcs71r1_` supplied before imports (the
-routing suite additionally creates its own temporary data). Encoding and
-`git diff --check` passed for this documentation update. Full repository checks,
-real Board server completion scenarios and CI remain unrun; there is no code fix
-to validate or submit for acceptance. The original checkout remains at `8f04deb`
-on `work`; this worktree remains the only added worktree.
+No production fix is forced: the supplied latest-report cases already satisfy
+the deterministic completion check, while the actual production parked decision
+inputs are absent. Tests/documentation preserve this reproducible finding.
