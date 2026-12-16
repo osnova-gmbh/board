@@ -22,10 +22,12 @@ GOAL REACHED: <yes or no: is the thread's real goal fully reached; "no" while yo
 CHECKPOINT: <none | approach | quality | security | release>
 OPTION: <short button label> | <the exact message the user would send>
 OPTION: <short button label> | <the exact message the user would send>
+Use those exact literal labels (DONE:, LEFT:, NEEDS YOU:, GOAL REACHED:, CHECKPOINT:) — never substitute paraphrased labels like STATUS: COMPLETE or REMAINING WORK: none.
 A button label is 2-4 plain words, at most 30 characters ("Push the fix", "Run the review"); the details go in the message.
-Give 1-3 OPTION lines: the most useful next steps, best first. Prefer steps that build or use the thing. Give them also
-when the goal is reached (what the user does with the result: open it, use it, the follow-up you name), and never an
-"Accept as done" option: the board draws that button itself.
+Prefer 3 concise, concrete OPTION lines by default (up to 6 only when distinct choices genuinely help, never pad with
+filler), always placing the primary recommended action first. Prefer steps that build or use the thing. Give them also
+when the goal is reached (0-5 distinct follow-ups beside the board's Accept button: open it, use it, the follow-up you name), and never an
+"Accept as done" option: the board draws that button itself first.
 When NEEDS YOU asks the user to choose, the OPTION lines ARE those choices: one per choice you named, including the ones
 only the user may make (raise a limit, approve a push, spend money); the user's yes is the click. Never name a choice
 in the text without its button.
@@ -37,6 +39,16 @@ CHECKPOINT says whether this is a decision point that deserves an independent re
 - approach: you are choosing or changing the design, adding a component or dependency, or you are going in circles.
 - security: the work touches auth, secrets, permissions, network exposure, or input from outside.
 - none: an ordinary step. Be honest: an outside reviewer will check your work at these points."""
+
+CLOSING_FORMAT_REMINDER = (
+    "Board: your answer looks complete, but it omitted the literal closing lines required by the board. "
+    "Do not redo work or run extra reviews; reply in one short message ending with these exact literal lines:\n"
+    "DONE: <short result>\n"
+    "LEFT: nothing   (or list anything still open)\n"
+    "NEEDS YOU: nothing   (or what only the user can decide)\n"
+    "GOAL REACHED: yes   (or no if anything is still open)\n"
+    "CHECKPOINT: none"
+)
 
 
 # The sentences of RULES that say who may do what. Under the strict policy as shipped they stand as written; under
@@ -259,14 +271,16 @@ is still broken or risky. "Review closed", "findings handed over", "worktree rem
   what is still open or risky, and where to find the result. Never upgrade the report's words: work another thread
   "will fix" or "is fixing" is NOT fixed. Leave out housekeeping (worktrees, branches, scratch files, "nothing
   pushed") unless the owner must act on it. Don't repeat the subtitle.
-- buttons: 0 to 3 next steps the owner could click, best first, each {"label": 2-4 plain words, at most 30
-  characters, "text": the exact message the owner would send to the agent}. When "The agent's own buttons" below
-  lists any, return []: the board shows those. When it says none, propose steps the report itself supports: use or
-  open the result where the report says it is, the follow-up it names, the decision it asks. Never a button that only closes the thread,
-  asks for a quality or security check of this work, compares with other threads, opens the chat, or says continue
-  or "where are you": the board has those. Never a button for something the report says does not exist yet or is still running
-  (a pull request it has not opened, a test run that has not finished). Never invent a push, merge, deploy, publish,
-  spend or delete. [] when nothing real fits.
+- buttons: prefer 3 concise, concrete next steps the owner could click (0 to 6 total; use 4 to 6 only when distinct
+  choices genuinely help, never pad with filler), always placing the primary recommended action first, each {"label":
+  2-4 plain words naming the verb and object, at most 30 characters, "text": the exact message the owner would send to
+  the agent}. When "The agent's own buttons" below lists any, return []: the board shows those. When it says none,
+  propose steps the report itself supports: use or open the result where the report says it is, the follow-up it names,
+  the decision it asks. Never a button that only closes the thread (the board draws Accept first when the goal is
+  reached), asks for a quality or security check of this work, compares with other threads, opens the chat, or says
+  continue or "where are you": the board has those. Never a button for something the report says does not exist yet or
+  is still running (a pull request it has not opened, a test run that has not finished). Never invent a push, merge,
+  deploy, publish, spend or delete. [] when nothing real fits.
 - open: what the REPORT ITSELF says is not done, not proven, not tested, not checked, not known, deferred or left
   for later: each item in a few words, on one line of at most about 250 characters. Take it only from the report's
   own statements: its LEFT line, or sentences like "not tested", "I could not check", "still open", "deferred".

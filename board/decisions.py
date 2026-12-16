@@ -45,6 +45,10 @@ def board_check_lines(open_now: str) -> list[str]:
             "or with your go-ahead: give it that work, and never tell it what its closing lines should say), ask-user (the",
             "policy keeps it for the user, and they have not been asked or have not answered yet) or park (nothing can or",
             "should happen now)."]
+    if open_now in ("it doesn't say the goal is reached", "it has no LEFT line"):
+        return [*head, "If the work itself is already done and only the literal closing lines are missing, send one crisp "
+                "continue asking the agent to reply with the exact literal DONE:, LEFT:, NEEDS YOU:, and GOAL REACHED: "
+                "lines without redoing work or launching extra reviews."]
     if useronly.legacy():
         return [*head, "Park it too when you find nothing really left and only the agent's wording keeps it open: say so in WAITS",
                 "FOR, and the user closes the thread when they agree."]
@@ -112,8 +116,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "  and send the agent on. Keep the user's own limits in it, and add none of your own.",
         "- review: an independent review is due (security | quality | architecture | approach); say why.",
         "- ask-user: ONLY for a step or a choice in a class the policy keeps for the user (name it in CLASS) that the",
-        "  user has not said yes to yet. One short question in plain words and 2-3 OPTION lines: one per real choice;",
-        "  never mention a choice without its button. The agent's NEEDS YOU is a request, not a verdict: most of what",
+        "  user has not said yes to yet. One short question in plain words and usually 3 OPTION lines (up to 6 when",
+        "  distinct choices genuinely help), primary recommended action first: one per real choice; never mention a choice",
+        "  without its button. The agent's NEEDS YOU is a request, not a verdict: most of what",
         "  agents ask is yours or theirs to decide under the policy (an optional extra, a small default, cleaning up",
         "  its own leftovers, rerunning its own check, a read-only fact, a routine merge or push). An ask that names no",
         "  class of the user's is not sent to them: the board gives it back to you. Nor is an ask that is only the next",
@@ -232,9 +237,11 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
             "something outside it: another person or company, a date, a job that runs for hours, another thread's "
             "result. Waiting for the user is never outside. Leave the line out only when their no on a permission card "
             "is the ground>"]),
-        "OPTION: <label> | <message>   (for ask-user and pause: 2-3 lines; for park: 0-3, the things the user could start, "
-        "each a button, never one for closing or accepting the thread: the board has its own; for complete: 0-3 follow-up "
-        "ideas nobody asked for)",
+        "OPTION: <label> | <message>   (for ask-user and pause: prefer 3 concise buttons by default, up to 6 only when "
+        "distinct choices genuinely help, primary recommended action first; for park: 0-6, the things the user could "
+        "start, each a button, never one for closing or accepting the thread: the board has its own; for complete: 0-5 "
+        "distinct follow-up ideas beside the board's Accept button; concrete 2-4 word verb+object labels <=30 chars, no "
+        "filler or duplicates)",
         f"IMPORTANCE: <for ask-user, pause and complete: {' | '.join(events.event_settings()['levels'])}, by the importance rules; "
         "say which rule in REASON>",
         "SPAWN: <short title> | <folder or scratch> | <the question to answer> | <what counts as evidence>   (for spawn)",
@@ -536,6 +543,11 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
         # and with the same answer on to the orchestrator). The second time in a row it is decided as usual.
         if wait_nudge_due(msg):
             return nudge_wait(tid, t, msg, revision)
+        # a complete-looking answer or paraphrased completion label (e.g. STATUS: COMPLETE) without literal DONE:/LEFT:/GOAL REACHED:
+        # receives one crisp 1-turn literal format reminder instead of bouncing through vague decision/review rounds
+        format_why = closing_format_nudge_due(msg)
+        if format_why:
+            return nudge_closing_format(tid, t, msg, format_why, revision)
         # a report that names something still open is driven to completion, never put to the user: the thread is
         # sent its next step (the engine, below); when it can't do it in its own session, or came back with the same
         # item, the item goes to the orchestrator (11 Dec, T114: "there is no Docker in this session")
@@ -762,6 +774,28 @@ def nudge_wait(tid: str, t: Thread, msg: Message, revision: int) -> str:
     sent = threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge",
                            eligible=lambda: current_turn(tid, t, msg, revision), on_admit=admitted)
     return "wait-nudge" if sent else "superseded"
+
+
+def closing_format_nudge_due(msg: Message) -> str:
+    """The answer looks complete or uses paraphrased completion labels without literal DONE:/LEFT:/GOAL REACHED:,
+    and the message that started this run was not already this 1-turn reminder."""
+    if msg.get("review") or msg.get("reviewThread") or msg.get("orch_kind") == "closing-format-nudge":
+        return ""
+    return textrules.closing_format_issue(msg.get("answer") or "", textrules.note_of(msg))
+
+
+def nudge_closing_format(tid: str, t: Thread, msg: Message, why: str, revision: int) -> str:
+    """Send one crisp literal closing-line format reminder without calling the decision engine or bouncing reviews."""
+    def admitted() -> None:
+        t.pop("deciding", None)
+        store.log_decision({"thread": tid, "decision": "closing-format-nudge", "source": "rule",
+                            "reason": "missing literal closing lines: " + textrules.short(why, 160),
+                            "inputs": {"run": msg.get("id")}})
+
+    sent = threads.enqueue(tid, prompts.CLOSING_FORMAT_REMINDER, by_orch=True, auto=True,
+                           orch_kind="closing-format-nudge",
+                           eligible=lambda: current_turn(tid, t, msg, revision), on_admit=admitted)
+    return "closing-format-nudge" if sent else "superseded"
 
 
 def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str, str]:
@@ -1021,10 +1055,11 @@ BUTTON_BLANK = re.compile(r"(?i)<[^<>\n]{0,60}>|\[\s*(your|fill|insert|enter|add
 
 def clean_options(opts: list[Option]) -> tuple[list[Option], list[str]]:
     """The engine's buttons, as they may be shown: none with a blank or a <placeholder> the user would have to fill
-    in, no sentence that puts a limit into the user's mouth, labels of at most 30 characters. Returns (the buttons,
-    what was changed)."""
+    in, no sentence that puts a limit into the user's mouth, no duplicate labels, labels of at most 30 characters.
+    Returns (the buttons, what was changed)."""
     out: list[Option] = []
     notes: list[str] = []
+    seen: set[str] = set()
     for o in opts:
         label, text = " ".join(str(o.get("label") or "").split()), str(o.get("text") or "").strip()
         if not label or not text:
@@ -1039,6 +1074,11 @@ def clean_options(opts: list[Option]) -> tuple[list[Option], list[str]]:
             text = " ".join(kept)
         if len(label) > 30:
             label = label[:30].rsplit(" ", 1)[0] or label[:30]
+        key = label.lower()
+        if key in seen:
+            notes.append(f"dropped duplicate '{textrules.short(label, 30)}'")
+            continue
+        seen.add(key)
         out.append(cast(Option, dict(o, label=label, text=text)))
     return out, notes
 
@@ -1787,7 +1827,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             if kind == "complete" and delivery.pending(tid):
                 return superseded()
             commit()
-            opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:3] if o.get("label") and o.get("text")]
+            opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:buttons.MAX_BUTTONS] if o.get("label") and o.get("text")]
             if kind == "pause":
                 t["needs"] = "paused: " + (ask or reason)
                 # the buttons of its ground (the rule that paused it gives them), else a plain go-on; the agent's own
@@ -1834,7 +1874,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 opts = [dict(o) for o in status.fallback_options(t, stamp)] + opts
             if opts and kind != "park":
                 opts[0]["rec"] = True
-            t["options"] = opts if kind == "complete" else opts[:4]
+            t["options"] = opts if kind == "complete" else opts[:buttons.MAX_BUTTONS]
             auto_accepted = False
             if (kind == "complete" and auto_delay == 0 and t.get("kind") not in ("probe", "review")
                     and not active_probes_of(tid, t) and not status.waiting_review(t)):

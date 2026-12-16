@@ -727,6 +727,10 @@
   function saveDrafts(){ try{ const ta=$("msg"); if(ta&&draftFor!=null){ if(ta.value.trim()) drafts[draftFor]=ta.value; else delete drafts[draftFor]; } sessionStorage.setItem(DRAFT_KEY,JSON.stringify(drafts)); }catch(e){} }
   document.addEventListener("input",e=>{ if(e.target&&e.target.id==="msg") saveDrafts(); });
   document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-full]")){ if(d.open) openFull.add(d.dataset.full); else openFull.delete(d.dataset.full); } },true);
+  // left-hand triage shortcuts: A, S, D, Y/Z (QWERTZ Y and QWERTY Z both trigger slot 4), X, C; Q/W/E remain unbound
+  const OPT_KEYS=["A","S","D","Y/Z","X","C"];
+  const optKeyIndex=key=>{ const k=String(key||"").toLowerCase(); return k==="a"?0:k==="s"?1:k==="d"?2:(k==="y"||k==="z")?3:k==="x"?4:k==="c"?5:-1; };
+  const isTypingTarget=el=>!!el&&(el.isContentEditable===true||!!(el.closest&&el.closest('textarea,input,select,[contenteditable],dialog,[role="menu"]')));
   let keyWant=null;   // the run state a click on the play/stop key asked for, until the board reports it
   function renderPanel(){
     const t=S.threads[sel];
@@ -835,9 +839,12 @@
       }
     });
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
-    const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary accept-button" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept</button>` : "";
+    let qSlot=0;
+    const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? (qSlot=1,`<button class="button primary accept-button" data-act-status="done" data-thread="${esc(t.id)}" data-kbd-idx="0" data-kbd="A" title="the goal is reached; accept it (the other buttons are optional extras)"><kbd class="kbd-hint" aria-hidden="true">A</kbd>accept</button>`) : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${u||!onBoard?"disabled":""}>${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
+    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
+      const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
+      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!onBoard?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -1931,7 +1938,7 @@
         acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
       if(!acts.length&&onBoard&&!base.orch) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
-    const out=acts.length ? acts.slice(0,4) : [chat];
+    const out=acts.length ? acts.slice(0,6) : [chat];
     // at most one preselected: the recommended button (or the board's own accept or continue), else the lone chat;
     // a step nobody recommended is never one enter away
     let pre=out.findIndex(a=>a.primary&&!a.off); if(pre<0&&out.length===1&&out[0]===chat) pre=0;
@@ -1966,8 +1973,12 @@
   // under the answer, set off from it: a box of its own that says these wait, so they never read as part of the answer
   const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">you · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
   function scrButtons(s){
-    const off=s.state!=="open", pick=s.state==="answered"?s.chosen:-2;
-    return s.acts.map((a,k)=>`<button class="scr-b${a.accept?" accept-button":""}${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}${a.grants&&a.grants.length?` <span class="grants">· ${esc(a.grants.join(", "))}</span>`:""}</button>`).join("");
+    const off=s.state!=="open", pick=s.state==="answered"?s.chosen:-2, keys=typeof OPT_KEYS!=="undefined"?OPT_KEYS:["A","S","D","Y/Z","X","C"];
+    let slot=0;
+    return s.acts.map((a,k)=>{
+      const bind=!off&&s.kind!=="perm"&&!a.local&&!a.quiet&&slot<keys.length, idx=bind?slot++:-1, hint=idx>=0&&!a.off?keys[idx]:"";
+      return `<button class="scr-b${a.accept?" accept-button":""}${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(keys[idx])}"`:""}${(off&&!a.local)||a.off?" disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${pick===k?"✓ ":""}${esc(a.label)}${a.grants&&a.grants.length?` <span class="grants">· ${esc(a.grants.join(", "))}</span>`:""}</button>`;
+    }).join("");
   }
   function scrHtml(s,i,n,err,icons,open,mine,histOpen){
     const sent=s.state==="answered", pick=sent?s.chosen:-2;
@@ -2148,6 +2159,20 @@
       if(e.key==="Enter"&&e.target!==$("scr-feed")) return;   // enter on a button is that button
       const d={ArrowRight:1,PageDown:1,l:1,ArrowLeft:-1,PageUp:-1,h:-1}[e.key]||0; if(!d&&!["Home","End","Enter"].includes(e.key)) return;
       e.preventDefault(); scrStep(d,e.key); });
+    function triageShortcutButton(idx){
+      if(idx<0) return null;
+      if(view==="screens"){ scrActions(scrIndex()); return $("scr-actions")?.querySelector(`.scr-b[data-kbd-idx="${idx}"]:not(:disabled)`)||null; }
+      return $("conv")?.querySelector(`#quick .button[data-kbd-idx="${idx}"]:not(:disabled)`)||null;
+    }
+    document.addEventListener("keydown",e=>{
+      if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.isComposing||e.repeat) return;
+      if(isTypingTarget(e.target)||isTypingTarget(document.activeElement)) return;
+      if(ctx||snoozeOpen||(document.querySelector&&document.querySelector("dialog[open]"))) return;
+      const bm=$("board-menu"); if(bm&&!bm.hidden) return;
+      const idx=optKeyIndex(e.key); if(idx<0) return;
+      const btn=triageShortcutButton(idx); if(!btn) return;
+      e.preventDefault(); btn.click();
+    });
     scrRender(true); }
 
   // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on

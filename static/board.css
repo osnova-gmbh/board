@@ -439,6 +439,8 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-b.primary{background:var(--green);border-color:var(--green-dark);color:#fff}
 .scr-b.primary:hover:not(:disabled){background:var(--green-dark)}
 .scr-b.local:not(.primary){background:transparent;border-style:dashed}
+.kbd-hint{display:inline-block;margin-right:5px;padding:0 3px;font:500 9px/1.25 var(--mono);border:1px solid color-mix(in srgb,currentColor 35%,transparent);border-radius:3px;text-transform:uppercase;vertical-align:baseline;opacity:.78}
+.primary .kbd-hint{border-color:color-mix(in srgb,currentColor 45%,transparent);opacity:.9}
 /* answered or no longer open: every button that sends grays out; the one you chose keeps a mark */
 .scr-b:disabled{opacity:.4;filter:grayscale(1);cursor:default}
 .scr-b.chosen:disabled{opacity:.7;border-style:dashed}
