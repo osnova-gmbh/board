@@ -10,4 +10,4 @@ All options use identical requested light/dark palettes; these are placement alt
 
 Reference reviewed through configured GitHub access: Academy `theme-toggle.tsx`, `index.html`, `src/index.css`. Its inline script persists URL overrides and reads saved preference; Board will extend it to update theme-color and remain functional when storage is blocked.
 
-Validation: Playwright with installed `/usr/bin/chromium` exercised theme toggling by pointer and keyboard, all thread filters, thread selection, Screens and all four Settings tabs in A/B/C at both viewport widths. Captured both palettes at 1440×900 and 390×844; verified SVG rendering. Repository-wide ruff could not start because ruff is not installed; production test suites and CI remain pending implementation after owner selection.
+Prototype validation: Playwright exercised the simulated controls for A/B/C at both widths and verified SVG rendering. These design-phase captures are not production proof. The selected implementation, installed tooling, full checks and real screenshots are documented in [the implementation evidence](../../evidence/t722-theme/README.md).

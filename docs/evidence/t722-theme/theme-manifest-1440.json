@@ -1,0 +1,9408 @@
+{
+  "revision": "1ace8ff29810929ee5e6998ef01460547142591a",
+  "url": "http://127.0.0.1:50255",
+  "browser": "156.0.8078.79",
+  "data": "/tmp/pytest-of-agent/pytest-16/test_theme_surfaces_and_persis0",
+  "settings": {
+    "ci_watch": false
+  },
+  "policy": "strict",
+  "screenshots": [
+    {
+      "path": "theme-light-1440-main.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "theme-light-1440-batches.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "batches"
+    },
+    {
+      "path": "theme-light-1440-snooze.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "snooze"
+    },
+    {
+      "path": "theme-light-1440-permission-chat.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "permission-chat"
+    },
+    {
+      "path": "theme-light-1440-file-reader.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "file-reader"
+    },
+    {
+      "path": "theme-light-1440-screens.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "screens"
+    },
+    {
+      "path": "theme-light-1440-menu.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "menu"
+    },
+    {
+      "path": "theme-light-1440-settings-runs.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-runs"
+    },
+    {
+      "path": "theme-light-1440-settings-reviews.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-reviews"
+    },
+    {
+      "path": "theme-light-1440-settings-limits.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-limits"
+    },
+    {
+      "path": "theme-light-1440-settings-decisions.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-decisions"
+    },
+    {
+      "path": "theme-light-1440-new-thread.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "new-thread"
+    },
+    {
+      "path": "theme-light-1440-stats.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats"
+    },
+    {
+      "path": "theme-light-1440-stats-chart.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats-chart"
+    },
+    {
+      "path": "theme-dark-1440-main.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "theme-dark-1440-batches.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "batches"
+    },
+    {
+      "path": "theme-dark-1440-snooze.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "snooze"
+    },
+    {
+      "path": "theme-dark-1440-permission-chat.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "permission-chat"
+    },
+    {
+      "path": "theme-dark-1440-file-reader.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "file-reader"
+    },
+    {
+      "path": "theme-dark-1440-screens.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "screens"
+    },
+    {
+      "path": "theme-dark-1440-menu.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "menu"
+    },
+    {
+      "path": "theme-dark-1440-settings-runs.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-runs"
+    },
+    {
+      "path": "theme-dark-1440-settings-reviews.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-reviews"
+    },
+    {
+      "path": "theme-dark-1440-settings-limits.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-limits"
+    },
+    {
+      "path": "theme-dark-1440-settings-decisions.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-decisions"
+    },
+    {
+      "path": "theme-dark-1440-new-thread.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "new-thread"
+    },
+    {
+      "path": "theme-dark-1440-stats.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats"
+    },
+    {
+      "path": "theme-dark-1440-stats-chart.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats-chart"
+    }
+  ],
+  "contrasts": [
+    {
+      "selector": "light: muted on paper",
+      "ratio": 6.523
+    },
+    {
+      "selector": "light: muted on table",
+      "ratio": 6.086
+    },
+    {
+      "selector": "light: muted on btn",
+      "ratio": 5.809
+    },
+    {
+      "selector": "light: head on paper",
+      "ratio": 6.442
+    },
+    {
+      "selector": "light: head on table",
+      "ratio": 6.01
+    },
+    {
+      "selector": "light: head on btn",
+      "ratio": 5.737
+    },
+    {
+      "selector": "dark: muted on paper",
+      "ratio": 9.798
+    },
+    {
+      "selector": "dark: muted on table",
+      "ratio": 10.054
+    },
+    {
+      "selector": "dark: muted on btn",
+      "ratio": 7.355
+    },
+    {
+      "selector": "dark: head on paper",
+      "ratio": 11.144
+    },
+    {
+      "selector": "dark: head on table",
+      "ratio": 11.436
+    },
+    {
+      "selector": "dark: head on btn",
+      "ratio": 8.365
+    },
+    {
+      "selector": "tab",
+      "text": "needs you38",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab",
+      "text": "working0",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "tab",
+      "text": "waiting8",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "tab",
+      "text": "done500",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "tab",
+      "text": "all546",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "row-id",
+      "text": "ORCH",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 7.984
+    },
+    {
+      "selector": "row-name",
+      "text": "orchestrator",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 13.177
+    },
+    {
+      "selector": "pill working",
+      "text": "working",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 7.525
+    },
+    {
+      "selector": "number",
+      "text": "summarizing\u2026",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 7.525
+    },
+    {
+      "selector": "number",
+      "text": "just now",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 7.525
+    },
+    {
+      "selector": "row-id",
+      "text": "t546",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 546 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "1 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t501",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        48,
+        66,
+        52
+      ],
+      "ratio": 9.579
+    },
+    {
+      "selector": "row-name",
+      "text": "quality review of t1 \u2014 reconcile invoice totals after partial refunds",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        48,
+        66,
+        52
+      ],
+      "ratio": 9.579
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        48,
+        66,
+        52
+      ],
+      "ratio": 5.47
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        48,
+        66,
+        52
+      ],
+      "ratio": 5.47
+    },
+    {
+      "selector": "row-id",
+      "text": "t502",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "quality review of t1 \u2014 reconcile invoice totals after partial refunds",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t503",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "review customer export permissions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "waiting for your answer on the step below",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you wants to read report.csv",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t504",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 504 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t505",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 505 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t507",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 507 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t509",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 509 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t510",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 510 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t512",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 512 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t513",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 513 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t514",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 514 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t515",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 515 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t517",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 517 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t518",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 518 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t519",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 519 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t520",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 520 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t522",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 522 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t523",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 523 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t524",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 524 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t525",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 525 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t527",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 527 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t528",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 528 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t529",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 529 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t530",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 530 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t532",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 532 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t533",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 533 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t534",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 534 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t535",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 535 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t537",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 537 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t538",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 538 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t539",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 539 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t540",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 540 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t541",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 541 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t542",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 542 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t543",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 543 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t544",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 544 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t545",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 545 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "accept-done",
+      "text": "accept (8)",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "accept-done",
+      "text": "accept (8)",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        236,
+        157,
+        124
+      ],
+      "ratio": 9.103
+    },
+    {
+      "selector": "batch-topic",
+      "text": "evening review",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        0.156784,
+        0.197412,
+        0.169451
+      ],
+      "ratio": 18.702
+    },
+    {
+      "selector": "batch-prog",
+      "text": "0 of 2 done \u00b7 2 needs you",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        0.156784,
+        0.197412,
+        0.169451
+      ],
+      "ratio": 10.68
+    },
+    {
+      "selector": "md-code",
+      "text": "print('ready for review')",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "perm",
+      "text": "wants to read report.csv\nreport.csv\nallow\nalways allow reading here\n\u2026 ",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 8.966
+    },
+    {
+      "selector": "",
+      "text": "report.csv",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 14.487
+    },
+    {
+      "selector": "msg",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "fv-x",
+      "text": "\u2039 back",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "fv-where",
+      "text": "the thread's folder \u00b7 12/16/2026, 1:24:31 AM",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "fv-mode",
+      "text": "as text",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "fv-md",
+      "text": "Export review\n\nReady for review.\n\nprint('verified')",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "md-code",
+      "text": "print('verified')",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "scr-name",
+      "text": "every thread",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report ORCH/24 verified. Invoice 0000-24-0: checked 35 entries, includ",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0000-24-1: checked 36 entries, including a 169.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0000-24-2: checked 37 entries, including a 170.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary local",
+      "text": "open the chat",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 546 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "where did you stop?",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Review customer export permissions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "wants to read report.csv",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-b",
+      "text": "allow",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-b",
+      "text": "always allow reading",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-b",
+      "text": "don't allow",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-b primary local",
+      "text": "open the chat",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-name",
+      "text": "quality review of T1 \u2014 Reconcile invoice totals after partial refunds",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T501/3 verified. Invoice 0501-3-0: checked 17 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0501-3-1: checked 18 entries, including a 1535.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0501-3-2: checked 19 entries, including a 1536.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-name",
+      "text": "quality review of T1 \u2014 Reconcile invoice totals after partial refunds",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T502/4 verified. Invoice 0502-4-0: checked 19 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0502-4-1: checked 20 entries, including a 1555.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0502-4-2: checked 21 entries, including a 1556.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 504 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T504/3 verified. Invoice 0504-3-0: checked 20 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0504-3-1: checked 21 entries, including a 1574.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0504-3-2: checked 22 entries, including a 1575.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 505 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T505/4 verified. Invoice 0505-4-0: checked 22 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0505-4-1: checked 23 entries, including a 1594.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0505-4-2: checked 24 entries, including a 1595.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b accept-button primary",
+      "text": "accept",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 507 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T507/3 verified. Invoice 0507-3-0: checked 23 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0507-3-1: checked 24 entries, including a 1613.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0507-3-2: checked 25 entries, including a 1614.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 509 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T509/5 verified. Invoice 0509-5-0: checked 27 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0509-5-1: checked 28 entries, including a 1653.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0509-5-2: checked 29 entries, including a 1654.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 510 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T510/3 verified. Invoice 0510-3-0: checked 26 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0510-3-1: checked 27 entries, including a 1652.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0510-3-2: checked 28 entries, including a 1653.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b accept-button primary",
+      "text": "accept",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 512 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T512/5 verified. Invoice 0512-5-0: checked 30 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0512-5-1: checked 31 entries, including a 1692.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0512-5-2: checked 32 entries, including a 1693.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 513 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T513/3 verified. Invoice 0513-3-0: checked 29 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0513-3-1: checked 30 entries, including a 1691.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0513-3-2: checked 31 entries, including a 1692.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 514 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T514/4 verified. Invoice 0514-4-0: checked 31 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0514-4-1: checked 32 entries, including a 1711.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0514-4-2: checked 33 entries, including a 1712.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 515 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T515/5 verified. Invoice 0515-5-0: checked 33 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0515-5-1: checked 34 entries, including a 1731.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0515-5-2: checked 35 entries, including a 1732.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b accept-button primary",
+      "text": "accept",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 517 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T517/4 verified. Invoice 0517-4-0: checked 34 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0517-4-1: checked 35 entries, including a 1750.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0517-4-2: checked 36 entries, including a 1751.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 518 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T518/5 verified. Invoice 0518-5-0: checked 36 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0518-5-1: checked 37 entries, including a 1770.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0518-5-2: checked 38 entries, including a 1771.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 519 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T519/3 verified. Invoice 0519-3-0: checked 35 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0519-3-1: checked 36 entries, including a 1769.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0519-3-2: checked 37 entries, including a 1770.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 520 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T520/4 verified. Invoice 0520-4-0: checked 37 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0520-4-1: checked 38 entries, including a 1789.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0520-4-2: checked 39 entries, including a 1790.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b accept-button primary",
+      "text": "accept",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 522 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T522/3 verified. Invoice 0522-3-0: checked 38 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0522-3-1: checked 39 entries, including a 1808.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0522-3-2: checked 40 entries, including a 1809.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 523 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T523/4 verified. Invoice 0523-4-0: checked 40 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0523-4-1: checked 41 entries, including a 1828.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0523-4-2: checked 42 entries, including a 1829.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 524 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T524/5 verified. Invoice 0524-5-0: checked 42 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0524-5-1: checked 43 entries, including a 1848.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0524-5-2: checked 44 entries, including a 1849.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 525 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T525/3 verified. Invoice 0525-3-0: checked 41 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0525-3-1: checked 42 entries, including a 1847.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0525-3-2: checked 43 entries, including a 1848.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b accept-button primary",
+      "text": "accept",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 527 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T527/5 verified. Invoice 0527-5-0: checked 45 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0527-5-1: checked 46 entries, including a 1887.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0527-5-2: checked 47 entries, including a 1888.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 528 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T528/3 verified. Invoice 0528-3-0: checked 44 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0528-3-1: checked 45 entries, including a 1886.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0528-3-2: checked 46 entries, including a 1887.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 529 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T529/4 verified. Invoice 0529-4-0: checked 46 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0529-4-1: checked 47 entries, including a 1906.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0529-4-2: checked 48 entries, including a 1907.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 530 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T530/5 verified. Invoice 0530-5-0: checked 48 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0530-5-1: checked 49 entries, including a 1926.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0530-5-2: checked 50 entries, including a 1927.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b accept-button primary",
+      "text": "accept",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 532 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T532/4 verified. Invoice 0532-4-0: checked 49 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0532-4-1: checked 50 entries, including a 1945.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0532-4-2: checked 51 entries, including a 1946.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 533 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T533/5 verified. Invoice 0533-5-0: checked 51 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0533-5-1: checked 52 entries, including a 1965.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0533-5-2: checked 53 entries, including a 1966.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 534 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T534/3 verified. Invoice 0534-3-0: checked 50 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0534-3-1: checked 51 entries, including a 1964.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0534-3-2: checked 52 entries, including a 1965.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 535 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T535/4 verified. Invoice 0535-4-0: checked 52 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0535-4-1: checked 53 entries, including a 1984.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0535-4-2: checked 54 entries, including a 1985.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b accept-button primary",
+      "text": "accept",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 537 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T537/3 verified. Invoice 0537-3-0: checked 53 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0537-3-1: checked 54 entries, including a 2003.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0537-3-2: checked 55 entries, including a 2004.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 538 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T538/4 verified. Invoice 0538-4-0: checked 55 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0538-4-1: checked 56 entries, including a 2023.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0538-4-2: checked 57 entries, including a 2024.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 539 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T539/5 verified. Invoice 0539-5-0: checked 57 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0539-5-1: checked 58 entries, including a 2043.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0539-5-2: checked 59 entries, including a 2044.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 540 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T540/3 verified. Invoice 0540-3-0: checked 56 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0540-3-1: checked 57 entries, including a 2042.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0540-3-2: checked 58 entries, including a 2043.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b accept-button primary",
+      "text": "accept",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 541 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T541/4 verified. Invoice 0541-4-0: checked 58 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0541-4-1: checked 59 entries, including a 2062.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0541-4-2: checked 60 entries, including a 2063.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 542 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T542/5 verified. Invoice 0542-5-0: checked 60 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0542-5-1: checked 61 entries, including a 2082.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0542-5-2: checked 62 entries, including a 2083.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 543 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T543/3 verified. Invoice 0543-3-0: checked 59 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0543-3-1: checked 60 entries, including a 2081.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0543-3-2: checked 61 entries, including a 2082.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 544 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T544/4 verified. Invoice 0544-4-0: checked 61 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0544-4-1: checked 62 entries, including a 2101.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0544-4-2: checked 63 entries, including a 2102.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 545 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T545/5 verified. Invoice 0545-5-0: checked 63 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0545-5-1: checked 64 entries, including a 2121.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0545-5-2: checked 65 entries, including a 2122.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 508 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "",
+      "text": "Report T508/4 verified. Invoice 0508-4-0: checked 25 entries, includin",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0508-4-1: checked 26 entries, including a 1633.01 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Invoice 0508-4-2: checked 27 entries, including a 1634.02 EUR adjustme",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "Publish",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "tab-runs",
+      "text": "runs",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-reviews",
+      "text": "reviews",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-limits",
+      "text": "limits & safety",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-decisions",
+      "text": "decisions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "setting-agents",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-default_where",
+      "text": "cloud\nthis pc",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-orch_where",
+      "text": "this pc\ncloud",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-local_runs_max",
+      "text": "16",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-antigravity_cloud_project",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-self_update.mode",
+      "text": "off\nmanual \u2014 Update & Restart\nauto with canary",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-merge_queue.default",
+      "text": "direct\ntrunk\nauto",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-models.small",
+      "text": "claude-sonnet-5-5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-models.medium",
+      "text": "claude-sonnet-5-5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-models.large",
+      "text": "claude-opus-5-5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-models.hierarchical",
+      "text": "claude-opus-5-5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-codex_model_small",
+      "text": "gpt-6.1-sol",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-codex_model_large",
+      "text": "gpt-6.3-astra",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-antigravity_model",
+      "text": "gemini-4-neon",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-antigravity_model_large",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-pi_model",
+      "text": "openrouter/deepseek/deepseek-v4.1-flash",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "settings-save",
+      "text": "save settings",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-runs",
+      "text": "runs",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-reviews",
+      "text": "reviews",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-limits",
+      "text": "limits & safety",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-decisions",
+      "text": "decisions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "setting-review_routing.mode",
+      "text": "auto\nmatrix",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-vision_order",
+      "text": "antigravity \u2192 claude \u2192 codex",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "settings-save",
+      "text": "save settings",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-runs",
+      "text": "runs",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-reviews",
+      "text": "reviews",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-limits",
+      "text": "limits & safety",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-decisions",
+      "text": "decisions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "measured tokens, estimated spend & subscription engines",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "subscription \u00b7 no enforced usd tracking \u00b7 1500/1500 runs measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 8.725
+    },
+    {
+      "selector": "",
+      "text": "subscription \u00b7 no enforced usd tracking \u00b7 0/0 runs measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 8.725
+    },
+    {
+      "selector": "",
+      "text": "subscription \u00b7 no enforced usd tracking \u00b7 0/0 runs measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 8.725
+    },
+    {
+      "selector": "",
+      "text": "enforced paid usage \u00b7 0/0 runs measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 8.725
+    },
+    {
+      "selector": "setting-continuity.cost_caps_usd.pi.per_thread",
+      "text": "5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-continuity.cost_caps_usd.pi.per_day",
+      "text": "20",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "never touch paths",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "settings-save",
+      "text": "save settings",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-runs",
+      "text": "runs",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-reviews",
+      "text": "reviews",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-limits",
+      "text": "limits & safety",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-decisions",
+      "text": "decisions",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "decisions-preset",
+      "text": "restrict everything\nask you on merges, pushes, and external actions; n",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "",
+      "text": "ask you on merges, pushes, and external actions; no auto-accept.",
+      "ink": [
+        24.359999999999992,
+        29.879999999999992,
+        25.71999999999999
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 9.157
+    },
+    {
+      "selector": "decisions-preset",
+      "text": "approve for me\nroutine work and verified prs proceed autonomously; you",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "routine work and verified prs proceed autonomously; you confirm major ",
+      "ink": [
+        209.99999999999997,
+        210.04999999999998,
+        204.2
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 11.293
+    },
+    {
+      "selector": "decisions-preset",
+      "text": "yolo / turbo\nmaximum autonomy: auto-approve routine actions and enable",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "maximum autonomy: auto-approve routine actions and enable guarded auto",
+      "ink": [
+        209.99999999999997,
+        210.04999999999998,
+        204.2
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 11.293
+    },
+    {
+      "selector": "setting-auto_accept_complete",
+      "text": "on",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-auto_accept_complete_after_minutes",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-events.levels.now.delay_s",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-events.levels.soon.delay_s",
+      "text": "600",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-events.levels.digest.delay_s",
+      "text": "3600",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "settings-save",
+      "text": "save settings",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "nt-msg",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "folder",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "nt-cwd",
+      "text": "/tmp/pytest-of-agent/pytest-16/theme-work-14400",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "runs on\nthe board's default (the cloud, unless the work needs this pc)",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "nt-runs",
+      "text": "the board's default (the cloud, unless the work needs this pc)\nthis pc",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "other repositories in the cloud (owner/name, comma-separated)",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "nt-repos",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "dash-chip",
+      "text": "last day",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "dash-chip",
+      "text": "last week",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "dash-chip",
+      "text": "last month",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "dash-note st-how",
+      "text": "each number is its average over the 7 days up to now; the period above",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "st-label",
+      "text": "threads per day",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "71.4",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "3 per hour \u00b7 500 threads worked on in the last 7 days",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "your decisions per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "2.1",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "6.2 per hour \u00b7 62.8 per hour of agent work \u00b7 1047 in the last 7 days",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "turns per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "2",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "agent runs per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "tokens per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "8k",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "new input and output, cache reads left out",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "complexity",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "1.0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "mostly small \u00b7 estimated for 500 of 500, the orchestrator's size for 0",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "pull requests merged",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "0 opened \u00b7 as the threads' answers name them",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "reviews",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "none",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "moved to another engine",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "no account ran out",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "why a decision reached you (last 7 days)",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "dash-chip",
+      "text": "record as baseline",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "dash-note",
+      "text": "7 days: $0.00 spent (work $0.00, reviews $0.00, orchestrator $0.00, de",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "st-label",
+      "text": "by model and effort of the work (a thread counts under what most of it",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "st-label",
+      "text": "agent runs: 1000 in 500 threads, 2 per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "agent",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "",
+      "text": "runs",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "",
+      "text": "threads",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "",
+      "text": "runs per thread",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "",
+      "text": "codex",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "1000",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "500",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "2.0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    }
+  ],
+  "video": "theme-videos/page@fe66360fd07b4234fe673fd0054f6f6d.webm",
+  "errors": []
+}
