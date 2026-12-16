@@ -230,6 +230,10 @@ def gate(call: dict, rules: dict) -> dict:
                 question = {"tool_name": "Write" if tool in WRITES else "Read", "input": {"file_path": path}}
     else:
         return {"block": True, "reason": UNKNOWN_TOOL.format(name=tool)}
+    if tool in WRITES and call.get("requestApproval") is True:
+        # App-server sandbox escalation. Always submit the original spelling so
+        # Board checks both lexical and resolved targets, even for ordinary files.
+        question = {"tool_name": "Edit", "input": {"file_path": data["path"]}}
     if question is None:
         return {"block": False}
     os.environ.update(BOARD_DIR=rules["data"], BOARD_THREAD=rules["thread"], BOARD_RUN=rules["run"],

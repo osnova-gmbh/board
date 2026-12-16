@@ -219,6 +219,19 @@ _created = threading.Condition(store.lock)
 _creating: set[str] = set()
 
 
+def local_review_folder(t, seen):
+    """Local work stays with its files, including when a review changes engine."""
+    for src in seen.get("src") or []:
+        if src.get("kind") in ("files", "wt") and src.get("where"):
+            return src["where"]
+    if not t.get("cloud") and not seen.get("pr") and not seen.get("src"):
+        return seen.get("where") or t["cwd"]
+    return ""
+
+
+LOCAL_REVIEW = "Review the local changes in the original worktree."
+
+
 def spawn_review(tid, msg, kind):
     """Measure outside the lock. Reserve a snapshot until new_thread publishes the child before launch."""
     with store.lock:
@@ -243,7 +256,9 @@ def spawn_review(tid, msg, kind):
     level = msg.get("reviewLevel") or ""
     engine = reviewer_engine(t, visual=kind == "quality" and bool(seen.get("uiFiles")))
     pick = reviewgate.tier(engine, "deep", t)
-    remote, local_reason = cloud.place(None, t["cwd"], engine)
+    local = local_review_folder(t, seen)
+    cwd = local or t["cwd"]
+    remote, local_reason = (False, LOCAL_REVIEW) if local else cloud.place(None, cwd, engine)
     wait = [{"pr": pr, "is": "green"} for pr in seen.get("waitForGreen", [])] if kind == "security" else []
 
     def attach(child):
@@ -267,6 +282,8 @@ def spawn_review(tid, msg, kind):
                           if v.get("reviewOf") == tid and v.get("reviewKind") == kind
                           and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
             rt = store.state["threads"].get(child)
+        if rt and local and (rt.get("cloud") or rt.get("cwd", local) != local):
+            rt = None
         if rt and rt.get("reviewPassed") and not (t.get("reviewFix") or {}).get(kind):
             msg.update(state="answered", answeredAt=store.now(), reviewThread=child, answer=f"{kind} already passed in {child}.")
         elif rt and (rt.get("reviewReturning") or (not rt.get("reviewDone") and rt.get("status") != "done")):
@@ -307,11 +324,11 @@ def spawn_review(tid, msg, kind):
     try:
         rtid = threads.new_thread(
             f"{kind} review of {tid} — {t.get('title') or tid} ({repo})",
-            f"independent {kind} review of {tid}: {t.get('title', '')}", t["cwd"], publish,
-            f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
+            f"independent {kind} review of {tid}: {t.get('title', '')}", cwd, publish,
+            f"{kind} review for {tid} · {pathlib.Path(cwd).name}",
             msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
             kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen, visionReview=kind == "quality" and bool(seen.get("uiFiles")),
-            reviewClaim=key, start_when=wait, on_created=configure,
+            reviewLocal=bool(local), reviewClaim=key, start_when=wait, on_created=configure,
             **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),
             model=pick["model"], effort=pick["effort"] if level else (t.get("effort") or pick["effort"]),
             tier=agents.tier_of(t), steering=False, engine=engine, mode="plan")
@@ -334,6 +351,13 @@ def place_review(tid: str) -> None:
     """Resolve placement outside store.lock, including after an engine failover."""
     with store.lock:
         rt = store.state["threads"][tid]
+        if rt.get("reviewLocal"):
+            rt["mode"] = "plan"
+            error = cloud.set_cloud(tid, False, source="rule")
+            if error:
+                raise RuntimeError(error)
+            rt["localReason"] = LOCAL_REVIEW
+            return
         if rt.get("cloud"):
             rt["mode"] = "plan"
             rt["cloudProvider"] = cloud.provider(rt)
@@ -701,6 +725,8 @@ def start_review(tid, msg, kind):
     review_prompt as its message), behind the board's gate. The review thread's model and effort are its level's."""
     rt = store.state["threads"][tid]
     t = store.state["threads"][rt.get("reviewOf") or tid]
+    if rt.get("reviewLocal"):
+        t = {**t, "cwd": rt["cwd"]}
     prompt = review_prompt(tid, msg, kind)
     model, effort = str(rt.get("model") or ""), str(rt.get("effort") or "high")
     if rt.get("engine") == engines.CLAUDE:
