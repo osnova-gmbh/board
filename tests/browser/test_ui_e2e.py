@@ -359,7 +359,8 @@ def check_accept(page, screenshots):
     row.locator('.row-name').click()
     accept = row.locator('.accept-button')
     expect(accept).to_have_text("accept")
-    expect(accept).to_have_css("background-color", "rgb(173, 92, 58)")
+    # Only the toolbar's bulk accept is orange; a row's accept is the standard green primary button.
+    expect(accept).to_have_css("background-color", "rgb(59, 89, 72)")
     with page.expect_response("**/api/status") as response:
         accept.click()
     assert response.value.status == 200
@@ -382,7 +383,8 @@ def check_accept_layout(page):
     expect(button).to_have_css("background-color", "rgb(173, 92, 58)")
     bounds = button.bounding_box()
     menu = page.locator(".board-menu").bounding_box()
-    assert bounds["height"] >= 48
+    sibling = page.locator("#new-thread").bounding_box()
+    assert abs(bounds["height"] - sibling["height"]) < 1, (bounds, sibling)
     assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
     assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
