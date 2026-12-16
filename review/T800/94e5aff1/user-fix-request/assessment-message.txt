@@ -1,0 +1,6 @@
+The user explicitly requests: “So, do we need to fix this? Tell the thread to fix it.” Please address the already delivered T800 F3 MUST FIX and F4 SHOULD FIX in your existing T793 implementation scope. ORCH confirms the complete findings arrived via message5c5261506b/canonical order5xme4w5q; this is the user's explicit fix request, not a new reviewer or replacement task.
+
+F3 at reviewed94e5aff1: preserve/check inputIncomplete before take_request projects REQUEST_KEYS; direct/file requests currently persist a waiting card after losing that flag. Retain direct/file behavioral regression tests.
+F4 at reviewed94e5aff1: provide full generic-input inspection on waiting approval cards rather than only the300-character preview; retain appropriate UI behavioral coverage. Recheck if already corrected elsewhere and report exact correction head/evidence.
+
+No merge/deploy, live Board reload, refused-provider retry or general permission to execute proposed payloads is authorized by this message. T800 remains independent and review-only. Assessment: review/T800/94e5aff1/final-assessment.md on review/approval-input-quality-20261216.
