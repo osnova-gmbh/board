@@ -7,3 +7,11 @@ collecting ... collected 1 item
 
 tests/browser/test_ui_e2e.py::test_board made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:49597
+cold 3079.2 ms, SSE 310351 bytes
+cold 2054.7 ms, SSE 310351 bytes
+cold 1564.2 ms, SSE 310351 bytes
+cold median 2054.7 ms
+state gzip 19033 bytes, warm stats 52.2 ms
+PASSED
+
+============================== 1 passed in 37.60s ==============================

@@ -1,0 +1,18 @@
+{
+  "synthetic_fixture_only": true,
+  "result": "PASS",
+  "purpose": "validate durable capture order without forcing any error in the actual browser test",
+  "captured_order": [
+    [
+      "initiating",
+      "ValueError",
+      "synthetic initiating sentinel"
+    ],
+    [
+      "screenshot_handler",
+      "RuntimeError",
+      "synthetic screenshot sentinel"
+    ]
+  ],
+  "actual_browser_result": "separately recorded: passed, zero initiating or screenshot exceptions"
+}

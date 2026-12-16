@@ -140,3 +140,8 @@ The direct connection-refused attempt above is historical. ORCH has verified acc
 ## Decision gv2xlumx clarification
 
 VL1/VL2 are verification limitations, not established additional implementation findings. Isolated passes do not resolve original broad-run failures; neither run is clean. T793 and the authorized landing owner account for readiness; T800 has no implementation, root-cause or landing task. ORCH's proof covers F1/F2 accepted routing only, not timing-caveat receipt. The newly authorized caveat-only /api/send attempt failed before session acquisition (connection refused, errno 111); timing-caveats-delivery.txt and timing-caveats-message.txt retain the fallback. No alternate route or duplicate fix instruction. See final-assessment.md for the exact classification and completed T800 scope.
+
+
+## Decision nqjuzp6k browser diagnostic
+
+The original browser scenario was rerun with initiating-exception capture before unchanged screenshot handling. It passed in 37.60s, with no exception to capture; the old initiating cause remains unknown. No new finding; VL2 remains a verification limitation and neither original broad run is clean. Source quotations, command, full output, captures and instrumentation self-check are retained under browser-origin/. See final-assessment.md for scope, existing owners and result. No new /api/send delivery was required or attempted.

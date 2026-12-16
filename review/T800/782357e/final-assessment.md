@@ -91,7 +91,27 @@ Under decision gv2xlumx, T800 attempted the **caveat-only** timing-caveats-messa
 
 **T800 scope remaining:** no further independent assessment, implementation, root-cause investigation, rerun or landing action remains assigned to T800. Recording the classifications, making the authorized caveat-only delivery attempt, retaining its failure and reporting that exact receipt gap completes the requested reporting obligation under the permitted fallback. Actual caveat receipt remains **unverified**, rather than falsely marked delivered or treated as an unfinished implementation task for T800. ORCH has the addendum and refusal record for its existing coordination role. The completed review remains **CONCERNS at 782357ecc19343116ac610001713daec09722d39**, with the original e56047e head superseded, and no go-ahead.
 
-DONE: Independent assessment and caveat-reporting attempt complete; CONCERNS at 782357ecc19343116ac610001713daec09722d39.
+
+
+## Decision nqjuzp6k — instrumented browser initiating-exception rerun
+
+Ran the unchanged `tests/browser/test_ui_e2e.py::test_board` at 782357ecc19343116ac610001713daec09722d39, using its original temporary BOARD_DATA/ephemeral HTTP server fixture. No implementation, static asset, browser-test source, threshold or assertion changes. Command and complete output are retained under browser-origin/README.md and browser-origin/pytest.txt:
+
+```
+BOARD_CHROMIUM=/usr/bin/chromium PLAYWRIGHT_BROWSERS_PATH=/tmp/t800-playwright-complete BOARD_UAT_OUT=review/T800/782357e/browser-origin/captures /tmp/t800-review-venv/bin/python -I review/T800/782357e/browser-origin/run.py
+```
+
+Source quotations: `tests/browser/test_ui_e2e.py:403: page.set_default_timeout(6000)`; `:456: except Exception:`; `:458: page.screenshot(path=OUT / f"failure-{sample}.png", full_page=True)`. The observer fsyncs the active original exception/traceback when the test enters :457, before the screenshot handler at :458, and separately records any secondary screenshot exception. It preserves the real browser/server flow. A separate explicitly synthetic self-check verifies original-then-secondary capture order without inducing failure in the actual browser test; it is not runtime-failure evidence.
+
+**Actual result: 1 passed in 37.60s**, zero initiating exceptions, zero screenshot-handler exceptions. Cold samples 3079.2 / 2054.7 / 1564.2ms (median 2054.7ms); warm stats 52.2ms. This run never entered the exception handler, so no initiating exception existed to capture. The old missing exception cannot be reconstructed from a passing rerun. Trace observation adds some Python overhead; this is a diagnostic trial, not broad performance certification.
+
+**Classification: no reproduced failure and no new finding. VL2 remains a verification limitation**, not a resolved original cause or a newly established implementation defect. Compare browser.txt (35 passed / 1 failed, 622.55s, screenshot timeout 6000ms at :458) and browser-recheck.txt (earlier standalone pass in 30.06s). Neither pass erases the failed broad run or proves concurrency caused it. **Neither original full suite is clean.** VL1 was not rerun by this browser-only instruction. Windows, controlled-response/live-model and opaque upstream-input limitations remain unchanged.
+
+**Existing owners:** T793 retains implementation/PR validation; ORCH and the authorized landing owner assess readiness; T619/T798/T799 scopes are unchanged. No replacement task or duplicate fix. This additional diagnostic instruction is complete, with no pending implementation or root-cause work assigned to T800. No new finding requires /api/send delivery here, so no discovery, new Board message, alternate route or unsupported recipient-receipt claim was made. Earlier accepted F1/F2 routing and unverified caveat delivery remain separately evidenced.
+
+PR state at completion differs from the original expectation: {"headRefOid": "2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c", "mergedAt": null, "state": "OPEN"}. This trial covers only 782357ecc19343116ac610001713daec09722d39, not any replacement head.
+
+DONE: Independent assessment and authorized browser diagnostic complete; CONCERNS at 782357ecc19343116ac610001713daec09722d39.
 LEFT: nothing
 NEEDS YOU: nothing
 GOAL REACHED: yes

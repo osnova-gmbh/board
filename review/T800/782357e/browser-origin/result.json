@@ -1,0 +1,10 @@
+{
+  "head": "782357ecc19343116ac610001713daec09722d39",
+  "pytest_exit": 0,
+  "captured_exceptions": {
+    "initiating": 0,
+    "screenshot_handler": 0
+  },
+  "instrumentation": "Observe test frame at line 457 before unchanged screenshot line 458; no timeout/assertion/source edits",
+  "isolation": "upstream server fixture uses tmp_path as BOARD_DATA and an ephemeral loopback port"
+}
