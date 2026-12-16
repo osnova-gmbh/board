@@ -165,3 +165,12 @@ non-browser/browser suites were started; final results are recorded below.
 No production fix is forced: the supplied latest-report cases already satisfy
 the deterministic completion check, while the actual production parked decision
 inputs are absent. Tests/documentation preserve this reproducible finding.
+
+Validation follow-up: the initial browser run completed with 10 passed/5 failed.
+Four failures could not create video pages because Playwright's cached FFmpeg
+binary was absent; one test calls Playwright's default Chromium directly and its
+headless-shell binary was absent. The installed system Chromium passed the other
+10 browser tests. Installing the documented Playwright browser/encoder cache and
+rerunning is necessary; these failures are not counted as passed or dismissed.
+The non-browser suite is still running. No production code was changed to address
+these environment prerequisites.
