@@ -74,14 +74,24 @@ class CloudIdentity(unittest.TestCase):
         self.assertIn(cloud.WAIT_RULE, cfg["text"])
         self.assertEqual(cfg["session"], "")
         self.assertNotIn(c.text, plan.args)
-        self.assertEqual(runs.launch_facts(plan.args), {"engine": "codex", "model": "gpt-6.1-sol", "effort": "high"})
+        self.assertNotIn("effort", cfg)
+        self.assertEqual(runs.launch_facts(plan.args), {"engine": "codex", "model": "gpt-6.1-sol", "effort": usage.CLOUD_EFFORT})
         self.assertEqual(usage.engine_of(t), "codex")
 
-    def test_cloud_effort_reaches_new_and_resumed_native_requests(self):
-        for effort in ("low", "high"):
+    def test_native_cloud_ignores_local_effort_even_in_legacy_plans(self):
+        for standalone in (False, True):
+            prefix = ["codex-exec"] if standalone else ["codex", "exec"]
             for session in ("", SID):
-                args = relay.arguments({"codex": "codex", "model": "gpt-6.1-sol", "effort": effort, "session": session})
-                self.assertEqual(args[args.index("-c") + 1], "model_reasoning_effort=" + effort)
+                with self.subTest(standalone=standalone, session=session):
+                    cfg = {"codex": prefix[0], "standalone": standalone, "model": "gpt-6.1-sol",
+                           "environment": "saved_one", "effort": "high", "session": session}
+                    target = ["resume", SID] if session else ["--model", cfg["model"], "--env", "saved_one"]
+                    self.assertEqual(relay.arguments(cfg), [*prefix, "--cloud", "--json", *target, "-"])
+                    facts = runs.launch_facts(["codex_cloud_runner.py", "run.json"], cfg)
+                    self.assertEqual(facts["effort"], usage.CLOUD_EFFORT)
+        t = self.thread(cloud=True, effort="low")
+        self.assertEqual(usage.effort_of(t), usage.CLOUD_EFFORT)
+        self.assertEqual(usage.effort_of({**t, "cloud": False}), "low")
 
     def planned(self, thread, task):
         msg = {"id": "m1", "thread": "T1", "text": task}
