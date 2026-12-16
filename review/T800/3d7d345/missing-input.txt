@@ -1,0 +1,7 @@
+test_f2_missing_input_field_rejected (missing_case.Correction.test_f2_missing_input_field_rejected) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.695s
+
+OK
+Missing tool_input is also denied explicitly before generic or harmless-tool routing.
