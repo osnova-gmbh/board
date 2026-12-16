@@ -146,7 +146,8 @@ class Cleanups(unittest.TestCase):
         store.state["threads"]["TS4"] = {"title": "d", "status": "need", "snoozeUntil": past}
         store.save_and_push()
         self.assertNotIn("snoozeUntil", store.state["threads"]["TS4"])
-        self.assertNotIn('"snoozeUntil"', config.STATE_FILE.read_text(encoding="utf-8"))
+        self.assertNotIn("snoozeUntil", store.load()["threads"]["TS4"])
+        self.assertFalse(config.STATE_FILE.exists())
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ def test_incremental_roundtrip(tmp_path):
         state.update(threads={"T": t}, messages=[done], permissions=[dict(id="p", thread="T", state="waiting")],
                      custom={"a": [1]})
         store.save_and_push()
-        cache = store.config.STATE_FILE.read_bytes()
+        assert not store.config.STATE_FILE.exists()
         t["nested"][0]["allow"] = 1
         done["answer"] = "illegal"
         try:
@@ -43,7 +43,7 @@ def test_incremental_roundtrip(tmp_path):
         store.save_and_push()
         assert store.load() == state
         assert type(store.load()["threads"]["T"]["nested"][0]["allow"]) is int
-        assert store.config.STATE_FILE.read_bytes() == cache
+        assert not store.config.STATE_FILE.exists()
         with sqlite3.connect(store.board_store().path) as con:
             assert con.execute("SELECT rev FROM threads").fetchone() == (2,)
         state["messages"].reverse()
@@ -116,29 +116,29 @@ def test_completion_is_a_claim_for_verification(tmp_path):
 
 def test_matching_cloud_result_resolves_crash_without_resubmitting(tmp_path):
     board(tmp_path, """
-        import json
         from board import cloudobserve
         t = dict(id="T", runId="r", cloud=True, cloudProvider="codex", run="idle", status="need")
         msg = dict(id="m", thread="T", state="stopped", answeredAt=store.now(), answer=store.CUT_OFF_ANSWER)
         store.state.update(threads={"T": t}, messages=[msg])
         store.flush()
         guard = cloudturns.guard("T")
-        guard.mkdir(parents=True)
-        record = dict(thread="T", message="m", run="r", provider="codex", watcher_pid=1073741831, session="s", turn="a")
-        (guard / "request.json").write_text(json.dumps(record))
+        cloudturns.claim(dict(thread="T", message="m", run="r", session="s", request_guard=str(guard)))
+        cloudturns.receipt(guard, watcher_pid=1073741831, turn="a")
+        record = cloudturns.get_guard("T")
+        assert not (guard / "request.json").exists()
         info = cloudturns.request_info("T")
         assert info["can_abandon"]
         page = dict(turn=dict(id="a", status="completed"), items=[
             dict(turnId="a", item=dict(type="agentMessage", phase="final_answer", text="Verified"))])
         history = dict(session="s", history=[page])
         cloudobserve._apply_history("T", info, record, history)
-        assert guard.exists()  # No restart marker. Never override an explicit stop.
+        assert cloudturns.has_guard("T")  # No restart marker. Never override an explicit stop.
         t["cutOff"] = "m"
         store.state["messages"].append(dict(id="next", thread="T", text="follow up", state="queued"))
         cloudobserve._apply_history("T", info, record, dict(history, session="other"))
-        assert guard.exists() and app.continue_cut_off() == []
+        assert cloudturns.has_guard("T") and app.continue_cut_off() == []
         cloudobserve._apply_history("T", info, record, history)
-        assert not guard.exists() and "cutOff" not in t and app.continue_cut_off() == []
+        assert not cloudturns.has_guard("T") and "cutOff" not in t and app.continue_cut_off() == []
         assert [m["answer"] for m in store.load()["messages"] if "answer" in m] == [store.CUT_OFF_ANSWER, "Verified"]
         assert store.load()["messages"][-1]["state"] == "queued"
     """)
