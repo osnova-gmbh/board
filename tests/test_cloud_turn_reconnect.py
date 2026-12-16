@@ -1,5 +1,6 @@
 """Synthetic native events exercise admission, result collection and uncertain acknowledgement in board.db."""
 import concurrent.futures
+from contextlib import closing
 import hashlib
 import json
 import io
@@ -42,12 +43,12 @@ class Reconnect(unittest.TestCase):
 
     def _clear_active_guard(self):
         th = hashlib.sha256(self.tid.encode()).hexdigest()
-        with sqlite3.connect(config.DATA / "board.db") as con:
+        with closing(sqlite3.connect(config.DATA / "board.db")) as con, con:
             con.execute("DELETE FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'", (th,))
 
     def _corrupt_active_guard(self, payload: str):
         th = hashlib.sha256(self.tid.encode()).hexdigest()
-        with sqlite3.connect(config.DATA / "board.db") as con:
+        with closing(sqlite3.connect(config.DATA / "board.db")) as con, con:
             con.execute(
                 "UPDATE runs SET payload_json=?, rev=rev+1 WHERE thread_hash=? AND kind='guard' AND state='active'",
                 (payload, th),
@@ -276,7 +277,7 @@ class Reconnect(unittest.TestCase):
         path = cloudturns.claim(self.cfg)
         cloudturns.completed(path)
         th = hashlib.sha256(self.tid.encode()).hexdigest()
-        with sqlite3.connect(config.DATA / "board.db") as con:
+        with closing(sqlite3.connect(config.DATA / "board.db")) as con, con:
             con.execute("UPDATE runs SET updated_at='2020-01-01T00:00:00Z' WHERE thread_hash=?", (th,))
         self.assertGreaterEqual(cloudturns.compact(), 1)
         self.assertTrue(cloudturns.seen(path, "m1"))
@@ -288,7 +289,7 @@ class Reconnect(unittest.TestCase):
         self.assertEqual(self.abandon_request()[0], 200)
         path = cloudturns.guard(self.tid)
         th = hashlib.sha256(self.tid.encode()).hexdigest()
-        with sqlite3.connect(config.DATA / "board.db") as con:
+        with closing(sqlite3.connect(config.DATA / "board.db")) as con, con:
             con.execute("UPDATE runs SET updated_at='2020-01-01T00:00:00Z' WHERE thread_hash=?", (th,))
         self.assertGreaterEqual(cloudturns.compact(), 1)
         self.assertTrue(cloudturns.retired(path, "r1"))
@@ -345,7 +346,7 @@ class Reconnect(unittest.TestCase):
         self.addCleanup(lambda: malformed.unlink(missing_ok=True))
         th = hashlib.sha256(self.tid.encode()).hexdigest()
         rh = hashlib.sha256(b"r-unreleased").hexdigest()
-        with sqlite3.connect(config.DATA / "board.db") as con:
+        with closing(sqlite3.connect(config.DATA / "board.db")) as con, con:
             con.execute(
                 "INSERT INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
                 "rev, created_at, updated_at, released_at, payload_json) "
