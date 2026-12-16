@@ -1,0 +1,64 @@
+{
+  "21": {
+    "thread": {
+      "cloud": true,
+      "engine": "codex",
+      "created": "2026-12-16T02:13:39Z"
+    },
+    "tid": "T66721",
+    "pr": {
+      "state": "OPEN",
+      "headRefName": "fix/t66721-existing",
+      "headRefOid": "7e511485cb45dda928dd2561517f51b5912157f3",
+      "baseRefName": "main",
+      "isCrossRepository": false,
+      "createdAt": "2026-12-16T02:13:40Z",
+      "author": {
+        "login": "local-operator"
+      },
+      "commits": [
+        {
+          "oid": "7e511485cb45dda928dd2561517f51b5912157f3",
+          "committedDate": "2026-12-16T02:13:40Z"
+        }
+      ]
+    },
+    "git_ref_evidence": {
+      "created_at": "2026-12-16T02:13:38Z",
+      "before_thread": true,
+      "raw_reflog": "0000000000000000000000000000000000000000 31358fefba66b271d3b14687cda08123ba5fa078 ai@enterpriseai <ai@enterpriseai.consulting> 1797387218 +0000\tpush\n31358fefba66b271d3b14687cda08123ba5fa078 7e511485cb45dda928dd2561517f51b5912157f3 ai@enterpriseai <ai@enterpriseai.consulting> 1797387220 +0000\tpush\n",
+      "birth_old_oid": "0000000000000000000000000000000000000000"
+    }
+  },
+  "22": {
+    "thread": {
+      "cloud": true,
+      "engine": "codex",
+      "created": "2026-12-16T02:13:39Z"
+    },
+    "tid": "T66722",
+    "pr": {
+      "state": "OPEN",
+      "headRefName": "fix/t66722-fresh",
+      "headRefOid": "3597b2037ef302348c7d34603cd2f0f3a6b5b969",
+      "baseRefName": "main",
+      "isCrossRepository": false,
+      "createdAt": "2026-12-16T02:13:40Z",
+      "author": {
+        "login": "local-operator"
+      },
+      "commits": [
+        {
+          "oid": "3597b2037ef302348c7d34603cd2f0f3a6b5b969",
+          "committedDate": "2026-12-16T02:13:40Z"
+        }
+      ]
+    },
+    "git_ref_evidence": {
+      "created_at": "2026-12-16T02:13:40Z",
+      "before_thread": false,
+      "raw_reflog": "0000000000000000000000000000000000000000 3597b2037ef302348c7d34603cd2f0f3a6b5b969 ai@enterpriseai <ai@enterpriseai.consulting> 1797387220 +0000\tpush\n",
+      "birth_old_oid": "0000000000000000000000000000000000000000"
+    }
+  }
+}

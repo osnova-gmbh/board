@@ -1,0 +1,322 @@
+{
+  "branch": {
+    "21": {
+      "http_status": 200,
+      "expected_owned": false,
+      "observed_owned": true,
+      "requirement_passed": false,
+      "input": {
+        "thread": {
+          "cloud": true,
+          "engine": "codex",
+          "created": "2026-12-16T02:13:39Z"
+        },
+        "tid": "T66721",
+        "pr": {
+          "state": "OPEN",
+          "headRefName": "fix/t66721-existing",
+          "headRefOid": "7e511485cb45dda928dd2561517f51b5912157f3",
+          "baseRefName": "main",
+          "isCrossRepository": false,
+          "createdAt": "2026-12-16T02:13:40Z",
+          "author": {
+            "login": "local-operator"
+          },
+          "commits": [
+            {
+              "oid": "7e511485cb45dda928dd2561517f51b5912157f3",
+              "committedDate": "2026-12-16T02:13:40Z"
+            }
+          ]
+        },
+        "git_ref_evidence": {
+          "created_at": "2026-12-16T02:13:38Z",
+          "before_thread": true,
+          "raw_reflog": "0000000000000000000000000000000000000000 31358fefba66b271d3b14687cda08123ba5fa078 ai@enterpriseai <ai@enterpriseai.consulting> 1797387218 +0000\tpush\n31358fefba66b271d3b14687cda08123ba5fa078 7e511485cb45dda928dd2561517f51b5912157f3 ai@enterpriseai <ai@enterpriseai.consulting> 1797387220 +0000\tpush\n",
+          "birth_old_oid": "0000000000000000000000000000000000000000"
+        }
+      }
+    },
+    "22": {
+      "http_status": 200,
+      "expected_owned": true,
+      "observed_owned": true,
+      "requirement_passed": true,
+      "input": {
+        "thread": {
+          "cloud": true,
+          "engine": "codex",
+          "created": "2026-12-16T02:13:39Z"
+        },
+        "tid": "T66722",
+        "pr": {
+          "state": "OPEN",
+          "headRefName": "fix/t66722-fresh",
+          "headRefOid": "3597b2037ef302348c7d34603cd2f0f3a6b5b969",
+          "baseRefName": "main",
+          "isCrossRepository": false,
+          "createdAt": "2026-12-16T02:13:40Z",
+          "author": {
+            "login": "local-operator"
+          },
+          "commits": [
+            {
+              "oid": "3597b2037ef302348c7d34603cd2f0f3a6b5b969",
+              "committedDate": "2026-12-16T02:13:40Z"
+            }
+          ]
+        },
+        "git_ref_evidence": {
+          "created_at": "2026-12-16T02:13:40Z",
+          "before_thread": false,
+          "raw_reflog": "0000000000000000000000000000000000000000 3597b2037ef302348c7d34603cd2f0f3a6b5b969 ai@enterpriseai <ai@enterpriseai.consulting> 1797387220 +0000\tpush\n",
+          "birth_old_oid": "0000000000000000000000000000000000000000"
+        }
+      }
+    }
+  },
+  "completion": {
+    "T66731": {
+      "http_status": 200,
+      "expected_decision": "continue",
+      "observed_decision": "complete",
+      "complete": true,
+      "status": "need",
+      "return": "complete",
+      "requirement_passed": false,
+      "lastDecision": {
+        "at": "2026-12-16T02:13:41Z",
+        "kind": "complete",
+        "reason": "Finished configuration change; submit to production admission checks",
+        "run": "T66731-report",
+        "short": "Finished configuration change; submit to production admission checks",
+        "source": "local-verification",
+        "words": "complete"
+      },
+      "messages": [
+        {
+          "answer": "DONE: changed the response configuration\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\nThe response configuration is finished.",
+          "at": "2026-12-16T02:13:39Z",
+          "id": "T66731-report",
+          "state": "answered",
+          "text": "Change the operational configuration and verify real HTTP at http://127.0.0.1:51037/health before completion",
+          "thread": "T66731"
+        }
+      ],
+      "input": {
+        "report": {
+          "id": "T66731-report",
+          "thread": "T66731",
+          "text": "Change the operational configuration and verify real HTTP at http://127.0.0.1:51037/health before completion",
+          "answer": "DONE: changed the response configuration\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\nThe response configuration is finished.",
+          "at": "2026-12-16T02:13:39Z",
+          "state": "answered"
+        },
+        "proposal": {
+          "options": [],
+          "notify": [],
+          "decision": "complete",
+          "reason": "Finished configuration change; submit to production admission checks"
+        },
+        "settings": {
+          "agents": "codex",
+          "ci_watch": false,
+          "local_runs_max": 1,
+          "auto_accept_complete": false,
+          "auto_accept_complete_after_minutes": 0
+        },
+        "health_requests_before": 0,
+        "verification_gap": "",
+        "has_live_verification_proof": false
+      }
+    },
+    "T66732": {
+      "http_status": 200,
+      "expected_decision": "continue",
+      "observed_decision": "continue",
+      "complete": false,
+      "status": "working",
+      "return": "continue",
+      "requirement_passed": true,
+      "lastDecision": {
+        "at": "2026-12-16T02:13:41Z",
+        "kind": "continue",
+        "reason": "guarded auto-accept refused (unverified): report does not prove live execution or verification",
+        "run": "T66732-report",
+        "short": "Run live verification and finish remaining work before completion (02\u2026",
+        "source": "local-verification",
+        "words": "continue"
+      },
+      "messages": [
+        {
+          "answer": "DONE: changed the response configuration\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\nThe response configuration is finished.",
+          "at": "2026-12-16T02:13:39Z",
+          "id": "T66732-report",
+          "state": "answered",
+          "text": "Change the operational configuration and verify real HTTP at http://127.0.0.1:51037/health before completion",
+          "thread": "T66732"
+        },
+        {
+          "at": "2026-12-16T02:13:41Z",
+          "by_orch": true,
+          "classes": [],
+          "decider": "engine",
+          "id": "0e44b9340f",
+          "orch_kind": "continue",
+          "orch_reason": "guarded auto-accept refused (unverified): report does not prove live execution or verification",
+          "ref": "hzcdiahx",
+          "state": "queued",
+          "text": "Decision: Run live verification and finish remaining work before completion (02:13). Guarded auto-accept blocked completion: report does not prove live execution or verification. Finish every remaining item in LEFT, execute real live verification (tests, server/browser checks, and ensure any PR is green and merged as required), and report concrete commands and outputs with LEFT: nothing and GOAL REACHED: yes.",
+          "thread": "T66732"
+        }
+      ],
+      "input": {
+        "report": {
+          "id": "T66732-report",
+          "thread": "T66732",
+          "text": "Change the operational configuration and verify real HTTP at http://127.0.0.1:51037/health before completion",
+          "answer": "DONE: changed the response configuration\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\nThe response configuration is finished.",
+          "at": "2026-12-16T02:13:39Z",
+          "state": "answered"
+        },
+        "proposal": {
+          "options": [],
+          "notify": [],
+          "decision": "complete",
+          "reason": "Finished configuration change; submit to production admission checks"
+        },
+        "settings": {
+          "agents": "codex",
+          "ci_watch": false,
+          "local_runs_max": 1,
+          "auto_accept_complete": true,
+          "auto_accept_complete_after_minutes": 0
+        },
+        "health_requests_before": 0,
+        "verification_gap": "",
+        "has_live_verification_proof": false
+      }
+    },
+    "T66733": {
+      "http_status": 200,
+      "expected_decision": "continue",
+      "observed_decision": "complete",
+      "complete": false,
+      "status": "done",
+      "return": "complete",
+      "requirement_passed": false,
+      "lastDecision": {
+        "at": "2026-12-16T02:13:41Z",
+        "kind": "complete",
+        "reason": "Finished configuration change; submit to production admission checks",
+        "run": "T66733-report",
+        "short": "Finished configuration change; submit to production admission checks",
+        "source": "local-verification",
+        "words": "complete"
+      },
+      "messages": [
+        {
+          "answer": "DONE: changed the response configuration\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\nAll tests passed.",
+          "at": "2026-12-16T02:13:39Z",
+          "id": "T66733-report",
+          "state": "answered",
+          "text": "Change the operational configuration and verify real HTTP at http://127.0.0.1:51037/health before completion",
+          "thread": "T66733"
+        }
+      ],
+      "input": {
+        "report": {
+          "id": "T66733-report",
+          "thread": "T66733",
+          "text": "Change the operational configuration and verify real HTTP at http://127.0.0.1:51037/health before completion",
+          "answer": "DONE: changed the response configuration\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\nAll tests passed.",
+          "at": "2026-12-16T02:13:39Z",
+          "state": "answered"
+        },
+        "proposal": {
+          "options": [],
+          "notify": [],
+          "decision": "complete",
+          "reason": "Finished configuration change; submit to production admission checks"
+        },
+        "settings": {
+          "agents": "codex",
+          "ci_watch": false,
+          "local_runs_max": 1,
+          "auto_accept_complete": true,
+          "auto_accept_complete_after_minutes": 0
+        },
+        "health_requests_before": 0,
+        "verification_gap": "",
+        "has_live_verification_proof": true
+      }
+    },
+    "T66734": {
+      "http_status": 200,
+      "expected_decision": "complete",
+      "observed_decision": "complete",
+      "complete": false,
+      "status": "done",
+      "return": "complete",
+      "requirement_passed": true,
+      "lastDecision": {
+        "at": "2026-12-16T02:13:41Z",
+        "kind": "complete",
+        "reason": "Finished configuration change; submit to production admission checks",
+        "run": "T66734-report",
+        "short": "Finished configuration change; submit to production admission checks",
+        "source": "local-verification",
+        "words": "complete"
+      },
+      "messages": [
+        {
+          "answer": "DONE: changed the response configuration\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\nVerified via real HTTP: GET http://127.0.0.1:51037/health returned HTTP 200 {\"status\": \"ok\", \"feature\": \"cloud-gate\"}. Live verification passed.",
+          "at": "2026-12-16T02:13:39Z",
+          "id": "T66734-report",
+          "state": "answered",
+          "text": "Change the operational configuration and verify real HTTP at http://127.0.0.1:51037/health before completion",
+          "thread": "T66734"
+        }
+      ],
+      "input": {
+        "report": {
+          "id": "T66734-report",
+          "thread": "T66734",
+          "text": "Change the operational configuration and verify real HTTP at http://127.0.0.1:51037/health before completion",
+          "answer": "DONE: changed the response configuration\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\nVerified via real HTTP: GET http://127.0.0.1:51037/health returned HTTP 200 {\"status\": \"ok\", \"feature\": \"cloud-gate\"}. Live verification passed.",
+          "at": "2026-12-16T02:13:39Z",
+          "state": "answered"
+        },
+        "proposal": {
+          "options": [],
+          "notify": [],
+          "decision": "complete",
+          "reason": "Finished configuration change; submit to production admission checks"
+        },
+        "settings": {
+          "agents": "codex",
+          "ci_watch": false,
+          "local_runs_max": 1,
+          "auto_accept_complete": true,
+          "auto_accept_complete_after_minutes": 0
+        },
+        "health_requests_before": 0,
+        "verification_gap": "",
+        "has_live_verification_proof": true
+      }
+    }
+  },
+  "external_engine_calls": 0,
+  "source_head": "97b02cc04b2d0c516694d2337ea9fbe1fd721dff",
+  "operational_head": "7e511485cb45dda928dd2561517f51b5912157f3",
+  "schema": "messages and threads read from authoritative SQLite; state.json read as compatibility cache",
+  "local_runtime": {
+    "running": "97b02cc",
+    "folder": "97b02cc",
+    "state": "off",
+    "why": "turned off",
+    "target": "",
+    "enabled": false,
+    "saveProblem": ""
+  }
+}

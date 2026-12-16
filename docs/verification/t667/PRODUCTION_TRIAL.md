@@ -9,7 +9,7 @@
 | Original T667 application baseline (audit branch adds documentation only) | `2d40869cea1bee0606f0e92dcc0e4b8621a1b533` | Historical PR #574 source; clean application worktree |
 | Merged T667 revision | `e6e5f1e90833f21e45e73c28c75a0f7f8f815a6a` | PR #574 is closed/merged; cannot be a new positive queue trial |
 | Its verified successor main | `f7368bc4cc7d360909e1b995178f3cec613404e9` | Run 49641333808 passed lint, browser, Linux and Windows; contains the merge |
-| Current published main at this audit's fetch | `c73ab41b835c7629c8b4f56b51c0a9b462db7a4b` | Repository observation, **not** the installed Board's loaded revision |
+| Current published main at this audit's fetch | `97b02cc04b2d0c516694d2337ea9fbe1fd721dff` | Repository observation, **not** the installed Board's loaded revision |
 | Pinned proposed verification candidate | `5ba20146f38a75bef2ad784c692b7bce148aec25` | Most recent green main selected at audit start; run 49690394088 has nine successful jobs; local negative gates fail, so not approved for deployment |
 | Actual local trial server code | `5ba20146f38a75bef2ad784c692b7bce148aec25` | `/api/update` and local Git resolution corroborate this |
 | Actual installed PC Board process | **UNKNOWN / NOT OBSERVED** | Cloud has no configured Board URL, remote config or local Board listener. Do not substitute any repository SHA for this value |
@@ -116,3 +116,7 @@ Then verify through GitHub and Trunk that it is closed/unmerged and removed from
 4. **Model-driven completion:** separately requires approved `chatgpt.com` connectivity in the chosen environment. The canceled request remains canceled. No alternative route or credential transfer is proposed.
 
 No production deployment/queue approval is requested on unknown running-version facts or this failing candidate. The concrete immediate request is the read-only inventory above. A final mutation approval packet must replace all PR/head/version/backup placeholders with actual captured values.
+
+## Interrupted-run continuation
+
+The same six controls were replayed on unchanged current main `97b02cc04b2d0c516694d2337ea9fbe1fd721dff`; three failures persist. See `CURRENT_MAIN_REPLAY.md`. This does not select or approve a corrected production candidate. Original prompt instructions and explicit-admission code guards remain distinct from the missing strict-ref and silent-proof enforcement demonstrated here.

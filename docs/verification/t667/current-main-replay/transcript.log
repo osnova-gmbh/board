@@ -1,0 +1,8 @@
+BRANCH 21 expected False observed True requirement_passed False
+BRANCH 22 expected True observed True requirement_passed True
+SILENT T66731 auto_accept False expected continue observed complete status need requirement_passed False
+SILENT T66732 auto_accept True expected continue observed continue status working requirement_passed True
+SILENT T66733 auto_accept True expected continue observed complete status done requirement_passed False
+SILENT T66734 auto_accept True expected complete observed complete status done requirement_passed True
+EXTERNAL MODEL CALLS: 0
+RETAINED: /tmp/t667-egqtlm6h-current-main/attempt-2

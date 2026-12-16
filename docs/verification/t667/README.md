@@ -24,3 +24,5 @@ git worktree add --detach /tmp/t667-replay-source 5ba20146f38a75bef2ad784c692b7b
 Save the Python code blocks in `reproduce-v2.md` and `reload_probe-v2.md` as `.py` files. Use the project's normal Python dependencies. Choose a **new empty** evidence directory for each run, set `T667_AUDIT_DIR` to that directory and `T667_SOURCE_ROOT` to the detached source worktree, then run the saved reproducer and reload probe. The packaged reproducer embeds the identical local-service fixture used in the audit; it needs no earlier T667 temporary directory. These commands create only local fixtures and do not call model or production queue endpoints.
 
 The operator inventory helper is independently portable: save the code block in `operator_inventory.md` as `operator_inventory.py` and use the explicit paths and read-only workflow in `PRODUCTION_TRIAL.md`.
+
+Latest continuation: [current-main replay](CURRENT_MAIN_REPLAY.md) reproduces the same three failures on `97b02cc04b2d0c516694d2337ea9fbe1fd721dff`. Retained request/proposal/decision inputs are in `current-main-replay/`. No application fix or deployment is claimed.
