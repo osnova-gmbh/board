@@ -301,6 +301,7 @@ def main() -> None:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
     with store.lock:
+        runs.refresh_local_running()
         payload.feed.update(store.state)
     threading.Thread(target=web.warm_stats, daemon=True, name="warm-stats").start()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)

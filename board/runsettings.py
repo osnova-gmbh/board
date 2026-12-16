@@ -208,8 +208,7 @@ def describe() -> dict[str, Any]:
         if not groups or groups[-1]["name"] != it["group"]:
             groups.append({"name": it["group"], "items": []})
         groups[-1]["items"].append(it)
-    with store.lock:
-        active = runs.local_running()
+    active = runs.local_running_fast()
     presets = [{"id": p["id"], "title": p["title"], "about": p["about"], "settings": dict(p["settings"]),
                 "policy": {"preset": p["policy"]["preset"], "classes": dict(p["policy"]["classes"])}}
                for p in DECISION_PRESETS]
