@@ -1,0 +1,41 @@
+{
+  "method": "Read the captured real discovery reasons; count files whose every reason starts with symbol. This isolates additional discoveries due solely to extracted symbols without claiming a separate runtime measurement.",
+  "rows": [
+    {
+      "scenario": "payload_docstring",
+      "extracted_symbols": [
+        "thread_view"
+      ],
+      "files_selected_only_by_symbol_reasons": [],
+      "count": 0,
+      "symbol_only_files_in_default_batch": []
+    },
+    {
+      "scenario": "private_helper",
+      "extracted_symbols": [
+        "thread_view"
+      ],
+      "files_selected_only_by_symbol_reasons": [],
+      "count": 0,
+      "symbol_only_files_in_default_batch": []
+    },
+    {
+      "scenario": "store_comment",
+      "extracted_symbols": [
+        "invalidate_decision",
+        "last_user_message",
+        "log_decision",
+        "recent_decisions",
+        "rotate_log"
+      ],
+      "files_selected_only_by_symbol_reasons": [
+        "tests/test_brakes_behavior.py",
+        "tests/test_button_grants.py",
+        "tests/test_cloud_merge.py",
+        "tests/test_real_state_persistence.py"
+      ],
+      "count": 4,
+      "symbol_only_files_in_default_batch": []
+    }
+  ]
+}

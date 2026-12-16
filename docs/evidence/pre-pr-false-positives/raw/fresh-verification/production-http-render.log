@@ -1,0 +1,28 @@
+{
+  "server_pid": 243574,
+  "port": 36607,
+  "root_http_status": 200,
+  "state_http_status": 200,
+  "state_threads": 3,
+  "isolated_board_data": true,
+  "chromium_version": "156.0.8078.79",
+  "captures": [
+    {
+      "viewport": "desktop",
+      "width": 1440,
+      "height": 900,
+      "http_status": 200,
+      "screenshot": "live-desktop.png"
+    },
+    {
+      "viewport": "phone",
+      "width": 390,
+      "height": 850,
+      "http_status": 200,
+      "screenshot": "live-phone.png"
+    }
+  ],
+  "page_errors": [],
+  "fixture_cleanup_succeeded": true,
+  "server_exit_code": 0
+}

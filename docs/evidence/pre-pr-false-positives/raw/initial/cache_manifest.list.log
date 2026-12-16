@@ -1,0 +1,6 @@
+Base: origin/main (merge-base 768541c5c294)
+Changed files (1): test-results/manifest.json
+Discovered tests (3):
+  - tests/test_command_kinds.py (file manifest.json)
+  - tests/test_readable_tool_boundary.py (file manifest.json)
+  - tests/test_visual_review_wave6a.py (file manifest.json)

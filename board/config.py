@@ -186,7 +186,8 @@ def setting(name: str, default: Any = None) -> Any:
       local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: use default)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
-      protected_setup  machine setup agents never change, e.g. "the Ubuntu setup" ("" = none beyond the usual)"""
+      protected_setup  machine setup agents never change, e.g. "the Ubuntu setup" ("" = none beyond the usual)
+      windows_staging_verify  dict configuring bounded local Windows staging verification for cloud branches (staging_dir, enabled, auto_trigger, require_pass_for_merge, timeout_s, max_tests)"""
     v = settings().get(name)
     return default if v is None else v
 

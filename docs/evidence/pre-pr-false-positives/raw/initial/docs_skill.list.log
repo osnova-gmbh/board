@@ -1,0 +1,9 @@
+Base: origin/main (merge-base 768541c5c294)
+Changed files (1): docs/probe/SKILL.md
+Discovered tests (6):
+  - tests/test_board_skills_marketplace.py (file SKILL.md)
+  - tests/test_cloud_skills.py (file SKILL.md)
+  - tests/test_concurrency_steering_and_trust.py (file SKILL.md)
+  - tests/test_processes_skills_wave3b.py (file SKILL.md)
+  - tests/test_signals_telemetry_review_wave5b.py (file SKILL.md)
+  - tests/test_skill_loading.py (file SKILL.md)
