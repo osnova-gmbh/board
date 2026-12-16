@@ -219,3 +219,11 @@ passed 9 tests. The full browser run was not green: 37 passed and 1 failed in
 `scroll_into_view_if_needed`. No browser or application source was changed.
 A single exact-case recheck is used to assess reproducibility; the original
 failure remains evidence and is not converted into a full-suite pass.
+
+The exact phone-theme recheck passed (1 test in 53.91s;
+`/tmp/t733-t845-theme-recheck.log`) without source changes. The first browser
+run remains 37 passed / 1 failed, not a clean full-suite receipt. Relevant normal
+and fault-injected harness behavior, full non-browser checks and static checks
+passed. Any new PR/queue/main CI results belong to this follow-up and must be
+reported separately from prior #755 receipts. No native Windows run is claimed
+from this Linux machine.
