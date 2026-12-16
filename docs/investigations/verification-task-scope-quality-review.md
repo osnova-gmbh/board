@@ -160,3 +160,12 @@ was changed. The full browser suite passed: 36 tests in 333.32s, with separate
 artifacts/log `/tmp/t733-t828-browser.log`. A controlled full non-browser retry
 without concurrent browser load is being run to finish the required check; this
 is not proof of the initial GPG failure's cause.
+
+The controlled full retry reproduced the same GPG fixture failure (3867 passed,
+1 failed, 9 skipped, 6 xfailed, 4751 subtests; 283.87s), retained in
+`/tmp/t733-t828-nonbrowser-recheck.log`. A bounded dummy-key diagnostic then
+reproduced GPG agent startup failure with an 87-character home path and passed
+with a 48-character home path (`/tmp/t733-t828-gpg-path-evidence.log`). This
+supports a temporary-path-dependent fixture limitation; it does not establish
+an application defect. The next full run uses pytest's supported short
+`--basetemp` option, with no test or provisioning-code changes or added skips.
