@@ -950,7 +950,7 @@ class H(BaseHTTPRequestHandler):
                              "your goal and report.")
         if dismiss_guard is not None:
             from . import delivery
-            delivery.release_dismissed_guard(*dismiss_guard)
+            delivery.release_dismissed_guard(*dismiss_guard, require_done=True)
         store.save_and_push()
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
