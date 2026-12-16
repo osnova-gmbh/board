@@ -183,6 +183,7 @@ def spawn_review(tid, msg, kind):
             return
         seen = reviewgate.seen_of(str(msg["id"]), diff)
         seen["snapshot_digest"] = reviewgate.snapshot_digest(diff)
+        seen["recoveryHead"] = msg["recoveryHead"]
     else:
         seen = reviewgate.snapshot(tid, t)
     repo = seen.get("repo") or t.get("repo") or usage.repo_of(t["cwd"]).removeprefix("folder: ")
@@ -211,7 +212,7 @@ def spawn_review(tid, msg, kind):
         rt = store.state["threads"].get(child)
         if not rt or rt.get("reviewClaim") != key:
             # Also recognize a review started before claims were introduced.
-            child = next((k for k, v in store.state["threads"].items()
+            child = None if msg.get("recoveryHead") else next((k for k, v in store.state["threads"].items()
                           if v.get("reviewOf") == tid and v.get("reviewKind") == kind
                           and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
             rt = store.state["threads"].get(child)
@@ -621,6 +622,9 @@ def what_to_review(rt, kind):
             f"{len(rc.get('files') or [])} files / {rc.get('lines', 0)} lines" + (f" ({how} shows all of it)" if how else "") + ":",
             "```diff", str(rc.get("diff") or "(no diff text)"), "```" + ("\n(the diff is cut here: read the rest yourself)" if rc.get("cut") else ""),
             "Don't review the rest of the work again: it was reviewed. A new defect outside the fix is SHOULD FIX, unless it is severe."])
+    if seen.get("recoveryHead"):
+        return (f"Review only PR #{seen['pr']} at commit {seen['recoveryHead']}. Confirm the remote head before "
+                "and after reading the diff and testing. If it moved or cannot be verified, do not pass it.")
     if where:
         whole = (f"the pull request {where} (gh pr diff {seen.get('pr')})" if seen.get("pr")
                  else f"{where} against its merge-base with the default branch, committed and not")

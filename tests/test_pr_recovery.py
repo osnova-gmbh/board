@@ -23,7 +23,7 @@ HEAD = "a" * 40
 
 class Recovery(unittest.TestCase):
     def setUp(self):
-        with recovery.database() as db:
+        with recovery.SqliteBoardStore.recovery_database(config.DATA) as db:
             db.execute("DELETE FROM prs")
         self.thread = {"id": "T1", "cwd": TEMP.name, "cloud": True, "run": "idle", "status": "working"}
         store.state.update(threads={"T1": self.thread}, messages=[])
@@ -88,8 +88,23 @@ class Recovery(unittest.TestCase):
         self.step(4)
         self.launch.assert_called_once()
 
+    def test_backfill_only_matching_open_same_repo_claims_and_semantic_stop(self):
+        item = {"number": 7, "head": {"repo": {"full_name": REPO}, "ref": "feat/t1"},
+                "base": {"ref": "main", "repo": {"default_branch": "main"}}}
+        fork = {**item, "number": 9, "head": {"repo": {"full_name": "someone/fork"}, "ref": "feat/t1"}}
+        with patch.object(ghcalls, "json_call", return_value=[item, fork]):
+            next(recovery.discover())
+        rows = recovery.due(1)
+        self.assertEqual({r["pr"] for r in rows}, {1, 7})
+        recovery.reconcile(rows[0], 1)
+        msg = store.state["messages"][-1]
+        msg.update(state="answered", answer="PR RECOVERY: judgement")
+        recovery.judgement("T1", msg)
+        recovery.reconcile(recovery.due(2000)[0], 2000)
+        self.launch.assert_called_once()
+
     def test_ten_thousand_rows_are_claimed_in_disjoint_bounded_batches(self):
-        with recovery.database() as db:
+        with recovery.SqliteBoardStore.recovery_database(config.DATA) as db:
             db.executemany("INSERT INTO prs(repo,pr,tid,branch,base,due) VALUES(?,?,?,?,?,0)",
                            ((REPO, n, f"T{n}", f"feat/t{n}", "main") for n in range(2, 10001)))
         first, second = ({row["pr"] for row in recovery.due(10)} for _ in range(2))

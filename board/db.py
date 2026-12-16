@@ -265,6 +265,64 @@ class SqliteBoardStore:
             yield db
 
     @staticmethod
+    def track_pr(root: Path, repo: str, pr: int, tid: str, branch: str, base: str) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            db.execute("INSERT OR IGNORE INTO prs(repo,pr,tid,branch,base,due) VALUES(?,?,?,?,?,0)",
+                       (repo.lower(), pr, tid, branch, base))
+
+    @staticmethod
+    def repaired(root: Path, repo: str, pr: int, tid: str) -> bool:
+        with SqliteBoardStore.recovery_database(root) as db:
+            row = db.execute("SELECT attempts FROM prs WHERE repo=? AND pr=? AND tid=?", (repo.lower(), pr, tid)).fetchone()
+            return bool(row and row["attempts"])
+
+    @staticmethod
+    def eject_pr(root: Path, repo: str, pr: int, tid: str, head: str) -> bool:
+        with SqliteBoardStore.recovery_database(root) as db:
+            return bool(db.execute("UPDATE prs SET due=0,ejected=? WHERE repo=? AND pr=? AND tid=?",
+                                   (head, repo.lower(), pr, tid)).rowcount)
+
+    @staticmethod
+    def signal_prs(root: Path, repo: str, numbers: set[int], now: float) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            if numbers:
+                db.executemany("UPDATE prs SET due=0 WHERE repo=? AND pr=?", ((repo, n) for n in numbers))
+            else:
+                db.execute("UPDATE prs SET due=? WHERE repo=? AND due>?", (now, repo, now))
+
+    @staticmethod
+    def claim_prs(root: Path, now: float, limit: int) -> list[dict[str, Any]]:
+        with SqliteBoardStore.recovery_database(root) as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT * FROM prs WHERE due<=? ORDER BY due,repo,pr LIMIT ?", (now, limit)).fetchall()
+            db.executemany("UPDATE prs SET due=? WHERE repo=? AND pr=?", [(now+600, r["repo"], r["pr"]) for r in rows])
+            return [dict(row) for row in rows]
+
+    @staticmethod
+    def finish_pr(root: Path, repo: str, pr: int) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            db.execute("DELETE FROM prs WHERE repo=? AND pr=?", (repo, pr))
+
+    @staticmethod
+    def reviewed_pr(root: Path, repo: str, pr: int, head: str) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            db.execute("UPDATE prs SET reviewed=? WHERE repo=? AND pr=?", (head, repo, pr))
+
+    @staticmethod
+    def escalate_pr(root: Path, repo: str, pr: int, tid: str) -> bool:
+        with SqliteBoardStore.recovery_database(root) as db:
+            return bool(db.execute("UPDATE prs SET escalated=1 WHERE repo=? AND pr=? AND tid=? AND escalated=0",
+                                   (repo, pr, tid)).rowcount)
+
+    @staticmethod
+    def reserve_repair(root: Path, repo: str, pr: int, attempt: int, retry: float, head: str) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            changed = db.execute("UPDATE prs SET attempts=?,retry=?,ejected=CASE WHEN ejected=? THEN '' ELSE ejected END,reviewed='' "
+                                 "WHERE repo=? AND pr=? AND attempts=? AND escalated=0", (attempt, retry, head, repo, pr, attempt-1))
+            if not changed.rowcount:
+                raise IdempotencyConflict(f"PR repair changed: {repo}#{pr}")
+
+    @staticmethod
     def _verify_cloud_receipt_fence(con: sqlite3.Connection, fence_path: Path) -> None:
         if not fence_path.exists():
             return

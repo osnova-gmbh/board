@@ -15,22 +15,14 @@ _lock = threading.Lock()
 _next = 0.0
 
 
-def database():
-    return SqliteBoardStore.recovery_database(config.DATA)
-
-
 def track(repo, pr, tid, branch, base):
     if not branch or not base or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         return
-    with database() as db:
-        db.execute("INSERT OR IGNORE INTO prs(repo,pr,tid,branch,base,due) VALUES(?,?,?,?,?,0)",
-                   (repo.lower(), pr, tid, branch, base))
+    SqliteBoardStore.track_pr(config.DATA, repo, pr, tid, branch, base)
 
 
 def review_required(repo, pr, tid, head):
-    with database() as db:
-        row = db.execute("SELECT attempts FROM prs WHERE repo=? AND pr=? AND tid=?", (repo.lower(), pr, tid)).fetchone()
-    if not row or not row["attempts"]:
+    if not SqliteBoardStore.repaired(config.DATA, repo, pr, tid):
         return False
     with store.lock:
         t = store.state["threads"].get(tid) or {}
@@ -42,9 +34,7 @@ def review_required(repo, pr, tid, head):
 def ejection(repo, pr, tid, head):
     if not head:
         return False
-    with database() as db:
-        return bool(db.execute("UPDATE prs SET due=0,ejected=? WHERE repo=? AND pr=? AND tid=?",
-                               (head, repo.lower(), pr, tid)).rowcount)
+    return SqliteBoardStore.eject_pr(config.DATA, repo, pr, tid, head)
 
 
 def webhook(raw, headers):
@@ -56,29 +46,21 @@ def webhook(raw, headers):
     try:
         payload = json.loads(raw)
         repo = payload["repository"]["full_name"].lower()
-        number = (payload.get("pull_request") or {}).get("number")
-        with database() as db:
-            if type(number) is int:
-                db.execute("UPDATE prs SET due=0 WHERE repo=? AND pr=?", (repo, number))
-            else:
-                # A base push or a repository-wide check may affect many branches.
-                db.execute("UPDATE prs SET due=min(due,?) WHERE repo=? AND due>?", (time.time(), repo, time.time()))
+        event = payload.get("check_run") or payload.get("check_suite") or payload.get("workflow_run") or {}
+        refs = [payload["pull_request"]] if payload.get("pull_request") else event.get("pull_requests", [])
+        numbers = {p["number"] for p in refs if type(p.get("number")) is int and 0 < p["number"] < 2**63}
+        SqliteBoardStore.signal_prs(config.DATA, repo, numbers, time.time())
     except (ValueError, KeyError, TypeError, AttributeError):
         return 400, {"ok": False}
     return 202, {"ok": True}
 
 
 def due(now):
-    with database() as db:
-        db.execute("BEGIN IMMEDIATE")
-        rows = db.execute("SELECT * FROM prs WHERE due<=? ORDER BY due,repo,pr LIMIT ?", (now, BATCH)).fetchall()
-        db.executemany("UPDATE prs SET due=? WHERE repo=? AND pr=?", [(now+600, r["repo"], r["pr"]) for r in rows])
-        return rows
+    return SqliteBoardStore.claim_prs(config.DATA, now, BATCH)
 
 
 def reconcile(row, now):
     repo, pr, tid = row["repo"], row["pr"], row["tid"]
-    key = (repo, pr)
     with store.lock:
         t = dict(store.state["threads"].get(tid) or {})
     if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
@@ -88,8 +70,7 @@ def reconcile(row, now):
     if not isinstance(info, dict):
         return
     if info.get("state") in ("CLOSED", "MERGED"):
-        with database() as db:
-            db.execute("DELETE FROM prs WHERE repo=? AND pr=?", key)
+        SqliteBoardStore.finish_pr(config.DATA, repo, pr)
         return
     head = str(info.get("headRefOid") or "")
     if (info.get("state") != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft")
@@ -116,15 +97,16 @@ def reconcile(row, now):
                 and not any(m["thread"] == tid and m.get("state") in ("queued", "running") for m in store.state["messages"]))
 
     if not reason:
+        if not review_required(repo, pr, tid, head):
+            return
         msg = threads.enqueue(tid, f"Independently review repaired PR {ref}.", auto=True, review="quality",
                               recoveryHead=head, recoveryPr=pr, recoveryRepo=repo, eligible=eligible)
         if msg and msg.get("recoveryHead") == head and msg.get("reviewThread"):
-            with database() as db:
-                db.execute("UPDATE prs SET reviewed=? WHERE repo=? AND pr=?", (head, *key))
+            SqliteBoardStore.reviewed_pr(config.DATA, repo, pr, head)
         return
     if row["attempts"] >= LIMIT:
-        with database() as db:
-            db.execute("UPDATE prs SET escalated=1 WHERE repo=? AND pr=?", key)
+        if not SqliteBoardStore.escalate_pr(config.DATA, repo, pr, tid):
+            return
         events.record_event(tid, "pr-recovery", f"{ref} still has {reason} after {LIMIT} repairs", "now")
         store.save_and_push()
         return
@@ -133,11 +115,10 @@ def reconcile(row, now):
             "Stop if stale. Inspect failed checks, update from the base, rebase only if safe, preserve concurrent edits, "
             "run regression tests, push safely and verify CI. Never bypass checks or merge. Report the PR URL and new SHA. "
             "If resolving a semantic conflict requires judgement, end with PR RECOVERY: judgement.")
+
     def reserve():
         # Persist the budget before launch. A crash may consume an attempt but cannot grant extra attempts.
-        with database() as db:
-            db.execute("UPDATE prs SET attempts=?,retry=?,ejected=CASE WHEN ejected=? THEN '' ELSE ejected END,reviewed='' WHERE repo=? AND pr=?",
-                       (attempt, now + 600 * 2**(attempt-1), head, *key))
+        SqliteBoardStore.reserve_repair(config.DATA, repo, pr, attempt, now + 600 * 2**(attempt-1), head)
 
     threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=reserve,
                     repairPr=pr, repairRepo=repo, repairAttempt=attempt)
@@ -145,10 +126,7 @@ def reconcile(row, now):
 
 def judgement(tid, msg):
     if msg.get("repairPr") and re.search(r"(?im)^PR RECOVERY: judgement\s*$", msg.get("answer") or ""):
-        with database() as db:
-            changed = db.execute("UPDATE prs SET escalated=1 WHERE repo=? AND pr=? AND tid=? AND escalated=0",
-                                 (msg["repairRepo"], msg["repairPr"], tid)).rowcount
-        if changed:
+        if SqliteBoardStore.escalate_pr(config.DATA, msg["repairRepo"], msg["repairPr"], tid):
             events.record_event(tid, "pr-recovery", "PR repair needs semantic judgement", "now")
 
 

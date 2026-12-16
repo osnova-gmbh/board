@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 
-from . import cloud, cloudmerge, cloudturns, config, store
+from . import cloud, cloudmerge, cloudturns, config, store, textrules
 from .engines import codex_cloud
 
 _busy = threading.Lock()
@@ -70,11 +70,16 @@ def observe(tid, exe):
         if t.get("hold") or t.get("runId") != info["run"]:
             return
         if not answer:
-            if data.get("session") == record["session"] and any(p["turn"]["status"] == "inProgress" for p in data["history"]):
+            if data.get("session") != record["session"]:
+                return
+            if any(p["turn"]["status"] == "inProgress" for p in data["history"]):
                 if not t.get("observingCloud"):
                     t["observingCloud"] = True
                     t["needs"] = "Observing active Codex Cloud turn. New submissions are blocked."
                     store.save_and_push()
+            elif t.pop("observingCloud", None):
+                t["needs"] = cloudturns.WAIT
+                store.save_and_push()
             return
         msg = next((m for m in store.state["messages"] if m["thread"] == tid and m["id"] == record["message"]), None)
         if not msg or msg.get("state") in ("deleted", "stopped") or msg.get("review"):
@@ -83,7 +88,11 @@ def observe(tid, exe):
             return
         msg.update(state="answered", answer=answer, answeredAt=store.now(), observedRun=info["run"])
         t.pop("observingCloud", None)
-        t.update(needs="", updated=store.now(), status="need", observedRun=info["run"])
+        summary = textrules.parse_summary(answer)
+        t.update(needs=summary.get("needs") or "", updated=store.now(), status="need", observedRun=info["run"],
+                 done=summary.get("done") or "", left=summary.get("left") or "")
+        if not t.get("cloudSid"):
+            t.update(cloudSid=record["session"], cloudModel=record.get("model"), cloudSessionEnv=record.get("environment"))
         store.save_and_push()
     store.flush()
     with store.lock:

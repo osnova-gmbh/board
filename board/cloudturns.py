@@ -15,7 +15,7 @@ from . import config, db as board_db, store
 
 CHECK = re.compile(r"Check Cloud thread ([A-Za-z0-9-]+) \(message ([A-Za-z0-9-]+)\)")
 WAIT = ("Cloud request unresolved: the remote turn may still be running. "
-        "Native exec has no read-only status/attach command; submission is blocked until a verified remote result is available.")
+        "Submission is blocked until a supported observer verifies a matching remote result.")
 
 
 def guard(tid: str) -> pathlib.Path:
