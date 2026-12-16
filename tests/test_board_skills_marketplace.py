@@ -117,13 +117,15 @@ EXPECTED_MANIFESTS: dict[Path, dict[str, Any]] = {
 
 
 def test_no_tracked_root_agent_or_claude_skills() -> None:
+    from board import config
+
     tracked = subprocess.run(
-        ["git", "ls-files", "--", ".agents/skills", ".claude/skills"],
+        ["git", *config.GIT_SAFE, "ls-files", "--", ".agents/skills", ".claude/skills"],
         cwd=ROOT, capture_output=True, text=True, check=True,
     )
     assert not tracked.stdout.strip(), tracked.stdout
     ignored = subprocess.run(
-        ["git", "check-ignore", "--no-index", ".agents/skills/example/SKILL.md", ".claude/skills/example/SKILL.md"],
+        ["git", *config.GIT_SAFE, "check-ignore", "--no-index", ".agents/skills/example/SKILL.md", ".claude/skills/example/SKILL.md"],
         cwd=ROOT, capture_output=True, text=True, check=True,
     )
     assert len(ignored.stdout.splitlines()) == 2
