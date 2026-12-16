@@ -1,0 +1,47 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /tmp/t800-review-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+collecting ... collected 2 items
+
+tests/browser/test_markdown.py::test_live_markdown[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:39687
+FAILED
+
+=================================== FAILURES ===================================
+___________________________ test_live_markdown[1440] ___________________________
+tests/browser/test_markdown.py:93: in test_live_markdown
+    page = context.new_page()
+           ^^^^^^^^^^^^^^^^^^
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/sync_api/_generated.py:2759: in new_page
+    self._sync(self._impl_obj.new_page(background=background))
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/browser_context.py:474: in new_page
+    (await self._channel.newPage(background=background, timeout=NO_TIMEOUT))[
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:410: in _mapped
+    return mapper(await awaitable)
+                  ^^^^^^^^^^^^^^^
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:394: in finish
+    raise e from None
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/channel_owner.py:353: in finish
+    result = await zone.run_async(lambda: awaitable)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/_impl/utils/zones.py:58: in run_async
+    return await func()
+           ^^^^^^^^^^^^
+E   playwright._impl._errors.Error: BrowserContext.new_page: Executable doesn't exist at /tmp/t800-playwright/ffmpeg-1013/ffmpeg-linux
+E   ╔═════════════════════════════════════════════════════════════════╗
+E   ║ Video rendering requires ffmpeg binary.                         ║
+E   ║ Downloading it will not affect any of the system-wide settings. ║
+E   ║ Please run the following command:                               ║
+E   ║                                                                 ║
+E   ║     playwright install ffmpeg                                   ║
+E   ║                                                                 ║
+E   ║ <3 Playwright Team                                              ║
+E   ╚═════════════════════════════════════════════════════════════════╝
+=========================== short test summary info ============================
+FAILED tests/browser/test_markdown.py::test_live_markdown[1440] - playwright....
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+============================== 1 failed in 5.21s ===============================
