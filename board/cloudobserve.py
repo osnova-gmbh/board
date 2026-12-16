@@ -370,7 +370,6 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid and m.get("state") == "queued"), None)
         if msg is None:
             return False
-        store.preserve_finished(msg)
         if answer:
             msg.update(state="answered", answer=answer, answeredAt=store.now(),
                        observedRun=(record or {}).get("run") or t.get("runId") or "")
@@ -401,8 +400,10 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
             if (current is t and not t.get("hold") and tid not in store.procs and t.get("run") != "running"
                     and msg.get("state") == "answered" and msg.get("answer") == answer
                     and any(item is msg for item in store.state["messages"]) and not cloudturns.has_guard(path)):
-                cloudmerge.handle(tid, msg)
-                store.save_and_push()
+                # Reference attribution can set ownershipChecked without requesting a merge.
+                checked = msg.get("ownershipChecked")
+                if cloudmerge.handle(tid, msg) or msg.get("ownershipChecked") != checked:
+                    store.save_and_push()
     return True
 
 

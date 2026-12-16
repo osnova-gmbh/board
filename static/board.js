@@ -1605,7 +1605,8 @@
       const cached=fetched[tid];
       if(Array.isArray(cached?.messages)) cached.messages.push(j.message);
     }
-    if(j.thread&&S.threads[tid]) Object.assign(S.threads[tid],j.thread);
+    // A probe can return the new work thread's ID instead of a snapshot.
+    if(j.thread&&typeof j.thread==="object"&&!Array.isArray(j.thread)&&S.threads[tid]) Object.assign(S.threads[tid],j.thread);
   }
   async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }

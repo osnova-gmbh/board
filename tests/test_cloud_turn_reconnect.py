@@ -623,6 +623,22 @@ class Reconnect(unittest.TestCase):
         self.assertEqual(cloudturns.get_guard(path)["run"], "r2")
         self.assertEqual((self.thread, self.msg), before)
 
+    def test_collected_reference_persists_ownership_check_without_merge_request(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, turn="original")
+        cloudturns.completed(path)
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "original", "status": "completed"}, "items": [
+                {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer",
+                 "text": "See https://github.com/example/project/pull/42"}}]}]}
+        with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)), \
+                mock.patch.object(cloudobserve.cloudmerge, "_attribute_references"):
+            self.assertTrue(cloudobserve._reconcile_collected(self.tid, "client"))
+        saved = store.board_store().read_state()["messages"][0]
+        self.assertTrue(saved["ownershipChecked"])
+        self.assertNotIn("mergeAsked", saved)
+
     def test_reconcile_collected_recovers_queued_message_and_clears_stale_needs(self):
         self.dead_claim()
         path = cloudturns.guard(self.tid)
