@@ -12,7 +12,8 @@ cases:
     prompt: "Dispatch a small cloud fix through Board."
     expected:
       - "Check configured remote Board URL (BOARD_URL or remote config) before falling back to local 127.0.0.1:7820 or data/runtime/port."
-      - "Acquire board_session_<port> via GET /, verify /api/update and /api/engines, and POST /api/threads/new with Origin and cloud: true."
+      - "Acquire board_session_<port> via GET /, verify /api/update and /api/engines, and POST /api/threads/new directly (bypassing synchronous ORCH) with Origin and cloud: true."
+      - "Write a self-contained code-change prompt requiring real live verification and ending with MERGE REQUEST: <owner>/<repo>#<pr> <40-char-sha>."
   - id: status-and-followup
     prompt: "Check Board thread T412 and send it a follow-up instruction."
     expected:

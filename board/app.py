@@ -152,7 +152,8 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
     """Finish messages stranded by a crash unless their run is still live, marking un-reattached interrupted runs
     across all engines for safe auto-resume unless held/done/probe or blocked by an active remote turn."""
     threads_map = state.get("threads") or {}
-    for msg in state.get("messages") or []:
+    messages = state.get("messages") or []
+    for msg in messages:
         if not isinstance(msg, dict) or msg.get("state") not in ("running", "intake"):
             continue
         tid = str(msg.get("thread") or "")
@@ -172,11 +173,24 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
             continue
         msg["state"] = "stopped"
         if phase == "running" and msg.get("id") and isinstance(thread, dict) and thread.get("cwd"):
-            msg["answer"] = store.CUT_OFF_ANSWER
-            msg["answeredAt"] = msg.get("answeredAt") or store.now()
-            if (thread.get("status") != "done" and thread.get("kind") != "probe"
-                    and thread.get("driver") in ("board", None)):
-                thread["cutOff"] = msg["id"]
+            latest = next((m for m in reversed(messages)
+                           if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"), None)
+            if latest is msg:
+                msg["answer"] = store.CUT_OFF_ANSWER
+                msg["answeredAt"] = msg.get("answeredAt") or store.now()
+                if (thread.get("status") != "done" and thread.get("kind") != "probe"
+                        and thread.get("driver") in ("board", None)):
+                    thread["cutOff"] = msg["id"]
+    for tid, thread in threads_map.items():
+        if (not isinstance(thread, dict) or tid in reattached or thread.get("run") == "running"
+                or thread.get("cutOff") or not thread.get("cwd") or thread.get("status") == "done"
+                or thread.get("kind") == "probe" or thread.get("driver") not in ("board", None)
+                or thread.get("held") or holds.hold_of(thread)):
+            continue
+        latest = next((m for m in reversed(messages)
+                       if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"), None)
+        if latest and latest.get("id") and latest.get("state") == "stopped" and latest.get("answer") == store.CUT_OFF_ANSWER:
+            thread["cutOff"] = latest["id"]
 
 
 def _run_startup_deferred() -> None:
@@ -301,6 +315,7 @@ def main() -> None:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
     with store.lock:
+        runs.refresh_local_running()
         payload.feed.update(store.state)
     threading.Thread(target=web.warm_stats, daemon=True, name="warm-stats").start()
     print(f"the board: http://127.0.0.1:{config.PORT}", flush=True)

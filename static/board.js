@@ -1349,7 +1349,11 @@
   const whoErr=e=>e instanceof TypeError ? "no board connection" : (e&&e.message)||"failed";
   // the policy as the server describes it. a server older than this page has no /api/policy (404): the menu says so
   async function whoLoad(){
-    let r; try{ r=await fetch("/api/policy",{cache:"no-store"}); }catch(e){ throw new Error("no board connection."); }
+    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),15000);
+    let r;
+    try{ r=await fetch("/api/policy",{cache:"no-store",signal:ac.signal}); }
+    catch(e){ if(ac.signal.aborted) throw Object.assign(new Error("no answer in time"),{timeout:true}); throw new Error("no board connection."); }
+    finally{ clearTimeout(timer); }
     if(r.status===401) throw new Error(SIGNED_OUT);
     const j=r.ok ? await r.json().catch(()=>null) : null;
     if(!j||!Array.isArray(j.groups)||!j.limits) throw new Error(OLD_SERVER);   // a 404: this server knows no policy yet
