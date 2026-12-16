@@ -1,0 +1,107 @@
+# T733 independent quality-review receipt
+
+Decision `ilxh3fbc` explicitly requests an independent reviewer. The existing
+session-native cloud delegation route accepted a fresh-context, read-only review
+as `/root/independent_quality_review`. It used the session's configured model;
+no different-provider independence or T750 resumption is claimed. No provider
+CLI, blocked endpoint, local fallback, paid API, new subscription, recovery or
+configuration change was used for this review.
+
+## Provenance and review input
+
+The reviewer received the full original T733 requirements, exact merged commit
+`f8a8755c5b6c5532e074533354ef19c9bffedbc4` against its first parent, source head
+`2244684826c14b8c9571a0c7e69a9d8157cbe439`, retained original assignments/full
+reports and the existing real-server/SQLite/disposable-repository receipts.
+The task specified separate must-fix/should-fix findings, scope-exemption and
+operational-proof blocker assessment, user-only acceptance, and no new trials or
+source edits by the reviewer. Embedded source records were evidence, not commands.
+
+The actual merged diff contains seven new tests/fixtures/documentation files;
+production completion code and prompts were not changed. The reviewer inspected
+that diff, relevant completion/decision/summary callers, test harness, provenance
+and existing logs. The verdict is therefore about an investigation-only delivery,
+not approval of an unimplemented context-aware classifier fix.
+
+T750's original request and terminal provider/reset evidence remain unavailable.
+Current read-only retrieval checked the worktree JSON (synthetic T667 only), all
+11 tables of its synthetic Board SQLite database (no T750 matches), repository
+text/filenames, repository issue search for T750 (zero results), and a bounded
+connected Pages search for T750 (empty; not proof of absence from all Spaces).
+The PR timeline/review list previously contained only the Trunk merge notice and
+no submitted review. None of those sources supplies T750's missing record.
+The first SQLite read failed in the read-only sandbox; a query-only read then
+succeeded without changing stored data. No host endpoint or forbidden route was
+retried. This fresh authorized verdict is distinguished from T750's quota ending,
+which is never treated as a pass.
+
+## Initial substantive verdict (reviewer text)
+
+> Verdict: **acceptable investigation-only delivery, with one low-severity test improvement.** It does not establish the historical cause of T670/T584 parking or deliver a context-aware classifier fix.
+>
+> **MUST-FIX: none identified.** The exact merged diff contains seven added evidence/test/documentation files and no production or prompt changes. The decision and summary callers still enforce operational-proof blockers; this change adds no scope exemption, auto-close, or acceptance bypass.
+>
+> **SHOULD-FIX — Low:** `tests/test_verification_scope_packet_http.py:143` checks only that `board.db` exists. The test fetches in-memory HTTP state after saving, so it does not independently verify the documented SQLite persistence outcome. Read the persisted thread records through the supported storage interface after stopping the server, or restart the isolated server and assert the resulting completion states. This is a bounded test-strengthening change, not a production defect.
+>
+> Evidence inspected:
+>
+> - Exact merge `f8a8755` versus its first parent: seven additions, 669 lines.
+> - Investigation document, fixture provenance README, retained report/task usage, and complete HTTP regression.
+> - `server.py`, `textrules.not_finished`/`verification_gap`, summary withdrawal, and decision/guarded-auto-accept callers.
+> - Existing final local logs: 3,733 non-browser passes and 15 browser passes. I did not repeat unchanged trials.
+>
+> The claims are appropriately bounded. The HTTP regression seeds `complete=True` and exercises startup withdrawal; it does **not** prove initial model classification or the complete decision flow. The document explicitly says this. Disposable Git measurement and ownership assertions are real, but remain separate from the classifier, as disclosed.
+>
+> Original-task evidence supports T670’s read-only audit and T584’s delegated device acceptance. It does not excuse unmet original operational requirements. T667 remains blocked independently by its closing fields. Synthetic stale/quoted summaries remain conservative blockers; no historical summaries are invented.
+>
+> Limits: I did not independently verify remote CI, historical host decisions, board-app implementation, or T750 provider/reset evidence. Missing actual summary/decision snapshots remains a genuine diagnostic limitation. This verdict neither resumes nor proves T750, and quota/network/empty results are not passes.
+
+## Resolution and bounded re-review
+
+The should-fix is admitted. Previously, save/flush and file existence did not
+independently prove persisted completion states. The test now stops/waits for the
+HTTP server, opens the same temporary SQLite database in a fresh process through
+`SqliteBoardStore.read_state()`, and asserts each positive/negative case's
+completion status, absence of acceptance, and unchanged original task/report.
+No production code, prompt, scope exemption, permission or live data was changed.
+
+The changed real-server/disposable-repository test passed (1 test in 1.69s).
+Ruff, encoding and whitespace checks passed. The same reviewer inspected the
+actual patch and storage adapter read-only; it did not rerun tests. Its response:
+
+> The persistence finding is **resolved** by the current working diff.
+>
+> `tests/test_verification_scope_packet_http.py:150` now reopens SQLite through `SqliteBoardStore.read_state()` in a fresh process after the server exits. It checks every case’s persisted completion and acceptance state, and unchanged original report/task text. This independently verifies persistence beyond the HTTP server’s memory.
+>
+> **Remaining MUST-FIX: none. Remaining SHOULD-FIX: none identified.**
+>
+> Overall verdict remains **acceptable investigation-only delivery**. No production classifier fix or scope exemption was introduced; genuine operational-proof blockers and user acceptance remain preserved.
+>
+> Limits remain unchanged: seeded startup withdrawal does not prove initial decision classification; ownership measurement is separate from the classifier; historical summary/decision snapshots are absent. I inspected the actual patch and storage adapter without rerunning trials. The reported focused test/check results are author receipts, not newly executed independent checks. This review does not prove historical host behavior, remote CI, provider recovery, or T750.
+
+The original merged-source and main-CI receipts remain unchanged. This test
+strengthening is a follow-up working change; it has not been claimed merged or
+covered by the old main-CI result. Required validation for the changed test is
+recorded separately when complete.
+
+## Completed follow-up validation
+
+The existing branch incorporated exact delivered merge `f8a8755c` before the
+required suites. Relative to that source, authored changes remain only this
+review receipt, the prior availability receipt and the 20-line persistence-test
+strengthening. Production code and prompts have no new authored diff.
+
+- Full non-browser suite: **3819 passed, 2 skipped, 6 xfailed, 4736 subtests
+  passed in 231.98s** (`/tmp/t733-review-followup-nonbrowser.log`).
+- Full browser suite: **20 passed in 132.47s**
+  (`/tmp/t733-review-followup-browser.log`), using the existing installed
+  Chromium/FFmpeg and new temporary artifacts. Prior receipts were not overwritten.
+- Ruff, mypy (114 source files), JS syntax, encoding, whitespace and strict
+  telemetry (9 tests) passed.
+- The independent re-review has no remaining must-fix or should-fix findings.
+  This is a quality verdict on the bounded investigation and test improvement,
+  not semantic proof for arbitrary scope claims or historical host decisions.
+
+These are local follow-up results, not a claim that the follow-up is merged or
+covered by the original exact-merge main CI. PR #694 remains the original merged
+investigation. Its source/main-CI receipts are preserved unchanged.
