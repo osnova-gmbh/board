@@ -1,0 +1,13 @@
+{
+  "resume_message": "2onqt7xl",
+  "completed_assessment_commit": "3ec2d7e59de9a528694efc5d2f08725fc4b692cf",
+  "remote_branch_verified_at_resume": "3ec2d7e59de9a528694efc5d2f08725fc4b692cf",
+  "worktree_status_before_recovery_note": "clean",
+  "reviewed_head": "2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c",
+  "verdict": "CONCERNS; F1 resolved in tested path, F2 retained at reviewed head",
+  "current_pr_head": "3d7d34599ad4e707eea7b355d763ceac8ebbfedb",
+  "current_pr_state": "OPEN, unmerged",
+  "current_head_reviewed": false,
+  "remaining_interrupted_work": "none found; full test logs and completed assessment were already committed and pushed",
+  "delivery": "prior exact connection-refused outcome retained; no new discovery or delivery attempt"
+}

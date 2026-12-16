@@ -1,5 +1,7 @@
 # T800 correction-head independent quality assessment
 
+**Resume status (2onqt7xl): the completed assessment was already pushed as 3ec2d7e5. PR 721 now points to 3d7d34599ad4e707eea7b355d763ceac8ebbfedb, OPEN/unmerged. This assessment is stale for that replacement head, which has not been reviewed or tested here; its CONCERNS applies only to 2ce73e8.**
+
 **CONCERNS on osnova-gmbh/board PR 721, exact reviewed head `2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c`. No go-ahead. F1 is resolved in the tested supported path; F2 remains an explicit pre-existing SHOULD FIX.**
 
 GitHub API and ls-remote bound this revision at dispatch. Final metadata still reports this exact head OPEN/unmerged (final-pr-state.json). Workflow **49723733970** completed/succeeded for this SHA (ci.json). Windows and UI jobs were skipped (checks-watch.txt): selected green CI is not full native Windows coverage. The watch command returned 1 while printing pass/skipping statuses; the workflow conclusion was independently confirmed through run metadata.

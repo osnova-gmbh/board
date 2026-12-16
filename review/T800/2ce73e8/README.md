@@ -1,5 +1,7 @@
 # T800 correction review — 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c
 
+**Resume status (2onqt7xl): the completed assessment was already pushed as 3ec2d7e5. PR 721 now points to 3d7d34599ad4e707eea7b355d763ceac8ebbfedb, OPEN/unmerged. This assessment is stale for that replacement head, which has not been reviewed or tested here; its CONCERNS applies only to 2ce73e8.**
+
 Independent continuation in the same dedicated worktree/branch, history-preserving merge of actual fetched PR head. GitHub API and ls-remote confirm this head OPEN/unmerged. Run 49723733970 independently confirmed successful for this exact head. Earlier e56047e and 782357e verdicts/evidence remain historical/superseded, not approval of this correction.
 
 Read full cumulative six-file diff and 782357e..2ce73e8 framing delta. Actual gh pr diff has the same diff payload; one nonsemantic @@ function heading differs (diff-comparison.json). Generic JSON now bypasses destructive prose cleaning; angle brackets use ordinary JSON Unicode escapes. Budget and both renderers share fence.json_text. Shell/file paths still use existing prose handling. F2 input-shape normalization is unchanged and must be reconciled explicitly.
