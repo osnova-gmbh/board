@@ -591,6 +591,43 @@ def pr_holds(c: dict[str, Any], info: dict[str, str]) -> bool:
             "failed": info["checks"] == "failed"}.get(c.get("is") or "", info["state"] == "MERGED")
 
 
+def apply_pr_state(pr: str, state: str, *, checks: str | None = None, now_s: float | None = None) -> bool:
+    """Apply an externally verified PR state (e.g. Trunk webhook or reconciler) to matching startWhen and waitFor
+    conditions immediately, without waiting for the next gh poll cycle. Returns True when any condition changed."""
+    target = str(pr or "").strip().lower()
+    st = str(state or "").strip().upper()
+    if not target or not st:
+        return False
+    ts_val = time.time() if now_s is None else now_s
+    changed = False
+    with store.lock:
+        for t in store.state["threads"].values():
+            if not isinstance(t, dict):
+                continue
+            for key in ("startWhen", "waitFor"):
+                box = t.get(key)
+                if not isinstance(box, dict):
+                    continue
+                for c in box.get("conds") or []:
+                    if not isinstance(c, dict) or str(c.get("pr") or "").strip().lower() != target:
+                        continue
+                    chk = str(checks if checks is not None else (c.get("checks") or ("green" if st == "MERGED" else "pending")))
+                    if (c.get("prState"), c.get("checks")) != (st, chk):
+                        c["prState"], c["checks"] = st, chk
+                        changed = True
+                    c["checked"] = ts_val
+                    info = {"state": st, "checks": chk}
+                    if pr_holds(c, info):
+                        if not c.get("met"):
+                            c["met"] = store.now()
+                            changed = True
+                    elif c.get("is") in ("green", "failed") and c.pop("met", None):
+                        changed = True
+    if changed:
+        store.save_and_push()
+    return changed
+
+
 def _ask_gh(asks: list[tuple[str, dict[str, Any]]]) -> None:
     try:
         if _check_prs(asks):

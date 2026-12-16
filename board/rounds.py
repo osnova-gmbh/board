@@ -181,7 +181,8 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
     if ((t.get("status") == "done" or (t.get("status") == "working" and not t.get("handoff"))) or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
             or t.get("waitFor") or (t.get("startWhen") and not t["startWhen"].get("blocked"))
-            or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
+            or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")
+            or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor / trunkQueue: the board wakes it itself
         return None
     out: list[tuple[str, str]] = []
     sw = t.get("startWhen") if isinstance(t.get("startWhen"), dict) else None

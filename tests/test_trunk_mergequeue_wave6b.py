@@ -218,12 +218,21 @@ class Queue(unittest.TestCase):
         pr_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/ui", ui_changed=True)
         self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
 
-        # Push to main and merge_group run all 4 required statuses without cancelling in progress.
-        for ev, kwargs in (("push", {"ref_branch": "main"}), ("merge_group", {})):
+        # Push to main, merge_group, and workflow_dispatch run all 4 required statuses without cancelling in progress.
+        for ev, kwargs in (("push", {"ref_branch": "main"}), ("merge_group", {}), ("workflow_dispatch", {})):
             res = _eval_checks_workflow(doc, event_name=ev, **kwargs)
             self.assertTrue(res["triggered"])
             self.assertFalse(res["cancel_in_progress"])
             self.assertEqual(set(res["statuses"]), set(required_statuses))
+
+        # lint path detection is skipped on trunk-merge/** so ui-gate never depends on changed paths there.
+        paths_step = next(step for step in doc["jobs"]["lint"]["steps"] if step.get("id") == "paths")
+        self.assertEqual(paths_step["if"], "github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')")
+
+        # docs/merge-queue.md stays aligned with .trunk/trunk.yaml required statuses.
+        merge_queue_doc = (ROOT / "docs/merge-queue.md").read_text(encoding="utf-8")
+        for status_name in required_statuses:
+            self.assertIn(f"`{status_name}`", merge_queue_doc)
 
         # Nightly Windows suite remains intact alongside Trunk/main Windows coverage.
         nightly_path = ROOT / ".github/workflows/nightly-windows.yml"

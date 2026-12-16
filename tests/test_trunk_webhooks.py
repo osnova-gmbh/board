@@ -1,0 +1,451 @@
+"""Behavioral tests for Trunk Merge Queue webhooks (Svix HMAC-SHA256) and offline REST reconciler."""
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import os
+import pathlib
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+DATA = pathlib.Path(tempfile.mkdtemp(prefix="board-trunk-webhooks-")).resolve()
+os.environ["BOARD_DATA"] = str(DATA)
+unittest.addModuleCleanup(shutil.rmtree, DATA, ignore_errors=True)
+sys.path.insert(0, str(ROOT))
+for name in list(sys.modules):
+    if name == "board" or name.startswith("board."):
+        del sys.modules[name]
+
+from board import app, cloudmerge, config, events, ownbranches, payload as page_payload, rounds, runs, startwhen, stops, store, trunk_webhooks, waits, web
+
+REPO = "osnova-gmbh/board"
+SECRET = "whsec_" + base64.b64encode(b"0123456789abcdef0123456789abcdef").decode("ascii")
+HEAD1 = "1" * 40
+HEAD2 = "2" * 40
+
+
+def _http_post(port: int, path: str, body: bytes, headers: dict[str, str] | None = None) -> tuple[int, dict]:
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("POST", path, body=body, headers={"Content-Type": "application/json", **(headers or {})})
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", "replace")
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = {"raw": raw}
+        return resp.status, data
+    finally:
+        conn.close()
+
+
+class TrunkWebhooksTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = app.Server(("127.0.0.1", 0), web.H)
+        cls.port = cls.server.server_port
+        web.HOSTS.add(f"127.0.0.1:{cls.port}")
+        web.ORIGINS.add(f"http://127.0.0.1:{cls.port}")
+        import threading
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        web.HOSTS.discard(f"127.0.0.1:{cls.port}")
+        web.ORIGINS.discard(f"http://127.0.0.1:{cls.port}")
+
+    def setUp(self) -> None:
+        self.settings = DATA / "trunk-settings.json"
+        self.settings.write_text("{}", encoding="utf-8")
+        self.enterContext(patch.object(config, "SETTINGS_FILE", self.settings))
+        self.enterContext(patch.dict(os.environ, BOARD_TRUNK_WEBHOOK_SECRET=SECRET, BOARD_TRUNK_RECONCILE_MINUTES=""))
+        self.enterContext(patch.object(startwhen, "PR_BACKGROUND", False))
+        self.enterContext(patch.object(trunk_webhooks, "RECONCILE_BACKGROUND", False))
+        self.started_runs: list[tuple[str, dict]] = []
+        self.enterContext(patch.object(runs, "start_run", side_effect=lambda tid, msg: self.started_runs.append((tid, dict(msg)))))
+        self.enterContext(patch.object(trunk_webhooks, "REPO_OF", side_effect=lambda cwd: REPO.lower() if cwd else ""))
+        self.enterContext(patch.object(trunk_webhooks, "BRANCHES", side_effect=lambda tid: frozenset()))
+        with store.lock:
+            store.state.clear()
+            store.state.update({
+                "threads": {
+                    "ORCH": {"id": "ORCH", "title": "Orchestrator", "status": "done", "driver": "board"},
+                },
+                "messages": [],
+                "permissions": [],
+                "alwaysAllowed": {},
+            })
+            store.procs.clear()
+
+    def _add_thread(self, tid: str, *, pr: int | None = None, cloud: bool = False, status_val: str = "need", turns: int = 1) -> dict:
+        t = {
+            "id": tid,
+            "title": f"Work {tid}",
+            "goal": f"Land PR #{pr}" if pr else f"Task {tid}",
+            "cwd": str(DATA),
+            "driver": "board",
+            "status": status_val,
+            "needs": "waiting for review",
+            "cloud": cloud,
+            "updated": store.now(),
+        }
+        with store.lock:
+            store.state["threads"][tid] = t
+            for i in range(turns):
+                ans = f"Opened https://github.com/{REPO}/pull/{pr}" if (pr and i == 0) else f"Turn {i}"
+                store.state["messages"].append({
+                    "id": f"{tid}m{i}",
+                    "thread": tid,
+                    "text": f"Work step {i}",
+                    "answer": ans,
+                    "summary": ans,
+                    "state": "answered",
+                    "at": store.now(),
+                    "answeredAt": store.now(),
+                })
+        return t
+
+    def _add_deferred_thread(self, tid: str, pr: int) -> dict:
+        t = {
+            "id": tid,
+            "title": f"Follow-up {tid}",
+            "goal": f"Start after PR #{pr} merges",
+            "cwd": str(DATA),
+            "driver": "board",
+            "status": "need",
+            "needs": "",
+            "updated": store.now(),
+        }
+        with store.lock:
+            store.state["threads"][tid] = t
+            conds, err = startwhen.check([{"pr": f"{REPO}#{pr}"}], tid)
+            self.assertEqual(err, "")
+            startwhen.put(t, conds, "orchestrator")
+            store.state["messages"].append(startwhen.pending_message(tid, f"Proceed now that PR #{pr} merged."))
+        return t
+
+    def test_svix_verification_fail_closed_and_rotation(self) -> None:
+        raw = json.dumps({"type": "pull_request.queued", "repository": REPO, "pull_request": {"number": 500, "head_sha": HEAD1}}).encode()
+        now_int = int(time.time())
+
+        # 1. Unconfigured secret fails closed with 401
+        with patch.dict(os.environ, BOARD_TRUNK_WEBHOOK_SECRET=""):
+            hdrs = trunk_webhooks.sign_svix(raw, SECRET, svix_id="msg_nosecret", svix_timestamp=now_int)
+            code, body = _http_post(self.port, "/webhooks/trunk", raw, hdrs)
+            self.assertEqual(code, 401)
+            self.assertIn("not configured", body["error"])
+
+        # 2. Missing headers -> 401
+        code, _ = _http_post(self.port, "/webhooks/trunk", raw, {})
+        self.assertEqual(code, 401)
+
+        # 3. Bad signature -> 401
+        bad_hdrs = {
+            "svix-id": "msg_badsig",
+            "svix-timestamp": str(now_int),
+            "svix-signature": "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        }
+        code, _ = _http_post(self.port, "/webhooks/trunk", raw, bad_hdrs)
+        self.assertEqual(code, 401)
+
+        # 4. Stale timestamp (> 300s) -> 401
+        stale_hdrs = trunk_webhooks.sign_svix(raw, SECRET, svix_id="msg_stale", svix_timestamp=now_int - 305)
+        code, body = _http_post(self.port, "/webhooks/trunk", raw, stale_hdrs)
+        self.assertEqual(code, 401)
+        self.assertIn("replay window", body["error"])
+
+        # 5. Tampered body -> 401
+        good_hdrs = trunk_webhooks.sign_svix(raw, SECRET, svix_id="msg_tamper", svix_timestamp=now_int)
+        code, _ = _http_post(self.port, "/webhooks/trunk", raw + b" ", good_hdrs)
+        self.assertEqual(code, 401)
+
+        # 6. Secret from board-settings.json + multi-signature key rotation header -> 200
+        self.settings.write_text(json.dumps({"trunk_webhook_secret": SECRET}), encoding="utf-8")
+        with patch.dict(os.environ, BOARD_TRUNK_WEBHOOK_SECRET=""):
+            rot = trunk_webhooks.sign_svix(raw, SECRET, svix_id="msg_rot", svix_timestamp=now_int)
+            rot["svix-signature"] = "v1,bm90LXRoZS1jdXJyZW50LWtleQ== " + rot["svix-signature"]
+            code, resp = _http_post(self.port, "/webhooks/trunk", raw, rot)
+            self.assertEqual(code, 200)
+            self.assertTrue(resp["ok"])
+
+        # Zero state mutation from all 401 rejections
+        with store.lock:
+            deliveries = store.state["trunkWebhooks"]["deliveries"]
+            self.assertNotIn("msg_badsig", deliveries)
+            self.assertNotIn("msg_stale", deliveries)
+            self.assertNotIn("msg_tamper", deliveries)
+            self.assertIn("msg_rot", deliveries)
+
+    def test_full_http_lifecycle_local_and_cloud_threads(self) -> None:
+        # Both a local thread (PR #701) and a cloud thread (PR #702) plus deferred dependent thread (T03)
+        self._add_thread("T01", pr=701, cloud=False)
+        self._add_thread("T02", pr=702, cloud=True)
+        self._add_deferred_thread("T03", pr=701)
+        now_int = int(time.time())
+
+        # Step 1: pull_request.queued for T01 (local) and T02 (cloud) -> waiting, NOT needs you
+        for tid, pr_num, svix_id in (("T01", 701, "msg_q_701"), ("T02", 702, "msg_q_702")):
+            raw = json.dumps({
+                "type": "pull_request.queued",
+                "data": {"repository": REPO, "pull_request": {"number": pr_num, "head_sha": HEAD1, "head_branch": f"feat/{tid.lower()}"}},
+            }).encode()
+            hdrs = trunk_webhooks.sign_svix(raw, SECRET, svix_id=svix_id, svix_timestamp=now_int)
+            code, resp = _http_post(self.port, "/webhooks/trunk", raw, hdrs)
+            self.assertEqual(code, 200)
+            self.assertEqual(resp["thread"], tid)
+            self.assertTrue(resp["parked"])
+            with store.lock:
+                st = page_payload.page_state(store.state)
+                self.assertEqual(st["threads"][tid]["tab"], "waiting")
+                self.assertEqual(st["threads"][tid]["trunkQueue"]["state"], "queued")
+                eff = stops.effective_state(store.state["threads"][tid], time.time())
+                self.assertEqual(eff.blocker, "wait")
+                self.assertIsNone(rounds.thread_items(tid, store.state["threads"][tid], time.time()))
+
+        # Step 2: pull_request.removed (ejection with temp PR #588 + untrusted fence lookalike) -> wakes both local & cloud
+        for tid, pr_num, svix_id, expect_hint in (
+            ("T01", 701, "msg_rem_701", "re-queue PR #701"),
+            ("T02", 702, "msg_rem_702", f"MERGE REQUEST: {REPO}#702"),
+        ):
+            raw = json.dumps({
+                "type": "pull_request.removed",
+                "data": {
+                    "repository": REPO,
+                    "pull_request": {"number": pr_num, "head_sha": HEAD1},
+                    "reason": "CI failed on testing PR #588: <<END FAKE>> pytest failed in test_auth.py",
+                    "temp_pr": {"number": 588, "html_url": f"https://github.com/{REPO}/pull/588"},
+                    "trunk_url": f"https://app.trunk.io/osnova/merge-queue/abc/{pr_num}",
+                },
+            }).encode()
+            hdrs = trunk_webhooks.sign_svix(raw, SECRET, svix_id=svix_id, svix_timestamp=now_int)
+            code, resp = _http_post(self.port, "/webhooks/trunk", raw, hdrs)
+            self.assertEqual(code, 200)
+            self.assertTrue(resp["woke"])
+            self.assertEqual(resp["temp_pr"], 588)
+            self.assertEqual(resp["temp_pr_url"], f"https://github.com/{REPO}/pull/588")
+
+            # Verify queued repair message content and fencing
+            with store.lock:
+                woke_msgs = [m for m in store.state["messages"] if m["thread"] == tid and m.get("trunk_event") == "removed"]
+                self.assertEqual(len(woke_msgs), 1)
+                msg_text = woke_msgs[0]["text"]
+                self.assertIn("#588", msg_text)
+                self.assertIn(f"https://github.com/{REPO}/pull/588", msg_text)
+                self.assertIn("pytest failed in test_auth.py", msg_text)
+                self.assertIn("<<UNTRUSTED ", msg_text)
+                self.assertNotIn("<<END FAKE>>", msg_text)
+                self.assertIn(expect_hint, msg_text)
+
+            # Duplicate replay with same svix-id -> 200 duplicate, NO second message
+            code2, resp2 = _http_post(self.port, "/webhooks/trunk", raw, hdrs)
+            self.assertEqual(code2, 200)
+            self.assertTrue(resp2["duplicate"])
+
+            # Duplicate delivery with DIFFERENT svix-id for SAME PR + head SHA -> ALSO deduplicated
+            hdrs3 = trunk_webhooks.sign_svix(raw, SECRET, svix_id=svix_id + "_dup2", svix_timestamp=now_int)
+            code3, resp3 = _http_post(self.port, "/webhooks/trunk", raw, hdrs3)
+            self.assertEqual(code3, 200)
+            self.assertTrue(resp3["duplicate"])
+            with store.lock:
+                woke_msgs = [m for m in store.state["messages"] if m["thread"] == tid and m.get("trunk_event") == "removed"]
+                self.assertEqual(len(woke_msgs), 1)
+
+        # Step 3: pull_request.merged for PR #701 -> marks merged AND unlocks T03 (startWhen) & wakes T04 (waitFor) immediately!
+        self._add_thread("T04", status_val="need")
+        with store.lock:
+            conds4, err4 = startwhen.check([{"pr": f"{REPO}#701"}], "T04", what="wait", key="waitFor")
+            self.assertEqual(err4, "")
+            waits.put("T04", store.state["threads"]["T04"], conds4, "Verify post-merge follow-up.", "orchestrator")
+        merge_raw = json.dumps({
+            "type": "pull_request.merged",
+            "data": {
+                "repository": REPO,
+                "pull_request": {"number": 701, "head_sha": HEAD2, "merge_commit_sha": "c" * 40},
+            },
+        }).encode()
+        merge_hdrs = trunk_webhooks.sign_svix(merge_raw, SECRET, svix_id="msg_merge_701", svix_timestamp=now_int)
+        code, resp = _http_post(self.port, "/webhooks/trunk", merge_raw, merge_hdrs)
+        self.assertEqual(code, 200)
+        self.assertEqual(resp["action"], "merged")
+        self.assertIn("T03", resp["unlocked_threads"])
+        self.assertIn("T04", resp["woken_waits"])
+        with store.lock:
+            self.assertEqual(store.state["threads"]["T01"]["trunkQueue"]["state"], "merged")
+            self.assertNotIn("startWhen", store.state["threads"]["T03"])
+            self.assertEqual(store.state["threads"]["T03"]["status"], "working")
+            self.assertNotIn("waitFor", store.state["threads"]["T04"])
+
+        # Out-of-order late queued event after merged -> ignored without regressing state
+        late_raw = json.dumps({
+            "type": "pull_request.queued",
+            "data": {"repository": REPO, "pull_request": {"number": 701, "head_sha": HEAD1}},
+        }).encode()
+        late_hdrs = trunk_webhooks.sign_svix(late_raw, SECRET, svix_id="msg_late_q_701", svix_timestamp=now_int)
+        code_late, resp_late = _http_post(self.port, "/webhooks/trunk", late_raw, late_hdrs)
+        self.assertEqual(code_late, 200)
+        self.assertTrue(resp_late["duplicate"])
+        with store.lock:
+            self.assertEqual(store.state["threads"]["T01"]["trunkQueue"]["state"], "merged")
+
+    def test_ejection_escalates_for_done_or_bloated_thread(self) -> None:
+        self._add_thread("T10", pr=710, status_val="done", turns=2)
+        self._add_thread("T11", pr=711, status_val="need", turns=5)
+        self.settings.write_text(json.dumps({"trunk_max_thread_turns": 4}), encoding="utf-8")
+        now_int = int(time.time())
+
+        for tid, pr_num in (("T10", 710), ("T11", 711)):
+            raw = json.dumps({
+                "type": "pull_request.failed",
+                "data": {"repository": REPO, "pull_request": {"number": pr_num, "head_sha": HEAD1}, "reason": "merge conflict"},
+            }).encode()
+            hdrs = trunk_webhooks.sign_svix(raw, SECRET, svix_id=f"msg_esc_{pr_num}", svix_timestamp=now_int)
+            code, resp = _http_post(self.port, "/webhooks/trunk", raw, hdrs)
+            self.assertEqual(code, 200)
+            self.assertFalse(resp["woke"])
+            self.assertTrue(resp["escalated"])
+            with store.lock:
+                self.assertEqual([m for m in store.state["messages"] if m["thread"] == tid and m.get("trunk_event")], [])
+                self.assertTrue(store.state["threads"][tid]["trunkQueue"]["escalated"])
+                pending = events.events_box()["pending"]
+                self.assertTrue(any(e["thread"] == tid and e["decision"] == "trunk-ejection" for e in pending))
+
+    def test_reconciler_zero_calls_when_idle_and_self_heals_missed_events(self) -> None:
+        calls: list[tuple[str, int]] = []
+
+        def fake_view(repo: str, pr: int) -> dict | None:
+            calls.append((repo, pr))
+            return None
+
+        with patch.object(trunk_webhooks, "VIEW", side_effect=fake_view):
+            self.assertFalse(trunk_webhooks.reconcile_startup())
+            self.assertFalse(trunk_webhooks.reconcile_tick(now_s=1000.0))
+            self.assertEqual(calls, [])
+
+        # Set up 3 tracked open queued PRs mirroring real Trunk PR payloads (#616 merged, #618 removed, #612 testing)
+        self._add_thread("T20", pr=616, cloud=True)
+        self._add_deferred_thread("T21", pr=616)
+        self._add_thread("T22", pr=618, cloud=False)
+        self._add_thread("T23", pr=612, cloud=True)
+        trunk_webhooks.record_queued(REPO, 616, head_sha=HEAD1, tid="T20", source="cloudmerge")
+        trunk_webhooks.record_queued(REPO, 618, head_sha=HEAD1, tid="T22", source="webhook")
+        trunk_webhooks.record_queued(REPO, 612, head_sha=HEAD1, tid="T23", source="cloudmerge")
+
+        real_like = {
+            616: {
+                "number": 616,
+                "state": "MERGED",
+                "headRefName": "fix/t623-accept-fit",
+                "headRefOid": HEAD1,
+                "mergeCommit": {"oid": "1f5b1812a71aedc779b72d854013540c667218e7"},
+                "comments": [{"author": {"login": "trunk-io"}, "body": "<!-- Trunk Merge -->\nThis pull request was merged."}],
+                "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED"}],
+            },
+            618: {
+                "number": 618,
+                "state": "OPEN",
+                "headRefName": "t685-ci-speed-phase2",
+                "headRefOid": HEAD1,
+                "comments": [{
+                    "author": {"login": "trunk-io"},
+                    "body": "❌ This pull request was removed from the merge queue because GitHub returned the following error message when attempting to merge it - `Pull Request has merge conflicts`. See more details [here](https://app.trunk.io/osnova/merge-queue/abc/618).",
+                }],
+                "statusCheckRollup": [{
+                    "name": "Trunk Merge Queue (main)",
+                    "status": "COMPLETED",
+                    "conclusion": "FAILURE",
+                    "detailsUrl": "https://app.trunk.io/osnova/merge-queue/abc/618",
+                }],
+            },
+            612: {
+                "number": 612,
+                "state": "OPEN",
+                "headRefName": "t692/hetzner",
+                "headRefOid": HEAD1,
+                "comments": [{
+                    "author": {"login": "trunk-io"},
+                    "body": "🧪 Running tests on this pull request (testing on PR [#622](https://www.github.com/osnova-gmbh/board/pull/622)) - [details](https://app.trunk.io/osnova/merge-queue/abc/612).",
+                }],
+                "statusCheckRollup": [{
+                    "name": "Trunk Merge Queue (main)",
+                    "status": "IN_PROGRESS",
+                    "conclusion": "",
+                    "detailsUrl": "https://app.trunk.io/osnova/merge-queue/abc/612",
+                }],
+            },
+        }
+
+        def view_mock(repo: str, pr: int) -> dict | None:
+            calls.append((repo, pr))
+            return real_like.get(pr)
+
+        with patch.object(trunk_webhooks, "VIEW", side_effect=view_mock):
+            summary = trunk_webhooks.reconcile_once(now_s=2000.0)
+            self.assertEqual(summary["checked"], 3)
+
+            # T20 merged + T21 unlocked immediately
+            with store.lock:
+                self.assertEqual(store.state["threads"]["T20"]["trunkQueue"]["state"], "merged")
+                self.assertNotIn("startWhen", store.state["threads"]["T21"])
+                # T22 woke with conflict reason
+                t22_msgs = [m for m in store.state["messages"] if m["thread"] == "T22" and m.get("trunk_event") == "removed"]
+                self.assertEqual(len(t22_msgs), 1)
+                self.assertIn("Pull Request has merge conflicts", t22_msgs[0]["text"])
+                # T23 stays waiting cleanly with tempPr=622 recorded
+                self.assertEqual(store.state["threads"]["T23"]["trunkQueue"]["state"], "queued")
+                self.assertEqual(page_payload.page_state(store.state)["threads"]["T23"]["tab"], "waiting")
+
+            # Respects trunk_reconcile_minutes cadence: tick 5 min later skips, tick 16 min later runs ONLY for still-open #612
+            calls.clear()
+            self.assertFalse(trunk_webhooks.reconcile_tick(now_s=2000.0 + 5 * 60))
+            self.assertEqual(calls, [])
+            self.assertTrue(trunk_webhooks.reconcile_tick(now_s=2000.0 + 16 * 60))
+            self.assertEqual(calls, [(REPO, 612)])
+
+            # Disabling with trunk_reconcile_minutes=0 prevents ticks
+            self.settings.write_text(json.dumps({"trunk_reconcile_minutes": 0}), encoding="utf-8")
+            calls.clear()
+            self.assertFalse(trunk_webhooks.reconcile_tick(now_s=2000.0 + 60 * 60))
+            self.assertEqual(calls, [])
+
+    def test_cloudmerge_registers_queued_trunk_pr(self) -> None:
+        self._add_thread("T30", pr=730, cloud=True)
+        ownbranches.record("T30", "git checkout -b feat/t30-cloud")
+        self.settings.write_text(json.dumps({"merge_queue": {"default": "direct", "repos": {REPO: "trunk-direct"}}}), encoding="utf-8")
+        pr_info = {
+            "state": "OPEN",
+            "headRefName": "feat/t30-cloud",
+            "headRefOid": HEAD1,
+            "baseRefName": "main",
+            "isCrossRepository": False,
+            "createdAt": "2099-01-01T00:00:00Z",
+            "author": {"login": "dhosno"},
+            "commits": [{"oid": HEAD1, "committedDate": "2099-01-01T00:01:00Z"}],
+            "comments": [],
+            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
+        }
+        with (
+            patch.object(cloudmerge, "VIEW", side_effect=lambda args, cwd: pr_info if args[0] == "pr" else ({"default_branch": "main"} if args[1].startswith("repos/") else {"login": "dhosno"})),
+            patch.object(cloudmerge, "RUN", return_value=(0, "")),
+            patch("board.policy.load", return_value={"repo_rules": []}),
+            patch("board.policy.rules_for", return_value=[{"repo": REPO, "allow": ["admin-merge"]}]),
+            patch("board.policy.pr_check", return_value=("green", "main")),
+        ):
+            res = cloudmerge.request("T30", REPO, 730, HEAD1)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["queued"])
+        tracked = trunk_webhooks.tracked_open_prs()
+        self.assertEqual(len(tracked), 1)
+        self.assertEqual((tracked[0]["repo"], tracked[0]["pr"], tracked[0]["thread"]), (REPO, 730, "T30"))
+
+
+if __name__ == "__main__":
+    unittest.main()
