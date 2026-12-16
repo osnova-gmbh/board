@@ -10,7 +10,6 @@ import json
 import pathlib
 import re
 import threading
-from datetime import datetime
 from collections.abc import Iterable
 from typing import Any
 from . import config, policy
@@ -50,7 +49,8 @@ def _read_pushed(f: pathlib.Path) -> list[str]:
     return [b for b in pushed if isinstance(b, str)] if isinstance(pushed, list) else []
 
 
-def _write(f: pathlib.Path, names: list[str], *, pushed: list[str] | None = None) -> None:
+def _write(f: pathlib.Path, names: list[str], *, pushed: list[str] | None = None,
+           attributions: list | None = None) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
     try:
@@ -59,6 +59,8 @@ def _write(f: pathlib.Path, names: list[str], *, pushed: list[str] | None = None
         previous = {}
     base = dict(previous) if isinstance(previous, dict) else {}
     base["branches"] = names[-MAX:]
+    if attributions is not None:
+        base["attributions"] = attributions[-MAX:]
     if pushed is not None:
         base["pushed"] = pushed[-MAX:]
     elif "pushed" not in base:
@@ -257,12 +259,140 @@ def record_pushed(tid: str, command: str) -> None:
         logging.getLogger(__name__).warning("record_pushed failed (%s)", type(error).__name__)
 
 
-def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: str) -> bool:
-    """Attribute a same-repository PR using GitHub facts, never the agent's claimed author/date.
+def _pushes_in_repo(command: str, cwd: str, repo: str) -> list[str]:
+    """Only a single direct Git command in the recorded repository can supply a receipt."""
+    if len(policy.pieces(command)) != 1 or re.search(r"[;&|<>`$\n\r]", command):
+        return []
+    words = policy._words(command)
+    if not words or words[0].lower() not in ("git", "git.exe"):
+        return []
+    index = 1
+    while index < len(words) and words[index] != "push":
+        option = words[index]
+        if option == "-C" and index + 1 < len(words):
+            cwd = str(pathlib.Path(cwd) / words[index + 1])
+            index += 2
+        elif option == "-c" and index + 1 < len(words) and words[index + 1] in config.GIT_SAFE:
+            index += 2
+        elif option in ("--no-pager", "--no-optional-locks"):
+            index += 1
+        else:
+            return []
+    origins = policy.repo_remote_map(cwd).get("origin", [])
+    if index == len(words) or not origins or any(policy._github_name(url) != repo.lower() for url in origins):
+        return []
+    # branches_made excludes force/reset/delete; branches_pushed excludes forks,
+    # dry runs and unnamed destinations. Neither alone is sufficient.
+    text = policy.git_config_text(cwd)
+    # An origin with a distinct push destination is a fork, even when its fetch
+    # URL is the requested repository. Repository-local URL rewrites are ambiguous.
+    if re.search(r'(?im)^\s*\[url\s', text):
+        return []
+    origin = re.search(r'(?ms)^\s*\[remote "origin"\]\s*$(.*?)(?=^\s*\[|\Z)', text)
+    push_urls = re.findall(r"(?im)^\s*pushurl\s*=\s*(\S+)", origin[1]) if origin else []
+    if any(policy._github_name(url) != repo.lower() for url in push_urls):
+        return []
+    made = policy.branches_made(command)
+    return [b for b in policy.branches_pushed(command) if b in made]
 
-    GitHub exposes no branch creation time. Require *all* PR commits to postdate the
-    thread instead; old branches with old commits therefore fail closed.
+
+def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
+    """Read trusted Board launch rows and their exact logs, without mutating any registry.
+
+    Launch metadata binds thread/run/repository. Only matching command start and
+    successful completion in that SAME log prove a push; quoted or provider metadata
+    cannot supply either half. Backfilled/guessed launch context is not evidence.
     """
+    if _file(tid) is None:
+        return {}
+    try:
+        rows = (config.DATA / "usage.jsonl").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return {}
+    launches: dict[str, dict] = {}
+    for line in rows:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (not isinstance(row, dict) or row.get("ev") != "start" or row.get("thread") != tid
+                or row.get("backfilled") or row.get("guessed")):
+            continue
+        run = str(row.get("run") or "")
+        if SAFE_ID.fullmatch(run) and not run.startswith("."):
+            # Conflicting launch contexts fail closed, rather than choosing a row.
+            identity = ("thread", "run", "repo", "cwd")
+            previous = launches.get(run)
+            if run in launches and (not previous or any(previous.get(key) != row.get(key) for key in identity)):
+                launches[run] = {}
+            else:
+                launches[run] = row
+    for run, launch in reversed(list(launches.items())):
+        if not launch or str(launch.get("repo") or "").lower() != repo.lower():
+            continue
+        log = config.LOGS / f"{tid}-{run}.jsonl"
+        if log.is_symlink():
+            continue
+        try:
+            lines = log.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        pending: dict[str, tuple[str, str]] = {}
+        seen: set[str] = set()
+        for line in lines:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("parent_tool_use_id"):
+                continue
+            if ev.get("thread", tid) != tid or ev.get("run", run) != run:
+                break
+            if ev.get("type") in ("thread.started", "board.cloud", "turn.started", "turn.completed", "turn.failed", "result"):
+                pending.clear()
+                seen.clear()
+                continue
+            raw_item = ev.get("item")
+            item = raw_item if isinstance(raw_item, dict) else {}
+            try:
+                normalized = events.read(ev)
+            except (TypeError, AttributeError):
+                continue
+            for start in normalized:
+                if start.kind == "tool_start" and start.is_command and start.id and start.command:
+                    if start.id in seen:
+                        pending.pop(start.id, None)
+                    else:
+                        seen.add(start.id)
+                        pending[start.id] = (start.command, str(item.get("cwd") or launch.get("cwd") or ""))
+            completions: list[tuple[str, bool, dict]] = []
+            if ev.get("type") == "item.completed" and item.get("type") == "command_execution":
+                code = item.get("exit_code", item.get("exitCode"))
+                success = type(code) is int and code == 0 and item.get("status", "completed") == "completed"
+                completions.append((str(item.get("id") or ""), success, item))
+            elif ev.get("type") == "user":
+                message = ev.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                for block in content if isinstance(content, list) else []:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        completions.append((str(block.get("tool_use_id") or ""), block.get("is_error") is False, {}))
+            for iid, success, completion in completions:
+                matched = pending.pop(iid, None)
+                if not matched or not success:
+                    continue
+                command, cwd = matched
+                if completion.get("command", command) != command or completion.get("cwd", cwd) != cwd:
+                    continue
+                if not pathlib.Path(cwd).is_absolute():
+                    continue
+                if branch in _pushes_in_repo(command, cwd, repo):
+                    return {"basis": "successful-origin-push", "run": run, "log": log.name,
+                            "tool_id": iid, "command": command}
+    return {}
+
+
+def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: str) -> bool:
+    """Recover native ownership from successful saved commands, never PR names/authors/dates."""
     from . import cloud, store
     branch = str(info.get("headRefName") or "")
     if (not thread.get("cloud") or cloud.provider(thread) not in ("codex", "antigravity")
@@ -270,40 +400,28 @@ def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: 
             or re.match(r"^(?:main|master|staging|production|prod|release.*)$", branch, re.I)
             or not branch):
         return False
-    try:
-        created = datetime.fromisoformat(str(thread["created"]).replace("Z", "+00:00"))
-        dates = [info["createdAt"], *[c["committedDate"] for c in info["commits"]]]
-        if len(dates) < 2 or any(datetime.fromisoformat(d.replace("Z", "+00:00")) <= created for d in dates):
-            return False
-    except (KeyError, TypeError, ValueError):
-        return False
-    slug = re.search(r"(?:^|/)" + re.escape(tid) + r"(?:$|[-_/])", branch, re.I)
-    author = str((info.get("author") or {}).get("login") or "")
-    if not slug and not (login and author.casefold() == login.casefold()):
-        return False
+    proof = saved_push_evidence(tid, repo, branch)
     f = _file(tid)
-    if f is None:
+    if not proof or f is None:
         return False
-    basis = {"repo": repo, "pr": pr, "branch": branch, "head": info.get("headRefOid"),
-             "basis": "thread-slug" if slug else "authenticated-author", "author": author,
-             "thread_created": thread["created"], "pr_created": info["createdAt"], "commit_dates": dates[1:]}
+    basis = {"repo": repo, "pr": pr, "branch": branch, "head": info.get("headRefOid"), **proof}
     with _lock:
         if any(branch in _read(other) for other in _folder().glob("*.json") if other != f):
             return False
         names = [b for b in _read(f) if b != branch] + [branch]
         pushed = [b for b in _read_pushed(f) if b != branch] + [branch]
-        f.parent.mkdir(parents=True, exist_ok=True)
         try:
             old = json.loads(f.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             old = {}
         evidence = old.get("attributions", []) if isinstance(old, dict) else []
+        if not isinstance(evidence, list):
+            evidence = []
         new_evidence = basis not in evidence
         if new_evidence:
             evidence.append(basis)
-        tmp = f.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"branches": names[-MAX:], "pushed": pushed[-MAX:], "attributions": evidence[-MAX:]}, indent=2), encoding="utf-8")
-        tmp.replace(f)
+        if new_evidence or names != _read(f) or pushed != _read_pushed(f):
+            _write(f, names, pushed=pushed, attributions=evidence)
     if new_evidence:
         store.log_decision({"thread": tid, "decision": "cloud-branch-attributed", "source": "rule", **basis})
     return True

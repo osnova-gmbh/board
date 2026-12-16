@@ -15,6 +15,8 @@ def empty_option(s: str | None) -> bool:
 
 
 LABEL_MAX = 32
+DEFAULT_BUTTONS = 3
+MAX_BUTTONS = 6
 
 
 def button_label(raw: str) -> str:
@@ -73,6 +75,7 @@ def split_closing(text: str | None) -> str:
 
 def parse_summary(text):
     out: dict[str, Any] = {"options": []}
+    seen_labels: set[str] = set()
     # A paired claim feeds the same verification gates as the usual closing
     # lines. Preserve explicit contradictions, requests and outstanding work.
     markers = re.sub(r"(?i)(STATUS: *COMPLETE) +(?:/ +)?(?=REMAINING ORIGINAL WORK:)", r"\1\n", text or "")
@@ -109,6 +112,10 @@ def parse_summary(text):
                 continue
             if empty_option(label) or empty_option(msg):
                 continue
+            key = " ".join(label.split()).lower()
+            if key in seen_labels:
+                continue
+            seen_labels.add(key)
             out["options"].append({"label": label, "text": msg, "rec": not out["options"]})
             continue
         if re.fullmatch(r"GOAL REACHED\W*", u):
@@ -424,6 +431,67 @@ def lines_say_open(answer: str) -> str:
         return ""                     # "LEFT:" written with nothing after it says nothing is left (13 Dec)
     if not NOTHING_LEFT.match(left):
         return f"left: {short(left, 200)}" if left else "it has no LEFT line"
+    return ""
+
+
+# Non-standard status labels that explicitly report unfinished/blocked/failed work (never a formatting-only issue).
+NON_COMPLETE_STATUS = re.compile(
+    r"(?im)^[ \t>*_#-]*(?:(?:final|overall|task|thread|current|work)\s+)?(?:status|state|outcome|result|completion|verdict)"
+    r"\s*\*{0,2}\s*:\s*\*{0,2}\s*(?:in\s*progress|incomplete|partial|pending|blocked|failed|error|open|"
+    r"not\s+(?:done|complete|finished|ready)|waiting|paused|stopped)\b"
+)
+# Non-standard completion labels agents substitute for literal DONE / LEFT / GOAL REACHED (e.g. T608: "STATUS: COMPLETE").
+PARAPHRASED_COMPLETE = re.compile(
+    r"(?im)^[ \t>*_#-]*(?:"
+    r"(?:(?:final|overall|task|thread|work|delivery|pr)\s+)?(?:status|state|outcome|result|completion|verdict)"
+    r"\s*\*{0,2}\s*:\s*\*{0,2}\s*(?:complete(?:d)?|done|finished|resolved|ready|passed|pass|green|success(?:ful)?|all\s+done|goal\s+reached)\b"
+    r"|(?:remaining(?:\s+original)?(?:\s+work|\s+items?|\s+tasks?)?|open\s+(?:items?|work|tasks?)|blockers?|follow-?ups?)"
+    r"\s*\*{0,2}\s*:\s*\*{0,2}\s*(?:none|nothing|n/?a|-|0)\W*$"
+    r")"
+)
+# Complete-looking prose without literal closing lines (strict enough not to match short progress/lookup lines).
+COMPLETE_LOOKING = re.compile(
+    r"(?i)\b(?:"
+    r"all\s+(?:requested\s+|required\s+)?(?:changes|tasks|work|items|steps|fixes|tests|checks)\s+(?:are|have\s+been)\s+(?:now\s+)?(?:complete(?:d)?|done|finished|implemented|verified|passing|passed|green)"
+    r"|(?:implementation|fix|feature|change|update|migration|refactor|patch|pr)\s+is\s+(?:now\s+)?(?:complete(?:d)?|done|finished|verified|ready)"
+    r"|everything\s+is\s+(?:now\s+)?(?:complete(?:d)?|done|finished|implemented|verified|passing|green)"
+    r"|work\s+is\s+(?:now\s+)?(?:complete(?:d)?|done|finished)"
+    r"|task\s+complete(?:d)?|all\s+done|fully\s+(?:complete(?:d)?|implemented|verified)"
+    r")\b"
+)
+
+
+def closing_format_issue(answer: str, summary: str = "") -> str:
+    """Why an otherwise complete-looking answer needs a crisp 1-turn literal closing-line reminder; '' when it is
+    already accepted as finished, or when it actually has open work, a wait, a verification gap, or a user question."""
+    text = (answer or "").strip()
+    if not text or not not_finished(text, summary):
+        return ""
+    if verification_gap(text, summary) or ended_to_wait(text) or WAITS_ON_RUN.search(text[-400:]):
+        return ""
+    lines_err = lines_say_open(text)
+    if lines_err not in ("it doesn't say the goal is reached", "it has no LEFT line"):
+        return ""
+    if NON_COMPLETE_STATUS.search(text):
+        return ""
+    if (says_open(text, asks=False) or self_scoped(text) or asks_in_prose(blocking_part(text))
+            or NOT_YET_DONE.search(blocking_part(text)) or YOURS.search(blocking_part(text))
+            or note_says_open(text, summary)):
+        return ""
+    for line in text.splitlines():
+        if SUMMARY_LINE.match(line):
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            if labelled(sentence) in ("proof", "work", "ask"):
+                return ""
+    summ = parse_summary(text)
+    goal = (summ.get("goal_reached") or "").strip().lower()
+    if PARAPHRASED_COMPLETE.search(text):
+        return "uses a non-standard completion label without literal DONE:/LEFT:/GOAL REACHED: closing lines"
+    if goal.startswith("yes"):
+        return "has GOAL REACHED: yes without a literal LEFT: line"
+    if COMPLETE_LOOKING.search(text):
+        return "looks complete but omits literal DONE:/LEFT:/GOAL REACHED: closing lines"
     return ""
 
 

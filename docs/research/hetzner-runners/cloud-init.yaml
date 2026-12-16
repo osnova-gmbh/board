@@ -198,7 +198,7 @@ write_files:
           'length == 1
            and (.[0]
                 | .Driver == "bridge"
-                and (.EnableIPv6 // false) == false
+                and .EnableIPv6 == false
                 and .Options["com.docker.network.bridge.name"] == $br
                 and .Options["com.docker.network.bridge.enable_icc"] == "false"
                 and ((.IPAM.Config // []) | length == 1 and .[0].Subnet == $subnet)
@@ -346,6 +346,13 @@ write_files:
       : "${KEYHOLE_HOST_TOKEN:?KEYHOLE_HOST_TOKEN not set}"
       : "${RUNNER_IMAGE:?RUNNER_IMAGE must be pinned to an immutable @sha256 digest}"
 
+      # Accept a single HTTPS endpoint and a header-safe bearer token only.
+      if ! [[ "${KEYHOLE_JIT_URL}" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?/ops/v1/github/jitconfig$ &&
+              "${KEYHOLE_HOST_TOKEN}" =~ ^[a-zA-Z0-9._~+/-]+=*$ ]]; then
+        echo "ERROR: invalid Keyhole endpoint or token format" >&2
+        exit 1
+      fi
+
       if ! [[ "${RUNNER_IMAGE}" =~ @sha256:[0-9a-f]{64}$ ]]; then
         echo "ERROR: RUNNER_IMAGE must end with an immutable @sha256:<64-hex> digest (mutable tags forbidden)." >&2
         exit 1
@@ -367,7 +374,7 @@ write_files:
         'length == 1
          and (.[0]
               | .Driver == "bridge"
-              and (.EnableIPv6 // false) == false
+              and .EnableIPv6 == false
               and .Options["com.docker.network.bridge.name"] == $br
               and .Options["com.docker.network.bridge.enable_icc"] == "false"
               and ((.IPAM.Config // []) | length == 1 and .[0].Subnet == $subnet)
@@ -388,7 +395,7 @@ write_files:
         '{hostname: $host, slot: $slot}')"
 
       # Pass Bearer token via Bash builtin process-substitution FD (zero argv / /proc/pid/cmdline exposure).
-      JIT_RESP="$(curl -fsS --max-time 15 --proto '=https' --tlsv1.2 \
+      JIT_RESP="$(curl -q --noproxy '*' --globoff -fsS --max-time 15 --proto '=https' --tlsv1.2 \
         --config <(printf 'header = "Authorization: Bearer %s"\n' "${KEYHOLE_HOST_TOKEN}") \
         -H "Content-Type: application/json" \
         --data-binary "${REQ_PAYLOAD}" \

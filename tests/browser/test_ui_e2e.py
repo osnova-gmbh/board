@@ -1873,6 +1873,153 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         browser.close()
 
 
+def test_proposal_buttons_and_left_hand_shortcuts(tmp_path):
+    """Left-hand shortcuts A, S, D, Y/Z, X, C trigger accept/options 1..6 and never fire in editable controls."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    def six_opts(prefix):
+        return [
+            {"label": f"{prefix} primary", "text": f"{prefix}: run primary action", "rec": True},
+            {"label": f"{prefix} second", "text": f"{prefix}: run second action", "rec": False},
+            {"label": f"{prefix} third", "text": f"{prefix}: run third action", "rec": False},
+            {"label": f"{prefix} fourth", "text": f"{prefix}: run fourth action", "rec": False},
+            {"label": f"{prefix} fifth", "text": f"{prefix}: run fifth action", "rec": False},
+            {"label": f"{prefix} sixth", "text": f"{prefix}: run sixth action", "rec": False},
+        ]
+
+    state = {
+        "threads": {
+            "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "options": []},
+            "T911": {"id": "T911", "title": "QWERTZ Y test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick one of 6 paths", "options": six_opts("T911")},
+            "T912": {"id": "T912", "title": "QWERTY Z test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick one of 6 paths", "options": six_opts("T912")},
+            "T913": {"id": "T913", "title": "Slot S test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T913")},
+            "T914": {"id": "T914", "title": "Slot D test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T914")},
+            "T915": {"id": "T915", "title": "Slot X test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T915")},
+            "T916": {"id": "T916", "title": "Slot C test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T916")},
+            "T917": {"id": "T917", "title": "Slot A primary", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T917")[:3]},
+            "T918": {"id": "T918", "title": "Goal reached screens", "status": "need", "driver": "board", "run": "idle",
+                     "complete": True, "cwd": str(tmp_path), "updated": now, "needs": "the goal looks reached: accept as done",
+                     "options": six_opts("T918")[:3]},
+            "T919": {"id": "T919", "title": "Goal reached chat", "status": "need", "driver": "board", "run": "idle",
+                     "complete": True, "cwd": str(tmp_path), "updated": now, "needs": "the goal looks reached: accept as done",
+                     "options": six_opts("T919")[:2]},
+        },
+        "messages": [
+            {"id": f"m-{tid}", "thread": tid, "state": "answered", "at": now, "answeredAt": now,
+             "text": f"Task for {tid}",
+             "answer": (f"Finished {tid}.\nDONE: finished {tid}\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+                        if tid in ("T918", "T919") else f"Report for {tid}"),
+             "title": f"Summary {tid}",
+             "subtitle": f"Subtitle {tid}", "summary": f"Task: triage {tid}."}
+            for tid in ("T911", "T912", "T913", "T914", "T915", "T916", "T917", "T918", "T919")
+        ],
+        "permissions": [],
+    }
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
+
+    with server(tmp_path, reset=False, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+        page.goto("/#T911")
+        dock = page.locator("#scr-actions")
+        expect(dock).to_have_attribute("data-key", re.compile(r"^T911\|"))
+
+        # All 6 proposal buttons render with subtle left-hand key hints A, S, D, Y/Z, X, C.
+        btns = dock.locator(".scr-b")
+        expect(btns).to_have_count(6)
+        assert btns.locator(".kbd-hint").all_text_contents() == ["A", "S", "D", "Y/Z", "X", "C"]
+        capture(page, [], "proposal-shortcuts-screens.png", "screens")
+
+        # Q, W, E are intentionally unbound and must not fire any request.
+        sent_events = []
+        page.on("request", lambda req: sent_events.append(req.url) if "/api/send" in req.url or "/api/status" in req.url else None)
+        for key in ("q", "w", "e"):
+            page.keyboard.press(key)
+        page.wait_for_timeout(120)
+        assert not sent_events, f"Q/W/E should not trigger actions: {sent_events}"
+
+        # Typing inside #msg must NEVER trigger shortcuts.
+        msg_box = page.locator("#msg")
+        msg_box.click()
+        msg_box.type("asdyzxc")
+        expect(msg_box).to_have_value("asdyzxc")
+        assert not sent_events, f"Typing in #msg triggered shortcut: {sent_events}"
+        msg_box.fill("")
+        msg_box.evaluate("el => el.blur()")
+
+        # Focus inside a contenteditable element must also suppress shortcuts.
+        page.evaluate("""() => {
+            const ce = document.createElement('div');
+            ce.id = 'ce-guard';
+            ce.setAttribute('contenteditable', 'true');
+            document.body.appendChild(ce);
+            ce.focus();
+        }""")
+        page.keyboard.press("a")
+        page.wait_for_timeout(100)
+        assert not sent_events, f"Contenteditable triggered shortcut: {sent_events}"
+        page.evaluate("document.getElementById('ce-guard')?.remove()")
+
+        def open_card(tid):
+            page.locator(f'#rows [data-t="{tid}"] .row-name').click()
+            expect(dock).to_have_attribute("data-key", re.compile(rf"^{tid}\|"))
+
+        def press_and_verify_send(tid, key, expected_text):
+            open_card(tid)
+            with page.expect_response("**/api/send") as resp:
+                page.keyboard.press(key)
+            assert resp.value.status == 200
+            msgs = page.request.get("/api/state").json()["messages"]
+            assert any(m["thread"] == tid and m.get("text") == expected_text for m in msgs), (tid, key, expected_text)
+
+        # Verify Y (German QWERTZ) and Z (English QWERTY) BOTH trigger slot 4, plus A, S, D, X, C.
+        press_and_verify_send("T911", "y", "T911: run fourth action")
+        press_and_verify_send("T912", "z", "T912: run fourth action")
+        press_and_verify_send("T913", "s", "T913: run second action")
+        press_and_verify_send("T914", "d", "T914: run third action")
+        press_and_verify_send("T915", "x", "T915: run fifth action")
+        press_and_verify_send("T916", "c", "T916: run sixth action")
+        press_and_verify_send("T917", "a", "T917: run primary action")
+
+        # Complete thread in Screens: Accept is slot 0 (A) and fits cleanly; pressing A marks it done.
+        open_card("T918")
+        expect(dock.locator(".scr-b")).to_have_count(4)
+        assert dock.locator(".scr-b .kbd-hint").all_text_contents() == ["A", "S", "D", "Y/Z"]
+        assert_accept_text_fits(dock.locator(".accept-button"))
+        with page.expect_response("**/api/status") as resp:
+            page.keyboard.press("a")
+        assert resp.value.status == 200
+        assert page.request.get("/api/state").json()["threads"]["T918"]["status"] == "done"
+
+        # Chat view triage: A accepts when composer is not focused, and never fires while typing in #msg.
+        page.locator("#panel-view").click()
+        page.locator('#rows [data-t="T919"] .row-name').click()
+        quick = page.locator("#quick")
+        expect(quick).to_be_visible()
+        assert quick.locator(".button .kbd-hint").all_text_contents() == ["A", "S", "D"]
+        msg_box.click()
+        msg_box.type("a")
+        expect(msg_box).to_have_value("a")
+        assert page.request.get("/api/state").json()["threads"]["T919"]["status"] == "need"
+        msg_box.fill("")
+        msg_box.evaluate("el => el.blur()")
+        with page.expect_response("**/api/status") as resp:
+            page.keyboard.press("a")
+        assert resp.value.status == 200
+        assert page.request.get("/api/state").json()["threads"]["T919"]["status"] == "done"
+        browser.close()
+
+
 def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_path):
     """Parked 3-retry, outside outage, 10-continue brake, and non-done hold surface in Needs You;
     legitimate waitFor stays in Waiting; snooze moves to Waiting and wake/expiry returns to Needs You."""

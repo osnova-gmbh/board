@@ -139,11 +139,30 @@ class Refused(Base):
         self.own["T9"] = frozenset({"feat/other-thread"})
         self.no("not this thread's own")
 
+    def test_missing_native_evidence_gives_an_actionable_fail_closed_remedy(self):
+        store.state["threads"]["T9"].update(engine="codex", cloudToolEvents=False, cloudSid="remote-session")
+        self.own["T9"] = frozenset()
+        self.no("not this thread's own")
+        reason = cloudmerge.refusal("T9", "osnova-gmbh/board", 12, SHA)[0]
+        for text in ("same thread", "fresh feature branch", "user's choice", "do not replay commands"):
+            self.assertIn(text, reason)
+
     def test_main_is_nobodys_own_branch_and_a_fork_is_not_either(self):
         self.pr["headRefName"] = "main"
         self.own["T9"] = frozenset({"main"})
         self.no("not this thread's own")
         self.pr.update(headRefName="feat/mine", isCrossRepository=True)
+        self.no("not this thread's own")
+
+    def test_all_protected_and_shared_branches_refuse_even_with_a_record(self):
+        for branch in ("main", "master", "staging", "production", "prod", "release", "release/1", "release-1"):
+            with self.subTest(branch=branch):
+                self.pr["headRefName"] = branch
+                self.own["T9"] = frozenset({branch})
+                self.no("not this thread's own")
+        self.pr["headRefName"] = "shared/team"
+        self.own["T9"] = frozenset()
+        self.own["T7"] = frozenset({"shared/team"})
         self.no("not this thread's own")
 
     def test_a_pull_request_into_staging_is_not_merged(self):

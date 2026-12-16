@@ -224,10 +224,15 @@ def offer() -> None:
 
 
 def can_intake(o: dict[str, Any]) -> bool:
-    """Only a healthy local Claude session can run the parallel lane."""
+    """Parallel intake runs for a healthy local Claude session (forked or fresh), and as an independent fresh run
+    for a healthy local Codex, Antigravity or Pi ORCH run when the main run cannot take live steering."""
     engine = engines.engine_of(o)
-    return (not o.get("cloud") and engine == engines.CLAUDE
-            and not continuity.is_out(engine) and not agents.engine_missing(engine))
+    if o.get("cloud"):
+        return False
+    if engine != engines.CLAUDE:
+        if engine not in (engines.CODEX, engines.ANTIGRAVITY, engines.PI) or steer.can_steer("ORCH", o):
+            return False
+    return not continuity.is_out(engine) and not agents.engine_missing(engine)
 
 
 def due(now_s: float | None = None) -> list[dict[str, Any]]:
@@ -382,7 +387,8 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
         o = store.state["threads"]["ORCH"]
         if not can_intake(o):
             raise RuntimeError("ORCH no longer supports parallel intake")
-        driver = engines.get(engines.engine_of(o))
+        eng = engines.engine_of(o)
+        driver = engines.get(eng)
         lane = box()
         main_run = str(o.get("runId") or "")
         if lane.get("mainRun") != main_run:     # a new main run: the earlier intake notes start fresh
@@ -397,23 +403,41 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
         text = (context_note(o, main_msg, forked=bool(src)) + "\n\n" + orch.board_view() + "The new messages:\n\n"
                 + run_text(lead))
         # a fallback run goes on in the intake conversation of the main run it started in (as before the fork)
-        t = dict(o, ccid="" if src else lane.get("ccid") or "")
+        t = dict(o, ccid="" if (src or eng != engines.CLAUDE) else lane.get("ccid") or "", steering=False)
+        for sf in ("codex_sid", "agy_sid", "pi_sid"):
+            t.pop(sf, None)
         cur = running()
         if cur is not None:
             cur["fork"] = src[:8] if src else ""
-    if src:
-        store.log_decision({"thread": "ORCH", "decision": "intake-fork", "source": "rule", "lane": "intake", "run": rid,
-                            "from": src, "reason": "the intake run starts as a fork of the main run's conversation"})
-        args = driver.args("ORCH", t, text, rid, resume=False, fork_from=src)
+            cur["engine"] = eng
+    env = runs.agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
+    prompt: str | None = text
+    if eng == engines.CLAUDE:
+        if src:
+            store.log_decision({"thread": "ORCH", "decision": "intake-fork", "source": "rule", "lane": "intake", "run": rid,
+                                "from": src, "reason": "the intake run starts as a fork of the main run's conversation"})
+            args = driver.args("ORCH", t, text, rid, resume=False, fork_from=src)
+        else:
+            if fork:
+                store.log_decision({"thread": "ORCH", "decision": "intake-fork-fallback", "source": "rule", "lane": "intake",
+                                    "run": rid, "reason": why + ": the intake run is a separate fresh run"})
+            args = driver.args("ORCH", t, text, rid, resume=bool(t["ccid"]))
     else:
         if fork:
             store.log_decision({"thread": "ORCH", "decision": "intake-fork-fallback", "source": "rule", "lane": "intake",
                                 "run": rid, "reason": why + ": the intake run is a separate fresh run"})
-        args = driver.args("ORCH", t, text, rid, resume=bool(t["ccid"]))
+        from .engines.base import RunContext
+        rules = "" if engines.caps(eng).system_prompt else runs.rules_in_message("ORCH", t)
+        plan = driver.plan_run(RunContext("ORCH", t, lead, rid, text, rules=rules))
+        if plan.exe:
+            refused = config.refused_exe(plan.exe)
+            if refused:
+                raise RuntimeError(refused)
+        args, prompt = plan.args, plan.prompt
+        env.update(plan.env)
     log_path = config.LOGS / f"{LANE}-{rid}.jsonl"
     facts = runs.launch_facts(args)
-    p = runs.spawn(args, o.get("cwd") or str(config.HERE), log_path,
-                   runs.agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000)), text)
+    p = runs.spawn(args, o.get("cwd") or str(config.HERE), log_path, env, prompt)
     _proc["p"] = p
     with store.lock:                           # first: its first question can come before the ledger line below is written
         cur = running()
@@ -424,7 +448,7 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
     guard = threading.Timer(MAX_S, overdue, args=(rid, p))     # a run that hangs never keeps its messages
     guard.daemon = True
     guard.start()
-    threading.Thread(target=read, args=(rid, msgs, p.pid, log_path), daemon=True).start()
+    threading.Thread(target=read, args=(rid, msgs, p.pid, log_path), daemon=True, name=f"intake-read-{rid}").start()
 
 
 def overdue(rid: str, p: Any) -> None:
@@ -453,26 +477,45 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
             continue
         if not isinstance(ev, dict):
             continue
-        said = [e for e in events.read(ev) if e.kind in ("say", "work") and e.data["main"] and e.text]
-        if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
+        ty = ev.get("type")
+        if ty == "board.finished":
+            break
+        if ty == "thread.started" and ev.get("thread_id"):
+            seen = str(ev["thread_id"])
+            continue
+        if ty == "turn.failed":
+            errored = True
+            if not final and ev.get("error"):
+                final = str(ev["error"])
+            continue
+        parsed = events.read(ev)
+        said = [e for e in parsed if e.kind in ("say", "work") and e.data.get("main") and e.text]
+        if (ty == "assistant" and not ev.get("parent_tool_use_id")) or said:
             for e in said:
                 live.append(e.text)
+                if e.kind == "say" and e.data.get("final"):
+                    final = e.text
             with store.lock:
                 lead["live"] = "\n".join(live)[-4000:]
             store.save_soon()
-        else:
-            for e in events.read(ev):                    # the same for every engine's lines (board/engines/events.py)
-                if e.kind == "turn_end":
-                    final, cost, sid = e.data["final"], e.data["cost"], e.data["session"]
-                    errored, used = e.data["is_error"], e.data["usage"]
-                elif e.kind == "init":
-                    usage.seen(rid, ev)                  # the model Claude says it runs on
-                    seen = e.data["session"]
-                    if forked and seen:
-                        with store.lock:                 # kept, so a restart of the board can still drop its copy
-                            cur = running()
-                            if cur is not None and cur.get("run") == rid:
-                                cur["forkSid"] = seen
+        for e in parsed:                    # the same for every engine's lines (board/engines/events.py)
+            if e.kind == "turn_end":
+                final, cost, sid = e.data["final"], e.data["cost"], e.data["session"]
+                errored, used = e.data["is_error"], e.data["usage"]
+            elif e.kind == "turn_usage":
+                if e.data.get("usage") is not None:
+                    used = e.data["usage"]
+                if e.data.get("cost") is not None:
+                    cost = e.data["cost"]
+            elif e.kind == "init":
+                usage.seen(rid, ev)                  # the model Claude says it runs on
+                seen = e.data["session"]
+                if forked and seen:
+                    with store.lock:                 # kept, so a restart of the board can still drop its copy
+                        cur = running()
+                        if cur is not None and cur.get("run") == rid:
+                            cur["forkSid"] = seen
+    sid = sid or seen
     usage.record_end(rid, {"state": "failed" if final is None or errored else "answered", "cost": cost})
     try:
         finish(rid, msgs, final, cost, sid, errored, used)
@@ -554,7 +597,7 @@ def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, s
         lane = box()
         cur = lane.pop("cur", None) or {}
         _proc.pop("p", None)
-        if sid and not cur.get("fork"):
+        if sid and not cur.get("fork") and cur.get("engine", engines.CLAUDE) == engines.CLAUDE:
             lane["ccid"] = sid                           # a separate run: the next one goes on from here (a fork is dropped)
         reported = cost
         if cur.get("fork") and isinstance(cost, (int, float)):
