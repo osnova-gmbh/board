@@ -19,7 +19,7 @@ import json
 import pathlib
 import re
 
-from . import agents, engines, orders, store
+from . import agents, engines, fence, orders, store
 
 
 def engine_of(t) -> str:
@@ -185,8 +185,11 @@ def steer_into(t, m):
     f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
     ref = orders.ensure(m)
     principal = m.get("principal") or "unknown"
-    text = (steered_text(m["text"], mid=ref) if principal == "user" else
-            f"From {principal} (no user consent). Reply with {mark(ref)}\n\n{m['text']}")
+    if principal == "user":
+        text = steered_text(m["text"], mid=ref)
+    else:
+        body = fence.clean(m["text"], fence.new_marker())
+        text = f"From {principal} (no user consent). Reply with {mark(ref)}\n\n{body}"
     f.write_text(json.dumps({"id": m["id"], "text": text,
                              "skills": agents.skill_refs(t, m["text"])}), encoding="utf-8")
 

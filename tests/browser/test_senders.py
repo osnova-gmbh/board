@@ -31,12 +31,12 @@ def test_senders(tmp_path, width):
                          needs="Check the notes", run="idle", updated="2026-01-01T00:00:00Z") for tid in ("ORCH", "T832")}
     threads["ORCH"]["kind"] = "orch"
     db.write_state(dict(threads=threads, permissions=[], messages=[
-        dict(id="order", thread="ORCH", state="answered", at="2026-01-01T08:30:00Z", text="Check orders",
-             decider="orchestrator", ref="abcd", answer="OK."),
-        dict(id="engine", thread="ORCH", state="answered", at="2026-01-01T08:31:00Z", text="Check decisions",
-             decider="engine", by_orch=True, ref="efgh", answer="OK."),
-        dict(id="old", thread="ORCH", state="answered", at="2026-01-01T08:35:00Z", text=note, answer="Recorded."),
-        dict(id="lost", thread="ORCH", state="answered", at="2026-01-01T08:36:00Z", text="Unmarked", answer="OK.")]))
+        dict(id="order", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:30:00Z", text="Check orders",
+             decider="orchestrator", ref="abcd", summary="OK.", answer="OK."),
+        dict(id="engine", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:31:00Z", text="Check decisions",
+             decider="engine", by_orch=True, ref="efgh", summary="OK.", answer="OK."),
+        dict(id="old", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:35:00Z", text=note, summary="Recorded.", answer="Recorded."),
+        dict(id="lost", thread="ORCH", state="answered", answeredAt="2026-01-01T08:37:00Z", at="2026-01-01T08:36:00Z", text="Unmarked", summary="OK.", answer="OK.")]))
     with server(tmp_path, claude=tmp_path / "absent") as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         ctx = browser.new_context(base_url=url, viewport={"width": width, "height": 900}, record_video_dir=OUT / "sender-videos")

@@ -250,6 +250,8 @@ def history_page(t, before="", limit=40):
                 if relevant:
                     starts[cid] = min(m.get("at", "") for m in relevant)
             for m in relevant:
+                if not m.get("principal"):
+                    m["principal"] = senders.legacy(m)
                 records[str(m["id"])] = m
     for m in live:
         if m.get("thread") == t["id"]:
@@ -296,6 +298,7 @@ def history_page(t, before="", limit=40):
                 ident = "conversation:" + str(e.get("uuid") or hashlib.sha256(
                     (str(cid) + line).encode()).hexdigest())
                 records[ident] = {"id": ident, "thread": t["id"], "at": at, "answeredAt": at,
+                                  "principal": "unknown", "answerPrincipal": "agent:claude",
                                   "state": "answered", "summary": "",
                                   "text": text if e["type"] == "user" else "",
                                   "answer": text if e["type"] == "assistant" else ""}

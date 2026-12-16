@@ -622,9 +622,11 @@ def _steer_replies(tid, pairs, live, msg, in_report=()):
         sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
         if sm and sm["thread"] == tid and not sm.get("reply"):   # a log read again after a restart: kept as it was
             sm.update(reply=reply, repliedAt=store.now())
+            if msg.get("answerPrincipal"):
+                sm["answerPrincipal"] = msg["answerPrincipal"]
             if mid in in_report:
                 sm["replyIn"] = msg["id"]
-            live.append("· it replied to your message")
+            live.append("· it replied to your message" if sm.get("principal") == "user" else "· it replied to a message")
             msg["live"] = "\n".join(live)[-4000:]
 
 

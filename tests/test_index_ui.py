@@ -678,7 +678,7 @@ class BoardSentMessages(unittest.TestCase):
     def test_the_conversation_draws_them_as_one_muted_line(self):
         self.assertIn("const fromBoard=boardSent(m);", PAGE)
         self.assertIn('<div class="message board"><details data-full="${esc(m.id)}:board"', PAGE)
-        self.assertIn('<summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)}', PAGE)
+        self.assertIn('<summary><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}</span> ${esc(fromBoard)}', PAGE)
         # checked before the orchestrator's and the user's own boxes, so neither label reaches it
         self.assertLess(PAGE.index("if(fromBoard){"), PAGE.index("} else if(m.by_orch){"))
         self.assertRegex(CSS, r"\.message\.board\{")
@@ -1457,7 +1457,7 @@ class Screens(unittest.TestCase):
             self.assertNotIn(title, ["your call", "goal reached", "your next step", "permission needed", "working now", "thread done"])
         self.assertEqual(got[0][0], "two ways")                             # T1's answer has a generated title
         self.assertIn('<h2 class="scr-h">${esc(s.title)}</h2>', PAGE)
-        self.assertIn('<span class="scr-n">${esc(s.tag)}</span>', PAGE)   # where it stands: the small line above
+        self.assertEqual(self.ask(self.state() + "console.log(JSON.stringify(scrOf(S.threads.T1).author));"), "agent")   # where it stands: the small line above
 
     def test_one_to_five_buttons_at_most_one_preselected_and_the_chat_only_when_alone(self):
         # 13 Dec: "open the chat" on every card was noise; the thread's id at the card's top opens the chat

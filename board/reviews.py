@@ -309,7 +309,7 @@ def spawn_review(tid, msg, kind):
             f"{kind} review of {tid} — {t.get('title') or tid} ({repo})",
             f"independent {kind} review of {tid}: {t.get('title', '')}", t["cwd"], publish,
             f"{kind} review for {tid} · {pathlib.Path(t['cwd']).name}",
-            msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "asked by you on the board"},
+            msg_flags={"review": kind, "orch_reason": msg.get("orch_reason") or "requested on the board"},
             kind="review", spawned_by=tid, reviewOf=tid, reviewKind=kind, reviewLevel=level, reviewSeen=seen, visionReview=kind == "quality" and bool(seen.get("uiFiles")),
             reviewClaim=key, start_when=wait, on_created=configure,
             **({"reviewRecheck": msg["reviewRecheck"]} if msg.get("reviewRecheck") else {}),

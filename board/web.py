@@ -317,8 +317,9 @@ class H(BaseHTTPRequestHandler):
 
     def _browser(self) -> bool:
         """Check the socket owner as well as same-origin browser metadata."""
-        return (self.headers.get("Sec-Fetch-Site") == "same-origin"
-                and peers.browser_peer(self.client_address[1], config.PORT))
+        address = self.server.server_address
+        return (isinstance(address, tuple) and self.headers.get("Sec-Fetch-Site") == "same-origin"
+                and peers.browser_peer(self.client_address[1], int(address[1])))
 
     def _message_flags(self, body: dict[str, Any], who: str | None, tid: str = "") -> dict[str, Any]:
         if self._relayed:
@@ -1917,7 +1918,7 @@ class H(BaseHTTPRequestHandler):
                 if not t or tid == "ORCH":
                     return self._json(400, {"error": "unknown thread"})
                 old, t["title"] = t.get("title", ""), title
-            store.log_decision({"thread": tid, "decision": "renamed", "source": "user" if self._page_or_supervisor() else "agent",
+            store.log_decision({"thread": tid, "decision": "renamed", "source": self._creator() if self._page_or_supervisor() else "agent",
                                 "message": textrules.short(f"{old} -> {title}", 160)})
             store.save_and_push()
             return self._json(200, {"ok": True})

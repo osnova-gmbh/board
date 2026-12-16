@@ -41,7 +41,7 @@ import time
 import uuid
 from typing import Any
 
-from . import agents, config, continuity, engines, orch, peers, runs, steer, store, summaries, textrules, usage
+from . import agents, config, continuity, engines, fence, orch, peers, runs, steer, store, summaries, textrules, usage
 from .engines import events
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
@@ -126,8 +126,8 @@ def run_text(m: dict[str, Any]) -> str:
     if m.get("merged"):
         return joined_text(members(m))
     if m.get("relay"):         # one message, but not typed on the page: said so, as in a merged run
-        return (f"Supervisor ({m['relay']}), no user consent:"
-                f"\n\n{m.get('text') or ''}")
+        body = fence.clean(m.get("text"), fence.new_marker())
+        return f"Supervisor ({m['relay']}), no user consent:\n\n{body}"
     return str(m.get("text") or "")
 
 def plan_from_user(m: dict[str, Any]) -> bool:
