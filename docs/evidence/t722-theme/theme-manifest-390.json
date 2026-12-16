@@ -1,8 +1,8 @@
 {
-  "revision": "8d0e0938358a6e5ee1ca5ac4daa9110ec8b4f3f2",
-  "url": "http://127.0.0.1:39635",
+  "revision": "64421ccc0784b3bd4b054044c901661187ccbbfd",
+  "url": "http://127.0.0.1:50503",
   "browser": "156.0.8078.79",
-  "data": "/tmp/pytest-of-agent/pytest-19/test_theme_surfaces_and_persis1",
+  "data": "/tmp/pytest-of-agent/pytest-21/test_theme_surfaces_and_persis1",
   "settings": {
     "ci_watch": false
   },
@@ -3434,7 +3434,7 @@
     },
     {
       "selector": "fv-where",
-      "text": "the thread's folder \u00b7 12/16/2026, 1:36:12 AM",
+      "text": "the thread's folder \u00b7 12/16/2026, 2:13:46 AM",
       "ink": [
         181,
         187,
@@ -7273,111 +7273,6 @@
       "ratio": 10.395
     },
     {
-      "selector": "scr-name",
-      "text": "Validate migration 508 against the archived customer reports including",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "scr-sub",
-      "text": "Which reporting period should we publish?",
-      "ink": [
-        240,
-        179,
-        149
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 10.618
-    },
-    {
-      "selector": "",
-      "text": "Report T508/4 verified. Invoice 0508-4-0: checked 25 entries, includin",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0508-4-1: checked 26 entries, including a 1633.01 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "Invoice 0508-4-2: checked 27 entries, including a 1634.02 EUR adjustme",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "scr-b primary",
-      "text": "continue",
-      "ink": [
-        13,
-        15,
-        13
-      ],
-      "bg": [
-        155,
-        201,
-        172
-      ],
-      "ratio": 10.395
-    },
-    {
-      "selector": "scr-b",
-      "text": "Publish",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        34,
-        44,
-        36
-      ],
-      "ratio": 12.879
-    },
-    {
       "selector": "tab-runs",
       "text": "runs",
       "ink": [
@@ -8384,7 +8279,7 @@
     },
     {
       "selector": "nt-cwd",
-      "text": "/tmp/pytest-of-agent/pytest-19/theme-work-3900",
+      "text": "/tmp/pytest-of-agent/pytest-21/theme-work-3900",
       "ink": [
         243,
         242,
@@ -8459,7 +8354,7 @@
     },
     {
       "selector": "",
-      "text": "compare with \nPrevious period",
+      "text": "Compare with \nPrevious period",
       "ink": [
         243,
         242,
@@ -8474,7 +8369,7 @@
     },
     {
       "selector": "",
-      "text": "2026-12-09 01:36 \u2013 2026-12-16 01:36 utc",
+      "text": "2026-12-09 02:14 \u2013 2026-12-16 02:14 UTC",
       "ink": [
         181,
         187,
@@ -8489,7 +8384,7 @@
     },
     {
       "selector": "",
-      "text": "cost per clean merged pr\n\u2014\nnot measured",
+      "text": "Cost per clean merged PR\n\u2014\nNot measured",
       "ink": [
         243,
         242,
@@ -8504,112 +8399,7 @@
     },
     {
       "selector": "",
-      "text": "cost per clean merged pr\n\u2014\nnot measured",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "\u2014",
-      "ink": [
-        155,
-        201,
-        172
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 10.395
-    },
-    {
-      "selector": "",
-      "text": "not measured",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 9.798
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 9.798
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 9.798
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 9.798
-    },
-    {
-      "selector": "",
-      "text": "first-pass green\n\u2014\nnot measured",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        13,
-        15,
-        13
-      ],
-      "ratio": 17.157
-    },
-    {
-      "selector": "",
-      "text": "first-pass green\n\u2014\nnot measured",
+      "text": "Cost per clean merged PR\n\u2014\nNot measured",
       "ink": [
         243,
         242,
@@ -8639,7 +8429,7 @@
     },
     {
       "selector": "",
-      "text": "not measured",
+      "text": "Not measured",
       "ink": [
         181,
         187,
@@ -8699,7 +8489,7 @@
     },
     {
       "selector": "",
-      "text": "decisions per thread\n2 /thread\n+1 /thread vs previous",
+      "text": "First-pass green\n\u2014\nNot measured",
       "ink": [
         243,
         242,
@@ -8714,7 +8504,112 @@
     },
     {
       "selector": "",
-      "text": "decisions per thread\n2 /thread\n+1 /thread vs previous",
+      "text": "First-pass green\n\u2014\nNot measured",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "\u2014",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "",
+      "text": "Not measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "Decisions per thread\n2 /thread\n+1 /thread vs previous",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Decisions per thread\n2 /thread\n+1 /thread vs previous",
       "ink": [
         243,
         242,
@@ -8804,7 +8699,7 @@
     },
     {
       "selector": "",
-      "text": "rework share\n0%\n0 pp vs previous",
+      "text": "Rework share\n0%\n0 pp vs previous",
       "ink": [
         243,
         242,
@@ -8819,7 +8714,7 @@
     },
     {
       "selector": "",
-      "text": "rework share\n0%\n0 pp vs previous",
+      "text": "Rework share\n0%\n0 pp vs previous",
       "ink": [
         243,
         242,
@@ -8909,7 +8804,7 @@
     },
     {
       "selector": "",
-      "text": "leading quality \u00b7 9 measures",
+      "text": "Leading quality \u00b7 9 measures",
       "ink": [
         243,
         242,
@@ -9329,7 +9224,7 @@
     },
     {
       "selector": "",
-      "text": "delivery \u00b7 6 measures",
+      "text": "Delivery \u00b7 6 measures",
       "ink": [
         243,
         242,
@@ -9614,7 +9509,7 @@
     },
     {
       "selector": "",
-      "text": "time-based cycle & velocity",
+      "text": "Time-based cycle & velocity",
       "ink": [
         243,
         242,
@@ -9626,51 +9521,6 @@
         9
       ],
       "ratio": 17.606
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 17.606
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
     },
     {
       "selector": "",
@@ -10426,51 +10276,6 @@
       "selector": "",
       "text": "",
       "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 17.606
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 17.606
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
         181,
         187,
         175
@@ -10516,16 +10321,16 @@
       "selector": "",
       "text": "",
       "ink": [
-        181,
-        187,
-        175
+        243,
+        242,
+        236
       ],
       "bg": [
         9,
         11,
         9
       ],
-      "ratio": 10.054
+      "ratio": 17.606
     },
     {
       "selector": "",
@@ -10696,21 +10501,6 @@
       "selector": "",
       "text": "",
       "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 17.606
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
         181,
         187,
         175
@@ -10736,81 +10526,6 @@
         9
       ],
       "ratio": 17.606
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
-    },
-    {
-      "selector": "",
-      "text": "tokens & generation",
-      "ink": [
-        243,
-        242,
-        236
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 17.606
-    },
-    {
-      "selector": "",
-      "text": "",
-      "ink": [
-        181,
-        187,
-        175
-      ],
-      "bg": [
-        9,
-        11,
-        9
-      ],
-      "ratio": 10.054
     },
     {
       "selector": "",
@@ -10874,7 +10589,37 @@
     },
     {
       "selector": "",
-      "text": "how the numbers are counted",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
       "ink": [
         243,
         242,
@@ -10919,7 +10664,157 @@
     },
     {
       "selector": "",
-      "text": "filter work",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "Tokens & generation",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "How the numbers are counted",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "Filter work",
       "ink": [
         243,
         242,
@@ -11608,6 +11503,6 @@
       "ratio": 17.157
     }
   ],
-  "video": "theme-videos/page@03789ecb902364aa90aaf55cbabefa90.webm",
+  "video": "theme-videos/page@c06e22a16c32ea636b1065b504006cde.webm",
   "errors": []
 }

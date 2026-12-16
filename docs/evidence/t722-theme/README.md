@@ -18,7 +18,7 @@ The toggle inherits the Settings button's height, border and hover background: 4
 
 ## Live evidence
 
-[Manifest and asset hashes](manifest.json), [desktop measurements](theme-manifest-1440.json), [phone measurements](theme-manifest-390.json), and [light comparison](light-baseline-comparison.json) record the tested assets and results. The UAT application revision is `8d0e0938358a6e5ee1ca5ac4daa9110ec8b4f3f2`, based on merged main `a628a3b6`. The subsequent commit retaining this evidence does not change application assets.
+[Manifest and asset hashes](manifest.json), [desktop measurements](theme-manifest-1440.json), [phone measurements](theme-manifest-390.json), and [light comparison](light-baseline-comparison.json) record the tested assets and results. The UAT application revision is `64421ccc0784b3bd4b054044c901661187ccbbfd`, based on merged main `97b02cc0`. The subsequent commit retaining this evidence does not change application assets.
 
 The 56 untouched viewport screenshots cover 14 views in both palettes at both requested sizes: main table, batches, snooze menu, permission/chat/code, file reader, Screens, Settings menu, all four Settings tabs, New Thread, Stats overview and Stats chart. Contact sheets provide an index; full-size originals accompany them.
 
@@ -58,7 +58,7 @@ BOARD_POLICY=strict python -m pytest tests --ignore=tests/browser -q -p no:cache
 BOARD_CHROMIUM=/usr/bin/chromium BOARD_UAT_OUT=/tmp/t722-uat BOARD_RECORD_UAT=1 python -m pytest tests/browser/ -vs
 ```
 
-The non-browser result was **3817 passed, 4736 subtests passed**, with two existing Windows-only skips (access lists and file sharing) and six existing `KnownGaps` policy xfails. The full browser result was **29 passed**, including both final theme viewports and current main's new file-reader, full-history and Decisions-preset trials. Strict policy telemetry ran nine tests successfully. Local Chromium was `156.0.8078.79`; Python was 3.12. Playwright's download hosts were denied by the VM network policy, so the existing Chromium and FFmpeg binaries were used successfully. CI installs its own supported browser.
+The non-browser result was **3841 passed, 4736 subtests passed**, with two existing Windows-only skips (access lists and file sharing) and six existing `KnownGaps` policy xfails. The full browser result was **31 passed**, including both final theme viewports and current main's new file-reader, full-history and Decisions-preset trials. Strict policy telemetry ran nine tests successfully. Local Chromium was `156.0.8078.79`; Python was 3.12. Playwright's download hosts were denied by the VM network policy, so the existing Chromium and FFmpeg binaries were used successfully. CI installs its own supported browser.
 
 The first full run exposed obsolete light-only source assumptions; those were replaced with behavioral coverage rather than skipped. After main changed during verification, the stale rerun was stopped, current main was merged, additive conflicts were resolved, and the complete suites were rerun. No current failure was silently skipped.
 

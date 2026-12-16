@@ -1,15 +1,15 @@
 {
-  "video": "theme-videos/page@03789ecb902364aa90aaf55cbabefa90.webm",
+  "video": "theme-videos/page@c06e22a16c32ea636b1065b504006cde.webm",
   "local_output": "/tmp/t722-uat",
-  "duration_seconds": 19.16,
+  "duration_seconds": 23.32,
   "review_timestamps_seconds": [
     0.5,
-    3.1,
-    5.7,
-    8.3,
-    10.9,
-    13.5,
-    16.1,
-    18.7
+    3.7,
+    6.9,
+    10.1,
+    13.3,
+    16.4,
+    19.6,
+    22.8
   ]
 }
