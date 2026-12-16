@@ -1068,3 +1068,64 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("viewport", [(1440, 900), (390, 844), (1440, 600)])
+def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
+    """Real server, reload, keyboard and horizontal scrolling honor the Screens contract."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    threads = {
+        "ORCH": {"id": "ORCH", "kind": "orch", "title": "Orchestrator", "status": "need",
+                 "driver": "board", "run": "idle", "hold": {"by": "user", "why": "isolated browser trial"}},
+    }
+    for i in range(1, 4):
+        threads[f"T{i}"] = {"id": f"T{i}", "title": f"Card {i}", "status": "need", "driver": "board",
+                             "run": "idle", "updated": stamp, "needs": "Choose the next step",
+                             "options": [{"label": "Keep waiting", "text": "Keep waiting", "rec": True}]}
+    threads["T3"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
+    messages = [{"id": "long", "thread": "T2", "state": "answered", "text": "Read report", "at": stamp,
+                 "answeredAt": stamp, "answer": "Long report.\n" + "Verified detailed evidence.\n" * 200}]
+    (tmp_path / "state.json").write_text(json.dumps({"threads": threads, "messages": messages,
+                                                    "permissions": [], "orchRounds": {"on": False}}), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": viewport[0], "height": viewport[1]}, has_touch=True)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto("/")
+        feed = page.locator("#scr-feed")
+        dock = page.locator("#scr-actions")
+        msg = page.locator("#msg")
+        expect(feed.locator(".scr")).to_have_count(3)
+        for reload in range(2):
+            if reload:
+                page.reload()
+                expect(feed.locator(".scr")).to_have_count(3)
+            expect(page.locator(".scr-nav, #scr-pos, [data-scr-step], .scr.end")).to_have_count(0)
+            expect(feed.locator('[data-scr-open="T3"]')).to_have_count(0)
+            expect(feed.locator(".scr-acts, [data-scr-act]")).to_have_count(0)
+            feed.press("Home")
+            feed.press("ArrowRight")
+            expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
+            height = msg.bounding_box()["height"]
+            assert height == (56 if viewport[1] <= 640 else 64)
+            msg.fill("one\ntwo\nthree\nfour\nfive\nsix")
+            assert msg.bounding_box()["height"] == height
+            x = dock.locator("button").first.bounding_box()["x"]
+            feed.evaluate("el => el.scrollTo({left: el.clientWidth * 2, behavior: 'instant'})")
+            expect(dock).to_have_attribute("data-key", feed.locator(".scr").last.get_attribute("data-key"))
+            assert msg.bounding_box()["height"] == height
+            assert dock.locator("button").first.bounding_box()["x"] == x
+            details = feed.locator(".scr").last.locator(".scr-full")
+            details.locator("summary").click()
+            assert msg.bounding_box()["height"] == height
+            for _ in range(3):
+                feed.press("ArrowRight")
+            page.mouse.move(feed.bounding_box()["x"] + 50, feed.bounding_box()["y"] + 50)
+            page.mouse.wheel(800, 0)
+            expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
+            expect(page.locator("#panel-view")).to_have_attribute("data-view", "chat")
+            assert page.evaluate("localStorage.getItem('board.view')") != "chat"
+            assert msg.bounding_box()["height"] == height
+        assert not errors, errors
+        browser.close()

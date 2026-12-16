@@ -1201,7 +1201,7 @@ class Screens(unittest.TestCase):
     HELP = "\n".join(["const fetched={}, olderAutoTried=new Set(); let view=\"chat\",scrPin=null,sel=null;", func("threadMsgs"), const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
                       const("scrSnoozedAway"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
-                      func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart")])
+                      func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), func("scrButtons"), const("scrStart")])
 
     def ask(self, body):
         return run(self.HELP + "\n" + body)
@@ -1490,7 +1490,7 @@ class Screens(unittest.TestCase):
     def test_a_permission_card_preselects_the_chat_never_allow(self):
         # opening the screens focuses the deck and enter clicks the preselected button: a stray enter must not
         # approve the agent's command
-        got = self.ask(self.state() + "const s=scrOf(S.threads.T3); console.log(JSON.stringify([s.kind, s.acts.map(a=>[a.label,!!a.primary]), scrHtml({...s,state:'open'},0,1,'')]));")
+        got = self.ask(self.state() + "const s=scrOf(S.threads.T3); console.log(JSON.stringify([s.kind, s.acts.map(a=>[a.label,!!a.primary]), scrHtml({...s,state:'open'},0,1,'')+scrButtons({...s,state:'open'})]));")
         kind, acts, html = got
         self.assertEqual(kind, "perm")
         self.assertEqual(acts, [["allow", False], ["always allow commands", False], ["don't allow", False], ["open the chat", True]])
@@ -1512,7 +1512,7 @@ class Screens(unittest.TestCase):
                        "const f0=scrFeed(Object.values(S.threads),done,seen), s=f0[1];"
                        "done.set(s.key,{...s,chosen:0});"
                        "S.threads.T2.run='running';"                     # the thread works on the answer
-                       "const f1=scrFeed(Object.values(S.threads),done,seen), h=scrHtml(f1[1],1,f1.length,'');"
+                       "const f1=scrFeed(Object.values(S.threads),done,seen), h=scrHtml(f1[1],1,f1.length,'')+scrButtons(f1[1]);"
                        "console.log(JSON.stringify([f1.map(x=>[x.tid,x.state]), h]));")
         feed, html = got
         self.assertEqual(feed, [["ORCH", "open"], ["T2", "answered"], ["T3", "open"], ["T1", "open"]])
@@ -1529,10 +1529,10 @@ class Screens(unittest.TestCase):
 
     def test_open_buttons_are_live_and_a_card_that_moved_on_by_itself_grays_out(self):
         got = self.ask(self.state() + "const seen=new Map(); const f0=scrFeed(Object.values(S.threads),new Map(),seen);"
-                       "const open=scrHtml(f0[3],3,4,'');"
+                       "const open=scrHtml(f0[3],3,4,'')+scrButtons(f0[3]);"
                        "S.threads.T1.status='done';"
                        "const f1=scrFeed(Object.values(S.threads),new Map(),seen);"
-                       "console.log(JSON.stringify([open, f1.map(x=>[x.tid,x.state]), scrHtml(f1[3],3,4,'')]));")
+                       "console.log(JSON.stringify([open, f1.map(x=>[x.tid,x.state]), scrHtml(f1[3],3,4,'')+scrButtons(f1[3])]));")
         open_html, feed, gone_html = got
         self.assertNotIn("disabled", open_html)
         self.assertIn('class="scr-b primary" data-scr-act="0" title="do a" aria-current="true"', open_html)
@@ -1548,7 +1548,7 @@ class Screens(unittest.TestCase):
 
     def test_the_threads_name_follows_its_number_also_when_the_headline_is_the_same(self):
         # T2 has no summary title: its headline is the thread's own title, and the top line still names it
-        got = self.ask(self.state() + "const s=scrOf(S.threads.T2); console.log(JSON.stringify([s.title, scrHtml({...s,state:'open'},0,1,'')]));")
+        got = self.ask(self.state() + "const s=scrOf(S.threads.T2); console.log(JSON.stringify([s.title, scrHtml({...s,state:'open'},0,1,'')+scrButtons({...s,state:'open'})]));")
         title, html = got
         self.assertEqual(title, "new question")
         self.assertIn('>T2</button><span class="scr-name" title="new question">new question</span>', html)

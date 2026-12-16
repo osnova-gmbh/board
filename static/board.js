@@ -1714,10 +1714,7 @@
   const DESTRUCTIVE=/\b(delet\w*|remov\w*|clean(?:s|ed|ing)?[\s-]*up|cleanup|purg\w*|drop(?:s|ped|ping)?|wip(?:e|es|ed|ing)|prun\w*|eras\w*|destroy\w*|discard\w*|truncat\w*|rm\s+\S+|rmdir|del\s+\/\w*|unlink\w*|uninstall\w*|overwrit\w*|revert\w*|roll(?:s|ed|ing)?[\s-]*back|rollback|reset\w*|git\s+clean|branch\s+-D|tag\s+-d|push\s+--delete|\s--force\w*|force[\s-]*push\w*|get(?:s|ting)?\s+rid\s+of|throw(?:s|ing|n)?\s+(?:away|out)|clear(?:s|ed|ing)?\s+(?:out|all|the|every)|empty(?:ing)?\s+the|tear(?:s|ing)?\s+down|teardown|deprovision\w*|decommission\w*|nuk(?:e|es|ed|ing)|trash\w*|kill\w*|archiv\w*|revok\w*|deactivat\w*|disabl\w*|unpublish\w*|close\s+(?:the\s+)?(?:pr|pull\s+requests?|issues?)|tags?|(?:branch(?:es)?|worktrees?|folders?|threads?|work)\s+of\s+other\s+threads)\b/i;
   // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
   // a thread on hold is no card: it waits for what its hold says, not for an answer of yours (heldByYou)
-  // a snoozed thread that waits for you (a permission card, or it waits for your answer) has a card too: after the
-  // others, marked as snoozed (the table lists it under "waiting" until the snooze ends)
-  // ...but not one you just snoozed here (T298): that thread leaves the deck at once, as you asked. a snooze that ends or
-  // is lifted ("wake now") takes it off this list again
+  // Optimistically hide a thread as soon as its snooze is requested.
   const scrSnoozedAway=new Set();
   const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&!snoozed(t)&&!scrSnoozedAway.has(t.id)&&tabOf(t)==="need";
   // one sentence: the first one of a text, cut at about n characters
@@ -1856,7 +1853,7 @@
     feed.addEventListener("touchstart",()=>{ scrTouch=true; },{passive:true});
     ["touchend","touchcancel"].forEach(ev=>feed.addEventListener(ev,()=>{ scrTouch=false; setTimeout(scrAlign,400); },{passive:true}));
     setInterval(()=>scrAlign(),1000); }   // whatever else moved it is put back within a second, while nothing is being swiped
-  // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
+  // the text box under the cards writes to the thread of the card in view
   function scrFollow(i){ if(view!=="screens") return; const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
   function scrGo(i,smooth){ i=Math.max(0,Math.min(scrList.length-1,i));
     const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
@@ -1906,8 +1903,7 @@
     if(dock._h!==html){ dock.innerHTML=html; dock._h=html; } }
   // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
   // opens the card again and says why, on the card and in the panel's line
-  // stay: words written in the text box. the card stays in view with what you sent on it (past the last card the
-  // deck goes back to the orchestrator's chat, where your message to this thread would show nowhere)
+  // stay: words written in the text box keep the card and the sent message in view.
   function scrMark(s,k,text,stay){ const key=s.key;
     scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""});
     if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
@@ -1915,8 +1911,7 @@
     if(stay) return;
     setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); setTimeout(()=>scrRender(true),600); },450); }
   // a thread left the deck's needs-you list on your word (snoozed, or a message sent): move off its closed card, then
-  // drop it. soft: only when there is a next card to go to (past the last card the deck ends in the orchestrator's chat,
-  // where a message to this thread would show nowhere, so that card stays in view with what you sent)
+  // drop it. soft: only when there is a next card to go to.
   function scrLeave(tid,soft){ setTimeout(()=>{ const at=scrList.findIndex(x=>x.tid===tid&&x.state!=="open"&&!x.head), i=scrNext(scrList,at);
     if(at<0||(soft&&i<0)) return;
     if(scrIndex()===at) scrGo(i<0?scrList.length:i,true);
@@ -1938,12 +1933,12 @@
   function scrOpen(tid){ if(!S.threads[tid]) return; sel=tid; setView("chat"); render(); }
   // a thread picked in the table while the panel shows cards: its card
   function scrPick(tid){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; scrRender(true); }
-  // left and right: one card (right on the last: the orchestrator's chat); home and end: the first and the last card;
+  // left and right: one card, clamped to the deck; home and end: the first and the last card;
   // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; scrActions(scrIndex());
     if(key==="Home") return scrGo(0,true); if(key==="End") return scrGo(scrList.length-1,true);
     if(key==="Enter"){ const b=$("scr-actions").querySelector('.scr-b[aria-current="true"]:not(:disabled)'); if(b) b.click(); return; }
-    scrGo(i+d,false); }   // a step lands at once: no run-out to wait for (13 Dec: switching between cards felt slow)
+    scrGo(scrIndex()+d,false); }   // a step lands at once: no run-out to wait for (13 Dec: switching between cards felt slow)
   { const box=$("screens"), feed=$("scr-feed");
     if(box&&feed){
       // the card in view after a swipe is the open thread: the table marks its row
