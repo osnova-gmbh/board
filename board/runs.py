@@ -985,7 +985,7 @@ def _size(path):
 def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
-    call_id = ""
+    call_id = call_kind = ""
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
@@ -1006,6 +1006,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             errored, told = bool(carry.get("errored")), bool(carry.get("told"))
             codex_sid, agy_sid = str(carry.get("sessionA") or ""), str(carry.get("sessionB") or "")
             refused = _seen_of(carry)
+            call_id = str(carry.get("helperCallId") or "")
+            call_kind = str(carry.get("helperCallKind") or "")
         except (KeyError, TypeError, ValueError, AttributeError):
             start, carry, tokens, act.tools, watch.pending, watch.in_report = 0, None, usage.TokenCount(), set(), {}, set()
     # re-attached with no place saved (a board before this one kept none, or it doesn't fit): the part of the log that
@@ -1019,6 +1021,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
         if off is not None:
             snapshot = _carry(run_id, off, final, live, cost, errored, told, codex_sid, agy_sid, refused,
                               tokens, act, watch)
+            if call_id:
+                snapshot.update(helperCallId=call_id, helperCallKind=call_kind)
             if expected:
                 snapshot["skills"] = {"called": sorted(turn.called), "ids": sorted(turn.ids),
                                       "failed": turn.failed, "ended": turn.ended}
@@ -1129,10 +1133,17 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 helper = usage.TokenCount(fresh=True)
                 helper.see({"type": "result", "modelUsage": ev["modelUsage"]})
                 usage.record_call_use(str(ev["kind"]), {"engine": usage.engine_of(store.state["threads"].get(tid) or {}),
-                                      "model": next(iter(ev["modelUsage"]), "")}, helper, tid, call_id)
+                                      "model": next(iter(ev["modelUsage"]), "")}, helper, tid, call_id if call_kind == ev["kind"] else "")
+                if call_kind == ev["kind"]:
+                    call_id = call_kind = ""
+                with store.lock:
+                    keep_place()
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
             if not quiet:
-                call_id = usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
+                call_kind = str(ev.get("kind") or "call")
+                call_id = usage.record_call(call_kind, ev["facts"], thread=tid)
+                with store.lock:
+                    keep_place()
         elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
             if not quiet:
                 usage.seen(run_id, ev)

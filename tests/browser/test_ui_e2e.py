@@ -440,6 +440,8 @@ def test_board(tmp_path):
     events = [json.loads(line) for line in (tmp_path/"quality.jsonl").read_text().splitlines()]
     accepted = {e["thread"]: e["route"] for e in events if e["metric"] == "thread-accepted-done"}
     assert accepted["T505"] == "single" and "bulk" in accepted.values() and "T509" not in accepted
+    assert not any(e["metric"] in ("statsLatencyMs", "ssePayloadKB") for e in events)
+    events = [json.loads(line) for path in (tmp_path/"stats-live").glob("*.jsonl") for line in path.read_text().splitlines()]
     assert any(e["metric"] == "ssePayloadKB" and e["value"] > 0 for e in events)
     assert any(e["metric"] == "statsLatencyMs" and e["phase"] == "warm" for e in events)
     (OUT / "cold-load.jsonl").write_text("".join(json.dumps(s)+"\n" for s in samples), encoding="utf-8")
