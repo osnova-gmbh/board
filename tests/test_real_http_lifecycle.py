@@ -247,7 +247,8 @@ class Lifecycle(BoardCase):
         self.assertTrue({"totals", "metrics", "cleanup"} <= self.api("stats").keys())
         update = self.api("update")
         self.assertFalse(update["enabled"])
-        self.assertEqual(update["why"], "turned off")
+        self.assertEqual(update["state"], "current")
+        self.assertEqual(update["why"], "")
 
 
 if __name__ == "__main__":
