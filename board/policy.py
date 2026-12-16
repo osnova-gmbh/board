@@ -800,11 +800,11 @@ _GH_MEMO: contextvars.ContextVar[dict[Any, Any] | None] = contextvars.ContextVar
 
 class gh_memo:
     """One request's own memory of GitHub's answers (with gh_memo() as m: ... with gh_memo(m): ...). A merge check asks
-    GitHub two or three times, 8 seconds each on this PC; the board asks first outside its lock and then decides inside
-    it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
-    request: the answers are as fresh as the question."""
+    GitHub two or three times; the board asks first outside its lock and then decides inside it from what it was told,
+    so a merge question never holds the whole board. Never kept past the request: the answers are as fresh as the
+    question."""
     def __init__(self, answers: dict[Any, Any] | None = None, timeout_s: float | None = None):
-        budget = timeout_s if timeout_s is not None else (25.0 if os.name == "nt" else 8.0)
+        budget = timeout_s if timeout_s is not None else 25.0
         self.answers = {"deadline": time.monotonic() + budget} if answers is None else {**answers, "deadline": 0}
 
     def __enter__(self) -> dict[Any, Any]:
@@ -822,7 +822,7 @@ def _gh_json(args: list[str], cwd: str) -> Any:
     memo, key = _GH_MEMO.get(), (tuple(args), cwd or "")
     if memo is not None and key in memo:
         return json.loads(json.dumps(memo[key]))
-    remaining = memo["deadline"] - time.monotonic() if memo is not None else 8
+    remaining = memo["deadline"] - time.monotonic() if memo is not None else 25.0
     if remaining <= 0:  # deadline expired or replay under the state lock
         return None
     out = _ghcalls().call("merge-check", args, cwd=cwd or None, timeout=remaining)
@@ -840,12 +840,12 @@ def _main_ci_state(repo: str) -> dict[str, Any]:
     unknown = {"state": "unknown", "failing_jobs": [], "head_sha": ""}
     try:
         memo = _GH_MEMO.get()
-        remaining = memo["deadline"] - time.monotonic() if memo is not None else 8
+        remaining = memo["deadline"] - time.monotonic() if memo is not None else 25.0
         if remaining <= 0:
             return unknown
         # Resolve main and its latest job attempts in one request, without fetching logs.
         data = _ghcalls().json_call("merge-check", ["api", f"repos/{repo}/commits/main/check-runs?filter=latest&per_page=100"],
-                                    timeout=min(remaining, 3), ttl=15)
+                                    timeout=min(remaining, 8), ttl=15)
         runs = data["check_runs"]
         if not runs or data.get("total_count", len(runs)) != len(runs):
             return unknown
