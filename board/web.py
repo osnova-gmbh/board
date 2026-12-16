@@ -18,6 +18,7 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
+from . import filelinks
 from . import adopt, pagefiles, quiet
 from . import local_worktree
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
@@ -534,6 +535,12 @@ class H(BaseHTTPRequestHandler):
             self._json(200, runsettings.describe())
         elif self.path == "/api/usage":
             self._json(200, usage.summary())
+        elif url.path == "/api/file":
+            # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
+            # never a secret (board/filelinks.py)
+            fq = parse_qs(url.query)
+            code, ans = filelinks.read((fq.get("thread") or [""])[0], (fq.get("path") or [""])[0])
+            return self._json(code, ans)
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
             self._json(200, policy.describe())
@@ -1876,6 +1883,12 @@ class H(BaseHTTPRequestHandler):
             if nm and not busy:
                 runs.start_run(tid, nm)
             return self._json(200, {"ok": True, "queued": bool(nm and busy), **({"id": nm["id"]} if nm else {})})
+        if self.path == "/api/files/check":
+            # which paths in what the page shows are files of that thread: those become links (board/filelinks.py)
+            paths = body.get("paths")
+            if not isinstance(paths, list):
+                return self._json(400, {"error": "paths is a list"})
+            return self._json(200, {"found": filelinks.check(str(body.get("thread") or ""), paths)})
         if self.path == "/api/open":
             # a file link in an answer: open readable files in their usual app; anything else is only shown in Explorer
             given = str(body.get("path") or "").strip().strip('"')
