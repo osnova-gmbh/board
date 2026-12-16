@@ -3,7 +3,7 @@ import os
 import subprocess
 from typing import Any
 from collections.abc import Callable
-from . import agents, brakes, config, continuity, limits, store, textrules
+from . import agents, brakes, config, continuity, engines, limits, store, textrules
 from .engines import antigravity, claude, codex, oneshot, pi
 from .shapes import Message, Decision
 
@@ -33,17 +33,20 @@ def git_facts(cwd: str) -> str:
 
 
 def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
-    """One read-only Codex (or Claude) run. Returns (final text, info). Tests replace ENGINE with a fake."""
+    """One read-only Codex, Claude, or Antigravity run. Returns (final text, info). Tests replace ENGINE with a fake."""
     if limited := known_limit():
         return "", limited
-    if agents.agents_engine() == "claude":
+    engine = agents.own_engine("decider")
+    if engine == engines.CLAUDE:
         return run_engine_claude(prompt, cwd)
+    if engine == engines.ANTIGRAVITY:
+        return run_engine_antigravity(prompt, cwd)
     return run_engine_codex(prompt, cwd)
 
 
 def known_limit() -> dict[str, Any]:
     """Do not spend a command's approval timeout on an account already known to be at its limit."""
-    engine = agents.agents_engine()
+    engine = agents.own_engine("decider")
     with store.lock:
         out = (store.state.get("accounts") or {}).get(continuity.account(engine)) or {}
         if continuity.enabled() and out.get("kind") == "limit" and continuity.is_out(engine):
@@ -123,7 +126,7 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
                          failure: Callable[[str, dict[str, Any]], str] = engine_failure) -> tuple[str, dict[str, Any]]:
     """The same read-only failover for course and command decisions. A valid no is never retried.
     Each caller validates its own reply protocol; a STEP reply must not be checked for a DECISION line."""
-    failed = agents.agents_engine()
+    failed = agents.own_engine("decider")
     when = str(info.get("usage_limit") or "")
     when = "" if when == "unknown time" else when
     with store.lock:

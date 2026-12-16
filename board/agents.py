@@ -120,33 +120,70 @@ def mcp_config(tid, run_id):
 
 
 WORK_ONLY = engines.names(work=True, own_runs=False)   # engines that run work threads only: the board's own runs use Claude then (engines/caps.py)
+OWN_RUNS = engines.names(work=True, own_runs=True)     # engines that may run the board's own runs (ORCH, decider, reviews, probes)
+ENGINES = engines.names(work=True)                     # the agent CLIs a work thread can run on (engines/caps.py)
+ENGINE_MODEL_MAX = 120
+
+
+def _continuity_own_order(kind: str = "") -> list[str]:
+    """Own-run engines configured in continuity.order when continuity is active (not explicitly disabled)."""
+    cont = config.setting("continuity", {})
+    if not isinstance(cont, dict) or cont.get("enabled") is False:
+        return []
+    order = cont.get("order")
+    if not isinstance(order, dict):
+        return []
+    kinds = (kind,) if kind else ("orch", "decider", "review", "probe")
+    for k in kinds:
+        items = order.get(k)
+        if isinstance(items, list):
+            found = [e for e in items if isinstance(e, str) and e in OWN_RUNS]
+            if found:
+                return found
+    return []
 
 
 def agents_setting() -> str:
     """board-settings.json "agents": "codex" (default), "claude", "pi" or "antigravity"."""
-    try:
-        v = json.loads(config.settings_text()).get("agents")
-    except Exception:
-        v = None
-    return v if v in ("claude", *WORK_ONLY) else "codex"
+    v = config.settings().get("agents")
+    return v if isinstance(v, str) and v in ENGINES else engines.CODEX
 
 
 def agents_engine() -> str:
-    """Which CLI the board's own runs use (decider, reviews, the orchestrator): "codex" (default) or "claude" (the
-    fallback when Codex usage runs out). With "pi" or "antigravity" the board's own runs use Claude: those engines run
-    the work threads only."""
-    return "claude" if agents_setting() in ("claude", *WORK_ONLY) else "codex"
+    """Which CLI the board's own runs use (decider, reviews, probes, the orchestrator): "codex" (default), "claude",
+    or "antigravity". Honors active continuity.order (orch first, or other own-run kinds when "agents" is unset or
+    work-only) and "agents" when it supports own runs; falls back to Claude for work-only engines (Pi)."""
+    cont_orch = _continuity_own_order("orch")
+    if cont_orch:
+        return cont_orch[0]
+    explicit = config.settings().get("agents")
+    if isinstance(explicit, str) and explicit in OWN_RUNS:
+        return explicit
+    cont_any = _continuity_own_order()
+    if cont_any:
+        return cont_any[0]
+    s = agents_setting()
+    return engines.CLAUDE if s in WORK_ONLY else s
+
+
+_DEFAULT_AGENTS_ENGINE = agents_engine
+
+
+def own_engine(kind: str) -> str:
+    """Engine for a specific board-owned run kind ("orch", "decider", "review", "probe"): respects active
+    continuity.order[kind], falling back to agents_engine() (and honoring monkeypatched agents_engine in tests)."""
+    if agents_engine is not _DEFAULT_AGENTS_ENGINE:
+        return agents_engine()
+    cont = _continuity_own_order(kind)
+    if cont:
+        return cont[0]
+    return agents_engine()
 
 
 def threads_engine() -> str:
     """Which CLI new work threads run on: the "agents" setting, Pi and Antigravity included. Existing threads keep
     their own engine."""
-    s = agents_setting()
-    return s if s in WORK_ONLY else agents_engine()
-
-
-ENGINES = engines.names(work=True)      # the agent CLIs a work thread can run on (engines/caps.py)
-ENGINE_MODEL_MAX = 120
+    return agents_setting()
 
 
 def engine_missing(engine: str) -> str:
