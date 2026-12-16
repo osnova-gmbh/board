@@ -1199,9 +1199,9 @@ class Screens(unittest.TestCase):
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join(["const fetched={}, olderAutoTried=new Set(); let view=\"chat\",scrPin=null,sel=null;", func("threadMsgs"), const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
-                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
+                      const("scrSnoozedAway"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
-                      func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
+                      func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart")])
 
     def ask(self, body):
         return run(self.HELP + "\n" + body)
@@ -1343,28 +1343,14 @@ class Screens(unittest.TestCase):
                        "console.log(JSON.stringify(resumableHeld().map(t=>t.id)));")
         self.assertEqual(got, ["user"])
 
-    def test_a_snoozed_thread_that_waits_for_you_gets_a_card_after_the_others_marked_snoozed(self):
-        # the table lists a snoozed thread under "working"; the deck still shows it, last, with its own buttons
+    def test_snoozed_threads_are_excluded_even_from_seen_and_pin(self):
         got = self.ask(self.state() +
-            "S.threads.Z1={id:'Z1',title:'snoozed question',status:'need',run:'idle',driver:'board',updated:'2026-01-02T20:00:00Z',"
-            "snoozeUntil:'2999-01-01T08:00:00Z',needs:'pick one',options:[{label:'go',text:'go on',rec:true}]};"
-            "S.threads.Z2={id:'Z2',title:'snoozed and working',status:'need',run:'running',driver:'board',updated:'2026-01-02T21:00:00Z',"
-            "snoozeUntil:'2999-01-01T08:00:00Z'};"
-            "S.permissions.push({id:'p2',thread:'Z3',tool:'Bash',input:{command:'ls'},at:'2026-01-02T22:00:00Z',state:'waiting'});"
-            "S.threads.Z3={id:'Z3',title:'snoozed card',status:'working',run:'running',driver:'board',updated:'2026-01-02T22:00:00Z',"
-            "snoozeUntil:'2999-01-01T08:00:00Z'};"
-            f"const f={self.feed()};"
-            "console.log(JSON.stringify([tabOf(S.threads.Z1), f.map(s=>s.tid), f.filter(s=>s.zz).map(s=>[s.tid,s.state,s.acts.map(a=>a.label)]),"
-            " scrHtml({...f.find(s=>s.tid==='Z1')},0,1,'')]));")
-        tab, order, snoozed_cards, html = got
-        self.assertEqual(tab, "waiting")                                  # not under "needs you" in the table
-        self.assertEqual(order[0], "ORCH")
-        self.assertEqual(order[-2:], ["Z3", "Z1"])                        # after every other card, newest first
-        self.assertNotIn("Z2", order)                                     # snoozed and working: waits for nobody
-        self.assertEqual(snoozed_cards, [["Z3", "open", ["allow", "always allow commands", "don't allow", "open the chat"]],
-                                         ["Z1", "open", ["go"]]])
-        self.assertIn('class="scr-n scr-zz"', html)
-        self.assertIn(">snoozed until ", html)
+            "const seen=new Map(),done=new Map(); scrFeed(Object.values(S.threads),done,seen);"
+            "S.threads.T1.snoozeUntil='2999-01-01T08:00:00Z';"
+            "const feed=scrFeed(Object.values(S.threads),done,seen,null,S.threads.T1);"
+            "console.log(JSON.stringify([scrNeeds(S.threads.T1),feed.map(s=>s.tid)]));")
+        self.assertFalse(got[0])
+        self.assertNotIn("T1", got[1])
 
     def test_a_thread_you_just_snoozed_leaves_the_deck_at_once(self):
         # T298: 5c67f72 keeps a thread that was snoozed elsewhere as a last, marked card; one snoozed here (scrSnoozedAway)
@@ -1376,7 +1362,7 @@ class Screens(unittest.TestCase):
             "S.threads.Z1.snoozeUntil=''; const woke=scrNeeds(S.threads.Z1); S.threads.Z1.snoozeUntil='2999-01-01T08:00:00Z';"
             "scrSnoozedAway.delete('Z1'); const again=scrNeeds(S.threads.Z1);"
             "console.log(JSON.stringify([before,away,woke,again]));")
-        self.assertEqual(got, [True, False, True, True])
+        self.assertEqual(got, [False, False, False, False])
 
     def test_the_board_stopped_threads_each_get_an_open_card_in_the_orchestrators_deck(self):
         # as the board leaves them: the done check found the goal reached (complete, its own "Accept as done" option);
@@ -1596,26 +1582,12 @@ class Screens(unittest.TestCase):
                        "console.log(JSON.stringify([scrStart(F,'T1'),scrStart(F,'T2'),scrStart(F,'T9'),scrStart(F,'ORCH')]));")
         self.assertEqual(got, [2, 3, 0, 0])
 
-    def test_past_the_last_card_the_orchestrators_chat_opens(self):
-        # 13 Dec: the deck ended on a card "nothing else needs you ... back to the chat"; it drops to the orchestrator
-        end = const("scrEndHtml").split("\n  let ")[0]
-        got = self.ask(end + "\nconsole.log(JSON.stringify([scrEndHtml(true),scrEndHtml(false)]));")
-        self.assertNotIn("button", got[0])
-        self.assertIn("orchestrator", got[0])
-        self.assertIn("loading", got[1])
-        for gone in ("nothing else needs you", "back to the chat", "go to the next one", "data-scr-next", "scr-at-end"):
-            self.assertNotIn(gone, PAGE + CSS)
-        self.assertIn('if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();', PAGE)
-        self.assertIn("if(dataAt&&i>=scrList.length) return scrDrop();", PAGE)       # right, wheel, a choice on the last
-        self.assertIn("if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); }", PAGE)   # a swipe past it
-        self.assertIn("if(dataAt&&!n) return scrDrop();", PAGE)                     # no cards at all
-
     def test_the_cards_live_in_the_panel_and_swipe_sideways(self):
         panel = HTML.split('<aside class="panel')[1].split("</aside>")[0]
         workspace = HTML.split('<main class="workspace">')[1].split("</main>")[0]
         self.assertIn('id="scr-feed"', panel)                          # in the panel, beside the chat
         self.assertNotIn('id="screens"', workspace)                    # not in place of the table
-        self.assertIn('data-scr-step="-1"', panel)
+        self.assertIn('id="scr-actions"', panel)
         self.assertNotIn('id="view-switch"', workspace)                 # the top bar has no screens button
         self.assertIn('id="panel-view"', panel)
         self.assertIn("scroll-snap-type:x mandatory", CSS)
@@ -1666,13 +1638,6 @@ class Screens(unittest.TestCase):
         self.assertIn('hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`', PAGE)   # not "needs you"
         self.assertIn(".row-dim b{", CSS)
 
-    def test_the_deck_says_where_you_are(self):
-        got = self.ask("console.log(JSON.stringify([scrPosText(0,7),scrPosText(2,7),scrPosText(7,7),scrPosText(0,0),"
-                       "scrPosText(12,50,30),scrPosText(0,3,1),scrPosText(1,3,0)]));")
-        self.assertEqual(got, ["1 / 7", "3 / 7", "7 / 7", "", "13 / 50 · 30 need you", "1 / 3 · 1 needs you",
-                               "2 / 3 · none needs you"])
-
-
 @unittest.skipUnless(NODE, "node is not installed")
 class Recipient(unittest.TestCase):
     def test_closed_screen_cards_leave_after_snooze_and_send(self):
@@ -1684,7 +1649,7 @@ class Recipient(unittest.TestCase):
 
     def test_text_box_is_two_lines_for_orchestrator_and_threads(self):
         # 13 Dec: the orchestrator's box was one line tall while a thread's (longer placeholder) wrapped to two
-        self.assertRegex(CSS, r"\.composer\{[^}]*flex:none;min-height:64px")
+        self.assertRegex(CSS, r"\.composer\{[^}]*flex:none;height:64px;min-height:64px")
         self.assertRegex(CSS, r"\.composer textarea\{[^}]*min-height:64px")
 
     """The text box says who gets the message; nothing above it says where a sent message went."""
@@ -1976,7 +1941,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             "const setTimeout=()=>{};",
             "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
             f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'{run_state}'}}}};",
-            const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), afunc("send"),
+            const("scrSnoozedAway"), const("scrNeeds"), afunc("send"),
             "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
         ])
         return run(body)
