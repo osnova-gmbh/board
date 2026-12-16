@@ -32,61 +32,38 @@ def board_state(monkeypatch):
     return state
 
 
-def test_late_success_cannot_delete_newer_pending(board_state, monkeypatch, tmp_path):
+def test_late_save_cannot_overwrite_newer_generation_and_never_writes_state_json(board_state, monkeypatch, tmp_path):
     monkeypatch.setattr(config, "STATE_FILE", tmp_path / "state.json")
-    monkeypatch.setattr(store, "CACHE_INTERVAL", 0)  # exercise every compatibility cache placement
-    monkeypatch.setattr(store, "save_trouble", {})
-    monkeypatch.setattr(store, "_retry", [None])
+    monkeypatch.setattr(store, "_committed", {})
+    monkeypatch.setattr(store, "_database", None)
     ready, resume = threading.Event(), threading.Event()
-    real_after, replace, sync = store._after_place, Path.replace, os.fsync
-    synced = []
+    real_write = store._write_snapshot
+    written = []
 
-    state_tmp = config.STATE_FILE.with_suffix(".tmp")
-
-    def fsync(fd):
-        try:
-            st = state_tmp.stat()
-        except FileNotFoundError:
-            st = None
-        if st is not None and os.path.samestat(os.fstat(fd), st):
-            assert os.fstat(fd).st_size
-            sync(fd)
-            synced.append(board_state["version"])
-            return
-        sync(fd)
-
-    def place(path, target):
-        if target in (config.STATE_FILE, store.pending_file()):
-            assert synced[-1] == board_state["version"]
-            if target == config.STATE_FILE and board_state["version"] == 2:
-                raise PermissionError
-        return replace(path, target)
-
-    def after(ok, generation):
-        if ok and board_state["version"] == 1:
+    def slowed_write(snap, cache=True):
+        if snap.get("version") == 1:
             ready.set()
             assert resume.wait(5)
-        real_after(ok, generation)
+        result = real_write(snap, cache)
+        written.append(snap.get("version"))
+        return result
 
-    monkeypatch.setattr(store, "_after_place", after)
-    monkeypatch.setattr(os, "fsync", fsync)
-    monkeypatch.setattr(Path, "replace", place)
-    with patch.object(threading, "Timer"), ThreadPoolExecutor(1) as pool:
+    monkeypatch.setattr(store, "_write_snapshot", slowed_write)
+    with ThreadPoolExecutor(1) as pool:
         board_state["version"] = 1
         first = pool.submit(store.save_and_push)
         try:
             assert ready.wait(5)
             board_state["version"] = 2
-            store.save_and_push()
+            second = pool.submit(store.save_and_push)
         finally:
             resume.set()
         first.result()
-        assert json.loads(store.pending_file().read_text())["version"] == 2
-        assert store.save_trouble["fails"] == 1 and store._retry[0]
-        board_state["version"] = 3
-        store.save_and_push()
-        assert not store.pending_file().exists() and not store.save_trouble
-        assert synced == [1, 2, 3]
+        second.result()
+    assert not config.STATE_FILE.exists()
+    assert not store.pending_file().exists()
+    assert store.load()["version"] == 2
+    assert written[-1] == 2
 
 
 def test_transcript_and_utc():

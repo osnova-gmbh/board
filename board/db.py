@@ -5,17 +5,30 @@ Connections live for one operation so Windows never needs to replace an open dat
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 from typing import Any, Protocol
 import uuid
+
+
+def _key_hash(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _is_linked(path: Path) -> bool:
+    try:
+        return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)()) or bool(
+            getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return True
 
 
 def canonical(value: Any) -> str:
@@ -217,7 +230,26 @@ class SqliteBoardStore:
                         seq INTEGER PRIMARY KEY, event_id TEXT UNIQUE, thread_id TEXT, actor_principal_id TEXT,
                         effective_principal_id TEXT, correlation_id TEXT, causation_id TEXT, kind TEXT,
                         payload_json TEXT, record_hash TEXT, created_at TEXT);
+                    CREATE TABLE IF NOT EXISTS runs (
+                        id TEXT PRIMARY KEY, kind TEXT NOT NULL, thread_id TEXT, thread_key TEXT NOT NULL,
+                        run_id TEXT, message_id TEXT, status TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+                    CREATE INDEX IF NOT EXISTS runs_kind_thread ON runs(kind, thread_key);
+                    CREATE INDEX IF NOT EXISTS runs_thread_run ON runs(thread_id, run_id);
+                    CREATE INDEX IF NOT EXISTS runs_kind_status ON runs(kind, status);
                     PRAGMA user_version=1;
+                    COMMIT;
+                ''')
+            elif con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='runs'").fetchone() is None:
+                con.executescript('''
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE IF NOT EXISTS runs (
+                        id TEXT PRIMARY KEY, kind TEXT NOT NULL, thread_id TEXT, thread_key TEXT NOT NULL,
+                        run_id TEXT, message_id TEXT, status TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+                    CREATE INDEX IF NOT EXISTS runs_kind_thread ON runs(kind, thread_key);
+                    CREATE INDEX IF NOT EXISTS runs_thread_run ON runs(thread_id, run_id);
+                    CREATE INDEX IF NOT EXISTS runs_kind_status ON runs(kind, status);
                     COMMIT;
                 ''')
 
@@ -530,47 +562,609 @@ class SqliteBoardStore:
             raise sqlite3.DatabaseError("cloud request replay index fence is invalid") from error
 
     @staticmethod
-    def cloud_receipt_exists(db_path: Path, fence_path: Path, kind: str, key: str, *, uncertain: bool) -> bool:
+    def _mtime_iso(path: Path) -> str:
         try:
-            con = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+            return datetime.fromtimestamp(path.stat().st_mtime, UTC).isoformat().replace("+00:00", "Z")
+        except OSError:
+            return utc_stamp()
+
+    def get_run_guard(self, thread_key: str) -> dict[str, Any] | None:
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT id, thread_id, run_id, message_id, status, version, updated_at, payload_json "
+                "FROM runs WHERE id=?",
+                ("guard:" + thread_key,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "id": row[0],
+                "thread_id": row[1],
+                "run_id": row[2],
+                "message_id": row[3],
+                "status": row[4],
+                "version": row[5],
+                "updated_at": row[6],
+                "payload_json": row[7],
+            }
+
+    def get_run_guard_version(self, thread_key: str) -> str:
+        digest = hashlib.sha256()
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT id, version, status, updated_at, payload_json FROM runs WHERE id=?",
+                ("guard:" + thread_key,),
+            ).fetchone()
+        if row is not None:
+            for part in row:
+                digest.update(str(part).encode("utf-8"))
+                digest.update(b"\x00")
+        return digest.hexdigest()
+
+    def claim_run_guard(self, thread_key: str, run_id: str, message_id: str, record: dict[str, Any]) -> None:
+        guard_id = "guard:" + thread_key
+        run_key = "run:" + thread_key + "-" + _key_hash(run_id) if run_id else ""
+        msg_key = "message:" + thread_key + "-" + _key_hash(message_id) if message_id else ""
+        encoded = canonical(record)
+        stamp = utc_stamp(record.get("at"))
+        with self._transaction() as con:
+            if run_key and con.execute(
+                "SELECT 1 FROM runs WHERE id=? AND status='released'", (run_key,)
+            ).fetchone():
+                raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
+            if msg_key and con.execute("SELECT 1 FROM runs WHERE id=?", (msg_key,)).fetchone():
+                raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
             try:
-                SqliteBoardStore._verify_cloud_receipt_fence(con, fence_path)
-                return con.execute("SELECT 1 FROM receipts WHERE kind=? AND key=?", (kind, key)).fetchone() is not None
+                con.execute(
+                    "INSERT INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                    "VALUES (?, 'guard', ?, ?, ?, ?, ?, 1, ?, ?)",
+                    (guard_id, str(record.get("thread") or ""), thread_key, run_id, message_id,
+                     str(record.get("status") or "unknown"), stamp, encoded),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise FileExistsError("another run owns this thread") from exc
+
+    def update_run_guard(self, thread_key: str, facts: dict[str, Any]) -> None:
+        guard_id = "guard:" + thread_key
+        with self._transaction() as con:
+            row = con.execute("SELECT payload_json FROM runs WHERE id=?", (guard_id,)).fetchone()
+            if row is None:
+                raise FileNotFoundError(guard_id)
+            record = json.loads(row[0])
+            if not isinstance(record, dict):
+                raise ValueError("guard payload is damaged")
+            if "watcher_pid" in facts and "watcher_started" not in facts and facts["watcher_pid"] != record.get("watcher_pid"):
+                record.pop("watcher_started", None)
+            record.update(facts)
+            con.execute(
+                "UPDATE runs SET thread_id=?, run_id=?, message_id=?, status=?, version=version+1, "
+                "updated_at=?, payload_json=? WHERE id=?",
+                (str(record.get("thread") or ""), str(record.get("run") or ""), str(record.get("message") or ""),
+                 str(record.get("status") or "unknown"), utc_stamp(), canonical(record), guard_id),
+            )
+
+    def reconcile_pre_receipt_run(self, thread_key: str, expected_run: str, turn_id: str, reconciled_at: str) -> bool:
+        guard_id = "guard:" + thread_key
+        run_key = "run:" + thread_key + "-" + _key_hash(expected_run)
+        with self._transaction() as con:
+            row = con.execute("SELECT payload_json FROM runs WHERE id=?", (guard_id,)).fetchone()
+            if row is None:
+                return True
+            try:
+                record = json.loads(row[0])
+            except ValueError:
+                return False
+            if (not isinstance(record, dict) or record.get("run") != expected_run
+                    or record.get("turn") or record.get("client_message")):
+                return False
+            audit = {
+                **record, "status": "reconciled", "remote_status": "completed", "by": "observer",
+                "at": reconciled_at, "released": {"run": expected_run, "reason": "pre-receipt-completed", "at": reconciled_at},
+                "guard": record, **({"turn": turn_id} if turn_id else {}),
+            }
+            stamp = utc_stamp(reconciled_at)
+            con.execute(
+                "INSERT INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                "VALUES (?, 'abandoned', ?, ?, ?, ?, 'released', 1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, run_id=excluded.run_id, "
+                "message_id=excluded.message_id, status='released', version=runs.version+1, "
+                "updated_at=excluded.updated_at, payload_json=excluded.payload_json",
+                (run_key, str(record.get("thread") or ""), thread_key, expected_run,
+                 str(record.get("message") or ""), stamp, canonical(audit)),
+            )
+            con.execute("DELETE FROM runs WHERE id=?", (guard_id,))
+            return True
+
+    def complete_run_guard(self, thread_key: str, completed_at: str) -> dict[str, Any]:
+        guard_id = "guard:" + thread_key
+        with self._transaction() as con:
+            row = con.execute("SELECT payload_json FROM runs WHERE id=?", (guard_id,)).fetchone()
+            if row is None:
+                raise FileNotFoundError(guard_id)
+            record = json.loads(row[0])
+            if not isinstance(record, dict):
+                raise ValueError("guard payload is damaged")
+            record["status"] = "completed"
+            record.setdefault("at", completed_at)
+            msg_id = str(record["message"])
+            msg_key = "message:" + thread_key + "-" + _key_hash(msg_id)
+            stamp = utc_stamp(record.get("at"))
+            con.execute(
+                "INSERT INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                "VALUES (?, 'message', ?, ?, ?, ?, 'completed', 1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, run_id=excluded.run_id, "
+                "message_id=excluded.message_id, status=excluded.status, version=runs.version+1, "
+                "updated_at=excluded.updated_at, payload_json=excluded.payload_json",
+                (msg_key, str(record.get("thread") or ""), thread_key, str(record.get("run") or ""),
+                 msg_id, stamp, canonical(record)),
+            )
+            con.execute("DELETE FROM runs WHERE id=?", (guard_id,))
+            return record
+
+    def stage_abandon_run(
+        self,
+        thread_key: str,
+        expected_run: str,
+        record: dict[str, Any],
+        message_ids: Iterable[str],
+        *,
+        damaged: bool = False,
+    ) -> None:
+        guard_id = "guard:" + thread_key
+        run_key = "run:" + thread_key + "-" + _key_hash(expected_run)
+        stamp = utc_stamp(record.get("at"))
+        with self._transaction() as con:
+            staged = dict(record)
+            if damaged:
+                prior = con.execute("SELECT payload_json FROM runs WHERE id=?", (guard_id,)).fetchone()
+                if prior and prior[0]:
+                    staged["damaged_payload"] = prior[0]
+            encoded = canonical(staged)
+            tid = str(staged.get("thread") or "")
+            msg_id = str(staged.get("message") or "")
+            con.execute(
+                "INSERT INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                "VALUES (?, 'guard', ?, ?, ?, ?, 'abandoned', 1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, run_id=excluded.run_id, "
+                "message_id=excluded.message_id, status=excluded.status, version=runs.version+1, "
+                "updated_at=excluded.updated_at, payload_json=excluded.payload_json",
+                (guard_id, tid, thread_key, expected_run, msg_id, stamp, encoded),
+            )
+            con.execute(
+                "INSERT INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                "VALUES (?, 'abandoned', ?, ?, ?, ?, 'abandoned', 1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, run_id=excluded.run_id, "
+                "message_id=excluded.message_id, status=excluded.status, version=runs.version+1, "
+                "updated_at=excluded.updated_at, payload_json=excluded.payload_json",
+                (run_key, tid, thread_key, expected_run, msg_id, stamp, encoded),
+            )
+            for mid in message_ids:
+                tombstone_id = "message:" + thread_key + "-" + _key_hash(mid)
+                tombstone = canonical({
+                    "thread": tid, "message": mid, "run": expected_run,
+                    "provider": staged.get("provider", "codex"), "status": "abandoned", "at": staged.get("at", ""),
+                })
+                con.execute(
+                    "INSERT OR IGNORE INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                    "VALUES (?, 'message', ?, ?, ?, ?, 'abandoned', 1, ?, ?)",
+                    (tombstone_id, tid, thread_key, expected_run, mid, stamp, tombstone),
+                )
+
+    def finish_abandon_run(self, thread_key: str, expected_run: str, released_at: str) -> bool:
+        guard_id = "guard:" + thread_key
+        run_key = "run:" + thread_key + "-" + _key_hash(expected_run)
+        with self._transaction() as con:
+            guard_row = con.execute("SELECT payload_json FROM runs WHERE id=?", (guard_id,)).fetchone()
+            audit_row = con.execute("SELECT payload_json FROM runs WHERE id=?", (run_key,)).fetchone()
+            if guard_row is None or audit_row is None:
+                return False
+            try:
+                guard_rec = json.loads(guard_row[0])
+                audit_rec = json.loads(audit_row[0])
+            except ValueError:
+                return False
+            if (not isinstance(guard_rec, dict) or not isinstance(audit_rec, dict)
+                    or guard_rec.get("run") != expected_run or audit_rec.get("run") != expected_run
+                    or audit_rec.get("by") != "user"):
+                return False
+            audit_rec["released"] = {"run": expected_run, "at": released_at}
+            audit_rec["guard"] = guard_rec
+            con.execute(
+                "UPDATE runs SET status='released', version=version+1, updated_at=?, payload_json=? WHERE id=?",
+                (utc_stamp(released_at), canonical(audit_rec), run_key),
+            )
+            con.execute("DELETE FROM runs WHERE id=?", (guard_id,))
+            return True
+
+    def retire_run_guard(self, thread_key: str, run_id: str, release_meta: dict[str, Any]) -> bool:
+        guard_id = "guard:" + thread_key
+        run_key = "run:" + thread_key + "-" + _key_hash(run_id)
+        stamp = utc_stamp(release_meta.get("at"))
+        with self._transaction() as con:
+            guard_row = con.execute(
+                "SELECT thread_id, run_id, message_id, payload_json FROM runs WHERE id=?", (guard_id,)
+            ).fetchone()
+            if guard_row is None:
+                return False
+            try:
+                guard_rec = json.loads(guard_row[3])
+                if not isinstance(guard_rec, dict):
+                    guard_rec = {"raw": guard_row[3]}
+            except ValueError:
+                guard_rec = {"raw": guard_row[3]}
+            audit_rec = {**guard_rec, "released": release_meta}
+            con.execute(
+                "INSERT INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                "VALUES (?, 'abandoned', ?, ?, ?, ?, 'released', 1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, run_id=excluded.run_id, "
+                "message_id=excluded.message_id, status='released', version=runs.version+1, "
+                "updated_at=excluded.updated_at, payload_json=excluded.payload_json",
+                (run_key, str(guard_row[0] or ""), thread_key, run_id, str(guard_row[2] or ""),
+                 stamp, canonical(audit_rec)),
+            )
+            con.execute("DELETE FROM runs WHERE id=?", (guard_id,))
+            return True
+
+    def run_message_seen(self, thread_key: str, message_id: str) -> bool:
+        msg_key = "message:" + thread_key + "-" + _key_hash(message_id)
+        with self._connection() as con:
+            return con.execute("SELECT 1 FROM runs WHERE id=?", (msg_key,)).fetchone() is not None
+
+    def run_is_retired(self, thread_key: str, run_id: str) -> bool:
+        run_key = "run:" + thread_key + "-" + _key_hash(run_id)
+        with self._connection() as con:
+            return con.execute(
+                "SELECT 1 FROM runs WHERE id=? AND status='released'", (run_key,)
+            ).fetchone() is not None
+
+    def get_abandoned_run(self, thread_key: str, run_id: str) -> dict[str, Any] | None:
+        run_key = "run:" + thread_key + "-" + _key_hash(run_id)
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT status, version, updated_at, payload_json FROM runs WHERE id=?", (run_key,)
+            ).fetchone()
+            if row is None:
+                return None
+            return {"status": row[0], "version": row[1], "updated_at": row[2], "payload_json": row[3]}
+
+    def compact_runs(self, cutoff_iso: str, batch: int = 500) -> int:
+        count = 0
+        with self._transaction() as con:
+            msg_rows = con.execute(
+                "SELECT id, thread_key, payload_json FROM runs "
+                "WHERE kind='message' AND status IN ('completed', 'abandoned') AND updated_at<=? ORDER BY updated_at",
+                (cutoff_iso,),
+            ).fetchall()
+            for rid, _tkey, raw in msg_rows:
+                if count >= batch:
+                    break
+                try:
+                    record = json.loads(raw)
+                except ValueError:
+                    continue
+                if not isinstance(record, dict) or not record.get("thread") or not record.get("message"):
+                    continue
+                minimal = {k: record[k] for k in ("thread", "message", "run", "status", "at") if k in record}
+                encoded = canonical(minimal)
+                if encoded != raw:
+                    con.execute("UPDATE runs SET payload_json=?, version=version+1 WHERE id=?", (encoded, rid))
+                    count += 1
+            run_rows = con.execute(
+                "SELECT id, thread_key, payload_json FROM runs "
+                "WHERE kind='abandoned' AND status='released' AND updated_at<=? ORDER BY updated_at",
+                (cutoff_iso,),
+            ).fetchall()
+            for rid, tkey, raw in run_rows:
+                if count >= batch:
+                    break
+                if con.execute("SELECT 1 FROM runs WHERE id=?", ("guard:" + tkey,)).fetchone():
+                    continue
+                try:
+                    record = json.loads(raw)
+                except ValueError:
+                    continue
+                if (not isinstance(record, dict) or record.get("by") != "user"
+                        or record.get("status") != "abandoned" or not record.get("thread") or not record.get("run")):
+                    continue
+                for mid in record.get("blocked_messages") or []:
+                    tombstone_id = "message:" + tkey + "-" + _key_hash(str(mid))
+                    con.execute(
+                        "INSERT OR IGNORE INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                        "VALUES (?, 'message', ?, ?, ?, ?, 'abandoned', 1, ?, ?)",
+                        (tombstone_id, str(record["thread"]), tkey, str(record["run"]), str(mid),
+                         utc_stamp(record.get("at")), '{"status":"abandoned"}'),
+                    )
+                minimal = {
+                    k: record[k]
+                    for k in ("thread", "run", "session", "provider", "by", "reason", "at", "remote_status", "status")
+                    if k in record
+                }
+                encoded = canonical(minimal)
+                if encoded != raw:
+                    con.execute("UPDATE runs SET payload_json=?, version=version+1 WHERE id=?", (encoded, rid))
+                    count += 1
+        return count
+
+    @staticmethod
+    def legacy_cloud_index_uncertain(root: Path) -> bool:
+        hist_db = root / "history.sqlite3"
+        fence = root / "history.required"
+        if not hist_db.exists():
+            return fence.exists()
+        if _is_linked(hist_db) or _is_linked(root) or (fence.exists() and _is_linked(fence)):
+            return True
+        try:
+            con = sqlite3.connect(hist_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+            try:
+                SqliteBoardStore._verify_cloud_receipt_fence(con, fence)
+                return False
             finally:
                 con.close()
         except sqlite3.Error:
-            return uncertain  # never forget replay protection on an unreadable index
+            return True
 
     @staticmethod
-    def open_cloud_receipt_index(
-        db_path: Path,
-        fence_path: Path,
-        write_fence: Callable[[Path, dict[str, Any]], None],
-    ) -> sqlite3.Connection:
-        if fence_path.exists() and not db_path.exists():
+    def verify_legacy_cloud_index(root: Path) -> None:
+        hist_db = root / "history.sqlite3"
+        fence = root / "history.required"
+        if fence.exists() and not hist_db.exists():
             raise sqlite3.DatabaseError("cloud request replay index is missing; restore it before cleanup")
-        con = sqlite3.connect(db_path, timeout=5)
+        if not hist_db.exists():
+            return
+        if _is_linked(hist_db) or (fence.exists() and _is_linked(fence)):
+            raise sqlite3.DatabaseError("cloud request replay index path is linked")
+        con = sqlite3.connect(hist_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
         try:
-            con.execute("PRAGMA synchronous=FULL")
-            SqliteBoardStore._verify_cloud_receipt_fence(con, fence_path)
-            con.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT)")
-            row = con.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()
-            identity = row[0] if row else uuid.uuid4().hex
-            con.execute("INSERT OR IGNORE INTO metadata VALUES ('identity', ?)", (identity,))
-            con.execute("CREATE TABLE IF NOT EXISTS receipts (kind TEXT, key TEXT, payload TEXT, PRIMARY KEY(kind,key))")
-            con.commit()
-            if not fence_path.exists():
-                write_fence(fence_path, {"identity": identity})
-            return con
-        except Exception:
+            SqliteBoardStore._verify_cloud_receipt_fence(con, fence)
+            con.execute("SELECT 1 FROM receipts LIMIT 1").fetchone()
+        finally:
             con.close()
-            raise
 
-    @staticmethod
-    def put_cloud_receipts(con: Any, rows: list[tuple[str, str, str]]) -> None:
-        with con:
-            for row in rows:
-                con.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", row)
+    def migrate_cloud_requests(self, root: Path) -> int:
+        """Migrate legacy data/cloud-requests/* files and history.sqlite3 into the runs table."""
+        if not root.exists() or _is_linked(root):
+            return 0
+        migrated = 0
+        # 1. Migrate legacy history.sqlite3 if present and valid.
+        hist_db = root / "history.sqlite3"
+        fence = root / "history.required"
+        if hist_db.exists() and not _is_linked(hist_db) and not (fence.exists() and _is_linked(fence)):
+            try:
+                hist_con = sqlite3.connect(hist_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+                try:
+                    self._verify_cloud_receipt_fence(hist_con, fence)
+                    rows = hist_con.execute("SELECT kind, key, payload FROM receipts").fetchall()
+                finally:
+                    hist_con.close()
+            except sqlite3.Error:
+                rows = None
+            if rows is not None:
+                mtime = self._mtime_iso(hist_db)
+                with self._transaction() as con:
+                    for kind, key, payload in rows:
+                        if not isinstance(key, str) or "-" not in key:
+                            continue
+                        tkey = key.split("-", 1)[0]
+                        try:
+                            rec = json.loads(payload) if isinstance(payload, str) else {}
+                            if not isinstance(rec, dict):
+                                rec = {}
+                        except ValueError:
+                            rec = {}
+                        if kind == "message":
+                            con.execute(
+                                "INSERT OR IGNORE INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                                "VALUES (?, 'message', ?, ?, ?, ?, ?, 1, ?, ?)",
+                                ("message:" + key, str(rec.get("thread") or ""), tkey, str(rec.get("run") or ""),
+                                 str(rec.get("message") or ""), str(rec.get("status") or "completed"),
+                                 utc_stamp(rec.get("at")) if rec.get("at") else mtime, str(payload)),
+                            )
+                            migrated += 1
+                        elif kind == "run":
+                            con.execute(
+                                "INSERT OR IGNORE INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                                "VALUES (?, 'abandoned', ?, ?, ?, ?, 'released', 1, ?, ?)",
+                                ("run:" + key, str(rec.get("thread") or ""), tkey, str(rec.get("run") or ""),
+                                 str(rec.get("message") or ""), utc_stamp(rec.get("at")) if rec.get("at") else mtime,
+                                 str(payload)),
+                            )
+                            migrated += 1
+                # Remove fence first so a crash before unlinking hist_db never looks like a missing index.
+                fence.unlink(missing_ok=True)
+                for sidecar in (hist_db, Path(str(hist_db) + "-wal"), Path(str(hist_db) + "-shm")):
+                    sidecar.unlink(missing_ok=True)
+
+        # 2. Migrate collected/*.json replay markers.
+        collected_dir = root / "collected"
+        if collected_dir.is_dir() and not _is_linked(collected_dir):
+            to_insert: list[tuple[str, str, str, str, str, str, str, str]] = []
+            to_unlink: list[Path] = []
+            for entry in sorted(collected_dir.iterdir()):
+                if _is_linked(entry) or not entry.is_file() or entry.suffix != ".json":
+                    continue
+                if not re.fullmatch(r"[0-9a-f]{64}-[0-9a-f]{64}", entry.stem):
+                    continue
+                try:
+                    raw = entry.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                tkey = entry.stem.split("-", 1)[0]
+                mtime = self._mtime_iso(entry)
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    rec = None
+                if isinstance(rec, dict):
+                    to_insert.append((
+                        "message:" + entry.stem, str(rec.get("thread") or ""), tkey, str(rec.get("run") or ""),
+                        str(rec.get("message") or ""), str(rec.get("status") or "completed"), mtime, canonical(rec),
+                    ))
+                else:
+                    to_insert.append(("message:" + entry.stem, "", tkey, "", "", "malformed", mtime, raw))
+                to_unlink.append(entry)
+            if to_insert:
+                with self._transaction() as con:
+                    for item in to_insert:
+                        con.execute(
+                            "INSERT OR IGNORE INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                            "VALUES (?, 'message', ?, ?, ?, ?, ?, 1, ?, ?)",
+                            item,
+                        )
+                for entry in to_unlink:
+                    entry.unlink(missing_ok=True)
+                migrated += len(to_unlink)
+
+        # 3. Migrate abandoned/* run archives.
+        abandoned_dir = root / "abandoned"
+        if abandoned_dir.is_dir() and not _is_linked(abandoned_dir):
+            for archive in sorted(abandoned_dir.iterdir()):
+                if not archive.is_dir() or _is_linked(archive):
+                    continue
+                matched = re.fullmatch(r"([0-9a-f]{64})-([0-9a-f]{64})(?:-([0-9]+))?", archive.name)
+                if not matched:
+                    continue
+                tkey = matched.group(1)
+                files_to_remove: list[Path] = []
+                safe = True
+                for child in archive.iterdir():
+                    if _is_linked(child):
+                        safe = False
+                        break
+                    if child.is_dir():
+                        if child.name != "guard":
+                            safe = False
+                            break
+                        for gchild in child.iterdir():
+                            if _is_linked(gchild) or not gchild.is_file() or gchild.name not in ("request.json", "request.tmp"):
+                                safe = False
+                                break
+                            files_to_remove.append(gchild)
+                    elif child.is_file() and (
+                        child.name in ("request.json", "released.json") or re.fullmatch(r"damaged-[0-9]+\.json", child.name)
+                    ):
+                        files_to_remove.append(child)
+                    else:
+                        safe = False
+                        break
+                if not safe:
+                    continue
+                audit_file, released_file = archive / "request.json", archive / "released.json"
+                audit_rec: dict[str, Any] = {}
+                if audit_file.is_file():
+                    try:
+                        parsed = json.loads(audit_file.read_text(encoding="utf-8"))
+                        if isinstance(parsed, dict):
+                            audit_rec = parsed
+                    except (OSError, ValueError):
+                        pass
+                released_rec: dict[str, Any] | None = None
+                if released_file.is_file():
+                    try:
+                        parsed_rel = json.loads(released_file.read_text(encoding="utf-8"))
+                        if isinstance(parsed_rel, dict):
+                            released_rec = parsed_rel
+                    except (OSError, ValueError):
+                        pass
+                guard_rec: dict[str, Any] | None = None
+                guard_file = archive / "guard" / "request.json"
+                if guard_file.is_file():
+                    try:
+                        parsed_guard = json.loads(guard_file.read_text(encoding="utf-8"))
+                        if isinstance(parsed_guard, dict):
+                            guard_rec = parsed_guard
+                    except (OSError, ValueError):
+                        pass
+                payload_dict = dict(audit_rec)
+                if released_rec is not None:
+                    payload_dict["released"] = released_rec
+                if guard_rec is not None:
+                    payload_dict["guard"] = guard_rec
+                status = "released" if released_rec is not None else "abandoned"
+                mtime_sources = [p for p in (audit_file, released_file) if p.is_file()]
+                stamp = max((self._mtime_iso(p) for p in mtime_sources), default=self._mtime_iso(archive))
+                with self._transaction() as con:
+                    con.execute(
+                        "INSERT OR IGNORE INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                        "VALUES (?, 'abandoned', ?, ?, ?, ?, ?, 1, ?, ?)",
+                        ("run:" + archive.name, str(payload_dict.get("thread") or ""), tkey,
+                         str(payload_dict.get("run") or (released_rec or {}).get("run") or ""),
+                         str(payload_dict.get("message") or ""), status, stamp, canonical(payload_dict)),
+                    )
+                    for mid in payload_dict.get("blocked_messages") or []:
+                        con.execute(
+                            "INSERT OR IGNORE INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                            "VALUES (?, 'message', ?, ?, ?, ?, 'abandoned', 1, ?, ?)",
+                            ("message:" + tkey + "-" + _key_hash(str(mid)), str(payload_dict.get("thread") or ""),
+                             tkey, str(payload_dict.get("run") or ""), str(mid), stamp, '{"status":"abandoned"}'),
+                        )
+                for fpath in files_to_remove:
+                    fpath.unlink(missing_ok=True)
+                try:
+                    if (archive / "guard").is_dir():
+                        (archive / "guard").rmdir()
+                    archive.rmdir()
+                except OSError:
+                    pass
+                migrated += 1
+
+        # 4. Migrate active per-thread guard directories root/<64-hex>/.
+        for folder in sorted(root.iterdir()):
+            if not folder.is_dir() or _is_linked(folder) or not re.fullmatch(r"[0-9a-f]{64}", folder.name):
+                continue
+            safe = True
+            removable: list[Path] = []
+            for child in folder.iterdir():
+                if _is_linked(child) or child.is_dir():
+                    safe = False
+                    break
+                if child.name in ("request.json", "request.tmp"):
+                    removable.append(child)
+                else:
+                    safe = False
+                    break
+            if not safe:
+                continue
+            req_file = folder / "request.json"
+            tid, run_id, msg_id, status = "", "", "", "damaged"
+            payload_str = ""
+            if req_file.is_file():
+                try:
+                    raw = req_file.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                payload_str = raw
+                try:
+                    rec = json.loads(raw)
+                except ValueError:
+                    rec = None
+                if isinstance(rec, dict) and rec:
+                    tid = str(rec.get("thread") or "")
+                    run_id = str(rec.get("run") or "")
+                    msg_id = str(rec.get("message") or "")
+                    status = str(rec.get("status") or "unknown")
+                    payload_str = canonical(rec)
+            stamp = self._mtime_iso(req_file if req_file.is_file() else folder)
+            with self._transaction() as con:
+                con.execute(
+                    "INSERT OR IGNORE INTO runs (id, kind, thread_id, thread_key, run_id, message_id, status, version, updated_at, payload_json) "
+                    "VALUES (?, 'guard', ?, ?, ?, ?, ?, 1, ?, ?)",
+                    ("guard:" + folder.name, tid, folder.name, run_id, msg_id, status, stamp, payload_str),
+                )
+            for fpath in removable:
+                fpath.unlink(missing_ok=True)
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+            migrated += 1
+
+        for directory in (collected_dir, abandoned_dir, root):
+            try:
+                if directory.is_dir() and not _is_linked(directory):
+                    directory.rmdir()
+            except OSError:
+                pass
+        return migrated
 
 
 def main() -> None:

@@ -1368,7 +1368,7 @@ def _read_run(
     cloud_ready: frozenset[str] | None = cloud.available_providers() if need_cloud_probe else None
     from . import cloudturns, delivery
     unresolved_codex = bool(cloud_run and cloud.provider(t_snap) == engines.CODEX
-                            and (cloudturns.guard(tid).exists() or cloudturns.legacy_receipt(tid, t_snap)))
+                            and (cloudturns.has_guard(tid) or cloudturns.legacy_receipt(tid, t_snap)))
     rejected_record = delivery.rejected(tid, t_snap, msg_snap) if unresolved_codex else None
     with store.lock:
         t = store.state["threads"][tid]

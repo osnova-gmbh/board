@@ -129,10 +129,14 @@ def is_committed_finished(msg: dict[str, Any]) -> bool:
 
 
 def load() -> dict[str, Any]:
-    """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
-    open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
-    A copy that doesn't parse (cut off mid-write) is passed over."""
-    saved = board_store().read_state()
+    """Read state from board.db, falling back to legacy state.json/state.pending.json only before migration.
+    Legacy data/cloud-requests/* files are migrated into board.db's runs table on load."""
+    repository = board_store()
+    if isinstance(repository, SqliteBoardStore):
+        cloud_dir = repository.path.with_name("cloud-requests")
+        if cloud_dir.exists():
+            repository.migrate_cloud_requests(cloud_dir)
+    saved = repository.read_state()
     if saved is not None:
         _record_committed_finished(saved)
         return _recover(saved)
@@ -409,8 +413,6 @@ def persist():
         flush(cache=False)
 
 
-CACHE_INTERVAL = 60.0
-_cache_at = 0.0
 _writer_id = uuid.uuid4().hex
 _committed: dict[str, Any] = {}
 _database: pathlib.Path | None = None
@@ -644,6 +646,7 @@ def save_fault_view() -> dict[str, Any]:
 
 def flush(*, cache=True, isolate_conflicts=False):
     global _save_generation, _checkpoint_threads
+    del cache  # state.json is no longer written once board.db owns persistence.
     with lock:
         _dirty.clear()
         snap = _snapshot(state, _committed)
@@ -660,10 +663,9 @@ def flush(*, cache=True, isolate_conflicts=False):
         if isolate_conflicts:
             prior_rows = _committed.get("messages", []) if path == _database else []
             _apply_isolated_conflicts(snap, prior_rows if isinstance(prior_rows, list) else [])
-        placed = False
         for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
             try:
-                placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
+                _write_snapshot(snap)
                 break
             except FinishedMessageConflict as exc:
                 if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
@@ -672,15 +674,14 @@ def flush(*, cache=True, isolate_conflicts=False):
                     continue
                 raise
         _sync_save_fault(clear_transient=True)
-        if placed:
-            _checkpoint_threads = set(snap["threads"])
-            for entry_path in entries:
-                entry_path.unlink(missing_ok=True)
-    _after_place(placed, generation)
+        _checkpoint_threads = set(snap["threads"])
+        for entry_path in entries:
+            entry_path.unlink(missing_ok=True)
 
 
 def _write_snapshot(snap, cache=True, repository=None):
-    global _committed, _database, _cache_at
+    global _committed, _database
+    del cache
     repository = repository or board_store()
     backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
     if not backup.exists() and repository.read_state() is None:
@@ -702,21 +703,7 @@ def _write_snapshot(snap, cache=True, repository=None):
     _record_committed_finished(snap)
     if os.environ.get("BOARD_STORE_SHADOW") == "1":
         verify_parity(repository, snap)
-    if not cache and not save_trouble and config.STATE_FILE.exists() and time.monotonic() - _cache_at < CACHE_INTERVAL:
-        return True
-    # The database commits first and is authoritative on restart, including when
-    # replacing the compatibility cache fails or the process dies before placement.
-    snap = {k: v for k, v in snap.items() if k != "messages"}
-    snap["boardStore"] = "sqlite-v1"
-    tmp = config.STATE_FILE.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        f.write(json.dumps(snap))
-        f.flush()
-        os.fsync(f.fileno())
-    placed = _place(tmp)
-    if placed:
-        _cache_at = time.monotonic()
-    return placed
+    return True
 
 
 def _writer():
@@ -747,128 +734,18 @@ def start_writer():
     atexit.register(_shutdown_flush)
 
 
-# Windows: replacing state.json fails while another program has it open without sharing delete (a virus scanner or
-# the indexer for a moment; on 13 Dec an agent's grep over it, for 50 minutes). A save that can't replace it keeps the
-# state beside it (state.pending.json, which load() prefers when newer), keeps trying, and after SAVE_WARN_S says so:
-# a line in the page's header, the orchestrator's notes and the decisions log, naming the program that holds it.
-SAVE_WARN_S = 30.0
-SAVE_RETRY_S = 5.0
-save_trouble: dict[str, Any] = {}      # while saves can't replace state.json: since, fails, holder, told
-_retry: list[threading.Timer | None] = [None]
-
-
-def _place(tmp: pathlib.Path) -> bool:
-    """tmp becomes state.json; False when Windows refuses. Retried briefly, under the lock, only while saves work:
-    once a save failed, one try each (every retry held the lock for 0.75 s, and the board crawled)."""
-    tries = 1 if save_trouble else 6
-    for i in range(tries):
-        try:
-            tmp.replace(config.STATE_FILE)
-            return True
-        except PermissionError:
-            if i < tries - 1:
-                time.sleep(0.05 * (i + 1))
-    try:
-        tmp.replace(pending_file())          # the newest complete copy, where a restart finds it (load)
-    except OSError:
-        pass                                 # held too: state.tmp is complete and load() reads it
-    return False
-
-
-def holders(path: pathlib.Path) -> str:
-    """The programs that have path open, as "grep.exe (pid 44576)" (Windows Restart Manager), or ''."""
-    if sys.platform != "win32":
-        return ""
-    import ctypes
-    from ctypes import wintypes
-
-    class Unique(ctypes.Structure):
-        _fields_ = [("pid", wintypes.DWORD), ("start", wintypes.FILETIME)]
-
-    class Info(ctypes.Structure):
-        _fields_ = [("proc", Unique), ("app", ctypes.c_wchar * 256), ("service", ctypes.c_wchar * 64),
-                    ("type", ctypes.c_int), ("status", wintypes.DWORD), ("session", wintypes.DWORD),
-                    ("restartable", wintypes.BOOL)]
-    try:
-        rm = ctypes.WinDLL("rstrtmgr")
-        session, key = wintypes.DWORD(), ctypes.create_unicode_buffer(64)
-        if rm.RmStartSession(ctypes.byref(session), 0, key):
-            return ""
-        try:
-            files = (ctypes.c_wchar_p * 1)(str(path))
-            if rm.RmRegisterResources(session, 1, files, 0, None, 0, None):
-                return ""
-            need, n, reasons = wintypes.UINT(0), wintypes.UINT(8), wintypes.DWORD()
-            infos = (Info * 8)()
-            if rm.RmGetList(session, ctypes.byref(need), ctypes.byref(n), infos, ctypes.byref(reasons)):
-                return ""
-            return ", ".join(f"{infos[i].app or 'a program'} (pid {infos[i].proc.pid})" for i in range(n.value))
-        finally:
-            rm.RmEndSession(session)
-    except (OSError, AttributeError):
-        return ""
-
-
 def save_problem() -> str:
-    """The line the page's header and the orchestrator's notes show while saves fail, or ''."""
+    """The line the page's header and the orchestrator's notes show while board.db saves fault, or ''."""
     with lock:
-        tr = save_trouble.copy()
         fault = copy.deepcopy(save_fault) if save_fault else {}
-    parts: list[str] = []
-    if tr and tr.get("told"):
-        held = f" {tr['holder']} holds it open." if tr.get("holder") else " Another program holds it open."
-        parts.append(f"state.json not saved since {tr['since']}:{held} The board keeps everything in memory and in "
-                     f"{pending_file().name}, and keeps trying; stop that program to end it.")
-    if fault:
-        if fault.get("kind") == "finished_message_conflict":
-            n = len(fault.get("isolated") or []) or 1
-            parts.append(f"board.db isolated {n} conflicting finished message(s) since {fault['since']} "
-                         f"({fault.get('thread') or '?'} / {fault.get('messageId') or '?'}): {fault.get('error')}. "
-                         "Healthy threads continue saving.")
-        else:
-            parts.append(f"board.db save failed since {fault['since']} ({fault.get('kind')}): {fault.get('error')}")
-    return " ".join(parts)
-
-
-def _after_place(placed: bool, generation: int) -> None:
-    with lock:
-        # A newer placement owns both the recovery file and the retry state.
-        if generation != _save_generation:
-            return
-        if placed:
-            if save_trouble:
-                was = dict(save_trouble)
-                save_trouble.clear()
-                pending_file().unlink(missing_ok=True)
-                print(f"state.json saved again (not since {was['since']}, {was['fails']} saves)", flush=True)
-                log_decision({"thread": "ORCH", "decision": "state-saved-again", "source": "rule",
-                              "reason": f"state.json could be replaced again after {was['fails']} failed saves since {was['since']}"})
-            return
-        first = not save_trouble
-        if first:
-            save_trouble.update(since=now(), since_s=time.time(), fails=0, holder="", told=False)
-        save_trouble["fails"] += 1
-        if first:
-            print("state.json is held by another program: this save went to state.pending.json; trying again", flush=True)
-        if not save_trouble["told"] and time.time() - save_trouble["since_s"] >= SAVE_WARN_S:
-            save_trouble["holder"] = holders(config.STATE_FILE)
-            save_trouble["told"] = True
-            print(save_problem(), flush=True)
-            log_decision({"thread": "ORCH", "decision": "state-not-saved", "source": "rule", "holder": save_trouble["holder"],
-                          "reason": save_problem()})
-        if _retry[0] is None:                    # keep trying even when nothing else changes
-            timer = threading.Timer(SAVE_RETRY_S, _retry_save)
-            timer.daemon = True
-            _retry[0] = timer
-            timer.start()
-
-
-def _retry_save() -> None:
-    with lock:
-        _retry[0] = None
-        retry = bool(save_trouble)
-    if retry:
-        save_and_push()
+    if not fault:
+        return ""
+    if fault.get("kind") == "finished_message_conflict":
+        n = len(fault.get("isolated") or []) or 1
+        return (f"board.db isolated {n} conflicting finished message(s) since {fault['since']} "
+                f"({fault.get('thread') or '?'} / {fault.get('messageId') or '?'}): {fault.get('error')}. "
+                "Healthy threads continue saving.")
+    return f"board.db save failed since {fault['since']} ({fault.get('kind')}): {fault.get('error')}"
 
 
 # A run's live text changes at every step of every running agent. Saved one by one, with 25 runs at work and a 12 MB

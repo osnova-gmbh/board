@@ -337,11 +337,15 @@ def test_core_schema_and_connection_configuration(tmp_path):
         assert con.execute("PRAGMA user_version").fetchone()[0] == 1
         tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert tables == {"threads", "messages", "permissions", "kv", "principals", "capability_grants",
-                          "inbox", "outbox", "changes", "remote_threads", "audit_events"}
+                          "inbox", "outbox", "changes", "remote_threads", "audit_events", "runs"}
         assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 0
         for table in ("threads", "messages", "permissions"):
             columns = {row[1]: row[2] for row in con.execute(f"PRAGMA table_info({table})")}
             assert columns["id"] == "TEXT" and columns["body_json"] == "TEXT"
+        run_columns = {row[1]: row[2] for row in con.execute("PRAGMA table_info(runs)")}
+        assert run_columns["id"] == "TEXT" and run_columns["payload_json"] == "TEXT" and run_columns["version"] == "INTEGER"
+        run_indexes = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='runs'")}
+        assert {"runs_kind_thread", "runs_thread_run", "runs_kind_status"}.issubset(run_indexes)
         columns = {row[1]: row[2] for row in con.execute("PRAGMA table_info(threads)")}
         assert columns["rev"] == "INTEGER" and columns["updated_at"] == "TEXT"
         columns = {row[1]: row[2] for row in con.execute("PRAGMA table_info(messages)")}

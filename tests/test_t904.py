@@ -170,21 +170,20 @@ def test_pid_reuse_guard_and_watcher_liveness(tmp_path: Path) -> None:
             t = {"id": tid, "cloud": True, "cloudProvider": "codex", "run": "idle", "runId": "r1",
                  "status": "need", "cwd": str(config.DATA)}
             store.state["threads"][tid] = t
-            guard = cloudturns.guard(tid)
-            guard.mkdir(parents=True)
-            base = {"thread": tid, "message": "m1", "run": "r1", "provider": "codex",
-                    "session": "sess-1", "status": "unknown", "watcher_pid": child.pid}
+            cfg = {"thread": tid, "message": "m1", "run": "r1", "session": "sess-1",
+                   "request_guard": str(cloudturns.guard(tid))}
+            handle = cloudturns.claim(cfg)
 
             # Same PID and matching watcher_started -> genuinely alive -> blocked.
-            (guard / "request.json").write_text(json.dumps({**base, "watcher_started": started}), encoding="utf-8")
+            cloudturns.receipt(handle, watcher_pid=child.pid, watcher_started=started)
             assert cloudturns.request_info(tid)["can_abandon"] is False
 
             # Same live PID, different watcher_started (PID reuse) -> verifiably gone -> allowed.
-            (guard / "request.json").write_text(json.dumps({**base, "watcher_started": started - 1}), encoding="utf-8")
+            cloudturns.receipt(handle, watcher_pid=child.pid, watcher_started=started - 1)
             assert cloudturns.request_info(tid)["can_abandon"] is True
 
-            # Pre-patch request.json lacking watcher_started falls back to thread.pidStarted.
-            (guard / "request.json").write_text(json.dumps(base), encoding="utf-8")
+            # Guard lacking watcher_started falls back to thread.pidStarted.
+            cloudturns.receipt(handle, watcher_pid=child.pid, watcher_started=None)
             t.update(pid=child.pid, pidStarted=started)
             assert cloudturns.request_info(tid)["can_abandon"] is False
             t["pidStarted"] = started - 1
@@ -193,9 +192,7 @@ def test_pid_reuse_guard_and_watcher_liveness(tmp_path: Path) -> None:
             # Even if the reused PID now belongs to Board itself, mismatched watcher_started proves dead watcher.
             me_started = peers.started(os.getpid())
             assert me_started is not None
-            (guard / "request.json").write_text(json.dumps({
-                **base, "watcher_pid": os.getpid(), "watcher_started": me_started - 1,
-            }), encoding="utf-8")
+            cloudturns.receipt(handle, watcher_pid=os.getpid(), watcher_started=me_started - 1)
             assert cloudturns.request_info(tid)["can_abandon"] is True
         finally:
             if child.stdin:
@@ -304,7 +301,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             return f"cloudobserve.observe(tid, {str(fake_exe)!r})"
         return (
             "info = cloudturns.request_info(tid); "
-            "rec = json.loads((cloudturns.guard(tid) / 'request.json').read_text(encoding='utf-8')); "
+            "rec = cloudturns.get_guard(tid); "
             f"cloudobserve._apply_history(tid, info, rec, json.loads(pathlib.Path({str(observe_payload)!r}).read_text(encoding='utf-8')))"
         )
 
@@ -325,7 +322,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
 
         guard = cloudturns.guard(tid)
         guard.mkdir(parents=True)
-        # Pre-patch request.json: lacks both turn and client_message.
+        # Pre-patch request.json: lacks both turn and client_message (migrates into board.db on access).
         (guard / "request.json").write_text(json.dumps({{
             "thread": tid, "message": "m1", "run": "r1", "provider": "codex",
             "session": "sess-pre1", "status": "unknown", "watcher_pid": {DEAD_PID},
@@ -342,7 +339,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert guard.exists()
+        assert cloudturns.has_guard(tid) and not guard.exists()
         assert t.get("observingCloud") is True
         assert cloudturns.reason(tid, t)
 
@@ -360,7 +357,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert not guard.exists()
+        assert not cloudturns.has_guard(tid) and not guard.exists()
         assert not t.get("hold")
         assert "cutOff" not in t
         assert cloudturns.reason(tid, t) == ""
@@ -405,7 +402,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert not guard.exists()
+        assert not cloudturns.has_guard(tid) and not guard.exists()
         assert not t.get("hold")
         assert cloudturns.reason(tid, t) == ""
         assert t.get("needs") == ""
@@ -445,7 +442,7 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
             ],
         }}), encoding="utf-8")
         {step}
-        assert guard.exists()
+        assert cloudturns.has_guard(tid) and not guard.exists()
         assert m1["state"] == "stopped"
     """)
 

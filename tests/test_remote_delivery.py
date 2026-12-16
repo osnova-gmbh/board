@@ -60,7 +60,9 @@ def exercise(phase):
             msg["state"] = "running"
             pathlib.Path(t["log"]).write_text(json.dumps({"type": "result", "is_error": True,
                                                          "result": delivery.REFUSAL}) + "\n")
-            runs.read_run(tid, msg, json.loads((path / "request.json").read_text())["watcher_pid"], t["log"])
+            guard_record = cloudturns.get_guard(tid)
+            assert guard_record is not None and not path.exists()
+            runs.read_run(tid, msg, guard_record["watcher_pid"], t["log"])
             assert msg["state"] == "queued" and "answer" not in msg, msg
             assert t["needs"] == delivery.WAIT
             assert post(server, "/api/continue")[0] == 200
@@ -84,13 +86,14 @@ def exercise(phase):
             with store.lock:
                 delivery.resolve(tid, info, record, {"session": "native", "history": [{"turn": turn}]}, None)
             if phase == "observe":
-                assert path.exists() and msg["blockingTurn"] == "other" and not runs.stranded()
+                assert cloudturns.has_guard(tid) and not path.exists() and msg["blockingTurn"] == "other" and not runs.stranded()
             else:
-                assert not path.exists() and not cloudturns.reason(tid, t, msg["id"])
+                assert not cloudturns.has_guard(tid) and not cloudturns.reason(tid, t, msg["id"])
                 assert TEXT in runs.opening(tid, msg)
                 cfg = dict(thread=tid, message=msg["id"], request_guard=str(path), session="native")
                 cloudturns.completed(cloudturns.claim(dict(cfg, run="r2")))
                 assert cloudturns.reason(tid, t, msg["id"])
+                assert not (config.DATA / "cloud-requests").exists()
                 msg.update(state="answered", answer="done")
                 assert delivery.next_message(queued[1:])["text"] == "second"
                 store.save_and_push()
@@ -164,9 +167,9 @@ def historical():
     config.SETTINGS_FILE.write_text(json.dumps({"continuity": {"enabled": True, "order": {"work": ["codex", "pi", "claude"]}}}))
     with store.lock:
         delivery.resolve(tid, {"run": "r3"}, record, {}, {"pi"})
-        assert path.exists() and msg["alerted"] and t["cloudProvider"] == "codex"
+        assert cloudturns.has_guard(tid) and not path.exists() and msg["alerted"] and t["cloudProvider"] == "codex"
         delivery.resolve(tid, {"run": "r3"}, record, {}, {"pi", "claude"})
-        assert not path.exists() and t["cloud"] and t["cloudProvider"] == "claude"
+        assert not cloudturns.has_guard(tid) and t["cloud"] and t["cloudProvider"] == "claude"
         assert msg["text"] == TEXT and msg["state"] == "queued"
 
 

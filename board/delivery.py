@@ -1,5 +1,4 @@
 """Owner instructions and native Codex pre-submission refusals. Called under store.lock."""
-import json
 import re
 import time
 
@@ -51,21 +50,13 @@ def dismiss(tid, *, release_guard=True):
 
 
 def release_dismissed_guard(tid, run_id="done"):
-    """Archive a non-running cloud guard on user Done. Runs disk I/O outside store.lock."""
-    path = cloudturns.guard(tid)
-    if not path.exists():
+    """Archive a non-running cloud guard in board.db on user Done. Runs outside store.lock."""
+    if not cloudturns.has_guard(tid):
         return
     with store.lock:
         if tid in store.procs:
             return
-    archive = cloudturns.abandoned_run(path, run_id or "done")
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    dest = archive if not archive.exists() else archive.with_name(f"{archive.name}-{time.time_ns()}")
-    cloudturns._write_json(path / "released.json", {"reason": "user-done", "at": store.now()})
-    try:
-        path.rename(dest)
-    except FileNotFoundError:
-        pass
+    cloudturns.retire_guard(tid, run_id or "done", {"reason": "user-done", "at": store.now()})
 
 
 def _matches_message(record, msg):
@@ -75,7 +66,7 @@ def _matches_message(record, msg):
 
 def backfill():
     """Recover refused cut-off messages, clear retired remoteWait markers, and surface undelivered owner instructions.
-    Performs guard/request.json disk reads outside store.lock when called unlocked."""
+    Performs SQLite guard/retirement reads outside store.lock when called unlocked."""
     cutoff_checks = []
     retire_checks = []
     with store.lock:
@@ -93,8 +84,7 @@ def backfill():
             rejected_map[id(m)] = rec
     retired_ids = set()
     for m, tid, run_id in retire_checks:
-        g = cloudturns.guard(tid)
-        if not g.exists() and cloudturns.retired(g, run_id):
+        if not cloudturns.has_guard(tid) and cloudturns.retired(tid, run_id):
             retired_ids.add(id(m))
     answered = set()
     lost: dict[str, list[str]] = {}
@@ -129,10 +119,7 @@ def backfill():
 
 
 def rejected(tid, t, msg):
-    try:
-        record = json.loads((cloudturns.guard(tid) / "request.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    record = cloudturns.get_guard(tid)
     if (isinstance(record, dict) and record.get("status") == "refused-active"
             and record.get("thread") == tid and record.get("run") == t.get("runId")
             and _matches_message(record, msg) and record.get("provider") == "codex"
@@ -198,11 +185,7 @@ def resolve(tid, info, record, data, ready):
                 store.log_decision({"thread": tid, "decision": "cloud-observation-unavailable", "reason": t["needs"]})
                 store.save_and_push()
             return
-    path = cloudturns.guard(tid)
-    archive = cloudturns.abandoned_run(path, info["run"])
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    cloudturns._write_json(path / "released.json", {"run": info["run"], "at": store.now()})
-    path.rename(archive)
+    cloudturns.retire_guard(tid, info["run"], {"run": info["run"], "at": store.now()})
     for field in ("remoteWait", "blockingTurn", "alerted"):
         msg.pop(field, None)
     t.update(needs="", status="working")

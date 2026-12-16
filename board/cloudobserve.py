@@ -75,7 +75,6 @@ def pre_receipt_turn(record, data):
 
 
 def observe(tid, exe):
-    path = cloudturns.guard(tid)
     with store.lock:
         info = cloudturns.request_info(tid)
         if not info.get("can_abandon") or info.get("damaged"):
@@ -83,7 +82,7 @@ def observe(tid, exe):
         t = store.state["threads"][tid]
         if t.get("hold") or t.get("runId") != info["run"]:
             return
-        record = json.loads((path / "request.json").read_text(encoding="utf-8")) if path.exists() else cloudturns.legacy_receipt(tid, t)
+        record = cloudturns.get_guard(tid) if cloudturns.has_guard(tid) else cloudturns.legacy_receipt(tid, t)
         if not record or not record.get("message"):
             return
         session = record.get("session") or t.get("cloudSid") or ""
@@ -114,7 +113,6 @@ def observe(tid, exe):
 
 def _apply_history(tid, info, record, data, ready=None):
     """Revalidate the local guard after reading remote history outside the lock."""
-    path = cloudturns.guard(tid)
     refused = record.get("status") == "refused-active"
     answer = None if refused else match(record, data)
     pre_receipt = None if (refused or answer is not None) else pre_receipt_turn(record, data)
@@ -152,7 +150,7 @@ def _apply_history(tid, info, record, data, ready=None):
             t.pop("observingCloud", None)
             if str(t.get("needs") or "").startswith((cloudturns.WAIT, "Observing active Codex Cloud turn")):
                 t["needs"] = ""
-            if not path.exists():
+            if not cloudturns.has_guard(tid):
                 t["observedRun"] = info["run"]
             t["updated"] = store.now()
             store.save_and_push()
@@ -196,16 +194,16 @@ def _apply_history(tid, info, record, data, ready=None):
             store.save_and_push()
     store.flush()
     with store.lock:
-        if cloudturns.guard_version(path) != info["version"] or t.get("hold") or t.get("runId") != info["run"]:
+        if cloudturns.guard_version(tid) != info["version"] or t.get("hold") or t.get("runId") != info["run"]:
             return
         if reconcile_only:
-            if path.exists() and not cloudturns.reconcile_pre_receipt(tid, info["run"], turn_id=pre_turn_id):
+            if cloudturns.has_guard(tid) and not cloudturns.reconcile_pre_receipt(tid, info["run"], turn_id=pre_turn_id):
                 return
             store.log_decision({"thread": tid, "decision": "cloud-pre-receipt-reconciled", "run": info["run"], "turn": pre_turn_id})
             store.save_and_push()
             return
-        if path.exists():
-            cloudturns.completed(path)
+        if cloudturns.has_guard(tid):
+            cloudturns.completed(tid)
         if msg is not None:
             cloudmerge.handle(tid, msg)
         extra = {"pre_receipt": True, "turn": pre_turn_id} if pre_turn_id else {}
@@ -236,7 +234,7 @@ def worker():
             _cursor += 1
             if not exe and tid not in waiting:
                 continue
-            if not cloudturns.guard(tid).exists():
+            if not cloudturns.has_guard(tid):
                 with store.lock:
                     t = store.state["threads"].get(tid) or {}
                     if not (t.get("needs") or t.get("cutOff")) or not cloudturns.legacy_receipt(tid, t):

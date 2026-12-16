@@ -5,23 +5,26 @@ The adapter owns every SQL statement and all SQLite configuration. WAL,
 NORMAL synchronization, foreign keys and a five-second busy timeout are enabled
 on each connection. Connections close after each operation, including exceptions.
 The schema version is transactional; newer unsupported versions fail closed.
-The eleven core tables have portable column types, explicit sequence allocation,
-application UUIDs and no triggers. Existing thread IDs are retained for compatibility;
-message and permission rows use internal UUIDs while preserving legacy IDs in bodies.
+The core tables plus the indexed `runs` table (which stores cloud-request guards,
+receipts, replay tombstones and abandonment audits) have portable column types,
+explicit sequence allocation, application UUIDs and no triggers. Existing thread IDs
+are retained for compatibility; message and permission rows use internal UUIDs while
+preserving legacy IDs in bodies. Legacy `data/cloud-requests/*` files and
+`history.sqlite3` are migrated into `runs` on load.
 
 On the first save, Board preserves the complete recovered state as
 `state.pre-sqlite.json`, then commits threads, messages, permissions and all other
 state keys in one transaction. Unknown fields, list order and orphan legacy bodies
-survive import/export. Later writes update changed bodies only. Finished message
-history stays out of the compact `state.json` compatibility cache. Existing callers
-still mutate the in-memory state under `store.lock`; the serialized snapshot writer
-passes those changes through `BoardStore` outside that lock. The writer compares nested values against
-the last committed snapshot under the lock because callers retain mutable aliases.
-It copies only changed rows. SQLite reuses row identities for edits and appends,
-rebuilding the index on structural changes. Cold starts, imports and alternate
-backends retain full snapshot writes. Live saves refresh the compatibility cache
-at most once a minute, plus explicit flushes and shutdown. Read the database for
-current data.
+survive import/export. Later writes update changed bodies only. Normal `save_and_push()`
+and `flush()` calls write only to `board.db` and never serialize or replace `state.json`
+or `state.pending.json`; `state.json` is retained solely as legacy migration input before
+`board.db` is initialized or via explicit `export`. Existing callers still mutate the
+in-memory state under `store.lock`; the serialized snapshot writer passes those changes
+through `BoardStore` outside that lock. The writer compares nested values against the last
+committed snapshot under the lock because callers retain mutable aliases. It copies only
+changed rows. SQLite reuses row identities for edits and appends, rebuilding the index on
+structural changes. Cold starts, imports and alternate backends retain full snapshot
+writes. Read the database for current data.
 
 Finished message content cannot be replaced by a later snapshot: `write_state`
 raises `FinishedMessageConflict` and rolls back the entire snapshot. Answered,
