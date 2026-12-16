@@ -187,3 +187,51 @@ for attempt in [1,2]:
 (o/'probe-results.json').write_text(json.dumps(out,indent=2)+'\n')
 print('owned server processes terminated; no cookie requested, no alternate endpoint, no model exchange')
 ```
+
+## CI skip and required-check confirmation — message 2kxyc4jv
+
+For head `2512f3a4cd7728c1e2d7eae20ebf69de732ca9bb`, workflow run
+`49787997231` completed with conclusion `success`. Check-run records show eight
+successful checks: lint, three pydantic compatibility versions, three Ubuntu
+shards, and the aggregate `tests (ubuntu-latest)`. Two jobs were skipped:
+
+- `.github/workflows/checks.yml` job `tests-windows` runs only when the event is
+  not `pull_request`, or the PR head starts with `trunk-merge/`. This ordinary
+  research PR matches neither condition. Windows was intentionally filtered
+  out for regular PRs, independently of whether it changes code or documents.
+- `ui-gate` runs for non-PR events, Trunk PRs, or when the lint path step emits
+  `ui=true`. That step matches `static/`, `tests/browser/`, or
+  `board/web.py`, `board/pagefiles.py`, `board/payload.py`. This PR changes only
+  `docs/research/`, so it emits no UI flag and the job is skipped.
+
+These are job conditions, not execution failures, quota failures, cancellation
+or proof that Windows/browser tests passed. Main, merge-group, manual-dispatch
+and Trunk PR events use the broader conditions; none was triggered here to
+manufacture extra proof or alter how the PR lands.
+
+Commands used for confirmation:
+
+```sh
+gh pr view 792 --json headRefOid,state,statusCheckRollup,reviewDecision
+gh api repos/osnova-gmbh/board/actions/runs/49787997231
+gh api repos/osnova-gmbh/board/rules/branches/main
+gh pr checks 792 --required
+```
+
+The rules endpoint reports deletion/non-fast-forward protection and the PR
+review rule (one approval and code-owner review); it reports no ruleset required
+status-check rule. `gh pr checks 792 --required` prints:
+
+```text
+no required checks reported on the 'research/protocol-audit-evidence-handover' branch
+```
+
+The separate legacy branch-protection endpoint previously returned HTTP 403, so
+its hidden configuration cannot be asserted from that endpoint. The checked-in
+Trunk configuration `.trunk/trunk.yaml` separately lists `lint`, `ui-gate`,
+`tests (ubuntu-latest)` and `tests (windows-latest)` as required statuses. Of those
+four, lint and Ubuntu actually passed; UI and Windows are skipped on this PR.
+Therefore the precise conclusion is **all executed checks passed; no required
+GitHub checks were reported by the CLI; not all Trunk-listed checks executed**.
+A green workflow is not evidence that the skipped suites ran. The PR still
+reports `REVIEW_REQUIRED`, and no merge or protection bypass was performed.
