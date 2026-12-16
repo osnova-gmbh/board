@@ -996,6 +996,12 @@ class WhoDecides(unittest.TestCase):
                   " console.log(JSON.stringify(out)); })();")
         self.assertEqual(run(body), [OLD_SERVER, OLD_SERVER, OLD_SERVER, OLD_SERVER, "signed out", {"groups": [], "limits": {}},
                                      "no board connection."])
+        timeout_body = ("const SIGNED_OUT='signed out';" + afunc("whoLoad")
+                        + "const origSetTimeout=globalThis.setTimeout;"
+                        + "globalThis.setTimeout=(fn,_ms)=>origSetTimeout(fn,10);"
+                        + "globalThis.fetch=(_url,opts)=>new Promise((_res,rej)=>{ opts.signal.addEventListener('abort',()=>rej(new DOMException('aborted','AbortError'))); });"
+                        + "(async()=>{ try{ await whoLoad(); console.log(JSON.stringify('unexpected')); }catch(e){ console.log(JSON.stringify([e.message, !!e.timeout])); } })();")
+        self.assertEqual(run(timeout_body), ["no answer in time", True])
         # the menu item opens the panel only with the policy in hand; anything else is a line in the menu
         self.assertIn("try{ await whoOpen(); shut(); }catch(err){ say(err.message); }", PAGE)
         self.assertIn("whoPol=await settingsOpen();", PAGE)
