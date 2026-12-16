@@ -27,6 +27,7 @@ MARKDOWN = '''# Compact heading
 
 ```python
 print("safe <script>")
+# abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz
 ```
 
 | Left | Center | Right |
@@ -46,10 +47,12 @@ def assert_markdown(scope):
     expect(scope.locator('del')).to_have_text('removed')
     expect(scope.locator('ul ol ul li')).to_contain_text('deep item')
     expect(scope.locator('blockquote li')).to_contain_text('quoted list')
-    expect(scope.locator('pre code')).to_have_text('print("safe <script>")')
+    expect(scope.locator('pre code')).to_contain_text('print("safe <script>")')
+    assert scope.locator('pre').evaluate('(el)=>getComputedStyle(el).whiteSpace === "pre" && el.scrollWidth > el.clientWidth')
     expect(scope.locator('th.md-align-center')).to_have_text('Center')
     expect(scope.locator('td.md-align-right')).to_have_text('12')
     expect(scope.locator('td.md-align-right')).to_be_visible()
+    assert scope.locator('td.md-align-right').evaluate('(el)=>getComputedStyle(el).textAlign') == 'right'
     expect(scope.locator('[data-fpath="board/web.py#L67"]')).to_have_text('source')
     expect(scope.locator('[data-go="T509"]')).to_have_text('#T509')
     expect(scope.locator('script,img,[href^="javascript:"]')).to_have_count(0)
@@ -68,7 +71,7 @@ def test_live_markdown(tmp_path, width):
     state['threads'] = {k: v for k, v in state['threads'].items() if k in ('ORCH', 'T509')}
     state['permissions'] = []
     state['messages'] = [dict(id='markdown', thread='T509', state='answered', at='2026-01-01T00:00:00Z',
-                              answeredAt='2026-01-01T00:01:00Z', text='Render this report', title='Markdown report',
+                              answeredAt='2026-01-01T00:01:00Z', text='# Request\n\n- Render this report', title='Markdown report',
                               summary=MARKDOWN, answer=MARKDOWN),
                          dict(id='reply', thread='T509', state='steered', at='2026-01-01T00:02:00Z',
                               text='A follow-up', reply=MARKDOWN)]
@@ -98,6 +101,7 @@ def test_live_markdown(tmp_path, width):
                 fg, bg = luminance(color), luminance(palette[2])
                 assert (max(fg, bg)+.05)/(min(fg, bg)+.05) >= 4.5
 
+            expect(page.locator('#conv .user .md-h1')).to_have_text('Request')
             assert_markdown(summary)
             file_link = summary.locator('[data-fpath="board/web.py#L67"]')
             expect(file_link).to_have_attribute('data-fok', '1')
