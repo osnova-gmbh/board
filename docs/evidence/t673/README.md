@@ -73,3 +73,24 @@ R/E coverage and keep doubles at paid-provider/remote-GitHub boundaries.
 
 Full-suite execution and Ubuntu/Windows CI receipts will be recorded separately;
 the audit's historical passes and mutation receipts do not substitute for them.
+
+## Local execution receipts
+
+The full-suite runs started at checkpoint `74cf58f9` and loaded that checkpoint's
+test modules before later replacements were edited:
+
+- Core: `3971 passed, 21 skipped, 6 xfailed, 4819 subtests passed in 496.20s`.
+  Command: `BOARD_POLICY=strict python -B -m pytest tests --ignore=tests/browser
+  -n 2 --dist loadfile -q -p no:cacheprovider`.
+- Browser: `44 passed in 354.20s`, using installed `/usr/bin/chromium` and
+  `/usr/bin/ffmpeg` because the Playwright CDN download was denied by network
+  policy. Command: `python -B -m pytest tests/browser -vs -p no:cacheprovider`.
+- Later cloud-merge replacement: `9 passed, 9 subtests passed in 6.27s`.
+- Later browser resume replacement: `1 passed in 25.22s`. Its send interception
+  was removed: the actual UI request now launches a provider-boundary executable
+  and persists the request ID and run ID. No production request is replaced by
+  a release request.
+
+The platform skips and expected failures above belong to the existing suite;
+these replacements add no skips. CI must validate the final branch head after
+all changes; the earlier full run is not a claim about a later untested head.

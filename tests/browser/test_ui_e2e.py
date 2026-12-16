@@ -154,7 +154,7 @@ def capture(page, screenshots, filename, view):
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 
 
-def check_waiting_tabs(page, screenshots):
+def check_waiting_tabs(page, screenshots, data):
     # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
     state = page.request.get("/api/state").json()
     expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
@@ -188,27 +188,29 @@ def check_waiting_tabs(page, screenshots):
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
     page.locator('[data-f="waiting"]').click()
-    sent = []
-
-    def resume_boundary(route):
-        # Observe the real UI command; release through HTTP while replacing only agent launch.
-        body = route.request.post_data_json
-        sent.append(body)
-        response = page.request.post("/api/threads/release", headers={"Origin": route.request.headers["origin"]},
-                                     data={"thread": body["thread"]})
-        assert response.ok
-        route.fulfill(json={"ok": True})
-
-    page.route("**/api/send", resume_boundary)
-    try:
+    with page.expect_response(lambda response: response.url.endswith("/api/send") and response.request.method == "POST") as sent:
         resume.click()
-        expect(resume).to_be_hidden()
-        assert sent == [{"thread": "T512", "text": "The hold is lifted: continue where you stopped."}]
-        state = page.request.get("/api/state").json()
-        assert "hold" not in state["threads"]["T512"]
-        assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
-    finally:
-        page.unroute("**/api/send", resume_boundary)
+    response = sent.value
+    assert response.ok, response.text()
+    assert response.request.post_data_json == {"thread": "T512", "text": "The hold is lifted: continue where you stopped."}
+    admitted = response.json()["id"]
+    expect(resume).to_be_hidden()
+    state = page.request.get("/api/state").json()
+    assert "hold" not in state["threads"]["T512"]
+    assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
+    # Wait for the real provider executable and background store writer, without
+    # saving on the test's behalf or intercepting the production request.
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        saved = SqliteBoardStore(data / "board.db").read_state()
+        calls = data / "provider/calls.jsonl"
+        runs = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
+        if (saved["threads"]["T512"].get("runId") and any(m["id"] == admitted for m in saved["messages"])
+                and any(call["kind"] == "run" and "The hold is lifted" in call["text"] for call in runs)):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("resume did not launch a provider process and persist its actual HTTP admission")
     page.locator('[data-f="need"]').click()
 
 
@@ -440,6 +442,9 @@ def test_board(tmp_path):
     state = json.loads(path.read_text(encoding="utf-8"))
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
     threads = state["threads"]
+    work = tmp_path / "work"
+    work.mkdir()
+    threads["T512"].update(cwd=str(work), engine="claude", kind="probe", probeDone=True)
     threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
     threads["T513"]["hold"] = {"by": "orchestrator", "why": "keep this cloud thread held", "stop": True}
     for tid in ("T509", "T507"):
@@ -448,7 +453,11 @@ def test_board(tmp_path):
     path.write_text(json.dumps(state), encoding="utf-8")
     errors, timings, samples = [], [], []
     record = os.getenv("BOARD_RECORD_UAT") == "1"
-    with server(tmp_path) as (url, log), sync_playwright() as pw:
+    from continuity.stand_in import make_claude
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
+    with server(tmp_path, claude=make_claude(tmp_path / "bin"),
+                overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, log), sync_playwright() as pw:
         env = os.environ.copy()
         if sys.platform == "linux":
             env.setdefault("FONTCONFIG_FILE", str(Path(__file__).with_name("fonts.conf")))
@@ -503,7 +512,7 @@ def test_board(tmp_path):
                     check_accept_layout(page)
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
-                    check_waiting_tabs(page, screenshots)
+                    check_waiting_tabs(page, screenshots, tmp_path)
                     check_grouping(page, screenshots)
                     check_threads(page, zombie, screenshots)
                     check_controls(page, screenshots)
