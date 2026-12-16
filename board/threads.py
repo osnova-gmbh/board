@@ -152,7 +152,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
                 held = None
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
-                msg["principal"] = senders.internal(msg)
+                msg.setdefault("principal", senders.internal(msg))
                 if on_admit:
                     on_admit()
                 if expected_wait is not None and current:

@@ -105,7 +105,7 @@ def eligible(m: dict[str, Any]) -> bool:
 def joined_text(msgs: list[dict[str, Any]]) -> str:
     """Several messages as one request, each labelled with who wrote it."""
     if len(msgs) == 1:
-        return str(msgs[0].get("text") or "")
+        return run_text(msgs[0]) if not msgs[0].get("merged") else str(msgs[0].get("text") or "")
     parts = [f"[{i}] {time.strftime('%H:%M', time.localtime(store.ts(m.get('at'))))}, {source_of(m)}:\n{m.get('text') or ''}"
              for i, m in enumerate(msgs, 1)]
     return (f"{len(msgs)} messages came in one after the other. Read them together as ONE request: a later message "

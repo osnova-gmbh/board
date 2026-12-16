@@ -310,10 +310,15 @@ class H(BaseHTTPRequestHandler):
     _authed = False                 # verified browser session or opt-in native credentials
     _relayed = ""                   # the user's assistant session relayed this request: who relays (board/relay.py)
 
-    def _user(self) -> bool:
-        """The request is the user's: from their page, or relayed by their own assistant session (board/relay.py).
+    def _page_or_supervisor(self) -> bool:
+        """Delegated route access is separate from authorship and consent.
         What only the page's click may do keeps asking _authed."""
         return bool(self._authed or self._relayed)
+
+    def _browser(self) -> bool:
+        """Check the socket owner as well as same-origin browser metadata."""
+        return (self.headers.get("Sec-Fetch-Site") == "same-origin"
+                and peers.browser_peer(self.client_address[1], config.PORT))
 
     def _message_flags(self, body: dict[str, Any], tid: str = "") -> dict[str, Any]:
         if self._relayed:
@@ -374,7 +379,7 @@ class H(BaseHTTPRequestHandler):
                 bid, why = "", ""
             elif action == "assign":
                 bid, why = batches.assign(tids, str(body.get("topic") or ""), str(body.get("batch") or ""),
-                                          str(body.get("plan") or ""), "user" if self._user() else "the orchestrator")
+                                          str(body.get("plan") or ""), self._creator() if self._page_or_supervisor() else "the orchestrator")
             else:
                 bid, why = "", "action is assign or leave"
             if why:
@@ -382,7 +387,7 @@ class H(BaseHTTPRequestHandler):
             b = dict(store.state.get("batches", {}).get(bid) or {})
             ms = batches.members(bid) if bid else []
         store.log_decision({"thread": "ORCH", "decision": "batch-" + action, "batch": bid, "threads": tids,
-                            "source": "user" if self._user() else "orchestrator", "message": b.get("topic", "")})
+                            "source": self._creator(), "message": b.get("topic", "")})
         store.save_and_push()
         return self._json(200, {"ok": True, "batch": bid, "topic": b.get("topic", ""), "threads": ms})
 
@@ -391,7 +396,7 @@ class H(BaseHTTPRequestHandler):
         orchestrator's own run. Everyone else is refused and logged: another thread's agent, a process no agent run
         started ("") and a caller the system can't look up (None) alike. A caller the board can't name is never taken
         for the orchestrator. doing: what was tried, as "set a wait at". True: go on."""
-        if self._user():
+        if self._page_or_supervisor():
             return True
         who = self._agent()
         if who == "ORCH":
@@ -866,7 +871,9 @@ class H(BaseHTTPRequestHandler):
 
     def _creator(self):
         """Who makes a thread, for the log: the user (the page), the orchestrator, or which agent."""
-        if self._user():
+        if self._relayed:
+            return "supervisor:" + self._relayed
+        if self._authed:
             return "user"
         who = self._agent()
         return "orchestrator" if who == "ORCH" else f"agent {who}" if who else "agent"
@@ -878,7 +885,7 @@ class H(BaseHTTPRequestHandler):
         {thread, cancel: true} ends the wait. The user (the page) and the orchestrator call this."""
         if not self._may_orchestrate("set a wait at"):
             return self._json(403, {"error": "only the orchestrator and the user set a thread's wait"})
-        by = "user" if self._user() else "orchestrator"
+        by = self._creator()
         tid, cancel = str(body.get("thread") or ""), body.get("cancel") is True
         conds: list = []
         note = text = ""
@@ -919,7 +926,7 @@ class H(BaseHTTPRequestHandler):
         Clears the stop; logged in the thread's history. The user (the page) and the orchestrator call this."""
         if not self._may_orchestrate("decide a review limit at"):       # an agent or a caller it can't name: refused
             return self._json(403, {"error": "only the orchestrator and the user decide a review limit"})
-        by = "user" if self._user() else "orchestrator"
+        by = self._creator()
         tid = str(body.get("thread") or "")
         choice = " ".join(str(body.get("decision") or "").split()).lower()
         text = (body.get("text") or "").strip() if isinstance(body.get("text"), str) else ""
@@ -937,7 +944,8 @@ class H(BaseHTTPRequestHandler):
         if message:
             threads.enqueue(tid, "Orchestrator: " + message if by == "orchestrator" else message, read_as=message,
                             by_orch=by == "orchestrator", orch_kind="continue" if by == "orchestrator" else "",
-                            orch_reason=why or reviewgate.LIMIT_DECISIONS.get(choice, choice))
+                            orch_reason=why or reviewgate.LIMIT_DECISIONS.get(choice, choice),
+                            **({"principal": by, "relay": self._relayed} if self._relayed else {}))
         if by == "user":
             orch.user_answered(tid, f"review limit: {choice}")
         return self._json(200, {"ok": True, "decision": choice, "sent": bool(message)})
@@ -972,7 +980,7 @@ class H(BaseHTTPRequestHandler):
         thread's agent is refused."""
         if not self._may_orchestrate("change a waiting thread at"):
             return self._json(403, {"error": "only the orchestrator and the user change a waiting thread"})
-        by = "user" if self._user() else "orchestrator"
+        by = self._creator()
         tid, action = str(body.get("thread") or ""), str(body.get("action") or "").strip().lower()
         if action == "cancel":
             action = "discard"
@@ -1019,7 +1027,7 @@ class H(BaseHTTPRequestHandler):
         thread's agent is refused. A hold the user set is lifted only by the user."""
         if not self._may_orchestrate("hold or release a thread at"):
             return self._json(403, {"error": "only the orchestrator and the user hold or release threads"})
-        by = "user" if self._user() else "orchestrator"
+        by = self._creator()
         tid, stop = str(body.get("thread") or ""), body.get("stop", False)
         if not isinstance(stop, bool):
             return self._json(400, {"error": "stop must be true or false"})
@@ -1101,8 +1109,7 @@ class H(BaseHTTPRequestHandler):
                     self._agent_refused(agent, "an agent used the board's cookie on")
             if self._authed and self.path in ("/api/send", "/api/threads/new", "/api/edit"):
                 # The actual socket owner must be a browser outside Board run trees.
-                self._authed = (agent == "" and self.headers.get("Sec-Fetch-Site") == "same-origin"
-                                and peers.browser_peer(self.client_address[1], config.PORT))
+                self._authed = agent == "" and self._browser()
             if not self._authed and self.path not in AGENT_PATHS:
                 return self._refuse(403, "only the board page may do this (reload the page if the board just restarted)")
             try:
@@ -1495,14 +1502,14 @@ class H(BaseHTTPRequestHandler):
                 if sw and text == holds.RELEASE_TEXT and hw:
                     # the hold's button on a waiting thread: the hold ends, the thread still waits to start. The same
                     # rule as /api/threads/release: the user, or the orchestrator for a hold that isn't the user's
-                    who = None if self._user() else self._agent()
-                    if not self._user() and who not in ("ORCH", intake.LANE):
+                    who = None if self._page_or_supervisor() else self._agent()
+                    if not self._page_or_supervisor() and who not in ("ORCH", intake.LANE):
                         # also a sender the board can't name: only the orchestrator's own run releases a hold
                         self._agent_refused(who or "", "a sender other than the orchestrator tried to release a hold at")
                         return self._json(403, {"error": "only the orchestrator and the user release a hold"})
-                    if hw.get("by") == "user" and not self._user():
+                    if hw.get("by") == "user" and not self._authed:
                         return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
-                    by = "user" if self._user() else "orchestrator"
+                    by = self._creator()
                     holds.lift(t, by)
                     holds.log(tid, "hold-released" if by != "user" else "hold-lifted", hw, by)
                     t["options"] = [dict(o) for o in startwhen.OPTIONS]
@@ -1564,7 +1571,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "only the orchestrator and the user send stop orders"})
             compact = runs.COMPACT_RE.match(text)
             flags = self._message_flags(body, tid)
-            sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._user() else ""
+            sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._page_or_supervisor() else ""
             if sender and sender != "ORCH":
                 # a message to the orchestrator that is not the user's (a thread's batch note, or an agent the system
                 # can't name): the board's marker always comes first, whatever the text itself claims, so a note
@@ -1578,7 +1585,7 @@ class H(BaseHTTPRequestHandler):
             # (a review run, a standing approval), which only match at the start of the text (T352's review, 13 Dec)
             peer = ""
             who_sent: str | None = None
-            if tid != "ORCH" and not self._user():
+            if tid != "ORCH" and not self._page_or_supervisor():
                 who_sent = self._agent()
                 peer = "" if who_sent in ("ORCH", intake.LANE) else (who_sent or UNNAMED)
             if peer:
@@ -1590,7 +1597,7 @@ class H(BaseHTTPRequestHandler):
             if not isinstance(request_id, str) or len(request_id) > 256:
                 return self._json(400, {"error": "invalid request id"})
             key = hashlib.sha256(json.dumps([tid, flags, who_sent, sender, request_id]).encode()).hexdigest() if request_id else ""
-            if compact and not self._user():
+            if compact and not self._authed:
                 with store.lock:
                     h = holds.hold_of(t)
                 if h:
@@ -1599,7 +1606,7 @@ class H(BaseHTTPRequestHandler):
             wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
             if wt:
                 with store.lock:
-                    if holds.hold_of(t) and not self._user():
+                    if holds.hold_of(t) and not self._page_or_supervisor():
                         return self._json(409, {"error": f"{tid} is on hold"})
                 return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
 
@@ -1618,7 +1625,7 @@ class H(BaseHTTPRequestHandler):
                     own_words = flags["principal"] == "user" and tid != "ORCH" and not any(
                         text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
                     h = holds.hold_of(t)
-                    if ordered and h and h.get("by") == "user" and not self._user():
+                    if ordered and h and h.get("by") == "user" and not self._authed:
                         return (409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
                     if h and not self._authed and not ordered:
                         return (409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
@@ -1632,8 +1639,8 @@ class H(BaseHTTPRequestHandler):
                                                 **({"ref": same["ref"]} if same else {})})
                     if ordered:
                         why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
-                        holds.put(tid, t, why, "user" if self._user() else "orchestrator")
-                        holds.log(tid, "hold", holds.hold_of(t), "user" if self._user() else "orchestrator", stop_order=True,
+                        holds.put(tid, t, why, self._creator())
+                        holds.log(tid, "hold", holds.hold_of(t), self._creator(), stop_order=True,
                                   message=textrules.short(text, 200))
                     elif h and not text.lower().startswith("independent "):
                         self._lift_hold(tid, t)        # the user's own message: the hold ends
@@ -1642,6 +1649,7 @@ class H(BaseHTTPRequestHandler):
                         why = threads.apply_settings(tid, mode=bs.group(1), allow=bs.group(2), revoke=bs.group(3))
                         if why:
                             return (409, {"error": why})
+                        flags["principal"] = "board"
                         text = f"The board changed this thread's settings ({text.split(':', 1)[1].strip()}). Retry what was blocked."
                     elif status.read_only_probe(t) and probes.CHANGE_REQUEST.match(text)                         and not re.match(r"(?i)^\s*(read-only:|independent \w+ review)", text):
                         # a read-only probe can't change files: offer a work thread instead of hitting permission walls
@@ -1656,7 +1664,7 @@ class H(BaseHTTPRequestHandler):
                         return (200, {"ok": True, "held": True})
                     # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                     # decision engine, leave a thread alone while another's order to it is open
-                    skip = self._user() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
+                    skip = self._page_or_supervisor() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
                     who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(self._agent() or "", "")
                     verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
                     if other is not None:
@@ -1665,7 +1673,7 @@ class H(BaseHTTPRequestHandler):
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **flags}       # not the user: see do_POST
-                    if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
+                    if msg["principal"] == "orchestrator" and tid != "ORCH":
                         msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
                     if sender and sender not in ("ORCH", peers.UNKNOWN):
                         msg["from_thread"] = sender
@@ -1679,8 +1687,8 @@ class H(BaseHTTPRequestHandler):
                     if rv:
                         msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
                     ok = re.match(r"(?i)^allowed for this thread from now on:\s*(.+)", text)
-                    if not peer and waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
-                        waits.end(tid, t, "a message was sent to it", "user" if self._user() else "orchestrator")
+                    if not peer and not self._relayed and waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
+                        waits.end(tid, t, "a message was sent to it", self._creator())
                     if ok:                                       # a standing approval: the orchestrator may decide this from now on
                         t.setdefault("approvals", [])
                         if ok.group(1).strip() not in t["approvals"]:
@@ -1773,7 +1781,7 @@ class H(BaseHTTPRequestHandler):
             if not first:
                 return self._json(400, {"error": "first_message is needed"})
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
-            if not cwd and self._user():
+            if not cwd and self._page_or_supervisor():
                 cwd = threads.default_folder()
             if not cwd or not _local_path(cwd):
                 return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
@@ -1874,7 +1882,7 @@ class H(BaseHTTPRequestHandler):
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
                 return self._json(200, {"ok": True, "thread": tid, "waiting": text, **placed})
-            if not self._user():
+            if not self._page_or_supervisor():
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
@@ -1888,7 +1896,7 @@ class H(BaseHTTPRequestHandler):
             # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
             # anyone may record it the first time, the user and the orchestrator may change one
             code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
-                                         replace=self._user() or self._agent() == "ORCH")
+                                         replace=self._page_or_supervisor() or self._agent() == "ORCH")
             return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
@@ -1906,7 +1914,7 @@ class H(BaseHTTPRequestHandler):
                 if not t or tid == "ORCH":
                     return self._json(400, {"error": "unknown thread"})
                 old, t["title"] = t.get("title", ""), title
-            store.log_decision({"thread": tid, "decision": "renamed", "source": "user" if self._user() else "agent",
+            store.log_decision({"thread": tid, "decision": "renamed", "source": "user" if self._page_or_supervisor() else "agent",
                                 "message": textrules.short(f"{old} -> {title}", 160)})
             store.save_and_push()
             return self._json(200, {"ok": True})
@@ -1983,6 +1991,8 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": "already started; it can't be changed now"})
                 if not text:
                     return self._json(400, {"error": "the message can't be empty; use remove instead"})
+                if m.get("principal") != "user":
+                    return self._json(403, {"error": "only your own messages can be edited"})
                 m["text"] = text
                 mt = runs.COMPACT_RE.match(text)        # edited into or out of a "/compact" item
                 if mt:

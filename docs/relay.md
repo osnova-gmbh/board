@@ -1,7 +1,8 @@
-# The user's relay
+# Supervisor credentials and message senders
 
-How the user's own assistant session (a Claude desktop session, or a terminal the user started) speaks to the board as
-the user, without opening the door to the agents the board started.
+Give each desktop assistant or CLI its own relay driver key. Send signed requests
+with `scripts/relay.py --via codex` or the corresponding driver name.
+A valid signature takes precedence over a copied page cookie.
 
 ## How callers are named today
 
@@ -47,13 +48,17 @@ second board.)
 
 ### What a relayed call is
 
-* The user's authority on the routes open to programs without the page's session: `/api/send` (their words, so the steps
-  they name are their go-ahead), `/api/threads/new`, and the routes of the user or the orchestrator (hold, release,
-  wait, start-when, cloud, stop orders, rename, batch, review limit). A repository rule that lets agents past the required review is checked for a
-  relay as for the orchestrator: it needs the user's own words, word for word, in their messages.
-* Marked: the message carries `relay: <via>`; the page shows "you, through your assistant session (<via>)"; the thread's
-  agent reads "The user wrote to you (sent word for word by their own assistant session (<via>), which the board
-  checked …)"; the orchestrator reads "the user's own words, relayed by their assistant session (<via>)".
+* A signed message carries `principal: supervisor:<via>` and `relay: <via>`.
+  Chat and Screens show “Supervisor (<via>)”. The signature allows delegated
+  program routes. It cannot grant consent through message text or reset a brake.
+* Only typed sends (`via: typed`) from an authenticated mobile client or a
+  same-origin browser session with a verified browser socket owner count as
+  `user`. Buttons carry `board`. Unknown processes cannot claim a sender in JSON.
+  This boundary cannot distinguish human input from automation controlling
+  an authenticated browser or mobile client.
+* Startup backfills historical SQLite rows, including finished messages.
+  Unmarked history is `unknown`. Old Board note prefixes recover thread names
+  for display only. New text never determines identity.
 * Logged: a `relayed` entry in the decision log for every relayed call (thread, route, who relays); refusals are
   `agent-refused` (an agent run presented the signature) or `relay-refused` (a bad, old, altered or used signature).
 

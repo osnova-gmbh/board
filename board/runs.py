@@ -172,7 +172,12 @@ def opening(tid, msg):
     # after a move to another engine (continuity.failover) or back: why, and where the work stands, once
     with store.lock:
         note = continuity.take_note(store.state["threads"][tid])
-    text = steer.steered_text(msg["text"], while_working=False, relay=str(msg.get("relay") or "")) if own else intake.run_text(msg) if tid == "ORCH" or msg.get("relay") else msg["text"]       # ORCH: with the messages merged into it
+    if own:
+        text = steer.steered_text(msg["text"], while_working=False)
+    elif tid == "ORCH" or msg.get("relay"):
+        text = intake.run_text(msg)
+    else:
+        text = msg["text"]
     if store.state["threads"][tid].get("localWorktree"):
         text += "\nBoard prepared this thread’s isolated Git worktree. Work in the current folder and branch; preserve it for subsequent runs. Do not remove it.\n"
     if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
