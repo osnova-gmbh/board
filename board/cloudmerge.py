@@ -98,6 +98,10 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""
+    from . import pr_recovery
+    pr_recovery.track(repo, pr, tid, branch, default)
+    if pr_recovery.review_required(repo, pr, tid, sha):
+        return "the repaired head needs an independent quality review before landing", ""
     # GitHub's protected flag covers classic protection and applicable rulesets.
     protection = VIEW(["api", f"repos/{repo}/branches/{quote(default, safe='')}"], cwd)
     ordinary = isinstance(protection, dict) and protection.get("protected") is False
@@ -183,6 +187,10 @@ def handle(tid: str, msg: dict[str, Any]) -> bool:
     """Called with a finished cloud run: starts the work for each merge request its answer holds (once per message).
     True when there was one."""
     reqs = parse(str(msg.get("answer") or "")) if msg.get("state") == "answered" else []
+    if msg.get("repairPr"):
+        from . import pr_recovery
+        pr_recovery.judgement(tid, msg)
+        return False
     if msg.get("state") == "answered" and not msg.get("ownershipChecked"):
         refs = list(dict.fromkeys((m.group(1), int(m.group(2))) for m in PR_REFERENCE.finditer(str(msg.get("answer") or ""))))
         if refs:
@@ -212,7 +220,7 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
     from . import cloud
     with store.lock:
         thread = dict(store.state["threads"].get(tid) or {})
-    if not thread.get("cloud") or cloud.provider(thread) not in ("codex", "antigravity"):
+    if not thread.get("cloud"):
         return
     cwd = str(thread.get("cwd") or "")
     for repo, pr in refs:
@@ -226,7 +234,15 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
             if (isinstance(info, dict) and isinstance(meta, dict) and isinstance(user, dict)
                     and info.get("state") == "OPEN" and meta.get("default_branch")
                     and info.get("baseRefName") == meta["default_branch"]):
-                ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""))
+                from . import pr_recovery
+                branch = str(info.get("headRefName") or "")
+                if cloud.provider(thread) in ("codex", "antigravity"):
+                    owned = ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""))
+                else:
+                    owned = (info.get("isCrossRepository") is False and not PROTECTED.match(branch)
+                             and branch in ownbranches.of(tid) and not ownbranches.claimed_elsewhere(tid, branch))
+                if owned:
+                    pr_recovery.track(repo, pr, tid, branch, meta["default_branch"])
         except Exception as exc:
             store.log_decision({"thread": tid, "decision": "cloud-branch-attribution-refused", "source": "rule",
                                 "repo": repo, "pr": pr, "reason": type(exc).__name__})

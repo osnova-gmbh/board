@@ -173,7 +173,18 @@ def spawn_review(tid, msg, kind):
     with store.lock:
         t = store.state["threads"][tid]
         revision = t.get("decisionRevision", 0)
-    seen = reviewgate.snapshot(tid, t)
+    if msg.get("recoveryHead"):
+        diff = reviewgate.pr_diff(t["cwd"], str(msg["recoveryPr"]))
+        if (diff.get("head") != msg["recoveryHead"] or str(diff.get("repo")).lower() != msg["recoveryRepo"]
+                or not diff.get("diffHash") or diff.get("ci") != "green"):
+            with store.lock:
+                msg.update(state="failed", answer="Could not verify the repaired PR snapshot.")
+            store.save_and_push()
+            return
+        seen = reviewgate.seen_of(str(msg["id"]), diff)
+        seen["snapshot_digest"] = reviewgate.snapshot_digest(diff)
+    else:
+        seen = reviewgate.snapshot(tid, t)
     repo = seen.get("repo") or t.get("repo") or usage.repo_of(t["cwd"]).removeprefix("folder: ")
     work = seen.get("work") or tid
     key = json.dumps([repo, work, seen["snapshot_digest"], kind])

@@ -1017,13 +1017,16 @@ def test_snoozed_screens(tmp_path, width):
                 feed = page.locator("#scr-feed")
                 feed.press("Home")
                 feed.press("ArrowRight")
-                button = feed.locator("[data-snooze-open]").first
-                tid = button.get_attribute("data-snooze-open")
+                tid = feed.locator("[data-scr-open]").nth(1).get_attribute("data-scr-open")
                 card = feed.locator(f'[data-scr-open="{tid}"]')
-                button.click()
-                with page.expect_response("**/api/snooze") as response:
-                    feed.locator("[data-snooze]").first.click()
+                table = ctx.new_page()
+                table.goto(url)
+                table.locator('[data-f="need"]').click()
+                table.locator(f'[data-snooze-open="{tid}"]').click()
+                with table.expect_response("**/api/snooze") as response:
+                    table.locator(f'[data-snooze][data-thread="{tid}"]').first.click()
                 assert response.value.json()["until"]
+                table.close()
                 expect(card).to_have_count(0)
                 page.reload()
                 screens()
@@ -1035,7 +1038,11 @@ def test_snoozed_screens(tmp_path, width):
                 screens()
                 assert page.request.get(url + "/api/state").json()["threads"][tid]["snoozeUntil"]
                 expect(card).to_have_count(0)
-                page.evaluate("""thread => fetch("/api/snooze", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({thread,hours:0})})""", tid)
+                table = ctx.new_page()
+                table.goto(url)
+                table.locator('[data-f="waiting"]').click()
+                table.locator(f'[data-snooze-open="{tid}"]').click()
+                table.locator(f'[data-snooze="0"][data-thread="{tid}"]').click()
                 expect(card).to_have_count(1)
         finally:
             ctx.close()
