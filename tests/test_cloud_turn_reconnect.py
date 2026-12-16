@@ -563,6 +563,41 @@ class Reconnect(unittest.TestCase):
                 for key in change:
                     self.thread.pop(key)
 
+    def test_observe_retires_guard_even_after_thread_run_id_advances(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, turn="original")
+        self.thread["runId"] = "newer-run"
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "original", "status": "completed"}, "items": [
+                {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "finished"}}]}]}
+        with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)):
+            cloudobserve.observe(self.tid, "client")
+        self.assertEqual(self.msg["answer"], "finished")
+        self.assertFalse(path.exists())
+
+    def test_reconcile_collected_recovers_queued_message_and_clears_stale_needs(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, turn="original")
+        cloudturns.completed(path)
+        self.thread.update(runId="r1", needs="Cloud request already collected/retired or replay history unavailable: submission blocked.")
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "original", "status": "completed"}, "items": [
+                {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "DONE: synced\nLEFT: nothing\nNEEDS YOU: none\nGOAL REACHED: yes"}}]}]}
+        with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)):
+            changed = cloudobserve._reconcile_collected(self.tid, "client")
+        self.assertTrue(changed)
+        self.assertEqual(self.msg["state"], "answered")
+        self.assertIn("DONE: synced", self.msg["answer"])
+        self.assertIn(self.thread["needs"], ("", "none"))
+
+        # Stale needs without any blocked queued message is also cleared cleanly.
+        self.msg["state"] = "answered"
+        self.thread["needs"] = cloudturns.WAIT
+        self.assertTrue(cloudobserve._reconcile_collected(self.tid, "client"))
+        self.assertEqual(self.thread["needs"], "")
+
 
 if __name__ == "__main__":
     unittest.main()
