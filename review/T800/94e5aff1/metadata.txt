@@ -1,0 +1,10 @@
+test_exact_tool_name_limit_preserves_or_refuses_the_name (__main__.ApprovalMetadataBoundary.test_exact_tool_name_limit_preserves_or_refuses_the_name) ... ok
+test_old_file_bridge_gets_a_bounded_denial_without_a_card (__main__.ApprovalMetadataBoundary.test_old_file_bridge_gets_a_bounded_denial_without_a_card) ... ok
+test_over_limit_input_and_tool_names_never_enter_disk_or_sse (__main__.ApprovalMetadataBoundary.test_over_limit_input_and_tool_names_never_enter_disk_or_sse) ... ok
+test_resumed_over_limit_decisions_are_denied_before_the_engine (__main__.ApprovalMetadataBoundary.test_resumed_over_limit_decisions_are_denied_before_the_engine) ... ok
+test_tool_name_is_bounded_untrusted_data_in_both_prompts (__main__.ApprovalMetadataBoundary.test_tool_name_is_bounded_untrusted_data_in_both_prompts) ... ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 2.452s
+
+OK
