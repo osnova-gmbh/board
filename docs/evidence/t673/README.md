@@ -144,3 +144,13 @@ resolved by retaining the replacement integrations and expressing main's new
 The merged replacement/isolation checks passed: `75 passed, 79 subtests passed
 in 40.58s`. Upstream production changes are retained without task-authored
 application edits. Earlier receipts retain their original revision labels.
+
+All ten mutation checks were freshly repeated against merged head
+`412304fdc3c5368f815174aaa4891bbc61797a41`, including the upstream incremental
+SQLite changes. Every mutant failed its intended behavioral assertion. See
+`current-mutations/receipts.json` and the ten corresponding logs; these supersede
+historical execution claims for current-main sensitivity. Production files were
+restored, the detached worktree diff was verified empty, and that worktree was
+removed before this evidence commit. The ordinary merged baseline had passed
+75 tests and 79 subtests. The Windows replacement-test step also passed after
+the fixture's null-stdin control-channel fix.
