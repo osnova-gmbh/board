@@ -749,3 +749,7 @@ html.dark dialog.fv::backdrop{background:#0009}
 html.dark .cmp{overflow-x:auto}
 html.dark .cmp-tab{min-width:800px;table-layout:auto}
 html.dark .cmp-tab th,html.dark .cmp-tab td{overflow-wrap:normal}
+
+html.dark .dash-tab{table-layout:auto}
+html.dark .dash-tab th:first-child{width:auto}
+html.dark .dash-tab th,html.dark .dash-tab td{overflow-wrap:normal}

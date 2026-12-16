@@ -941,6 +941,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 assert page.locator(".cmp-tab").first.bounding_box()["width"] >= 800
                 assert page.locator(".cmp").first.bounding_box()["width"] <= width
             shot("stats-chart")
+            contrast(".dash-tab th,.dash-tab td")
             page.locator("#dash-open").click()
             if theme == "dark":
                 assert page.evaluate("localStorage.getItem('theme')") == "dark"
