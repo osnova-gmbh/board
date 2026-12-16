@@ -1240,7 +1240,14 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator('[data-f="all"]').click()
             page.locator("#group-batches").click()
             expect(page.locator(".batch-topic")).to_contain_text("Evening review")
-            page.locator(".batch-topic").scroll_into_view_if_needed()
+            # SSE can replace table rows while Playwright waits for a handle to stabilize.
+            # Resolve and scroll the current batch heading in one browser task.
+            assert page.evaluate("""() => {
+                const heading=document.querySelector('.batch-topic');
+                if(!heading) return false;
+                heading.scrollIntoView({block:'center',behavior:'instant'});
+                return heading.isConnected;
+            }""")
             shot("batches")
             contrast(".batch-topic,.batch-prog")
             page.locator("#group-batches").click()
