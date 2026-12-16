@@ -1,0 +1,39 @@
+#!/usr/bin/env sh
+# Git pre-push hook enforcing scripts/pre_pr_check.py before any non-delete push.
+set -eu
+
+ZERO40="0000000000000000000000000000000000000000"
+ZERO64="0000000000000000000000000000000000000000000000000000000000000000"
+
+has_non_delete=0
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_sha:-}" ]; do
+    [ -z "${local_sha:-}" ] && continue
+    if [ "$local_sha" != "$ZERO40" ] && [ "$local_sha" != "$ZERO64" ]; then
+        has_non_delete=1
+    fi
+done
+
+# Ignore empty remote deletes (e.g., `git push origin :branch` or `--delete`).
+if [ "$has_non_delete" -eq 0 ]; then
+    exit 0
+fi
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+CHECK_SCRIPT="$ROOT/scripts/pre_pr_check.py"
+if [ ! -f "$CHECK_SCRIPT" ]; then
+    exit 0
+fi
+
+if command -v python3 >/dev/null 2>&1 && python3 -c "" >/dev/null 2>&1; then
+    PY=python3
+elif command -v python >/dev/null 2>&1 && python -c "" >/dev/null 2>&1; then
+    PY=python
+else
+    echo "[pre-push] Blocked push: neither python3 nor python was found on PATH to run scripts/pre_pr_check.py." >&2
+    exit 1
+fi
+
+if ! "$PY" "$CHECK_SCRIPT" --from-hook; then
+    echo "[pre-push] Blocked push: pre-PR checks failed. Fix the failures above and re-run: python -I scripts/pre_pr_check.py" >&2
+    exit 1
+fi

@@ -53,8 +53,8 @@ jobs:
         run: uvx ruff check .
       - name: mypy
         run: |
-          uvx --with pydantic mypy
-          uvx --with pydantic mypy --platform win32
+          uvx --with pydantic mypy==2.5.0
+          uvx --with pydantic mypy==2.5.0 --platform win32
 
   ui-gate:
     needs: lint

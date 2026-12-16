@@ -5,7 +5,7 @@ import re
 import subprocess
 from typing import Any
 
-from . import config, store
+from . import cloud, config, store
 
 USE = "Board: use local main for this worktree."
 DEFER = "Board: defer worktree setup until later."
@@ -23,6 +23,8 @@ def git(cwd: str, *args: str) -> str:
 
 def prepare(tid: str, t: dict[str, Any], msg: dict[str, Any]) -> bool:
     """False means paused, with the original message held for the user's choice."""
+    if tid != "ORCH" and not t.get("cloud") and t.get("kind") not in ("probe", "review") and not msg.get("review"):
+        cloud.ensure_hooks(str(t.get("cwd") or ""))
     if (tid == "ORCH" or t.get("cloud") or t.get("kind") in ("probe", "review") or msg.get("review")
             or t.get("localWorktree") or config.setting("local_worktree", False) is not True):
         return True
@@ -71,6 +73,7 @@ def prepare(tid: str, t: dict[str, Any], msg: dict[str, Any]) -> bool:
         path = str(pathlib.Path(root) / ".worktrees" / tid)
         branch = "board/" + tid
         git(root, "worktree", "add", "-b", branch, path, sha)
+        cloud.ensure_hooks(path)
     except (OSError, subprocess.SubprocessError, ValueError):
         with store.lock:
             t["lastDecision"] = {"kind": "ask_user", "at": store.now()}
