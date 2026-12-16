@@ -259,10 +259,22 @@ def check_controls(page, screenshots):
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
     page.set_viewport_size(desktop)
     expect(cards.nth(1).locator("strong")).to_have_text("70%")
+    page.locator('[data-evidence="cycle"] > summary').click()
+    quota = page.locator('[data-evidence="quota"]')
+    quota.locator("summary").click()
+    cells = quota.locator("tbody tr").first.locator("td")
+    expect(cells.nth(1)).to_contain_text("20 pp/day")
+    expect(cells.nth(2)).to_contain_text("10 pp/day")
+    expect(quota.locator("tbody tr").last).to_contain_text("Unavailable")
+    quota.evaluate("el=>el.scrollIntoView({block:'center',behavior:'instant'})")
+    capture(page, screenshots, "04_desktop_1440_quota.png", "quota comparison")
     page.locator("[data-sc-baseline]").select_option("legacy")
+    expect(cells.nth(2)).to_have_text("Unavailable")
     expect(cards.nth(1)).to_contain_text("Not comparable")
     page.locator('[data-dash-period="week"]').click()
     expect(page.locator('[data-dash-period="week"]')).to_have_attribute("aria-pressed", "true")
+    expect(cells.nth(1)).to_contain_text("16.67 pp/day")
+    page.locator('[data-evidence="cycle"] > summary').click()
     page.locator('[data-evidence="filters"] > summary').click()
     engine = page.locator('[data-dash-f="engine"]')
     engine.select_option(index=1)
@@ -352,6 +364,10 @@ def test_board(tmp_path):
     (tmp_path/"baselines"/"legacy.json").write_text(json.dumps({"name":"Earlier method"}))
     now = time.time()
     with (tmp_path/"quality.jsonl").open("a") as out:
+        for hours, used in ((42, .1), (30, .15), (18, .25), (6, .35)):
+            print(json.dumps(dict(schema=2, eventId=f"quota-{hours}", source="fixture", metric="quota",
+                                  provider="Claude", pool="weekly", used=used, observedAt=now, at=now-hours*3600,
+                                  start=now-3*86400, reset=now+4*86400)), file=out)
         for i, usd in enumerate((2, 5)):
             merged = now - (2 + 7*i)*86400
             common = dict(schema=2, source="fixture", observedAt=now, eligible=True, repo="o/r", pr=i+1)
@@ -805,9 +821,17 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
         assert usage == page.request.get(url + "/api/stats").json()["usage"]
         from board.db import SqliteBoardStore
 
-        disk = SqliteBoardStore(tmp_path / "board.db").read_state()
-        assert disk is not None
-        saved = next(m for m in disk["messages"] if m["id"] == "cap-message")
+        # save_and_push publishes immediately but coalesces disk snapshots in the
+        # background. Observe the persisted outcome before checking restart safety.
+        database = SqliteBoardStore(tmp_path / "board.db")
+        deadline = time.monotonic() + 5
+        while True:
+            disk = database.read_state()
+            assert disk is not None
+            saved = next(m for m in disk["messages"] if m["id"] == "cap-message")
+            if saved["state"] == "failed" or time.monotonic() >= deadline:
+                break
+            time.sleep(.05)
         assert saved["state"] == "failed" and cap_kind.replace("_", " ") in saved["answer"]
         assert disk["threads"][tid]["run"] == "idle"
         assert not disk["threads"][tid].get("pid")

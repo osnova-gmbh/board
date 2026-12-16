@@ -261,7 +261,8 @@ def clocks(history: list[Row], rows: list[Row], lo: float, hi: float) -> Row:
     return dict(metrics=metrics, seconds=dict(times))
 
 
-def quota(rows: list[Row], now: float) -> dict[str, list[Row]]:
+def quota(rows: list[Row], lo: float, hi: float) -> dict[str, list[Row]]:
+    """Compare only readings in [lo, hi) within one entitlement and model family."""
     pools = defaultdict(list)
     for r in rows:
         if (
@@ -270,17 +271,23 @@ def quota(rows: list[Row], now: float) -> dict[str, list[Row]]:
             and r["used"] <= 1
             and number(r.get("reset"))
             and number(r.get("start"))
-            and r["start"] <= r["at"] <= now < r["reset"]
+            and lo <= r["at"] < hi
+            and r["start"] <= r["at"] < r["reset"]
         ):
-            pools[(r.get("provider"), r.get("pool"), r["start"], r["reset"])].append(r)
+            pools[(r.get("provider"), r.get("pool"), r.get("family"), r["start"], r["reset"])].append(r)
     result: dict[str, list] = {"Claude": [], "Codex": [], "Gemini": []}
-    for (provider, pool, start, reset), samples in pools.items():
+    for (provider, pool, family, start, reset), samples in pools.items():
+        samples.sort(key=lambda r: r["at"])
         a, b = samples[0], samples[-1]
         burn = (b["used"] - a["used"]) * 100 * DAY / (b["at"] - a["at"]) if b["at"] > a["at"] and b["used"] >= a["used"] else None
         if provider in result:
             result[provider].append(
                 dict(
                     pool=pool,
+                    family=family,
+                    start=start,
+                    firstObservedAt=a["at"],
+                    samples=len(samples),
                     observedAt=b["at"],
                     used=b["used"],
                     reset=reset,

@@ -71,7 +71,10 @@ The following examples use invented data.
   a separate cost basis.
 * Quota values use a pseudonymous pool, provider (Claude, Codex or Gemini),
   entitlement start and reset, and used fraction. Provide at least two
-  snapshots per window for extrapolation. Only weekly windows have a daily
+  snapshots in each selected span for extrapolation. Current and reference
+  burn use the actual elapsed time between the first and last readings in
+  each pool, family and reset window. They never span a reset. Older saved
+  baselines without quota evidence show unavailable. Only weekly windows have a daily
   budget reference. No credentials or token-to-entitlement conversions.
 
 Forecasts are experimental. The last 60 days of creation cohorts supply
