@@ -18,3 +18,29 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: tests
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+
+  storage-verification:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/t962-storage-cleanup'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3fb433fa23362d29f72a94554e0e0f8b1faa6177
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: git rev-parse HEAD
+      - run: uv run --python 3.11 --with playwright python -m playwright install chromium
+      - name: Verify storage, worktrees and settings
+        env:
+          BOARD_UAT_OUT: uat-artifacts
+          BOARD_DATA: ${{ runner.temp }}/storage-verification
+        run: uv run --python 3.11 --with pytest --with playwright --with pydantic --with tzdata python -m pytest -vv -p no:cacheprovider tests/test_storage_cleanup.py tests/test_feature_branch_and_cleanup.py tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: isolated-windows-settings
+          retention-days: 1
+          path: |
+            uat-artifacts/settings-*-limits.png
+            uat-artifacts/settings-*-paths.png
