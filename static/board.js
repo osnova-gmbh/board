@@ -2025,7 +2025,13 @@
     // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
     // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)
     // a card that is answered, snoozed or otherwise closed leaves the deck as soon as you are not looking at it
+    // A new snooze dismisses the card, including a snooze from another tab.
+    // An explicit later selection can still pin the snoozed thread for reading.
+    if(!scrFresh&&scrPin&&S.threads[scrPin]&&scrHidden(S.threads[scrPin])&&scrList.some(s=>s.tid===scrPin&&!s.zz)) scrPin=null;
     scrList=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]).filter(s=>s.state==="open"||s.key===aKey);
+    // Reload must not turn a dismissed card back into an explicit selection.
+    if(!scrFresh&&location.hash==="#"+sel&&!scrList.some(s=>s.tid===sel&&s.state==="open"))
+      history.replaceState(null,"",location.pathname+location.search);
     const n=scrList.length;
     const mineOn=new Set();   // your waiting or running messages go on the first (newest) card of their thread only
     const want=scrList.map((s,i)=>{ const mine=mineOn.has(s.tid)?[]:(mineOn.add(s.tid),scrMine(s.tid));
@@ -2053,7 +2059,7 @@
   // stay: words written in the text box keep the card and the sent message in view.
   function scrMark(s,k,text,stay){ const key=s.key;
     scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""});
-    if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
+    if(!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
     scrRender(true);
     if(stay) return;
     setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); setTimeout(()=>scrRender(true),600); },450); }

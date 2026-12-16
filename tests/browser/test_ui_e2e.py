@@ -1734,6 +1734,14 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
     build(tmp_path)
     path = tmp_path / "state.json"
     state = json.loads(path.read_text())
+    ids = ("T509", "T541", "T512", "T508", "ORCH", "T1")
+    state["threads"] = {tid: state["threads"][tid] for tid in ids}
+    state["permissions"] = []
+    state["messages"] = [m for m in state["messages"] if m["thread"] in ids]
+    # Startup clears stale runs. A recent answer awaiting its summary is working.
+    next(m for m in reversed(state["messages"]) if m["thread"] == "T541")["answeredAt"] = time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    state["threads"]["T512"]["hold"] = {"by": "user", "why": "Waiting for review", "stop": True}
     state["threads"]["T508"]["snoozeUntil"] = "2999-01-01T00:00:00Z"
     state["messages"] = [m for m in state["messages"] if m["thread"] != "T1"]
     for i in range(65):
@@ -1747,6 +1755,10 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
         page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
         page.goto("/#T509")
+        threads = page.request.get("/api/state").json()["threads"]
+        assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "waiting", "waiting", "done"]
+        assert threads["T508"]["snoozeUntil"]
+        assert page.locator("html").evaluate("el => el.classList.contains('dark')") == (theme == "dark")
         toggle = page.locator("#panel-view")
         conv = page.locator("#conv")
         card = page.locator('.scr-scroll[data-tid="T1"]')
@@ -1772,7 +1784,7 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
 
         for screens in (True, False):
             page.locator('[data-f="all"]').click()
-            for tid in ("T509", "T541", "T512", "T508", "ORCH", "T1"):
+            for tid in ids:
                 select(tid, screens)
             if screens:
                 expect(card.locator(".scr-h")).to_have_text("Result 64")
@@ -1805,4 +1817,12 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
             conv.evaluate("c => c.scrollTop = 0")
         expect(conv).to_contain_text("Question 24")
         assert conv.evaluate("c => c.scrollTop > 0 && c.scrollTop + c.clientHeight < c.scrollHeight")
+        reading = conv.evaluate("c => c.scrollTop")
+        assert page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T1", "status": "done"}).ok
+        expect(conv.locator(".screen.done")).to_have_count(1)
+        assert abs(conv.evaluate("c => c.scrollTop") - reading) <= 1
+        page.evaluate("location.hash = 'ORCH'")
+        expect(page.locator("#msg")).to_have_attribute("placeholder", re.compile("orchestrator"))
+        page.evaluate("location.hash = 'T1'")
+        bottom()
         browser.close()
