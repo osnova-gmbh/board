@@ -192,7 +192,7 @@ def check_waiting_tabs(page, screenshots, data):
     page.locator("#menu-btn").click()
     page.get_by_role("menuitem", name="Settings", exact=True).click()
     expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
-    resume = page.get_by_role("button", name="Resume all held", exact=True)
+    resume = page.get_by_role("button", name=re.compile(r"^Resume all held"))
     expect(resume).to_be_visible()
     with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST") as sent:
         resume.click()
@@ -408,7 +408,11 @@ def check_push(page, url):
     expect(row).to_be_visible()
     origin = page.evaluate("performance.timeOrigin")
     page.evaluate("""() => boardStream.addEventListener('message', e => {
-        if (JSON.parse(e.data).threads?.set?.T509?.status === 'done') window.receivedStatus = true;
+        const msg = JSON.parse(e.data);
+        if (msg.threads?.set?.T509?.status === 'done'
+            || (msg.threads?.del?.includes('T509') && msg.tabCounts?.done === 501)) {
+            window.receivedStatus = true;
+        }
     })""")
     response = page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T509", "status": "done"})
     assert response.status == 200
@@ -2035,6 +2039,11 @@ def test_proposal_buttons_and_left_hand_shortcuts(tmp_path):
         press_and_verify_send("T915", "x", "T915: run fifth action")
         press_and_verify_send("T916", "c", "T916: run sixth action")
         press_and_verify_send("T917", "a", "T917: run primary action")
+        # Pressing A after focusing #scr-feed must never draw a focus-visible outline around the card deck.
+        page.locator("#scr-feed").focus()
+        page.wait_for_timeout(80)
+        assert page.locator("#scr-feed").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+        capture(page, [], "proposal-shortcuts-after-a.png", "screens")
 
         # Complete thread in Screens: Accept is slot 0 (A) and fits cleanly; pressing A marks it done.
         open_card("T918")
@@ -2062,6 +2071,8 @@ def test_proposal_buttons_and_left_hand_shortcuts(tmp_path):
             page.keyboard.press("a")
         assert resp.value.status == 200
         assert page.request.get("/api/state").json()["threads"]["T919"]["status"] == "done"
+        page.locator("#conv").focus()
+        assert page.locator("#conv").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
         browser.close()
 
 

@@ -407,7 +407,7 @@ body.in-screens .brand{margin-bottom:8px}
 .screens[hidden]{display:none}
 .scr-feed{flex:1;min-height:0;position:relative;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;scrollbar-width:none}
 .scr-feed::-webkit-scrollbar{display:none}
-.scr-feed:focus-visible{outline:2px solid var(--green-dark);outline-offset:-2px}
+.scr-feed:focus,.scr-feed:focus-visible,.conversation:focus,.conversation:focus-visible{outline:none}
 .scr{flex:0 0 100%;width:100%;min-width:0;height:100%;scroll-snap-align:start;scroll-snap-stop:always;display:flex;flex-direction:column;gap:10px;padding:4px 0 6px;box-sizing:border-box}
 .scr-c{flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
 .scr-top{display:flex;align-items:center;gap:8px;min-width:0;font:400 11px var(--mono);color:var(--muted)}

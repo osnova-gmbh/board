@@ -181,6 +181,9 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
         nt["effective"] = asdict(stops.effective_state(t, now, facts))
         nt["olderCount"] = older_count
         nt["autoAllowed"] = auto.get(tid, 0)
+        parent_tid = str(t.get("reviewOf") or t.get("parent") or "")
+        if parent_tid and parent_tid in raw_threads and not nt.get("parentTitle"):
+            nt["parentTitle"] = str(raw_threads[parent_tid].get("title") or "")
         if done_last and done_last > str(nt.get("updated") or ""):
             nt["updated"] = done_last
         if lazy and tabs is None and only_tid is None and tid != "ORCH" and tab == "waiting":

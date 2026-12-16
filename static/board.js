@@ -123,7 +123,7 @@
     return s; };
   const displayTitle=t=>{ if(!t) return ""; const raw=String(t.title||t.id||"");
     const m=raw.match(/^((?:deep\s+)?(?:quality|security|approach)\s+review\s+of\s+(T\d+))$/i);
-    if(m){ const p=(S.threads||{})[m[2].toUpperCase()]; if(p&&p.title) return `${raw} — ${p.title}`; }
+    if(m){ const p=(S.threads||{})[m[2].toUpperCase()]; const pt=(p&&p.title)||t.parentTitle; if(pt) return `${raw} — ${pt}`; }
     return raw; };
   const lastLines=(s,n)=>{ const l=String(s||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean); return (l.length>n?"…\n":"")+l.slice(-n).join("\n"); };
   const isOrch=t=>!!t&&t.id==="ORCH";
@@ -685,6 +685,7 @@
     hydrating.add(tid);
     try{
       const r=await fetchWithin("/api/threads?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT);
+      if(r.status===404&&S.threads&&tid in S.threads){ const th={...S.threads}; delete th[tid]; S={...S,threads:th}; return; }
       if(!r.ok) return;
       const d=await r.json();
       const t=(d.threads||{})[tid];
@@ -694,6 +695,7 @@
       const byP=new Map((S.permissions||[]).map(x=>[String(x.id),x]));
       (d.permissions||[]).forEach(x=>byP.set(String(x.id),x));
       S={...S, threads:{...(S.threads||{}),[tid]:t}, messages:[...byM.values()], permissions:[...byP.values()], ...(d.tabCounts?{tabCounts:d.tabCounts}:{})};
+      if(view==="screens"&&(sel===tid||scrPin===tid)) scrFresh=true;
     }catch(_){} finally{ hydrating.delete(tid); render(); }
   }
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
@@ -1817,7 +1819,7 @@
     else if(!S.threads[tid]&&S.tabCounts) hydrateThread(tid);
     if(view==="screens"){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; }
     render(); }
-  function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ selectThread(h); } }
+  function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&(S.threads[h]||(/^T\d+$/.test(h)&&S.tabCounts))){ selectThread(h); } }
   window.addEventListener("hashchange",goHash);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
@@ -2318,12 +2320,20 @@
     // an older board sends the whole state every time
     if(Array.isArray(d.messages)) return {threads:d.threads||{},messages:d.messages,permissions:d.permissions||[],alwaysAllowed:d.alwaysAllowed||{},batches:d.batches||{},...(d.tabCounts?{tabCounts:d.tabCounts}:{})};
     let out={...S};
-    if(d.threads){ const th={...S.threads}; Object.entries(d.threads.set||{}).forEach(([k,v])=>{ th[k]=v; }); (d.threads.del||[]).forEach(k=>{ delete th[k]; }); out.threads=th;
+    if(d.threads){ const th={...S.threads}; Object.entries(d.threads.set||{}).forEach(([k,v])=>{ th[k]=v; });
+      const keepSel=new Set([typeof sel!=="undefined"?sel:"",typeof scrPin!=="undefined"?scrPin:""].filter(Boolean));
+      (d.threads.del||[]).forEach(k=>{ if(!keepSel.has(k)) delete th[k]; }); out.threads=th;
       if(typeof loadedTabs!=="undefined"&&(d.threads.del||[]).length&&(loadedTabs.has("done")||loadedTabs.has("all"))){ loadedTabs.delete("done"); loadedTabs.delete("all"); } }
     for(const k of ["messages","permissions"]){ const p=d[k]; if(!p) continue;
+      const keepSel=new Set([typeof sel!=="undefined"?sel:"",typeof scrPin!=="undefined"?scrPin:""].filter(Boolean));
+      const delKeep=d.threads&&Array.isArray(d.threads.del)?new Set(d.threads.del.filter(id=>keepSel.has(id))):null;
       const by=new Map((S[k]||[]).map(x=>[String(x.id),x])), added=[];
       (p.set||[]).forEach(x=>{ const i=String(x.id); if(!by.has(i)) added.push(i); by.set(i,x); });
-      out[k]=p.order ? p.order.map(i=>by.get(String(i))).filter(Boolean) : (S[k]||[]).map(x=>by.get(String(x.id))).concat(added.map(i=>by.get(i))); }
+      if(p.order){ const ord=p.order.map(i=>by.get(String(i))).filter(Boolean);
+        if(delKeep&&delKeep.size){ const inOrd=new Set(p.order.map(String));
+          (S[k]||[]).forEach(x=>{ if(delKeep.has(x.thread)&&!inOrd.has(String(x.id))) ord.push(x); }); }
+        out[k]=ord; }
+      else out[k]=(S[k]||[]).map(x=>by.get(String(x.id))).concat(added.map(i=>by.get(i))); }
     if("batches" in d) out.batches=d.batches||{};
     if("alwaysAllowed" in d) out.alwaysAllowed=d.alwaysAllowed||{};
     if("tabCounts" in d) out.tabCounts=d.tabCounts||null;
@@ -2345,7 +2355,12 @@
       if(d.full){ loadingOlder.clear(); olderAutoTried.clear(); loadedTabs.clear(); hydrating.clear(); for(const id of Object.keys(fetched)) delete fetched[id]; }
       S=applyPush(S,d); dataAt=Date.now();
       if(d.full&&(filter==="done"||filter==="all")) ensureTabLoaded(filter);
-      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^T\d+$/.test(h)&&S.tabCounts){ sel=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
+      if(!d.full&&d.threads&&(d.threads.del||[]).length){
+        if(filter==="done"||filter==="all") ensureTabLoaded(filter);
+        if(sel&&d.threads.del.includes(sel)) hydrateThread(sel);
+        if(scrPin&&scrPin!==sel&&d.threads.del.includes(scrPin)) hydrateThread(scrPin);
+      }
+      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^T\d+$/.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first) render(); else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;

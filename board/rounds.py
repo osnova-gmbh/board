@@ -425,16 +425,19 @@ def record(result: str, now_s: float, waits: int = 0) -> None:
 def run_round(now_s: float | None = None, force: bool = False) -> str | None:
     """One round when it is due (force: now). Returns the text sent to ORCH, or None."""
     now_s = time.time() if now_s is None else now_s
+    held_skip = False
     with store.lock:
         o = store.state["threads"].get("ORCH")
         if not o or not (force or due(now_s)):
             return None
         if holds.hold_of(o):
             record("skipped: the orchestrator is on hold", now_s)
-            store.save_and_push()
-            return None
-        if orch_busy():
+            held_skip = True
+        elif orch_busy():
             return None                              # it runs once ORCH's run is over: lastAt stays, so it is still due
+    if held_skip:
+        store.save_and_push()
+        return None
     with store.lock:
         recovered = reconcile_handoffs(now_s)
     if recovered:
