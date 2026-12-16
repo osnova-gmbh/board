@@ -8,7 +8,7 @@ The measured repository is `768541c5c2942f581ba702aeaddd33663a4a7fc6`, the confi
 
 [probe.py](probe.py) creates a disposable clone, pins its `origin/main` to the measured revision, preserves the configured GitHub origin URL, applies exactly one benign edit at a time, invokes the real discovery function, runs the actual `--base origin/main --list` CLI, and runs the actual gate. The default CLI cap is 60 unit-test files; the JSON also preserves the full uncapped selection and every selection reason. Browser counts are file counts, not test-case counts. Browser selection does not prove execution: the gate stops at its first failing stage.
 
-Each normal gate run ignores the pass cache, as the CLI does by default. Cache scenarios additionally invoke `--cached`, using only a real pass cache written by the successful baseline; no passing result is fabricated. `pass_cache_present` and `pass_cache_written` are distinct. A dirty scenario may leave the baseline's cache present without writing it.
+Each normal gate run ignores the pass cache, as the CLI does by default. Cache scenarios additionally invoke `--cached`, using only real pass caches written by completed successful gates; no passing result is fabricated. The initial control uses the successful baseline. The manifest recheck uses the cache written after its normal run removed the artifact, then restores that artifact before `--cached`. `pass_cache_present` and `pass_cache_written` are distinct. A dirty scenario may leave the baseline's cache present without writing it.
 
 Runs are serial within the probe, with warm tool caches carried between scenarios. This is a single-sample latency probe, not a statistical benchmark. Checkpoint gates also ran in the same machine while the study ran, so small differences should not be attributed to an edit. Wall-clock values include process startup and all gates reached. A timeout is a measured lower bound on completion cost, never a successful run. Exit codes and complete logs are retained, including setup failures and retries. The harness continues after a target failure; a successful harness exit means evidence collection completed, not that every measured gate passed.
 
@@ -46,4 +46,25 @@ To retry individual scenarios, use a fresh `--out` and `--scenarios docs_skill w
 
 ## Evidence matrix
 
-Measurements in progress; the completed matrix and cost ranking are added before this PR is marked ready.
+The full selections, reasons, signals and status transitions are in [raw/matrix.json](raw/matrix.json). Exact edits, new-file content and before/after SHA-256 values are in [raw/edits.json](raw/edits.json). Each timing links to its full CLI output. All list commands exited 0. “Batch started” means the nine-file browser command was launched; a timeout does not prove every browser file finished. UI here means the local gate, not a measured GitHub Actions run. No junk changes were pushed to trigger CI.
+
+<!-- matrix:start -->
+| Scenario | Benign edit | Unit files all / selected | Browser files; batch started | List s / rc | Gate s / rc | Cached s / rc |
+|---|---|---:|---|---:|---:|---:|
+| `baseline` | No edit (control) | 0 / 0 | 0; no | [0.215 / 0](raw/initial/baseline.list.log) | [15.748 / 0](raw/initial/baseline.gate.log) | [0.114 / 0](raw/initial/baseline.cached.log) |
+| `docs_unique` | New `docs/probe-latency.md`: `# Latency notes` | 0 / 0 | 0; no | [0.215 / 0](raw/initial/docs_unique.list.log) | [13.799 / 0](raw/initial/docs_unique.gate.log) | — |
+| `docs_collision` | New `docs/cloud.py.md`: `# Latency notes` (negative control) | 0 / 0 | 0; no | [0.164 / 0](raw/initial/docs_collision.list.log) | [13.152 / 0](raw/initial/docs_collision.gate.log) | — |
+| `docs_skill` | New `docs/probe/SKILL.md`: `# Local documentation` | 6 / 6 | 0; no | [0.317 / 0](raw/recheck/docs_skill.list.log) | [32.870 / 0](raw/recheck/docs_skill.gate.log) | — |
+| `script_helper` | New standalone `scripts/probe_latency_helper.py` docstring | 0 / 0 | 0; no | [1.323 / 0](raw/initial/script_helper.list.log) | [15.496 / 0](raw/initial/script_helper.gate.log) | — |
+| `web_comment` | Append one comment to `board/web.py` | 63 / 60 | 9; no | [1.380 / 0](raw/initial/web_comment.list.log) | [173.533 / 1](raw/initial/web_comment.gate.log) | — |
+| `payload_docstring` | Change Feed docstring: “The live updates” → “The current live updates” | 15 / 15 | 9; yes | [1.382 / 0](raw/initial/payload_docstring.list.log) | [180.011 / -9 (limit)](raw/initial/payload_docstring.gate.log) | — |
+| `private_helper` | `payload._dumps`: assign unchanged JSON expression to local `encoded`, then return it | 15 / 15 | 9; yes | [1.369 / 0](raw/initial/private_helper.list.log) | [180.007 / -9 (limit)](raw/initial/private_helper.gate.log) | — |
+| `static_comment` | Append one comment to `static/board.js` | 23 / 23 | 9; yes | [0.164 / 0](raw/initial/static_comment.list.log) | [180.002 / -9 (limit)](raw/initial/static_comment.gate.log) | — |
+| `store_comment` | Append one comment to `board/store.py` | 122 / 60 | 0; no | [1.622 / 0](raw/initial/store_comment.list.log) | [168.036 / 0](raw/initial/store_comment.gate.log) | — |
+| `cache_ignored` | New ignored `.mypy_cache/probe.json`: `{}` | 0 / 0 | 0; no | [0.114 / 0](raw/initial/cache_ignored.list.log) | [15.239 / 0](raw/initial/cache_ignored.gate.log) | [0.114 / 0](raw/initial/cache_ignored.cached.log) |
+| `cache_coverage` | New `.coverage` placeholder | 0 / 0 | 0; no | [0.215 / 0](raw/initial/cache_coverage.list.log) | [15.696 / 0](raw/initial/cache_coverage.gate.log) | [16.100 / 0](raw/initial/cache_coverage.cached.log) |
+| `cache_manifest` | New `test-results/manifest.json`: `{}` | 3 / 3 | 0; no | [0.215 / 0](raw/recheck/cache_manifest.list.log) | [26.641 / 0](raw/recheck/cache_manifest.gate.log) | [23.958 / 0](raw/recheck/cache_manifest.cached.log) |
+| `cache_report` | New `playwright-report/index.html` comment | 0 / 0 | 0; no | [0.114 / 0](raw/initial/cache_report.list.log) | [14.035 / 0](raw/initial/cache_report.gate.log) | [15.732 / 0](raw/initial/cache_report.cached.log) |
+| `cache_pyc` | New `probe.pyc` placeholder | 0 / 0 | 0; no | [0.474 / 0](raw/initial/cache_pyc.list.log) | [15.234 / 0](raw/initial/cache_pyc.gate.log) | [15.206 / 0](raw/initial/cache_pyc.cached.log) |
+<!-- matrix:end -->
+Measurements are still in progress for corrected web and route cases.
