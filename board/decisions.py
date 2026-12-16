@@ -1082,6 +1082,154 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
                     *own]})
 
 
+VERIFICATION_PROOF = re.compile(
+    r"(?i)(?:"
+    r"\b(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
+    r"npm\s+(?:run\s+)?(?:test|build|check)|pnpm\s+(?:run\s+)?(?:test|build|check)|node\s+--check|"
+    r"curl\s+|http\s+200|status\s+200|exit\s+(?:code\s+)?0)\b"
+    r"|\b\d+\s+(?:tests?|checks?|assertions?|specs?)\s+passed\b"
+    r"|\ball\s+(?:\d+\s+)?(?:tests?|checks?|suites?|ci\s+checks?)\s+(?:pass|passed|passing|green)\b"
+    r"|\b0\s+failed\b"
+    r"|\b(?:ci|checks?)\s+(?:is|are|went|turned|all)?\s*green\b"
+    r"|\b(?:verified|tested|confirmed|validated)\s+(?:live|with|via|by|against|in\s+browser|end-to-end|e2e|on\s+a\s+real)\b"
+    r"|\bran\s+(?:the\s+)?(?:live|real|e2e|end-to-end|browser|playwright|unit|integration|full|local)?\s*(?:test|tests|suite|server|check|checks|verification|command)\b"
+    r"|\b(?:live|end-to-end|e2e|browser)\s+(?:verification|test|tests|run|check|checks|suite)\s+(?:passed|succeeded|verified|confirmed|ok|green)\b"
+    r"|\bstarted\s+(?:a\s+|the\s+)?(?:real\s+|live\s+)?server\b"
+    r"|\breproduced\s+and\s+verified\b"
+    r"|\bpr\s+#?\d+\s+(?:is\s+)?merged\s+and\s+green\b"
+    r")"
+)
+VERIFICATION_NEGATED = re.compile(
+    r"(?i)\b(?:did\s+not|didn't|never|not|unable\s+to|could\s+not|couldn't|failed\s+to|skip(?:ped)?|defer(?:red)?|without)\s+"
+    r"(?:run|running|execute|executing|verify|verifying|test|testing|pass|passing)\b"
+)
+UNMERGED_OR_RED_PR = re.compile(
+    r"(?i)(?:"
+    r"\b(?:pr|pull\s+request)\s*(?:#\d+\s+)?(?:is\s+|remains\s+|still\s+)?(?:open|unmerged|draft|failing|red|pending)\b"
+    r"|\b(?:pr|pull\s+request)\s*(?:#\d+\s+)?(?:not|isn't|is\s+not|has\s+not\s+been|hasn't\s+been)\s+merged\b"
+    r"|\b(?:unmerged|failing|red|broken)\s+(?:pr|pull\s+request|ci|checks?)\b"
+    r"|\b(?:ci|checks?)\s+(?:is|are|remains?|still)\s+(?:red|failing|failed|broken|pending)\b"
+    r")"
+)
+UNMERGED_PR_NEGATED = re.compile(
+    r"(?i)\b(?:no|zero|0|not|neither|without|resolved|fixed|formerly|previously)\s+"
+    r"(?:unmerged|open|failing|red|broken|pending)\b"
+)
+
+
+def auto_accept_delay_seconds() -> int | None:
+    """Seconds to wait before guarded auto-accept closes a verified complete thread, or None when disabled.
+
+    Default auto_accept_complete_after_minutes=0 with auto_accept_complete=False is OFF.
+    Positive minutes (> 0) enables guarded auto-accept after that delay; 0 with auto_accept_complete=True (YOLO)
+    auto-accepts immediately once both hard guards pass.
+    """
+    raw_mins = config.setting("auto_accept_complete_after_minutes", 0)
+    try:
+        mins = max(0, int(raw_mins))
+    except (TypeError, ValueError):
+        mins = 0
+    if mins > 0:
+        return mins * 60
+    if bool(config.setting("auto_accept_complete", False)):
+        return 0
+    return None
+
+
+def _non_empty_left_value(val: Any) -> str:
+    text = " ".join(str(val or "").split()).strip()
+    if not text or textrules.is_none(text) or textrules.NOTHING_LEFT.match(text):
+        return ""
+    return text
+
+
+def has_non_empty_left(t: Thread, answer: str, summ: Summary | None = None) -> str:
+    """Hard guard 1: return remaining LEFT text, or '' only when LEFT is empty/nothing."""
+    parsed = summ if summ is not None else textrules.parse_summary(answer or "")
+    left = _non_empty_left_value(parsed.get("left"))
+    if left:
+        return left
+    return _non_empty_left_value(t.get("left"))
+
+
+def has_live_verification_proof(answer: str, note: str = "") -> bool:
+    """Hard guard 2a: True only when the report provides concrete execution/verification proof with no gap."""
+    if textrules.verification_gap(answer, note) or textrules.unrun_check(answer, note):
+        return False
+    combined = f"{answer or ''}\n{note or ''}"
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", combined):
+        s = sentence.strip()
+        if not s:
+            continue
+        if VERIFICATION_PROOF.search(s) and not VERIFICATION_NEGATED.search(s):
+            return True
+    return False
+
+
+def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tuple[str, str]:
+    """Hard guard 2b: detect an unmerged or red PR for tid. Never hold store.lock while calling this."""
+    with store.lock:
+        ci_open = (store.state.get("ciWatch") or {}).get("open")
+        ci_entries = list(ci_open.values()) if isinstance(ci_open, dict) else []
+        cwd = str(t.get("cwd") or "")
+    for entry in ci_entries:
+        if isinstance(entry, dict) and entry.get("thread") == tid:
+            label = str(entry.get("pr") or entry.get("repo") or tid)
+            return "pr_red", f"CI watch reports red/failing checks on {label}"
+    repo = policy.repo_identity(cwd) if cwd else ""
+    ref = thread_waits.pr_ref(f"{answer or ''}\n{note or ''}", repo)
+    if ref:
+        pr_now = startwhen.pr_info(ref, caller="auto-accept")
+        if pr_now:
+            if pr_now["checks"] == "failed":
+                return "pr_red", f"PR {ref} has failing/red checks"
+            if pr_now["state"] == "OPEN":
+                return "pr_unmerged", f"PR {ref} is still open/unmerged (checks: {pr_now['checks']})"
+            if pr_now["state"] == "CLOSED":
+                return "pr_unmerged", f"PR {ref} was closed without merging"
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", f"{answer or ''}\n{note or ''}"):
+        s = sentence.strip()
+        if not s or UNMERGED_PR_NEGATED.search(s):
+            continue
+        if UNMERGED_OR_RED_PR.search(s):
+            code = "pr_red" if re.search(r"(?i)\b(?:red|failing|failed|broken)\b", s) else "pr_unmerged"
+            return code, textrules.short(s, 200)
+    return "", ""
+
+
+def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = "",
+                                summ: Summary | None = None) -> tuple[str, str]:
+    """Check both non-negotiable hard guards before guarded auto-accept. Returns ('', '') when safe to accept."""
+    left = has_non_empty_left(t, answer, summ)
+    if left:
+        return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
+    gap = textrules.verification_gap(answer, note)
+    if gap:
+        return "unverified", f"live verification gap: {gap}"
+    unrun = textrules.unrun_check(answer, note)
+    if unrun:
+        return "unverified", f"unrun check: {unrun}"
+    unfinished = textrules.not_finished(answer, note)
+    if unfinished:
+        return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
+    pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note)
+    if pr_code:
+        return pr_code, pr_why
+    if not has_live_verification_proof(answer, note):
+        return "unverified", "report does not prove live execution or verification"
+    return "", ""
+
+
+def auto_accept_bounce_message(why: str, stamp: str = "") -> str:
+    """Instruction sent back to a thread immediately when guarded auto-accept rejects premature completion."""
+    at = f" ({stamp})" if stamp else ""
+    return (f"Run live verification and finish remaining work before completion{at}. "
+            f"Guarded auto-accept blocked completion: {why}. "
+            "Finish every remaining item in LEFT, execute real live verification (tests, server/browser checks, "
+            "and ensure any PR is green and merged as required), and report concrete commands and outputs with "
+            "LEFT: nothing and GOAL REACHED: yes.")
+
+
 def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision, req_at: str, source: str = "engine",
                    info: dict[str, Any] | None = None, fix: bool = False, revision: int | None = None) -> str:
     """Check one decision against the hard rules, log it, and carry it out."""
@@ -1208,6 +1356,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     answer, note = msg.get("answer") or "", textrules.note_of(msg)
     if kind == "complete":
         answer, note = own_report(tid, msg)
+    auto_delay = auto_accept_delay_seconds() if t.get("kind") not in ("probe", "review") else None
     unfinished = textrules.not_finished(answer, note) if kind == "complete" else ""
     if kind == "complete" and textrules.only_restart_left(answer, note):
         # all that is left is a board restart: never a question, the change loads on the next restart (not_finished)
@@ -1215,7 +1364,14 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
     if unfinished:
         ask_line = textrules.asks_user(answer)
         theirs = bool(ask_line) and (useronly.legacy() or any(policy.tier(c) == policy.U for c in useronly.affirmed(ask_line)))
-        if ask_line and not theirs:
+        left_open = has_non_empty_left(t, answer, summ) if auto_delay is not None else ""
+        if left_open and not (ask_line and theirs):
+            # Guarded auto-accept hard guard 1: non-empty LEFT bounces straight back to continue before ORCH sees it.
+            kind = "continue"
+            reason = f"guarded auto-accept refused (left): LEFT is non-empty ({textrules.short(left_open, 160)})"
+            message = auto_accept_bounce_message(f"LEFT is non-empty: {textrules.short(left_open, 200)}", stamp)
+            d["unparked"], d["options"] = True, []
+        elif ask_line and not theirs:
             # the agent still asks something the policy does not keep for the user: it is told to decide it itself
             kind, reason = "continue", reason + " · not done: its own answer still asks something the policy leaves to the agent"
             message = (f"Your last answer still asks: \"{textrules.short(ask_line, 240)}\" Under the user's policy that is yours "
@@ -1239,7 +1395,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         # the engine's buttons were follow-up ideas for a finished thread. The agent's own (best first) answer its own
         # question or name what is left, so they go on the row when it gave any
         own: list[Option] = [{"label": o["label"], "text": o["text"]} for o in (summ.get("options") or [])[:3]]
-        if own:
+        if own and not left_open:
             d["options"] = own
     # a check the report says was not run, after the user asked for that run: the thread is not finished, whatever the
     # lines say. Sent on once; when it comes back the same, the user sees it parked with the report's own words.
@@ -1269,6 +1425,15 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                    "mock-only tests do not establish completion. Report commands, outputs and remaining blockers. "
                    "Do not dismiss the trial as outside scope. Admission: " + gap)
         d["unparked"], d["options"] = True, []
+    if kind == "complete" and auto_delay is not None:
+        # Guarded auto-accept hard guards: immediately classify and bounce unverified / unmerged-PR / non-empty-LEFT
+        # completions back to continue BEFORE ORCH wastes time on them.
+        guard_code, guard_why = auto_accept_guard_violation(tid, t, answer, note, summ)
+        if guard_code:
+            kind = "continue"
+            reason = f"guarded auto-accept refused ({guard_code}): {guard_why}"
+            message = auto_accept_bounce_message(guard_why, stamp)
+            d["unparked"], d["options"] = True, []
     # before "accept as done" the board decides by itself whether an independent review is due (reviewgate.py): small
     # and green completes; otherwise the review runs first (the thread shows "working" meanwhile), its must-fix items
     # go back to the thread, and only an ok verdict lets the next "complete" through
@@ -1483,7 +1648,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 # (what the user could start), else the agent's own next steps, stay on the row.
                 opts = opts or [dict(o, rec=False) for o in (t.get("options") or [])]
             elif kind == "complete":
+                now_stamp = store.now()
                 t["complete"] = True
+                t["completedAt"] = now_stamp
                 # the board draws "accept as done" itself; the agent's or engine's own close button would be a second one
                 opts = status.without_close(opts)
                 # the report names a check that was not run: its button goes next to "accept as done" (never a step only
@@ -1516,7 +1683,18 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             if opts and kind != "park":
                 opts[0]["rec"] = True
             t["options"] = opts if kind == "complete" else opts[:4]
-            if kind == "park" and wait_on:
+            auto_accepted = False
+            if kind == "complete" and auto_delay == 0 and t.get("kind") not in ("probe", "review"):
+                # Immediate guarded auto-accept (e.g. YOLO preset): both hard guards and reviewgate already passed.
+                t["status"], t["complete"], t["updated"] = "done", False, store.now()
+                t["needs"] = ""
+                t["autoAccepted"] = {"at": t["updated"], "after_minutes": 0}
+                t.pop("snoozeUntil", None)
+                t.pop("parked", None)
+                t.pop("completedAt", None)
+                grants.closed(t)
+                auto_accepted = True
+            elif kind == "park" and wait_on:
                 # it waits on something the board checks: it counts as working, and the board wakes it itself
                 if status.park(tid, t, msg, waits_line, ground=ground, ask=False):
                     thread_waits.put(tid, t, wait_on, (d.get("message") or "").strip()
@@ -1527,11 +1705,15 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 status.park(tid, t, msg, waits_line, ground=ground)   # in "needs you" with what is open, nothing recommended
             else:
                 status.show_need(tid, t, msg)
-            # a "complete" decision never moves the thread to done by itself: it waits in "needs you" with "accept as
-            # done" first, and only the user's click closes it (reported on 4 Dec: threads kept being moved to done)
+            # Without guarded auto-accept, a "complete" decision never moves the thread to done by itself: it waits in
+            # "needs you" with "accept as done" first, and only the user's click closes it.
+        if auto_accepted:
+            store.log_decision({"thread": tid, "decision": "auto-accept", "source": "rule", "after_minutes": 0,
+                                "reason": "guarded auto-accept: verified complete with empty LEFT",
+                                "inputs": {"run": msg.get("id")}})
         store.save_and_push()
         outside = kind == "park" and (ground or {}).get("on") == "outside"
-        if not told and not (kind == "park" and wait_on):     # a wait the board ends itself asks nobody
+        if not told and not auto_accepted and not (kind == "park" and wait_on):     # a wait the board ends itself asks nobody
             # a wait on something outside the board asks nobody either: the orchestrator hears it as a board event
             events.record_event(tid, "waits" if outside else kind, headline,
                                 events.event_level("waits", "") if outside else level)   # ask-user / pause / complete / park: how soon ORCH hears depends on importance
@@ -1765,3 +1947,96 @@ def policy_changed() -> list[str]:
     if not again:
         store.save_and_push()
     return again
+
+
+def auto_accept_due(now_s: float | None = None) -> list[str]:
+    """Periodic guarded auto-accept watcher: closes completed threads after auto_accept_complete_after_minutes.
+
+    Enforces both non-negotiable hard guards outside store.lock:
+    1. NEVER auto-accept a thread if its LEFT field is non-empty.
+    2. NEVER auto-accept a thread without proven live execution/verification or with an unmerged/red PR — instead
+       immediately bounce it back to `continue` so it finishes work/verification before ORCH wastes time on it.
+    Returns the thread IDs auto-accepted.
+    """
+    delay = auto_accept_delay_seconds()
+    if delay is None:
+        return []
+    now = time.time() if now_s is None else float(now_s)
+    candidates: list[tuple[str, Thread, Message | None, str]] = []
+    with store.lock:
+        busy = {m["thread"] for m in store.state["messages"]
+                if m.get("state") in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing")}
+        busy.update(p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding"))
+        for tid, t in store.state["threads"].items():
+            if (tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
+                    or not t.get("complete") or tid in busy or tid in store.procs or t.get("run") == "running"
+                    or status.deciding(t) or tid in _engine_busy or tid in _again
+                    or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
+                    or status.waiting_review(t) or status.asks_user(tid, t)):
+                continue
+            completed_at = (store.ts(t.get("completedAt"))
+                            or store.ts((t.get("lastDecision") or {}).get("at"))
+                            or store.ts(t.get("updated")))
+            if not completed_at or now - completed_at < delay:
+                continue
+            last_msg = next((m for m in reversed(store.state["messages"])
+                             if m.get("thread") == tid and m.get("state") == "answered"
+                             and m.get("answer") and not m.get("review")), None)
+            candidates.append((tid, cast(Thread, dict(t)), last_msg, str(t.get("updated") or "")))
+    if not candidates:
+        return []
+    accepted: list[str] = []
+    bounced: list[tuple[str, str, str]] = []
+    stamp = time.strftime("%H:%M")
+    for tid, t_snap, last_msg, expected_updated in candidates:
+        answer = str((last_msg or {}).get("answer") or "")
+        note = textrules.note_of(last_msg) if last_msg else ""
+        summ = textrules.parse_summary(answer)
+        guard_code, guard_why = auto_accept_guard_violation(tid, t_snap, answer, note, summ)
+        if guard_code:
+            with store.lock:
+                cur = store.state["threads"].get(tid)
+                if (not cur or cur.get("status") != "need" or not cur.get("complete")
+                        or str(cur.get("updated") or "") != expected_updated
+                        or tid in store.procs or cur.get("run") == "running"):
+                    continue
+                cur["complete"] = False
+                cur.pop("completedAt", None)
+                cur["needs"] = ""
+                cur["lastDecision"] = {"kind": "continue", "words": WORDS["continue"],
+                                       "short": textrules.short(guard_why, 70),
+                                       "reason": f"guarded auto-accept refused ({guard_code}): {guard_why}",
+                                       "at": store.now(), "source": "rule"}
+            store.log_decision({"thread": tid, "decision": "auto-accept-refused", "source": "rule",
+                                "code": guard_code, "reason": guard_why,
+                                "inputs": {"run": (last_msg or {}).get("id")}})
+            bounced.append((tid, guard_code, guard_why))
+            continue
+        with store.lock:
+            cur = store.state["threads"].get(tid)
+            if (not cur or cur.get("status") != "need" or not cur.get("complete")
+                    or str(cur.get("updated") or "") != expected_updated
+                    or tid in store.procs or cur.get("run") == "running"):
+                continue
+            closed_at = store.now()
+            cur.update(status="done", complete=False, needs="", updated=closed_at)
+            cur["autoAccepted"] = {"at": closed_at, "after_minutes": delay // 60}
+            cur.pop("snoozeUntil", None)
+            cur.pop("parked", None)
+            cur.pop("completedAt", None)
+            grants.closed(cur)
+        store.log_decision({"thread": tid, "decision": "auto-accept", "source": "rule",
+                            "after_minutes": delay // 60,
+                            "reason": f"guarded auto-accept after {delay // 60} min: verified complete with empty LEFT",
+                            "inputs": {"run": (last_msg or {}).get("id")}})
+        accepted.append(tid)
+    if accepted or bounced:
+        store.save_and_push()
+    for tid in accepted:
+        from . import orch
+        orch.user_answered(tid, "auto-accepted as done")
+    for tid, guard_code, guard_why in bounced:
+        threads.enqueue(tid, "Decision: " + auto_accept_bounce_message(guard_why, stamp),
+                        by_orch=True, orch_kind="continue",
+                        orch_reason=f"guarded auto-accept refused ({guard_code}): {guard_why}")
+    return accepted
