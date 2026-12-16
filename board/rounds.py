@@ -388,6 +388,7 @@ def reconcile_handoffs(now_s: float) -> bool:
             t["status"], t["complete"] = "need", False
             t["needs"] = ("The orchestrator left this handoff unresolved after three review rounds: " + item
                           + ". Please decide how to continue; no run or explicit wait was started.")
+            t["options"] = status.recovery_options(item, t.get("options"), rec=True)
             t["updated"] = store.now()
             t["lastDecision"] = {"kind": "ask-user", "source": "rule", "at": store.now(),
                                  "reason": t["needs"]}

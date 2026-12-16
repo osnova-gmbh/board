@@ -4,7 +4,8 @@ message or an explicit release lifts it. The hold is set by POST /api/threads/ho
 user's order, or the page), or by an orchestrator's /api/send that carries stop_order: true: the board holds the thread
 before the message is queued, so the thread's reply to it is never answered with a continue (11 Dec: threads told to
 stop and move to the cloud were sent "resume" right after their reply, and kept running here). No message text is read
-to guess an order: only the explicit call or flag sets a hold."""
+to guess an order: only the explicit call or flag sets a hold. Non-done held threads surface in "needs you" unless
+actively snoozed, so stuck holds remain visible to the operator."""
 from typing import Any
 from . import store
 from .shapes import Message, Thread
