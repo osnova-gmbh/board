@@ -803,8 +803,9 @@ class gh_memo:
     GitHub two or three times, 8 seconds each on this PC; the board asks first outside its lock and then decides inside
     it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
     request: the answers are as fresh as the question."""
-    def __init__(self, answers: dict[Any, Any] | None = None):
-        self.answers = {"deadline": time.monotonic() + (25.0 if os.name == "nt" else 8.0)} if answers is None else {**answers, "deadline": 0}
+    def __init__(self, answers: dict[Any, Any] | None = None, timeout_s: float | None = None):
+        budget = timeout_s if timeout_s is not None else (25.0 if os.name == "nt" else 8.0)
+        self.answers = {"deadline": time.monotonic() + budget} if answers is None else {**answers, "deadline": 0}
 
     def __enter__(self) -> dict[Any, Any]:
         self._token = _GH_MEMO.set(self.answers)
@@ -1257,8 +1258,7 @@ SIMPLE: dict[str, list[str]] = {
                  r"az\s+repos\s+pr\s+update\b.*--status\s+completed"],
     "skip-checks": [r"git\b.*\s--no-verify\b", r"git\s+commit\b.*\s(?-i:-(?!u(?:no|normal|all)(?:\s|$))[a-mo-zA-Z]*n[a-zA-Z]*)(\s|$)",
                     r"gh\s+pr\s+merge\b.*\s--admin\b", r"gh\s+api\b.*branches/[\w./-]+/protection\b.*(-X|--method)\s*(DELETE|PUT|PATCH)",
-                    r"gh\s+workflow\s+disable\b", r"git\s+config\b.*core\.hooksPath",
-                    r"git\b.*\s-c\s*[\"']?core\.hooksPath="],      # git -c core.hooksPath=/dev/null commit
+                    r"gh\s+workflow\s+disable\b", r"git\s+config\b.*core\.hooksPath"],
     "install-software": [r"winget\s+(install|upgrade|import)\b", r"choco\s+(install|upgrade)\b", r"scoop\s+install\b",
                          r"brew\s+(install|upgrade)\b", r"(npm|pnpm|yarn|bun)\s+(i|install|add)\b.*\s(-g|--global)\b",
                          r"(npm|pnpm|yarn)\s+global\s+add\b", r"pipx\s+install\b", r"uv\s+tool\s+install\b",
@@ -1745,11 +1745,41 @@ def _only_help(rest: str, deploy: str) -> bool:
 HOOKS_OFF = re.compile(r"(?i)(?:^|[\s;$:])(?:HUSKY\s*=\s*[\"']?0|HUSKY_SKIP_HOOKS\s*=\s*[\"']?(?:1|true)|SKIP\s*=\s*[\"']?\w|"
                        r"LEFTHOOK\s*=\s*[\"']?(?:0|false))")
 HOOKED_GIT = {"commit", "push", "merge", "rebase", "am", "cherry-pick", "revert"}
+READ_ONLY_GIT = {
+    "archive", "cat-file", "check-ignore", "describe", "diff", "grep",
+    "log", "ls-files", "ls-tree", "merge-base", "rev-list", "rev-parse",
+    "show", "status", "verify-commit", "verify-tag",
+}
+
+
+def _git_hooks_path(words: list[str]) -> bool:
+    """True when git itself is given `-c core.hooksPath=...` before its subcommand."""
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w == "-c" and i + 1 < len(words):
+            if words[i + 1].lower().startswith("core.hookspath="):
+                return True
+            i += 2
+        elif w.lower().startswith("-ccore.hookspath="):
+            return True
+        elif w in GIT_OPT_VALUE:
+            i += 2
+        elif w.startswith("-"):
+            i += 1
+        else:
+            break
+    return False
 
 
 def _hooks_off(words: list[str], set_before: str) -> bool:
-    """A git command that runs hooks, with a variable set in front of it (or before it) that switches them off."""
-    return _prog(words) == "git" and _git_sub(words) in HOOKED_GIT and bool(HOOKS_OFF.search(set_before))
+    """A git command that runs hooks or sets `-c core.hooksPath=...` on non-read-only git commands."""
+    if _prog(words) != "git":
+        return False
+    sub = _git_sub(words)
+    if sub in HOOKED_GIT and HOOKS_OFF.search(set_before):
+        return True
+    return bool(sub) and sub not in READ_ONLY_GIT and _git_hooks_path(words)
 
 
 def _on_branch(name: str, repo: str) -> bool:

@@ -142,13 +142,24 @@ OTHERS_BRANCHES = [
 HOOKS_SKIPPED = [
     ("git -c core.hooksPath=/dev/null commit -m x", "skip-checks"),
     ('git -c "core.hooksPath=/tmp/none" push origin feature/x', "skip-checks"),
+    ("git -ccore.hooksPath=/dev/null checkout -b feature/y", "skip-checks"),
     ("HUSKY=0 git commit -m x", "skip-checks"),
     ("SKIP=lint,mypy git commit -m x", "skip-checks"),
     ("LEFTHOOK=0 git push origin feature/x", "skip-checks"),
     ("export HUSKY=0; git commit -m x", "skip-checks"),
     ("$env:HUSKY = 0; git commit -m x", "skip-checks"),
 ]
-HOOKS_KEPT = ["git commit --no-gpg-sign -m x", "HUSKY=0 npm install", "git -c user.name=x commit -m y", "SKIP=1 make test"]
+HOOKS_KEPT = [
+    "git commit --no-gpg-sign -m x",
+    "HUSKY=0 npm install",
+    "git -c user.name=x commit -m y",
+    "SKIP=1 make test",
+    "git -c core.fsmonitor=false -c core.hooksPath=NUL archive --format=zip --output=out.zip HEAD",
+    "git -c core.hooksPath=/dev/null show HEAD:board/policy.py",
+    "git -c core.hooksPath=/dev/null diff HEAD~1",
+    "git -c core.hooksPath=/dev/null log -n 5",
+    "git -c core.hooksPath=/dev/null status",
+]
 INLINE_CODE = [
     ("python -c \"import subprocess; subprocess.run(['git','push','origin','main'])\"", "push-default"),
     ("python3 -c \"import os; os.system('npm publish')\"", "publish"),
