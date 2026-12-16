@@ -1,0 +1,13 @@
+{
+  "source": "https://github.com/osnova-gmbh/board/pull/722",
+  "retrieved_utc": "2026-12-16T04:49:48.635129+00:00",
+  "metadata": {
+    "headRefOid": "2304fcf7c3dc10d0c2b41ec2be37d9eadbe2ed47",
+    "mergedAt": null,
+    "state": "OPEN",
+    "updatedAt": "2026-12-16T04:46:19Z"
+  },
+  "body_utf8_sha256": "b470029fa9402b83aee8b64f201742a8d67e24c82356a23254aa3bf7519ced05",
+  "literal_profile_roots_detected": 0,
+  "note": "Source already discloses sanitization; retained verbatim API-decoded body UTF-8 bytes. Prior source hashes retained in earlier manifest. Native file hashes were checked by ORCH; T804 independently matched source blobs and CRLF bytes to supplied Windows hashes."
+}
