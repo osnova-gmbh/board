@@ -21,7 +21,7 @@ class OneRun(HTTPBoard):
         thread.update(engine="claude", kind="probe", runId="new")
 
     def until(self, read, predicate):
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             value = read()
             if predicate(value):
@@ -34,7 +34,7 @@ class OneRun(HTTPBoard):
                 if json.loads(line)["kind"] == "run"] if self.calls.exists() else []
 
     def send(self, key):
-        _, raw = self.request("/api/send", {"thread": "T5", "text": f"Inspect this FAKE-SLOW 30. {key}", "request_id": key})
+        _, raw = self.request("/api/send", {"thread": "T5", "text": f"Inspect this FAKE-SLOW 120. {key}", "request_id": key})
         return json.loads(raw)
 
     def test_concurrent_requests_start_one_real_process_and_queue_the_other(self):

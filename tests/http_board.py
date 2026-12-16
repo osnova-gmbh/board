@@ -3,18 +3,21 @@ import http.client
 import json
 import os
 import queue
+import signal
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = r'''
-import importlib, json, os, sys, threading
+import faulthandler, importlib, json, os, sys, threading
 from http.server import ThreadingHTTPServer
 sys.path.insert(0, sys.argv[1])
+faulthandler.dump_traceback_later(30, repeat=True)
 from board import config, quiet, runs, store, web
 store.state.clear()
 store.state.update(json.loads(sys.stdin.readline()))
@@ -38,20 +41,22 @@ with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
             store.flush()
             print(json.dumps({"ok": True}), flush=True)
     finally:
+        quiet.RESTARTING.set()
         server.shutdown()
         worker.join(timeout=5)
-        quiet.RESTARTING.set()
+        server.server_close()
         for proc in list(store.procs.values()):
             runs.kill_tree(proc)
             proc.wait(timeout=5)
         store.flush()
+        faulthandler.cancel_dump_traceback_later()
 '''
 CALLER = r'''
 import http.client, json, sys
 print("ready", flush=True)
 for line in sys.stdin:
     request = json.loads(line)
-    client = http.client.HTTPConnection("127.0.0.1", request["port"], timeout=10)
+    client = http.client.HTTPConnection("127.0.0.1", request["port"], timeout=60)
     try:
         client.request("POST", request["path"], json.dumps(request["body"]), request["headers"])
         response = client.getresponse()
@@ -90,8 +95,26 @@ class HTTPBoard(unittest.TestCase):
         """Subclasses provide initial persisted scenario state before the server starts."""
 
     def process(self, code, *args):
-        proc = subprocess.Popen([sys.executable, "-B", "-I", "-u", "-c", code, *args], env=self.env,
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8")
+        # Contain the whole fixture tree before it can create children. In particular,
+        # killing a timed-out Windows server must also release provider executables.
+        from browser_fixture import _WindowsBrowserJob
+        job = _WindowsBrowserJob() if os.name == "nt" else None
+        proc = None
+        try:
+            proc = subprocess.Popen([sys.executable, "-B", "-I", "-u", "-c", code, *args], env=self.env,
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, encoding="utf-8",
+                                    creationflags=(0x08000000 | 0x4) if job else 0, start_new_session=job is None)
+            if job:
+                job.start(proc)
+        except BaseException:
+            if proc is not None:
+                proc.kill()
+                proc.wait(timeout=5)
+                proc.stdin.close()
+                proc.stdout.close()
+            if job:
+                job.close()
+            raise
 
         lines = queue.Queue()
         proc._http_lines = lines
@@ -105,26 +128,52 @@ class HTTPBoard(unittest.TestCase):
         reader.start()
 
         def close():
-            proc.stdin.close()
+            timed_out = False
             try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait(timeout=5)
-                self.fail("HTTP fixture process failed to stop")
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    # A failed caller can already have closed its pipe. Its nonzero
+                    # return code below remains a test failure; still reap the tree.
+                    pass
+                try:
+                    proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    proc.kill()
+                    proc.wait(timeout=5)
             finally:
+                if job:
+                    handles = job.process_handles()
+                    try:
+                        job.check(job.api.TerminateJobObject(job.handle, 1))
+                        deadline = time.monotonic() + 15
+                        for handle in handles:
+                            result = job.api.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000)))
+                            self.assertEqual(result, 0, "fixture descendant failed to exit")
+                    finally:
+                        for handle in handles:
+                            job.api.CloseHandle(handle)
+                        job.close()
+                else:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
                 reader.join(timeout=5)
                 proc.stdout.close()
                 self.assertFalse(reader.is_alive(), "process output reader leaked")
             self.log.flush()
             self.log.seek(0)
-            self.assertEqual(proc.returncode, 0, self.log.read())
+            output = self.log.read()
+            self.assertFalse(timed_out, "fixture process failed to stop: " + output)
+            self.assertEqual(proc.returncode, 0, output)
         self.addCleanup(close)
         return proc
 
     def line(self, proc):
         try:
-            line = proc._http_lines.get(timeout=15)
+            line = proc._http_lines.get(timeout=75)
         except queue.Empty:
             self.fail("timed out waiting for fixture process output")
         self.assertTrue(line, "fixture process exited before responding")
@@ -153,7 +202,7 @@ class HTTPBoard(unittest.TestCase):
         return result
 
     def request(self, path, body=None, *, expected=200, auth=True, origin=None):
-        client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        client = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
         headers = {"Origin": origin or self.origin, "Content-Type": "application/json"}
         if auth:
             headers["Cookie"] = self.cookie
@@ -175,7 +224,7 @@ class HTTPBoard(unittest.TestCase):
         """Run real offline production functions in a fresh interpreter on the same store."""
         code = 'import json,sys; sys.path.insert(0,sys.argv[1]); ' + code
         result = subprocess.run([sys.executable, "-B", "-I", "-c", code, str(ROOT), *map(str, args)],
-                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=15, check=True)
+                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=30, check=True)
         return json.loads(result.stdout)
 
     def git(self, cwd, *args):

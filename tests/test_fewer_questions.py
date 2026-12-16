@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-fewer-questions-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -71,7 +72,7 @@ class Base(unittest.TestCase):
         return (self.replies.pop(0) if self.replies else self.reply), {"secs": 0.1, "cost_usd": 0.01}
 
     def answered(self, tid="T1", answer=ANSWER, ago=0, **kw):
-        m = {"id": f"m{len(store.state['messages'])}", "thread": tid, "text": "go", "at": stamp(ago + 60), "state": "answered",
+        m = {"id": uuid.uuid4().hex, "thread": tid, "text": "go", "at": stamp(ago + 60), "state": "answered",
              "answer": answer, "startedAt": stamp(ago + 60), "answeredAt": stamp(ago), "cost": kw.pop("cost", 0.1), **kw}
         store.state["messages"].append(m)
         return m

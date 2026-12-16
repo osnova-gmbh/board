@@ -107,3 +107,20 @@ cloud-merge replacements passed (`9 passed, 9 subtests passed in 4.11s`):
 All three exited 1. Their sources were restored, the worktree diff was verified
 empty, and the worktree was removed. The evidence now contains ten mutation
 checks, covering specific behavior rather than claiming exhaustive mutation coverage.
+
+## Full Windows CI findings and follow-up
+
+At head `3dde1bcad20f1e2c31b524fae2f9dc887c53eae0`, the full Ubuntu job passed:
+`3953 passed, 21 skipped, 6 xfailed, 4833 subtests passed`, then `44` browser tests.
+The full Windows job failed: real Git/process work exceeded the fixture's
+10-second socket deadlines, a timed-out server left a provider executable held
+open, and a legacy scenario reused the ID `m0` for different finished answers.
+This was a genuine failed run, not a green Windows receipt.
+
+Follow-up changes give integration I/O a bounded 60-second deadline, retain
+30-second server stack diagnostics, contain fixture processes in Windows jobs
+before resuming them, wait for in-flight handlers before killing their children,
+and reap descendants even on errors. The legacy scenario now uses unique message
+identities; the production immutable-history guard remains unchanged. Full CI
+uses two workers to bound process contention and first runs the replacement
+modules separately for quicker diagnostic feedback. No failing cases are skipped.
