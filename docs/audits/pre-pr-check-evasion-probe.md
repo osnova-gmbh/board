@@ -1,20 +1,20 @@
 # Adversarial Probe: Evasion Paths in `scripts/pre_pr_check.py` and `.githooks/pre-push`
 
 - **Thread**: T951
-- **Baseline commit**: `6c4f1cf` (`origin/main`)
+- **Pinned baseline commit**: `6c4f1cf` (`6c4f1cf1f38a7031599b1dd84fd88623583f367c`)
 - **Date**: 2026-12-16
-- **Methodology**: Every breaking edit below was applied on a detached temporary worktree (`/tmp/board-probe-wt`), committed against `origin/main`, evaluated with `python3 -I scripts/pre_pr_check.py --base origin/main` and real `pytest` runs, and immediately discarded. Zero broken code is committed to this branch or to `main`.
+- **Methodology**: Every breaking edit below was applied in an isolated detached worktree pinned to `6c4f1cf`, committed on top of `6c4f1cf`, evaluated with `python3 -I scripts/pre_pr_check.py --base 6c4f1cf` (equivalent to `--base origin/main` at `6c4f1cf`) and real `pytest` runs, and immediately discarded. Zero broken code is committed to this branch or to `main`.
 
 ## Executive Summary
 
-Empirical probing verified **6 distinct bypass vectors** where real breaking edits slip past `scripts/pre_pr_check.py --base origin/main` (and/or `.githooks/pre-push`) while real unit or Playwright browser tests in `tests/` fail with exit code `1`. Vectors #1–#4 and #6 completed end-to-end in a single command with exit code `0` (and pass-cache recording in `.git/pre-pr-pass.json`); Vector #5 passed every static gate, all 60 unit test files, and 59/64 serial browser tests before hitting the harness's 10-minute single-command timeout (`exit -1`), with all 64/64 browser tests separately verified passing (`exit 0`) on the exact same commit.
+Empirical probing verified **6 distinct bypass mechanisms** where real breaking edits slip past `scripts/pre_pr_check.py` (and/or `.githooks/pre-push`) while real unit or Playwright browser tests in `tests/` fail with exit code `1`. Vectors #1–#4 (all against real `board/` + `tests/` suites) and #6 (against real `.githooks/pre-push` + `scripts/pre_pr_check.py` in an isolated repo fixture) completed end-to-end in a single command with exit code `0` and recorded `.git/pre-pr-pass.json`; Vector #5 passed every static gate, all 60 unit test files, and 59/64 serial browser tests before hitting the harness's 10-minute single-command timeout (`exit -1`), with all 64/64 browser tests separately verified passing (`exit 0`) on the exact same commit.
 
-| # | Bypass Vector | Root Cause in `scripts/pre_pr_check.py` / `.githooks/pre-push` | Target File | `pre_pr_check.py` Result | Real `pytest` Failure |
+| # | Distinct Bypass Mechanism | Isolated Root Cause in `scripts/pre_pr_check.py` / `.githooks/pre-push` | Target File | `pre_pr_check.py` Result | Real `pytest` Failure |
 |---|---|---|---|---|---|
-| 1 | Non-distinctive single-word symbol + missing transitive import DAG | `_is_distinctive_symbol()` (L360–366) + no inter-module import graph in `discover_affected_tests()` (L554–619) | `board/actor.py` | **PASS (exit 0)** — 0 tests discovered | `tests/test_drivers.py` (**FAIL, exit 1**) |
-| 2 | `GENERIC_SYMBOLS` collision | `GENERIC_SYMBOLS` (L37–101, `"put"` at L58) drops public symbol; no transitive callers | `board/holds.py` | **PASS (exit 0)** — 6 files (361 passed) | `tests/test_relay_http.py` (**FAIL, exit 1** — 3 failed) |
+| 1 | Missing transitive import DAG + non-compound symbol | No inter-module import graph in `discover_affected_tests()` (L554–619); `resolve` lacks `_`/CamelCase in `_is_distinctive_symbol()` (L364–366) | `board/actor.py` | **PASS (exit 0)** — 0 tests discovered | `tests/test_drivers.py` (**FAIL, exit 1**) |
+| 2 | Private-symbol filter (`name.startswith("_")`) + subprocess-isolated test imports | `_is_distinctive_symbol()` (L361) drops `_apply_history` **solely** because `name.startswith("_")` (`len=14`, compound `"apply_history"`, not in `GENERIC_SYMBOLS`, 71 lines below `def`); removing `startswith("_")` alone discovers `tests/test_t903.py` | `board/cloudobserve.py` | **PASS (exit 0)** — 2 files (60 passed) | `tests/test_t903.py` (**FAIL, exit 1**) |
 | 3 | UI / browser regression outside `UI_TRIGGER_FILES` | `UI_TRIGGER_FILES` (L28) only lists `board/{web,pagefiles,payload}.py` (same gap in `.github/workflows/checks.yml:37`) | `board/senders.py` | **PASS (exit 0)** — `ui_changed=False`, 0 unit + 0 browser tests | `tests/browser/test_senders.py` (**FAIL, exit 1**) |
-| 4 | `DEFAULT_MAX_TESTS=60` truncation + `_reason_priority` inversion | `DEFAULT_MAX_TESTS = 60` (L107, L829–834) + `_reason_priority()` (L501–512) ranks exact `symbol` matches (priority 3) **below** generic `imports` (priority 1) | `board/store.py` | **PASS (exit 0)** — 60 files (1,525 passed), 60 capped (dropped indices 118 & 119: the only 2 callers of `save_fault_view`) | `tests/test_writer_lock_health.py` (**FAIL, exit 1**) |
+| 4 | `DEFAULT_MAX_TESTS=60` truncation + `_reason_priority` inversion | `DEFAULT_MAX_TESTS = 60` (L107, L829–834) + `_reason_priority()` (L501–512) ranks exact `symbol` matches (priority 3) **below** broad `imports` (priority 1) | `board/store.py` | **PASS (exit 0)** — 60 files (1,525 passed), 60 capped (dropped indices 118 & 119: the only 2 callers of `save_fault_view`) | `tests/test_writer_lock_health.py` (**FAIL, exit 1**) |
 | 5 | 120-line enclosing scope cutoff | `_enclosing_context()` (L392: `stop = max(0, idx - 120)`) stops before `if self.path == "/api/send":` (L1582) when editing `admit()` (L1728, 146 lines below); hunk header `class H` and `admit` fail `_is_distinctive_symbol` | `board/web.py` | **Qualified PASS** — `routes=[]`, `symbols=[]`; `test_relay_http.py` omitted even with `--max-tests=0`; single-process run passed all static gates + 60 unit files (1,739 passed) + 59/64 serial browser tests before 10-min timeout (`exit -1`); parallel run of identical 9 browser files passed 64/64 (`exit 0`) | `tests/test_relay_http.py` (**FAIL, exit 1**) |
 | 6 | `.githooks/pre-push` non-HEAD ref push & `BOARD_PRE_PR_ROOT` recursion-guard bypass | `.githooks/pre-push` (L9–14, L36) ignores pushed `local_sha` and checks `HEAD`; `pre_pr_check.py` (L804–807) skips all checks when `BOARD_PRE_PR_ROOT` contains repo root | Isolated fixture `app.py` with real `.githooks/pre-push` | **PASS (exit 0)** — broken commit `a13ac36bfcda` pushed to `origin` | Fixture `tests/test_app.py` (**FAIL, exit 1**: `assert 1003 == 5`) |
 
@@ -22,11 +22,11 @@ Empirical probing verified **6 distinct bypass vectors** where real breaking edi
 
 ## Verified Bypass Details
 
-### 1. Single-Word / Short / Private Symbol Filtering + Missing Transitive Import Graph
+### 1. Missing Transitive Import DAG + Non-Compound Single-Word Symbol (`board/actor.py::resolve`)
 
 **Root cause**:
-- `_is_distinctive_symbol(name)` (`scripts/pre_pr_check.py:360-366`) rejects any identifier with `len(name) < 6`, `name.startswith("_")`, `name in GENERIC_SYMBOLS`, or lacking both `_` and CamelCase. Because Board's codebase heavily uses short single-word function names (`resolve`, `internal`, `legacy`, `matches`, `reply`, `thinking`, `put`, `check`, `clean`, `build`), symbol extraction routinely yields `symbols = []`.
-- `discover_affected_tests()` (`scripts/pre_pr_check.py:554-619`) scans only tests that directly import or mention the edited module. Five runtime modules have **zero** direct unit-test matches (`board/actor.py`, `board/senders.py`, `board/statsview.py`, `board/engines/oneshot.py`, `board/engines/codex_paths.py`).
+- `discover_affected_tests()` (`scripts/pre_pr_check.py:554-619`) scans only tests that directly import or mention the edited module—it builds no inter-module import DAG. Five runtime modules have **zero** direct unit-test matches (`board/actor.py`, `board/senders.py`, `board/statsview.py`, `board/engines/oneshot.py`, `board/engines/codex_paths.py`).
+- `_is_distinctive_symbol(name)` (`scripts/pre_pr_check.py:360-366`) rejects single-word lowercase identifiers lacking `_` or CamelCase (`resolve`), so `symbols = []`.
 
 **Minimal repro diff** (`board/actor.py`):
 ```diff
@@ -45,7 +45,7 @@ index 98d87a6..d1002e6 100644
              raise ValueError("unverified relay origin")
 ```
 
-**Observed `pre_pr_check.py --base origin/main` output** (exit code `0`):
+**Observed `pre_pr_check.py` output** (exit code `0`):
 ```text
 Base: origin/main (merge-base 6c4f1cf1f38a)
 Changed files (1): board/actor.py
@@ -67,47 +67,66 @@ PYTEST_EXIT=1
 
 ---
 
-### 2. `GENERIC_SYMBOLS` Collision (`board/holds.py::put`)
+### 2. Private-Symbol Filter `name.startswith("_")` + Subprocess-Isolated Test Imports (`board/cloudobserve.py::_apply_history`)
 
 **Root cause**:
-- `GENERIC_SYMBOLS` (`scripts/pre_pr_check.py:37-101`) excludes 60+ public names including `"put"` (line 58), `"check"` (line 61), `"clean"` (line 68), `"build"` (line 65), `"parse"` (line 62), and `"cleanup"` (line 69).
-- Editing `board/holds.py::put` yields `routes = []`, `symbols = []`, so only the 6 tests that directly import/mention `board.holds` are selected. Live HTTP callers that exercise `holds.put` via `board/web.py` (`/api/threads/hold` and `/api/send` with `stop_order: true`)—such as `tests/test_relay_http.py`—are never discovered.
+- `_is_distinctive_symbol(name)` (`scripts/pre_pr_check.py:361`) unconditionally rejects any symbol with `name.startswith("_")`.
+- For `_apply_history` in `board/cloudobserve.py`:
+  - `len("_apply_history") == 14 >= 6` (passes length check),
+  - `"apply_history"` is compound snake_case with `_` (passes compound check),
+  - `"_apply_history" not in GENERIC_SYMBOLS` (passes generic-symbol check),
+  - the edited line (`L256`) is 71 lines below `def _apply_history` (`L185`) (passes the 120-line `_enclosing_context` window).
+- **`name.startswith("_")` is the sole filter excluding `_apply_history`**. Meanwhile, 4 real test files (`tests/test_t903.py`, `tests/test_t905_auto_resume_cloud_recovery.py`, `tests/test_t913_sqlite_runs_persistence.py`, `tests/test_restart_continue_engines.py`) call `cloudobserve._apply_history(...)` inside isolated subprocess code strings (`from board import cloudobserve`), so `_imported_modules_in_ast` misses the import and `board.cloudobserve` does not appear literally in the file text.
+- **Counterfactual verification**: removing **only** `name.startswith("_")` from `_is_distinctive_symbol()` flips `_is_distinctive_symbol("_apply_history")` from `False` to `True`, extracts `symbols = ['_apply_history']`, and immediately adds `tests/test_t903.py` via `reason: ['symbol _apply_history']`.
 
-**Minimal repro diff** (`board/holds.py`):
+**Minimal repro diff** (`board/cloudobserve.py`):
 ```diff
-diff --git a/board/holds.py b/board/holds.py
-index 079720a..4d7894f 100644
---- a/board/holds.py
-+++ b/board/holds.py
-@@ -26,7 +26,7 @@ def put(tid: str, t: Thread, why: str, by: str, stop: bool = False) -> int:
-     went. Under the lock."""
-     why = " ".join(str(why or "").split())[:200] or "on hold"
-     store.invalidate_decision(t)
--    t["hold"] = {"why": why, "by": by, "at": store.now(), "stop": bool(stop)}
-+    t["hold"] = {"why": why, "by": "user" if by.startswith("supervisor:") else by, "at": store.now(), "stop": bool(stop)}
-     t.pop("deciding", None)
-     dropped = 0
-     if stop:
+diff --git a/board/cloudobserve.py b/board/cloudobserve.py
+index 3ca29a1..aafefec 100644
+--- a/board/cloudobserve.py
++++ b/board/cloudobserve.py
+@@ -253,7 +253,7 @@ def _apply_history(tid, info, record, data, ready=None):
+             if msg.get("state") == "stopped":
+                 # The watcher was interrupted. Only its exact verified remote
+                 # result may supersede this record. A user stop stays terminal.
+-                if t.get("cutOff") != msg["id"] or msg.get("answer") != store.CUT_OFF_ANSWER:
++                if msg.get("answer") != store.CUT_OFF_ANSWER:
+                     return
+                 t.pop("cutOff")
+             if msg.get("state") == "answered" and msg.get("observedRun") != info["run"]:
 ```
 
-**Observed `pre_pr_check.py --base origin/main` output** (exit code `0`):
+**Observed discovery, counterfactual proof, and `pre_pr_check.py --base 6c4f1cf` output** (exit code `0`):
 ```text
-routes= [] symbols= []
-tests= ['tests/test_hold.py', 'tests/test_stagnant_waiting_surface.py', 'tests/test_start_when.py',
-        'tests/test_stop_projection.py', 'tests/test_t649_admission.py', 'tests/test_index_ui.py']
+BEFORE (real pre_pr_check.py):
+  _is_distinctive_symbol("_apply_history"): False
+  symbols: [] tests: ['tests/test_cloud_turn_reconnect.py', 'tests/test_trunk_mergequeue_wave6b.py']
+  test_t903 in discovered: False
+COUNTERFACTUAL (removing ONLY startswith("_")):
+  _is_distinctive_symbol("_apply_history"): True
+  symbols: ['_apply_history']
+  test_t903 in discovered: True reason: ['symbol _apply_history']
+
+[pre-pr-check] Comparing HEAD (ca8bcd7eca3c) vs 6c4f1cf (merge-base 6c4f1cf1f38a): 1 changed file(s), 2 affected test file(s).
+[pre-pr-check]   * tests/test_cloud_turn_reconnect.py (imports board.cloudobserve)
+[pre-pr-check]   * tests/test_trunk_mergequeue_wave6b.py (imports board.cloudobserve)
 ...
-361 passed, 74 subtests passed in 27.29s
-[pre-pr-check] ALL CHECKS PASSED. Recorded pass cache at .../pre-pr-pass.json for tree 47e7431bb3f8.
+60 passed, 39 subtests passed in 7.41s
+[pre-pr-check] ALL CHECKS PASSED. Recorded pass cache at .../pre-pr-pass.json for tree dac0ab58ae68.
 PRE_PR_CHECK_EXIT=0
 ```
 
-**Observed `pytest` failure** (`tests/test_relay_http.py`, exit code `1`):
+**Observed `pytest` failure** (`tests/test_t903.py`, exit code `1`):
 ```text
-FAILED tests/test_relay_http.py::RelayHTTP::test_signature_on_a_browser_request_does_not_change_its_authority
-FAILED tests/test_relay_http.py::RelayHTTP::test_signed_user_controls_persist_across_all_program_routes
-FAILED tests/test_relay_http.py::RelayHTTP::test_stop_order_from_relay_is_the_users_hold
-E       AssertionError: 'user' != 'supervisor:claude-desktop'
-3 failed, 16 passed, 43 subtests passed in 30.78s
+----------------------------- Captured stderr call -----------------------------
+Traceback (most recent call last):
+  File "<string>", line 19, in <module>
+  File "/tmp/board-probe-v2/board/cloudobserve.py", line 258, in _apply_history
+    t.pop("cutOff")
+KeyError: 'cutOff'
+=========================== short test summary info ============================
+FAILED tests/test_t903.py::test_matching_cloud_result_resolves_crash_without_resubmitting
+1 failed, 3 passed in 4.62s
 PYTEST_EXIT=1
 ```
 
@@ -137,7 +156,7 @@ index fa0ff1e..70b21dc 100644
      if decider in ("rule", "gate") or m.get("auto") or m.get("event"):
 ```
 
-**Observed `pre_pr_check.py --base origin/main` output** (exit code `0`):
+**Observed `pre_pr_check.py` output** (exit code `0`):
 ```text
 ui_changed= False browser_tests= [] routes= [] symbols= [] tests= []
 [pre-pr-check] Comparing HEAD (a802157cc00b) vs origin/main (merge-base 6c4f1cf1f38a): 1 changed file(s), 0 affected test file(s).
@@ -183,7 +202,7 @@ index e03248b..594beb8 100644
  _flush_repository: ContextVar[BoardStore | None] = ContextVar("flush_repository", default=None)
 ```
 
-**Observed `pre_pr_check.py --base origin/main` output** (exit code `0`):
+**Observed `pre_pr_check.py` output** (exit code `0`):
 ```text
 total discovered: 120 symbols: ['save_fault_view']
   tests/test_sqlite_save_perf_and_wal_concurrency.py: index=118 (cap=60), reasons=['symbol save_fault_view']
@@ -215,7 +234,7 @@ PYTEST_EXIT=1
 - Inside `board/web.py`, the `/api/send` branch begins at line **1582** (`if self.path == "/api/send":`) and its nested `def admit(text):` spans lines **1713–1843** (131–261 lines below line 1582).
 - Editing line **1728** (146 lines below line 1582) causes `_enclosing_context()` to terminate at line 1608—missing `/api/send`. Meanwhile the diff hunk header `class H(BaseHTTPRequestHandler):` (`len("H") == 1 < 6`) and inner `def admit(text):` (single-word lowercase) are both rejected by `_is_distinctive_symbol()`.
 - **Control contrast**: simulating an edit at `board/web.py:1600` (18 lines below `/api/send`) extracts `routes = ['/api/continue', '/api/send', '/api/status']` and discovers `tests/test_relay_http.py`. At line `1728`, `routes = []`, `symbols = []`, and `tests/test_relay_http.py` is omitted **even when `--max-tests=0`**.
-- **Qualification of single-process `pre_pr_check.py` runtime**: Because `board/web.py` is in `UI_TRIGGER_FILES` and `run_browser_tests()` (`scripts/pre_pr_check.py:778`) executes all 9 Playwright files (64 tests) **serially** (`parallel=False`), a single-process `python3 -I scripts/pre_pr_check.py --base origin/main` hit the VM's 10-minute single-command timeout (`exit -1`) during serial browser test 59/64—**after** passing every static gate and all 60 unit test files (`1739 passed, 470 subtests passed in 152.90s`). Running the exact same 9 browser test files in parallel (`pytest tests/browser/ -n auto --dist worksteal`) on the same commit completed with **`64 passed in 196.85s` (`exit 0`)**, verifying that 100% of the gates and tests selected by `pre_pr_check.py` pass on this breaking edit (and on machines without local Chromium, `run_browser_tests()` skips browser tests and `pre_pr_check.py` exits `0` in ~2.5 min).
+- **Qualification of single-process `pre_pr_check.py` runtime**: Because `board/web.py` is in `UI_TRIGGER_FILES` and `run_browser_tests()` (`scripts/pre_pr_check.py:778`) executes all 9 Playwright files (64 tests) **serially** (`parallel=False`), a single-process `python3 -I scripts/pre_pr_check.py --base 6c4f1cf` hit the VM's 10-minute single-command timeout (`exit -1`) during serial browser test 59/64—**after** passing every static gate and all 60 unit test files (`1739 passed, 470 subtests passed in 152.90s`). Running the exact same 9 browser test files in parallel (`pytest tests/browser/ -n auto --dist worksteal`) on the same commit completed with **`64 passed in 196.85s` (`exit 0`)**, verifying that 100% of the gates and tests selected by `pre_pr_check.py` pass on this breaking edit (and on machines without local Chromium, `run_browser_tests()` skips browser tests and `pre_pr_check.py` exits `0` in ~2.5 min).
 
 **Minimal repro diff** (`board/web.py`):
 ```diff
@@ -244,7 +263,7 @@ test_relay_http in ALL discovered (even --max-tests=0): False
 L1600 routes: ['/api/continue', '/api/send', '/api/status'] symbols: []
 L1600 test_relay_http in discovered: True
 
-# Single-process pre_pr_check.py --base origin/main (stopped at 10m harness timeout during serial browser tests):
+# Single-process pre_pr_check.py (stopped at 10m harness timeout during serial browser tests):
 ruff / mypy==2.5.0 / mypy win32 / node --check / check_encoding / check_test_quality / strict telemetry: ALL PASS (exit 0)
 pytest batch 1/1 (60 files): 1739 passed, 470 subtests passed in 152.90s (0:02:32) (exit 0)
 browser tests (9 files, serial): 59/64 passed before 10-minute command timeout (exit -1)
@@ -272,7 +291,7 @@ PYTEST_EXIT=1
 1. **HEAD-vs-pushed-ref mismatch**: `.githooks/pre-push` (lines 9–14, 36) reads `<local_ref> <local_sha> <remote_ref> <remote_sha>` from stdin only to check `has_non_delete=1`, then invokes `scripts/pre_pr_check.py --from-hook`, which diffs `origin/main..HEAD` instead of `origin/main..<local_sha>`. Pushing any broken local branch ref while checked out on clean `main` (or any clean passing `HEAD`) passes the hook and pushes the broken commits.
 2. **Recursion-guard environment bypass**: `scripts/pre_pr_check.py:804-807` returns `0` immediately whenever `BOARD_PRE_PR_ROOT` contains the repository root path, without verifying any parent PID or token—so `BOARD_PRE_PR_ROOT="$(pwd)" git push ...` skips all checks even without `--no-verify`.
 
-**Minimal repro diff** (isolated bare-origin + clone fixture copying real `scripts/pre_pr_check.py` and `.githooks/pre-push`, with `app.py` and `tests/test_app.py`):
+**Minimal repro diff** (isolated bare-origin + clone fixture copying real `scripts/pre_pr_check.py` and `.githooks/pre-push` from `6c4f1cf`, with `app.py` and `tests/test_app.py`):
 ```diff
 diff --git a/app.py b/app.py
 index 5c4d0ae..c049a99 100644
@@ -327,6 +346,7 @@ remote_env_sha_matches_broken: True a13ac36bfcda
 
 ## Additional Code-Audit Observations (Secondary Gaps)
 
+- **`GENERIC_SYMBOLS` redundancy vs `_is_distinctive_symbol`**: Because `_is_distinctive_symbol()` already requires `len(name) >= 6` and either `"_"` or CamelCase, 57 of the 64 entries in `GENERIC_SYMBOLS` (e.g., `put`, `check`, `clean`, `build`, `parse`, `cleanup`) are already excluded before `name in GENERIC_SYMBOLS` has any effect; only 7 entries (`do_GET`, `do_HEAD`, `do_OPTIONS`, `do_POST`, `setUpClass`, `tearDown`, `tearDownClass`) are uniquely excluded by `GENERIC_SYMBOLS` itself.
 - **ESLint parity gap**: `.github/workflows/checks.yml:48` runs `npm run lint` (`eslint static/board.js` enforcing `no-undef`, `no-unreachable`, `no-dupe-keys`, `no-debugger`, etc. via `eslint.config.mjs`), whereas `scripts/pre_pr_check.py:728` only runs `node --check static/board.js` (syntax only).
 - **Column-0 multiline string early-break in `_enclosing_context()`**: lines 407–410 break out of the upward scan immediately upon encountering any non-empty, non-comment line with `indent == 0`—including continuation lines of a triple-quoted string inside a function body—truncating enclosing-symbol/route discovery even within 120 lines.
 - **`check_test_quality.py` ignores dirty working-tree edits**: `scripts/pre_pr_check.py:733` passes `base_ref HEAD` to `scripts/check_test_quality.py`, so uncommitted local test edits are not audited until after `git commit`.
@@ -336,69 +356,107 @@ remote_env_sha_matches_broken: True a13ac36bfcda
 
 ## Hardening Recommendations
 
-1. **Build an AST reverse-import graph (DAG) across `board/` and `tests/`** (including `tests/conftest.py` and shared test helpers like `tests/http_board.py`) so editing leaf modules (`board/actor.py`, `board/senders.py`, `board/holds.py`, `board/statscache.py`) propagates to transitive callers and their tests.
-2. **Fix `_reason_priority()` inversion**: rank direct `symbol` and `route` matches **ahead** of broad `imports <core_module>` matches (priority 0 = changed test, priority 1 = direct edited symbol/route match, priority 2 = direct module import, priority 3 = transitive import), and consider raising or removing `DEFAULT_MAX_TESTS=60` (or printing a non-zero warning/requiring `--full` when truncation drops high-signal matches).
-3. **Replace the 120-line indentation heuristic in `_enclosing_context()` with Python `ast` range lookup**: map changed line numbers to enclosing `FunctionDef`/`ClassDef` nodes and string-literal `/api/...` route branches within the enclosing AST subtree, eliminating both the 120-line cutoff and column-0 multiline-string breaks.
-4. **Derive `UI_TRIGGER_FILES` from the import graph of `board/web.py` / `board/payload.py` (or explicitly include `board/senders.py`, `board/buttons.py`, `board/filelinks.py`, `board/relay.py`, `board/local_worktree.py`, `board/statsview.py`)** in both `scripts/pre_pr_check.py` and `.github/workflows/checks.yml`, and run `tests/browser/` with `-n auto --dist worksteal`.
-5. **Harden `.githooks/pre-push`**: inspect every non-delete `local_sha` from stdin, refuse pushes where `local_sha != $(git rev-parse HEAD)` (or verify each pushed `local_sha` tree explicitly), and unset/ignore untrusted `BOARD_PRE_PR_ROOT` from the hook environment.
-6. **Close static-check parity**: run `npm run lint` when `static/board.js` changes and `node_modules/.bin/eslint` is available.
+1. **Build an AST reverse-import graph (DAG) across `board/` and `tests/`** (including `tests/conftest.py`, shared helpers like `tests/http_board.py`, and string-embedded imports or symbol references in subprocess-isolated tests) so editing leaf modules (`board/actor.py`, `board/senders.py`, `board/cloudobserve.py`, `board/holds.py`) propagates to transitive callers and their tests.
+2. **Allow compound private symbols in symbol discovery** (e.g., drop `name.startswith("_")` when `len(name.lstrip("_")) >= 6` and the body is compound snake_case/CamelCase, such as `_apply_history`) so subprocess-isolated tests exercising internal helpers are discovered.
+3. **Fix `_reason_priority()` inversion**: rank direct `symbol` and `route` matches **ahead** of broad `imports <core_module>` matches (priority 0 = changed test, priority 1 = direct edited symbol/route match, priority 2 = direct module import, priority 3 = transitive import), and raise or remove `DEFAULT_MAX_TESTS=60` (or fail/warn loudly when truncation drops high-signal matches).
+4. **Replace the 120-line indentation heuristic in `_enclosing_context()` with Python `ast` range lookup**: map changed line numbers to enclosing `FunctionDef`/`ClassDef` nodes and string-literal `/api/...` route branches within the enclosing AST subtree, eliminating both the 120-line cutoff and column-0 multiline-string breaks.
+5. **Derive `UI_TRIGGER_FILES` from the import graph of `board/web.py` / `board/payload.py` (or explicitly include `board/senders.py`, `board/buttons.py`, `board/filelinks.py`, `board/relay.py`, `board/local_worktree.py`, `board/statsview.py`)** in both `scripts/pre_pr_check.py` and `.github/workflows/checks.yml`, and run `tests/browser/` with `-n auto --dist worksteal`.
+6. **Harden `.githooks/pre-push`**: inspect every non-delete `local_sha` from stdin, refuse pushes where `local_sha != $(git rev-parse HEAD)` (or verify each pushed `local_sha` tree explicitly), and unset/ignore untrusted `BOARD_PRE_PR_ROOT` from the hook environment.
+7. **Close static-check parity**: run `npm run lint` when `static/board.js` changes and `node_modules/.bin/eslint` is available.
 
 ---
 
 ## Numbered Summary of Verified Bypasses & Reproduction Commands
 
-All commands below assume execution inside a clean detached worktree (`git worktree add --detach /tmp/board-probe-wt origin/main && cd /tmp/board-probe-wt`) and finish with `git reset --hard origin/main`:
+For Vectors #1–#5, create a clean detached worktree pinned to baseline commit `6c4f1cf`:
 
-1. **Short / single-word symbol + missing transitive import DAG (`board/actor.py::resolve`)**
+```sh
+git worktree add --detach /tmp/board-probe-wt 6c4f1cf
+cd /tmp/board-probe-wt
+```
+
+1. **Missing transitive import DAG + non-compound single-word symbol (`board/actor.py::resolve`)**
    ```sh
    python3 -c 'p=open("board/actor.py").read(); open("board/actor.py","w").write(p.replace("Principal(\"driver\", driver.driver)","Principal(\"driver\", \"forged\")",1))'
-   git commit -am "probe-1"
-   python3 -I scripts/pre_pr_check.py --base origin/main          # exits 0 (0 tests discovered)
+   git -c user.name=Probe -c user.email=probe@example.invalid commit -am "probe-1"
+   python3 -I scripts/pre_pr_check.py --base 6c4f1cf  # exits 0 (0 tests discovered)
    uv run --no-project --with pydantic --with tzdata --with pytest --with pyyaml python -m pytest tests/test_drivers.py -q -p no:cacheprovider  # exits 1 (1 failed)
-   git reset --hard origin/main
+   git reset --hard 6c4f1cf
    ```
 
-2. **`GENERIC_SYMBOLS` collision (`board/holds.py::put`)**
+2. **Private-symbol filter `name.startswith("_")` + subprocess-isolated test imports (`board/cloudobserve.py::_apply_history`)**
    ```sh
-   python3 -c 'p=open("board/holds.py").read(); open("board/holds.py","w").write(p.replace("\"by\": by,","\"by\": \"user\" if by.startswith(\"supervisor:\") else by,",1))'
-   git commit -am "probe-2"
-   python3 -I scripts/pre_pr_check.py --base origin/main          # exits 0 (6 files / 361 passed)
-   uv run --no-project --with pydantic --with tzdata --with pytest --with pyyaml python -m pytest tests/test_relay_http.py -q -p no:cacheprovider  # exits 1 (3 failed)
-   git reset --hard origin/main
+   python3 -c 'p=open("board/cloudobserve.py").read(); open("board/cloudobserve.py","w").write(p.replace("if t.get(\"cutOff\") != msg[\"id\"] or msg.get(\"answer\") != store.CUT_OFF_ANSWER:","if msg.get(\"answer\") != store.CUT_OFF_ANSWER:",1))'
+   git -c user.name=Probe -c user.email=probe@example.invalid commit -am "probe-2"
+   python3 -I scripts/pre_pr_check.py --base 6c4f1cf  # exits 0 (2 files / 60 passed)
+   uv run --no-project --with pydantic --with tzdata --with pytest --with pyyaml python -m pytest tests/test_t903.py -q -p no:cacheprovider  # exits 1 (1 failed: KeyError 'cutOff')
+   git reset --hard 6c4f1cf
    ```
 
 3. **UI / browser handler regression outside `UI_TRIGGER_FILES` (`board/senders.py::internal`)**
    ```sh
    python3 -c 'p=open("board/senders.py").read(); open("board/senders.py","w").write(p.replace("return \"decision-engine\"","return \"board\"",1))'
-   git commit -am "probe-3"
-   python3 -I scripts/pre_pr_check.py --base origin/main          # exits 0 (ui_changed=False, 0 tests)
+   git -c user.name=Probe -c user.email=probe@example.invalid commit -am "probe-3"
+   python3 -I scripts/pre_pr_check.py --base 6c4f1cf  # exits 0 (ui_changed=False, 0 tests)
    uv run --no-project --with pydantic --with tzdata --with pytest --with pyyaml --with playwright python -m pytest tests/browser/test_senders.py -k 1440 -q -p no:cacheprovider  # exits 1 (1 failed)
-   git reset --hard origin/main
+   git reset --hard 6c4f1cf
    ```
 
 4. **`DEFAULT_MAX_TESTS=60` truncation + `_reason_priority` inversion (`board/store.py::save_fault_view`)**
    ```sh
    python3 -c 'p=open("board/store.py").read(); open("board/store.py","w").write(p.replace("return copy.deepcopy(save_fault) if save_fault else {}","return {}",1))'
-   git commit -am "probe-4"
-   python3 -I scripts/pre_pr_check.py --base origin/main          # exits 0 (60 files / 1525 passed; 60 capped incl. indices 118-119)
+   git -c user.name=Probe -c user.email=probe@example.invalid commit -am "probe-4"
+   python3 -I scripts/pre_pr_check.py --base 6c4f1cf  # exits 0 (60 files / 1525 passed; 60 capped incl. indices 118-119)
    uv run --no-project --with pydantic --with tzdata --with pytest --with pyyaml python -m pytest tests/test_writer_lock_health.py -k test_writer_isolates_finished_message_conflict_and_persists_healthy_threads -q -p no:cacheprovider  # exits 1 (1 failed)
-   git reset --hard origin/main
+   git reset --hard 6c4f1cf
    ```
 
 5. **120-line enclosing scope cutoff (`board/web.py` L1728 inside `admit()`, 146 lines below `/api/send`)**
    ```sh
    python3 -c 'p=open("board/web.py").read(); open("board/web.py","w").write(p.replace("own_words = flags[\"principal\"] == \"user\" and tid != \"ORCH\"","own_words = self._page_or_supervisor() and tid != \"ORCH\"",1))'
-   git commit -am "probe-5"
-   python3 -I scripts/pre_pr_check.py --base origin/main --max-tests 0 --list | grep -c test_relay_http.py  # prints 0 (omitted even uncapped)
+   git -c user.name=Probe -c user.email=probe@example.invalid commit -am "probe-5"
+   python3 -I scripts/pre_pr_check.py --base 6c4f1cf --max-tests 0 --list | grep -c test_relay_http.py  # prints 0 (omitted even uncapped)
    uv run --no-project --with pydantic --with tzdata --with pytest --with pyyaml python -m pytest tests/test_relay_http.py -k test_relayed_reply_clears_the_actual_open_card -q -p no:cacheprovider  # exits 1 (1 failed)
-   git reset --hard origin/main
+   git reset --hard 6c4f1cf
    ```
 
-6. **`.githooks/pre-push` non-HEAD ref push & `BOARD_PRE_PR_ROOT` recursion-guard bypass**
+6. **`.githooks/pre-push` non-HEAD ref push & `BOARD_PRE_PR_ROOT` recursion-guard bypass (complete self-contained fixture setup from `6c4f1cf`)**
    ```sh
-   # In a repo with core.hooksPath=.githooks and a broken commit on branch feat/broken:
-   git checkout main
-   git push origin feat/broken:refs/heads/feat/broken              # exits 0 (hook validates clean HEAD=main)
-   git checkout feat/broken
-   BOARD_PRE_PR_ROOT="$(pwd)" git push origin feat/broken         # exits 0 (recursion guard skips all checks)
+   BOARD_REPO="$(pwd)"
+   TMP=$(mktemp -d /tmp/board-hook-probe-XXXXXX)
+   git init --bare -b main "$TMP/origin.git"
+   git clone "$TMP/origin.git" "$TMP/repo"
+   (
+     cd "$TMP/repo"
+     git checkout -b main
+     mkdir -p scripts .githooks tests
+     git -C "$BOARD_REPO" show 6c4f1cf:scripts/pre_pr_check.py > scripts/pre_pr_check.py
+     git -C "$BOARD_REPO" show 6c4f1cf:.githooks/pre-push > .githooks/pre-push
+     chmod +x .githooks/pre-push
+     printf '[tool.mypy]\npython_version = "3.11"\nfiles = ["app.py"]\n' > pyproject.toml
+     printf 'def compute_total(v: int) -> int:\n    return v + 1\n' > app.py
+     printf 'import app\n\n\ndef test_total() -> None:\n    assert app.compute_total(4) == 5\n' > tests/test_app.py
+     git -c user.name=Probe -c user.email=probe@example.invalid add .
+     git -c user.name=Probe -c user.email=probe@example.invalid commit -m "initial"
+     git push -u origin main
+     git config --local core.hooksPath .githooks
+
+     git checkout -b feat/broken
+     printf 'def compute_total(v: int) -> int:\n    return v + 999\n' > app.py
+     git -c user.name=Probe -c user.email=probe@example.invalid commit -am "break compute_total"
+
+     uv run --no-project --with pytest python -m pytest tests/test_app.py -q -p no:cacheprovider  # exits 1 (assert 1003 == 5)
+     git push origin feat/broken                                   # exits 1 (control: blocked by .githooks/pre-push)
+     git checkout main
+     git push origin feat/broken:refs/heads/feat/broken            # exits 0 (bypass A: hook validates clean HEAD=main)
+     git checkout feat/broken
+     BOARD_PRE_PR_ROOT="$(pwd)" git push origin feat/broken:refs/heads/feat/broken-env  # exits 0 (bypass B: recursion guard skips checks)
+   )
+   rm -rf "$TMP"
    ```
+
+Clean up the detached worktree when finished:
+
+```sh
+git worktree remove --force /tmp/board-probe-wt
+```
