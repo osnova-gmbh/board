@@ -19,7 +19,7 @@ from typing import Any
 from collections.abc import Callable
 from . import adopt, pagefiles, quiet
 from . import local_worktree
-from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, usage, useronly, waits
+from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, quality, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
 
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
@@ -943,6 +943,19 @@ class H(BaseHTTPRequestHandler):
             return self._post()
 
     def _post(self):
+        path_only = self.path.split("?", 1)[0]
+        if path_only == "/webhooks/trunk":
+            # Svix HMAC-SHA256 authenticated webhook endpoint (fail closed when secret is missing or invalid).
+            # Does not rely on browser cookies or Origin headers so tunnels/reverse proxies and Trunk can deliver directly.
+            try:
+                size = max(0, int(self.headers.get("Content-Length", 0) or 0))
+            except ValueError:
+                return self._refuse(400, "bad request")
+            if size > AGENT_BODY_MAX:
+                return self._refuse(413, "too large")
+            raw = self.rfile.read(size) if size else b""
+            code, resp = trunk_webhooks.handle_http(raw, self.headers)
+            return self._json(code, resp)
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         if self.headers.get("Host") not in HOSTS:

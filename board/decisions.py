@@ -1742,7 +1742,9 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
             continue
         if status.asks_user(tid, t):
             continue
-        if tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")                 or t.get("startWhen") or t.get("waitFor"):
+        if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")
+                or t.get("startWhen") or t.get("waitFor")
+                or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
             continue
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or tid in _engine_busy:
             continue
