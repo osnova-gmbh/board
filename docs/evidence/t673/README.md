@@ -169,3 +169,22 @@ real external executable. No shared subprocess implementation is replaced.
 The focused Antigravity and continuity-runner checks passed: 18 tests and 16
 subtests. Ruff and mypy passed. Other internally substituted Antigravity scenarios
 remain in the outstanding inventory; this is not a whole-module completion claim.
+
+
+## Rendered answer and bottom-row controls
+
+Two actual Playwright/server scenarios replace the four source assertions and
+one hand-built HTML/browser case formerly in test_answer_button_row.py and
+ test_list_bottom_space.py. Both passed in 9.93s. They exercise the shipped chat
+at 390/970 pixels, populated button geometry, browser-local dismiss/reload with
+no message admission, and the final row's real snooze menu click/persistence.
+The old source/regex and synthetic HTML tests were removed only after these
+observable checks passed.
+
+A disposable worktree initially served the unchanged committed stylesheet, so
+working-tree CSS mutations survived; those attempts were not detecting receipts.
+Board deliberately serves committed assets. A detached disposable mutant commit
+then changed the dismiss width to 20px; the actual browser test failed with
+`AssertionError: 20 not greater than 40` (control-mutations/dismiss-width.log).
+The worktree was reset to 20f9c523, its production diff verified empty, and removed
+before committing task evidence. No mutant was pushed or added to task history.
