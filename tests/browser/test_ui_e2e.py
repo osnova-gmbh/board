@@ -166,7 +166,7 @@ def check_waiting_tabs(page, screenshots):
     expect(resume).to_be_visible()
     expect(page.locator(".toolbar #resume-held")).to_have_count(0)
     assert expected["waiting"]
-    assert page.locator(".tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
+    assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
     for key, tids in expected.items():
         page.locator(f'[data-f="{key}"]').click()
         rows = page.locator("#rows tr[data-t]")
@@ -662,13 +662,16 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
-            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=20000)
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
             page.remove_listener("request", read_policy)
             assert len(policy_reads) == 1
 
         page.goto(url)
         open_settings()
         expect(page.locator("#settings-local-count")).to_have_text("0 active local runs on this PC")
+        expect(page.locator("#settings-runs-note")).to_contain_text("subscription cloud")
+        page.get_by_label("Primary engine", exact=True).select_option("antigravity")
+        expect(page.get_by_label("Work failover order", exact=True)).to_have_value("antigravity → codex → claude → pi")
         page.get_by_label("Local concurrency cap", exact=True).fill("7")
         page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
         page.get_by_role("tab", name="Reviews", exact=True).click()
@@ -723,6 +726,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.locator("#settings-save").click()
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
         saved = json.loads((tmp_path / "settings.json").read_text())
+        assert saved["agents"] == "antigravity"
+        assert saved["continuity"]["order"]["work"][0] == "antigravity"
         assert saved["local_runs_max"] == 7
         assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
         assert saved["review_routing"]["matrix"]["claude"] == "codex"
@@ -1274,7 +1279,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             for tab in ("working", "waiting", "done", "all", "need"):
                 page.locator(f'[data-f="{tab}"]').click()
                 expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
-            page.locator(".tabs").evaluate("el=>el.scrollLeft=0")
+            page.locator(".toolbar .tabs").evaluate("el=>el.scrollLeft=0")
             shot("main")
             for control in (button, page.locator("#menu-btn")):
                 rect = control.bounding_box()
@@ -1331,10 +1336,17 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             contrast(".scr-name,.scr-sub,.scr-body p,.scr-note,.scr-b:not(:disabled)")
             page.locator("#panel-view").click()
             page.locator("#menu-btn").click()
+            expect(page.locator("#menu-ver")).to_be_hidden()
             shot("menu")
             page.get_by_role("menuitem", name="Settings", exact=True).click()
+            # Settings tabs reuse the toolbar .tabs/.tab component and exact theme tokens in light and dark modes.
+            assert page.locator("#who .settings-tabs").evaluate("el => el.classList.contains('tabs')")
             for tab, suffix in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
-                page.get_by_role("tab", name=tab, exact=True).click()
+                tab_btn = page.locator("#who").get_by_role("tab", name=tab, exact=True)
+                tab_btn.click()
+                assert tab_btn.evaluate("el => el.classList.contains('tab')")
+                assert tab_btn.evaluate("el => getComputedStyle(el).backgroundColor") == page.locator('.toolbar .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).backgroundColor")
+                assert tab_btn.evaluate("el => getComputedStyle(el).color") == page.locator('.toolbar .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).color")
                 shot("settings-" + suffix)
                 contrast(".settings-tabs button,.settings-card h3,.settings-field input,.settings-field select,.usage-engine small,.settings-footer .button,.decisions-preset,.decisions-preset span")
                 for control in page.locator(".settings-tabs button,#who-x,#settings-save").all():

@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1560 720" width="1560" height="720">
+  <defs>
+    <style>
+      .sans{font-family:"DM Sans",system-ui,sans-serif;fill:#292d27}
+      .muted{font-family:"DM Sans",system-ui,sans-serif;fill:#595c53}
+      .mono{font-family:"JetBrains Mono",monospace;fill:#595c53}
+      .head{font-family:"Newsreader",serif;fill:#292d27}
+    </style>
+  </defs>
+  <rect width="1560" height="720" fill="#f4f2eb"/>
+  <text x="32" y="44" class="head" font-size="26">Settings Tabs &amp; Theme Tokens — Structural Options A / B / C</text>
+  <text x="32" y="68" class="muted" font-size="13">All three reuse Board's .tabs / .tab component and CSS variables (light &amp; dark) with no hardcoded colors. Consistent scale: desktop + phone frames.</text>
+
+  <!-- Option A Card -->
+  <rect x="32" y="90" width="480" height="600" rx="8" fill="#fbfaf5" stroke="#3b5948" stroke-width="2"/>
+  <text x="52" y="122" class="sans" font-size="17" font-weight="700" fill="#3b5948">Option A (Recommended)</text>
+  <text x="52" y="142" class="muted" font-size="12">Direct toolbar .tabs/.tab match under Settings header</text>
+  <!-- Desktop mini -->
+  <rect x="52" y="160" width="290" height="220" rx="6" fill="#fbfaf5" stroke="#565c4b"/>
+  <text x="64" y="182" class="mono" font-size="12" font-weight="700" fill="#292d27">Settings</text>
+  <rect x="64" y="192" width="44" height="20" rx="3" fill="#3b5948"/>
+  <rect x="64" y="212" width="44" height="2" fill="#ad5c3a"/>
+  <text x="86" y="206" font-family="DM Sans,sans-serif" font-size="10" fill="#fbfaf5" text-anchor="middle">runs</text>
+  <text x="128" y="206" class="muted" font-size="9">reviews</text>
+  <text x="176" y="206" class="muted" font-size="9">limits</text>
+  <text x="218" y="206" class="muted" font-size="9">decisions</text>
+  <line x1="64" y1="214" x2="328" y2="214" stroke="#939d84"/>
+  <rect x="64" y="226" width="264" height="20" rx="3" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="64" y="254" width="264" height="20" rx="3" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="64" y="282" width="264" height="20" rx="3" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="260" y="348" width="68" height="20" rx="3" fill="#3b5948"/>
+  <text x="64" y="362" class="mono" font-size="9">1440px</text>
+  <!-- Phone mini -->
+  <rect x="356" y="160" width="136" height="220" rx="6" fill="#fbfaf5" stroke="#565c4b"/>
+  <text x="366" y="182" class="mono" font-size="11" font-weight="700" fill="#292d27">Settings</text>
+  <rect x="366" y="192" width="38" height="18" rx="3" fill="#3b5948"/>
+  <rect x="366" y="210" width="38" height="2" fill="#ad5c3a"/>
+  <text x="385" y="204" font-family="DM Sans,sans-serif" font-size="9" fill="#fbfaf5" text-anchor="middle">runs</text>
+  <text x="414" y="204" class="muted" font-size="8">reviews …</text>
+  <line x1="366" y1="212" x2="482" y2="212" stroke="#939d84"/>
+  <rect x="366" y="224" width="116" height="18" rx="3" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="366" y="250" width="116" height="18" rx="3" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="414" y="348" width="68" height="20" rx="3" fill="#3b5948"/>
+  <text x="366" y="362" class="mono" font-size="9">390px</text>
+  <!-- Trade-offs -->
+  <text x="52" y="416" class="sans" font-size="13" font-weight="600">Hierarchy &amp; Navigation</text>
+  <text x="52" y="436" class="muted" font-size="12">• Identical visual grammar to toolbar tabs ("needs you", "working").</text>
+  <text x="52" y="456" class="muted" font-size="12">• Reuses .tabs / .tab classes directly (zero duplicate tab styles).</text>
+  <text x="52" y="476" class="muted" font-size="12">• Scrollable tab strip on 390px phone; 1-col stacked fields.</text>
+  <text x="52" y="508" class="sans" font-size="13" font-weight="600">Theme &amp; Runs Coordination</text>
+  <text x="52" y="528" class="muted" font-size="12">• Full var(--*) tokens across Light &amp; Dark palettes.</text>
+  <text x="52" y="548" class="muted" font-size="12">• Exposes Work failover order &amp; syncs on Primary engine save.</text>
+  <text x="52" y="568" class="muted" font-size="12">• Surfaces default_where="cloud" context cleanly at top of Runs.</text>
+
+  <!-- Option B Card -->
+  <rect x="540" y="90" width="480" height="600" rx="8" fill="#fbfaf5" stroke="#d9d9cd" stroke-width="1.5"/>
+  <text x="560" y="122" class="sans" font-size="17" font-weight="700">Option B</text>
+  <text x="560" y="142" class="muted" font-size="12">Left vertical .tabs rail on Desktop; collapses to top strip on Phone</text>
+  <rect x="560" y="160" width="290" height="220" rx="6" fill="#fbfaf5" stroke="#565c4b"/>
+  <text x="572" y="182" class="mono" font-size="12" font-weight="700" fill="#292d27">Settings</text>
+  <line x1="572" y1="190" x2="836" y2="190" stroke="#939d84"/>
+  <line x1="646" y1="190" x2="646" y2="342" stroke="#d9d9cd"/>
+  <rect x="572" y="198" width="66" height="20" fill="#3b5948"/>
+  <rect x="638" y="198" width="2" height="20" fill="#ad5c3a"/>
+  <text x="580" y="212" font-family="DM Sans,sans-serif" font-size="10" fill="#fbfaf5">runs</text>
+  <text x="580" y="234" class="muted" font-size="9">reviews</text>
+  <text x="580" y="252" class="muted" font-size="9">limits</text>
+  <text x="580" y="270" class="muted" font-size="9">decisions</text>
+  <rect x="658" y="202" width="178" height="20" rx="3" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="658" y="230" width="178" height="20" rx="3" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="768" y="348" width="68" height="20" rx="3" fill="#3b5948"/>
+  <text x="572" y="362" class="mono" font-size="9">1440px</text>
+  <rect x="864" y="160" width="136" height="220" rx="6" fill="#fbfaf5" stroke="#565c4b"/>
+  <text x="874" y="182" class="mono" font-size="11" font-weight="700" fill="#292d27">Settings</text>
+  <rect x="874" y="192" width="38" height="18" rx="3" fill="#3b5948"/>
+  <rect x="874" y="210" width="38" height="2" fill="#ad5c3a"/>
+  <rect x="874" y="224" width="116" height="18" rx="3" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="922" y="348" width="68" height="20" rx="3" fill="#3b5948"/>
+  <text x="874" y="362" class="mono" font-size="9">390px</text>
+  <text x="560" y="416" class="sans" font-size="13" font-weight="600">Trade-offs</text>
+  <text x="560" y="436" class="muted" font-size="12">+ Maximizes vertical field space on 1440px desktop.</text>
+  <text x="560" y="456" class="muted" font-size="12">− Diverges from horizontal toolbar tab orientation.</text>
+  <text x="560" y="476" class="muted" font-size="12">− Adds a 2-pane split inside a modal dialog; narrows fields.</text>
+
+  <!-- Option C Card -->
+  <rect x="1048" y="90" width="480" height="600" rx="8" fill="#fbfaf5" stroke="#d9d9cd" stroke-width="1.5"/>
+  <text x="1068" y="122" class="sans" font-size="17" font-weight="700">Option C</text>
+  <text x="1068" y="142" class="muted" font-size="12">Inline header .tabs + two-column card groups</text>
+  <rect x="1068" y="160" width="290" height="220" rx="6" fill="#fbfaf5" stroke="#565c4b"/>
+  <text x="1080" y="184" class="mono" font-size="11" font-weight="700" fill="#292d27">Settings</text>
+  <rect x="1142" y="168" width="38" height="18" rx="3" fill="#3b5948"/>
+  <rect x="1142" y="186" width="38" height="2" fill="#ad5c3a"/>
+  <text x="1161" y="180" font-family="DM Sans,sans-serif" font-size="9" fill="#fbfaf5" text-anchor="middle">runs</text>
+  <text x="1202" y="180" class="muted" font-size="8">reviews limits</text>
+  <line x1="1080" y1="190" x2="1344" y2="190" stroke="#939d84"/>
+  <rect x="1080" y="202" width="126" height="132" rx="4" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="1218" y="202" width="126" height="132" rx="4" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="1276" y="348" width="68" height="20" rx="3" fill="#3b5948"/>
+  <text x="1080" y="362" class="mono" font-size="9">1440px</text>
+  <rect x="1372" y="160" width="136" height="220" rx="6" fill="#fbfaf5" stroke="#565c4b"/>
+  <text x="1382" y="182" class="mono" font-size="11" font-weight="700" fill="#292d27">Settings</text>
+  <rect x="1382" y="192" width="38" height="18" rx="3" fill="#3b5948"/>
+  <rect x="1382" y="210" width="38" height="2" fill="#ad5c3a"/>
+  <rect x="1382" y="224" width="116" height="50" rx="4" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="1382" y="280" width="116" height="50" rx="4" fill="#f4f3ed" stroke="#d9d9cd"/>
+  <rect x="1430" y="348" width="68" height="20" rx="3" fill="#3b5948"/>
+  <text x="1382" y="362" class="mono" font-size="9">390px</text>
+  <text x="1068" y="416" class="sans" font-size="13" font-weight="600">Trade-offs</text>
+  <text x="1068" y="436" class="muted" font-size="12">+ Compact header height on wide desktop.</text>
+  <text x="1068" y="456" class="muted" font-size="12">− Header crowds at 700–900px widths.</text>
+  <text x="1068" y="476" class="muted" font-size="12">− 2-column card grid breaks uniform single-column scan.</text>
+</svg>

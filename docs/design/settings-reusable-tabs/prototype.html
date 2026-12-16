@@ -1,0 +1,259 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings Reusable Tabs & Theme Tokens — Options A / B / C</title>
+<style>
+  body { margin: 20px; background: #eee; color: #222; font: 14px system-ui, sans-serif; }
+  h1 { margin: 0 0 8px; font-size: 20px; }
+  p.lead { margin: 0 0 14px; max-width: 960px; color: #444; line-height: 1.5; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; align-items: center; }
+  nav button { padding: 8px 12px; border: 1px solid #999; border-radius: 6px; background: #fff; cursor: pointer; font: inherit; }
+  nav button[aria-pressed="true"] { background: #3b5948; border-color: #2f493a; color: #fbfaf5; font-weight: 600; }
+  .sep { width: 1px; height: 26px; background: #bbb; margin: 0 4px; }
+  #status { margin: 0 0 10px; font: 12px monospace; color: #333; }
+  iframe { display: block; border: 1px solid #888; border-radius: 6px; height: 860px; background: #f4f2eb; }
+</style>
+</head>
+<body>
+  <h1>Settings Sheet · Reusable <code>.tabs</code>/<code>.tab</code> &amp; Theme Tokens (Options A / B / C)</h1>
+  <p class="lead">
+    Three structurally distinct Settings sheet layouts reusing Board's toolbar <code>.tabs</code>/<code>.tab</code> component and <code>var(--*)</code> theme palette across Light and Dark modes. Simulated interactions only — never calls production APIs.
+  </p>
+  <nav aria-label="Prototype controls">
+    <button data-opt="A" aria-pressed="true">Option A · Toolbar .tabs match (recommended)</button>
+    <button data-opt="B" aria-pressed="false">Option B · Left vertical rail</button>
+    <button data-opt="C" aria-pressed="false">Option C · Inline header + 2-col cards</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button data-width="1440" aria-pressed="true">Desktop (1440px)</button>
+    <button data-width="390" aria-pressed="false">Phone (390px)</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button data-theme="light" aria-pressed="true">Light theme</button>
+    <button data-theme="dark" aria-pressed="false">Dark theme</button>
+  </nav>
+  <p id="status">Option A · 1440px · light</p>
+  <iframe id="frame" title="Settings prototype viewport" width="1440"></iframe>
+
+<script>
+const innerDoc = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Board Settings Prototype</title>
+<style>
+  :root{
+    --table:#f4f2eb; --paper:#fbfaf5; --ink:#292d27; --muted:#595c53; --line:#d9d9cd; --row:#e0e3d6; --head:#555f49; --rule:#939d84;
+    --green:#3b5948; --green-dark:#2f493a; --wash:#e7ecdf; --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277;
+    --orange:#ad5c3a; --orange-dark:#8f4527; --warn-bg:#f5e8df; --warn-line:#d9b29e; --warn-ink:#87432c; --mark:#565c4b; --field:#f4f3ed;
+    --sans:"DM Sans",system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace; --serif:Newsreader,Georgia,serif;
+  }
+  html.dark{
+    --table:#090b09; --paper:#0d0f0d; --ink:#f3f2ec; --muted:#b5bbaf; --line:#363e34; --row:#2c342a; --head:#bdc9b2; --rule:#65735b;
+    --green:#9bc9ac; --green-dark:#b5dfc2; --wash:#1d2b22; --btn:#222c24; --btn-hover:#304234; --btn-line:#718268;
+    --orange:#e0855f; --orange-dark:#ec9d7c; --warn-bg:#291e17; --warn-line:#92634d; --warn-ink:#f0b395; --mark:#65735b; --field:#171d18;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--table);color:var(--ink);font:14px/1.5 var(--sans);min-height:100vh;display:grid;place-items:center;padding:12px}
+  button,input,select{font:inherit;color:inherit}
+  button{cursor:pointer;border:0;background:none}
+  .backdrop{position:fixed;inset:0;background:rgba(41,45,39,.4)}
+  html.dark .backdrop{background:rgba(0,0,0,.6)}
+  .marked{position:relative;border:1.7px solid var(--mark);border-radius:11px 7px 13px 6px/6px 13px 7px 10px}
+  .marked::after{content:"";pointer-events:none;position:absolute;inset:3px;border:1px solid color-mix(in srgb,var(--mark) 25%,transparent);border-radius:8px 4px 10px 3px/3px 10px 4px 7px}
+  .dialog{position:relative;z-index:2;width:min(900px,calc(100vw - 24px));max-height:calc(100vh - 24px);background:var(--paper);color:var(--ink);padding:24px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 6px 18px rgba(0,0,0,.16)}
+  .head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .head strong{font:700 20px/1.2 var(--mono);letter-spacing:-.5px}
+  .qb{width:28px;height:28px;display:grid;place-items:center;border-radius:4px;color:var(--muted)}
+  .qb:hover{background:var(--btn-hover);color:var(--ink)}
+  .body-split{flex:1;min-height:0;display:flex;flex-direction:column}
+  /* Exact reusable .tabs / .tab component from main Board toolbar */
+  .tabs{display:flex;flex:none;align-items:end;gap:clamp(6px,1vw,12px);overflow-x:auto;padding-bottom:3px;border-bottom:1px solid var(--rule);margin:14px 0 12px}
+  .tabs>button{flex:none;text-transform:lowercase}
+  .tab{min-height:44px;padding:12px 6px 14px;color:var(--muted);font-size:13px;position:relative;white-space:nowrap}
+  .tab[aria-selected="true"]{color:var(--paper);background:var(--green);font-weight:600;font-size:17px;padding:10px 22px 12px;border-radius:6px 9px 2px 3px/9px 5px 2px 2px}
+  .tab[aria-selected="true"]::after{content:"";position:absolute;height:3px;background:var(--orange);left:0;right:0;bottom:-3px;border-radius:1px}
+  .content{flex:1;min-height:0;overflow:auto;padding:0 4px}
+  .note{font-size:12px;color:var(--muted);margin:6px 0 10px}
+  .field{display:grid;grid-template-columns:1fr 1.1fr;gap:16px;align-items:center;padding:11px 0;border-bottom:1px solid var(--row)}
+  .field label{text-transform:lowercase}
+  .field input,.field select{width:100%;min-width:0;padding:8px 10px;border:1px solid var(--btn-line);border-radius:4px;background:var(--field);color:var(--ink)}
+  .presets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:8px 0 14px}
+  .preset{text-align:left;background:var(--btn);color:var(--ink);border:1px solid var(--btn-line);border-radius:6px;padding:12px;font-size:12px;line-height:1.45}
+  .preset:hover{background:var(--btn-hover)}
+  .preset[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:var(--paper)}
+  .preset b{display:block;font-size:14px;margin-bottom:3px}
+  .card{background:var(--field);border:1px solid var(--line);border-radius:6px;padding:16px;margin:10px 0}
+  .card h3{margin:0 0 8px;font:500 20px/1.2 var(--serif)}
+  .usage-row{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+  .usage-row small{display:block;color:var(--muted);font-size:11px}
+  .footer{flex:none;display:flex;justify-content:space-between;align-items:center;gap:12px;padding-top:14px;border-top:1px solid var(--line);margin-top:8px;font-size:12px;color:var(--muted)}
+  .footer .button{flex:none;white-space:nowrap}
+  .button{background:var(--btn);border:1px solid var(--btn-line);border-radius:5px;padding:8px 14px;font-size:13px;color:var(--ink);text-transform:lowercase}
+  .button.primary{background:var(--green);border-color:var(--green-dark);color:var(--paper)}
+  .button.primary:hover{background:var(--green-dark)}
+
+  /* Option B: Left vertical rail on desktop, horizontal .tabs on phone */
+  body[data-opt="B"] .body-split{display:grid;grid-template-columns:196px minmax(0,1fr);gap:18px;flex:1;min-height:0}
+  body[data-opt="B"] .tabs{flex-direction:column;align-items:stretch;border-bottom:0;border-right:1px solid var(--rule);margin:12px 0 0;padding:0 12px 0 0;gap:6px;overflow:visible}
+  body[data-opt="B"] .tab{text-align:left;padding:10px 12px}
+  body[data-opt="B"] .tab[aria-selected="true"]::after{left:auto;right:-12px;top:0;bottom:0;width:3px;height:auto}
+
+  /* Option C: Inline header .tabs + two-column cards in Runs */
+  body[data-opt="C"] .head{flex-wrap:wrap;border-bottom:1px solid var(--rule);padding-bottom:2px;margin-bottom:12px}
+  body[data-opt="C"] .tabs{border-bottom:0;margin:0;padding-bottom:0;flex:1;min-width:260px}
+  body[data-opt="C"] .runs-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+  body[data-opt="C"] .runs-cards .field{grid-template-columns:1fr;gap:6px}
+
+  @media (max-width:600px){
+    body{padding:8px}
+    .dialog{width:calc(100vw - 16px);padding:16px}
+    .tab{padding:10px 4px 12px;font-size:12px}
+    .tab[aria-selected="true"]{font-size:15px;padding:8px 14px 10px}
+    .field{grid-template-columns:1fr;gap:6px}
+    .presets{grid-template-columns:1fr}
+    body[data-opt="B"] .body-split{display:grid;grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr);gap:8px}
+    body[data-opt="B"] .tabs{flex-direction:row;border-right:0;border-bottom:1px solid var(--rule);padding:0 0 3px;overflow-x:auto}
+    body[data-opt="B"] .tab[aria-selected="true"]::after{left:0;right:0;top:auto;bottom:-3px;width:auto;height:3px}
+    body[data-opt="C"] .runs-cards{grid-template-columns:1fr}
+  }
+</style>
+</head>
+<body data-opt="A">
+  <div class="backdrop"></div>
+  <div class="dialog marked" role="dialog" aria-label="Settings">
+    <div class="head">
+      <strong>Settings</strong>
+      <div class="tabs" id="hdr-tabs" role="tablist" aria-label="Settings" hidden></div>
+      <button class="qb" type="button" aria-label="close">✕</button>
+    </div>
+    <div class="body-split" id="split">
+      <div class="tabs" id="main-tabs" role="tablist" aria-label="Settings">
+        <button class="tab" role="tab" data-t="runs" aria-selected="true">Runs</button>
+        <button class="tab" role="tab" data-t="reviews" aria-selected="false">Reviews</button>
+        <button class="tab" role="tab" data-t="limits" aria-selected="false">Limits &amp; Safety</button>
+        <button class="tab" role="tab" data-t="decisions" aria-selected="false">Decisions</button>
+      </div>
+      <div class="content" id="content">
+        <section data-p="runs">
+          <p id="local-count">0 active local runs on this PC</p>
+          <p class="note" id="where-note">New work threads default to subscription cloud unless the folder needs this PC. Changing Primary engine updates Work failover order.</p>
+          <div class="runs-cards">
+            <div class="card-group">
+              <div class="field"><label for="eng">Primary engine</label>
+                <select id="eng"><option>codex</option><option>claude</option><option selected>antigravity</option><option>pi</option></select>
+              </div>
+              <div class="field"><label for="where">Work threads location</label>
+                <select id="where"><option value="cloud" selected>cloud</option><option value="local">this pc</option></select>
+              </div>
+              <div class="field"><label for="orch">Orchestrator (ORCH) location</label>
+                <select id="orch"><option value="local" selected>this pc</option><option value="cloud">cloud</option></select>
+              </div>
+              <div class="field"><label for="order">Work failover order</label>
+                <input id="order" value="antigravity → claude → codex → pi">
+              </div>
+            </div>
+            <div class="card-group">
+              <div class="field"><label for="cap">Local concurrency cap</label><input id="cap" type="number" value="16"></div>
+              <div class="field"><label for="proj">Antigravity cloud project</label><input id="proj" value="board"></div>
+              <div class="field"><label for="upd">Board self-update</label>
+                <select id="upd"><option selected>manual — Update &amp; Restart</option><option>auto with canary</option><option>off</option></select>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section data-p="reviews" hidden>
+          <p class="note">Auto chooses a different available subscription engine. Vision runs in priority order below.</p>
+          <div class="field"><label for="rmode">Reviewer routing</label><select id="rmode"><option selected>auto</option><option>matrix</option></select></div>
+          <div class="field"><label for="vord">Vision critic priority</label><input id="vord" value="antigravity → claude → codex"></div>
+        </section>
+        <section data-p="limits" hidden>
+          <div class="usage-row"><strong>antigravity</strong> · 142 runs · 142/142 measured · Spend unknown<small>subscription · no enforced USD tracking</small></div>
+          <div class="usage-row"><strong>claude</strong> · 89 runs · 89/89 measured · ~$18.40 est.<small>subscription · no enforced USD tracking</small></div>
+          <div class="field"><label for="pith">Pi per-thread cap (USD)</label><input id="pith" type="number" value="5"></div>
+          <div class="card"><h3>Never Touch Paths</h3><p class="note">Protect matching paths from agent writes across all repositories.</p></div>
+        </section>
+        <section data-p="decisions" hidden>
+          <div class="presets">
+            <button type="button" class="preset" data-preset="restrict" aria-pressed="false"><b>Restrict everything</b><span>Ask on merges, pushes, and external actions.</span></button>
+            <button type="button" class="preset" data-preset="approve" aria-pressed="true"><b>Approve for me</b><span>Routine work proceeds; you confirm major releases.</span></button>
+            <button type="button" class="preset" data-preset="yolo" aria-pressed="false"><b>YOLO / Turbo</b><span>Auto-approve routine actions and guarded auto-accept.</span></button>
+          </div>
+          <div class="field"><label for="delay">soon notification delay (seconds)</label><input id="delay" type="number" value="600"></div>
+        </section>
+      </div>
+    </div>
+    <div class="footer">
+      <span id="sim-status">Simulated preview · Changes apply to the next run.</span>
+      <button class="button primary" id="save-btn" type="button">Save settings</button>
+    </div>
+  </div>
+<script>
+  const tabs=[...document.querySelectorAll('[data-t]')];
+  function pickTab(name){
+    tabs.forEach(b=>b.setAttribute('aria-selected',String(b.dataset.t===name)));
+    document.querySelectorAll('[data-p]').forEach(s=>s.hidden=s.dataset.p!==name);
+  }
+  tabs.forEach(b=>b.onclick=()=>pickTab(b.dataset.t));
+  document.getElementById('eng').onchange=e=>{
+    const eng=e.target.value, cur=document.getElementById('order').value.split(/\\s*→\\s*/).filter(Boolean);
+    document.getElementById('order').value=[eng,...cur.filter(x=>x!==eng)].join(' → ');
+    document.getElementById('sim-status').textContent='Simulated: failover order synced to '+eng+' first.';
+  };
+  document.getElementById('where').onchange=e=>{
+    document.getElementById('where-note').textContent=e.target.value==='cloud'
+      ? 'New work threads default to subscription cloud unless the folder needs this PC. Changing Primary engine updates Work failover order.'
+      : 'New work threads default to this PC (local concurrency cap applies).';
+  };
+  document.querySelectorAll('[data-preset]').forEach(b=>b.onclick=()=>{
+    document.querySelectorAll('[data-preset]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+    document.getElementById('sim-status').textContent='Simulated preset: '+b.dataset.preset;
+  });
+  document.getElementById('save-btn').onclick=()=>{
+    document.getElementById('sim-status').textContent='Simulated save ✓ (prototype only, no API call)';
+  };
+  window.setOpt=(opt)=>{
+    document.body.dataset.opt=opt;
+    const hdr=document.getElementById('hdr-tabs'), main=document.getElementById('main-tabs'), split=document.getElementById('split');
+    if(opt==='C'){ hdr.hidden=false; tabs.forEach(t=>hdr.appendChild(t)); main.hidden=true; }
+    else { hdr.hidden=true; main.hidden=false; tabs.forEach(t=>main.appendChild(t)); }
+    document.querySelectorAll('.runs-cards').forEach(el=>{
+      el.classList.toggle('runs-cards',true);
+    });
+  };
+  window.setTheme=(t)=>document.documentElement.classList.toggle('dark',t==='dark');
+<\/script>
+</body>
+</html>`;
+
+const frame = document.getElementById('frame');
+frame.srcdoc = innerDoc;
+let curOpt = 'A', curWidth = 1440, curTheme = 'light';
+function sync(){
+  document.getElementById('status').textContent = `Option ${curOpt} · ${curWidth}px · ${curTheme}`;
+  frame.width = curWidth;
+  frame.style.height = curWidth === 390 ? '844px' : '860px';
+  try {
+    frame.contentWindow.setOpt(curOpt);
+    frame.contentWindow.setTheme(curTheme);
+  } catch(_){}
+}
+frame.addEventListener('load', sync);
+document.querySelectorAll('[data-opt]').forEach(b=>b.onclick=()=>{
+  curOpt=b.dataset.opt;
+  document.querySelectorAll('[data-opt]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  sync();
+});
+document.querySelectorAll('[data-width]').forEach(b=>b.onclick=()=>{
+  curWidth=Number(b.dataset.width);
+  document.querySelectorAll('[data-width]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  sync();
+});
+document.querySelectorAll('[data-theme]').forEach(b=>b.onclick=()=>{
+  curTheme=b.dataset.theme;
+  document.querySelectorAll('[data-theme]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  sync();
+});
+</script>
+</body>
+</html>
