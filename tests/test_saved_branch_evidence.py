@@ -111,7 +111,7 @@ def test_successful_real_creation_and_origin_push_recover_stale_record(evidence,
 
 
 @pytest.mark.parametrize("variant", ["no-start", "no-end", "failed", "mismatch", "repeated-start", "other-run",
-    "other-thread", "other-repo", "backfilled", "guessed", "no-launch", "nested", "fork-pushurl", "fork-fetchurl", "wrong-cwd", "ambiguous-shell"])
+    "other-thread", "other-repo", "backfilled", "guessed", "no-launch", "nested", "fork-pushurl", "fork-fetchurl", "wrong-cwd", "ambiguous-shell", "cross-turn", "cross-session"])
 def test_incomplete_forged_and_cross_context_evidence_refuses(evidence, variant):
     own, data, logs, _, _, git, execute, events, save, _, info = evidence
     assert execute("switch", "-c", info["headRefName"]).returncode == 0
@@ -147,6 +147,10 @@ def test_incomplete_forged_and_cross_context_evidence_refuses(evidence, variant)
         git("config", "remote.origin.pushurl", "https://github.com/fork/repo.git")
     elif variant == "fork-fetchurl":
         git("config", "--add", "remote.origin.url", "https://github.com/fork/repo.git")
+    elif variant == "cross-turn":
+        stream = [stream[0], {"type": "turn.completed"}, {"type": "turn.started"}, stream[1]]
+    elif variant == "cross-session":
+        stream = [stream[0], {"type": "board.cloud", "session": "other-session"}, stream[1]]
     elif variant == "ambiguous-shell":
         for event in stream:
             event["item"]["command"] += " 2>/dev/null"
@@ -240,3 +244,13 @@ def test_legacy_metadata_attribution_without_saved_receipt_is_not_evidence(evide
     before = record.read_bytes()
     assert not verify(evidence)
     assert record.read_bytes() == before
+
+
+def test_corrupt_launch_encoding_fails_closed(evidence):
+    own, data, _, _, _, _, execute, _, save, _, info = evidence
+    execute("switch", "-c", info["headRefName"])
+    execute("push", "origin", info["headRefName"])
+    save()
+    (data / "usage.jsonl").write_bytes(b"\xff\xfe")
+    assert not verify(evidence)
+    assert not own.has_record("TEVIDENCE")

@@ -307,7 +307,7 @@ def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
         return {}
     try:
         rows = (config.DATA / "usage.jsonl").read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, UnicodeError):
         return {}
     launches: dict[str, dict] = {}
     for line in rows:
@@ -348,6 +348,10 @@ def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
                 continue
             if ev.get("thread", tid) != tid or ev.get("run", run) != run:
                 break
+            if ev.get("type") in ("thread.started", "board.cloud", "turn.started", "turn.completed", "turn.failed", "result"):
+                pending.clear()
+                seen.clear()
+                continue
             raw_item = ev.get("item")
             item = raw_item if isinstance(raw_item, dict) else {}
             try:
