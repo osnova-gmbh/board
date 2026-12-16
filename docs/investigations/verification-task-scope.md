@@ -193,3 +193,12 @@ No claim is made that the real T670/T584 decisions are false positives, and no
 PR or merge request is appropriate for this incomplete investigation. The next
 required input is a Cloud-reachable read-only Board source or authoritative
 export of the named records/plan; pytest is no longer the blocker.
+
+The explicit-isolation baseline finished: `tests/test_t667_cloud_verification.py`
+and `tests/test_status_and_routing.py` together **57 passed in 53.10s**, with
+`BOARD_DATA=/tmp/board-t733-baseline-fcs71r1_` supplied before imports (the
+routing suite additionally creates its own temporary data). Encoding and
+`git diff --check` passed for this documentation update. Full repository checks,
+real Board server completion scenarios and CI remain unrun; there is no code fix
+to validate or submit for acceptance. The original checkout remains at `8f04deb`
+on `work`; this worktree remains the only added worktree.
