@@ -72,7 +72,7 @@
      });
      let message_id = is_cloud.then(|| ThreadId::new().to_string());
 +    if is_cloud && std::env::var_os("BOARD_NATIVE_RECEIPTS").is_some() {
-+        println!("{}", serde_json::json!({"type": "board.submitting", "session": thread.id, "client_message": message_id}));
++        processor.output().stdout(serde_json::json!({"type": "board.submitting", "session": thread.id, "client_message": message_id}).to_string());
 +    }
      let response = client
          .request_typed(ClientRequest::TurnStart {
@@ -82,7 +82,7 @@
          None => response?,
      };
 +    if is_cloud && std::env::var_os("BOARD_NATIVE_RECEIPTS").is_some() {
-+        println!("{}", serde_json::json!({"type": "board.submitted", "session": thread.id, "turn": response.turn.id}));
++        processor.output().stdout(serde_json::json!({"type": "board.submitted", "session": thread.id, "turn": response.turn.id}).to_string());
 +    }
      finish_turn(
          client,

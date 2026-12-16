@@ -1345,6 +1345,9 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 sm.update(state="queued", resent=True)
             else:
                 sm["noReply"] = True          # the run was stopped or broke off: the user decides what comes next
+        if msg.get("repairPr") and not t.get("cloud"):
+            from . import pr_recovery
+            pr_recovery.judgement(tid, msg)
         if t.get("cloud") and msg.get("answer") and msg.get("state") == "answered" and not msg.get("review"):
             cloudmerge.handle(tid, msg)          # "MERGE REQUEST: owner/repo#n sha": the board merges it from this PC
         if msg.get("answer") and msg.get("state") == "answered":

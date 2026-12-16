@@ -81,7 +81,7 @@ def reconcile(row, now):
     key = (repo, pr)
     with store.lock:
         t = dict(store.state["threads"].get(tid) or {})
-    if not t or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
+    if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
         return
     info = ghcalls.json_call("pr_recovery", ["pr", "view", str(pr), "-R", repo, "--json",
         "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,statusCheckRollup"], timeout=12)
@@ -111,7 +111,7 @@ def reconcile(row, now):
 
     def eligible():
         current = store.state["threads"].get(tid) or {}
-        return (current.get("status") != "done" and current.get("run") != "running" and tid not in store.procs
+        return (current and current.get("cwd") == t.get("cwd") and current.get("status") != "done" and current.get("run") != "running" and tid not in store.procs
                 and not any(current.get(k) for k in ("waitingReview", "waitingProbe", "waitFor", "held", "slotWait", "parked"))
                 and not any(m["thread"] == tid and m.get("state") in ("queued", "running") for m in store.state["messages"]))
 
@@ -133,11 +133,14 @@ def reconcile(row, now):
             "Stop if stale. Inspect failed checks, update from the base, rebase only if safe, preserve concurrent edits, "
             "run regression tests, push safely and verify CI. Never bypass checks or merge. Report the PR URL and new SHA. "
             "If resolving a semantic conflict requires judgement, end with PR RECOVERY: judgement.")
-    msg = threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, repairPr=pr, repairRepo=repo, repairAttempt=attempt)
-    if msg and msg.get("repairAttempt") == attempt:
+    def reserve():
+        # Persist the budget before launch. A crash may consume an attempt but cannot grant extra attempts.
         with database() as db:
-            db.execute("UPDATE prs SET attempts=?,retry=?,ejected='',reviewed='' WHERE repo=? AND pr=?",
-                       (attempt, now + 600 * 2**(attempt-1), *key))
+            db.execute("UPDATE prs SET attempts=?,retry=?,ejected=CASE WHEN ejected=? THEN '' ELSE ejected END,reviewed='' WHERE repo=? AND pr=?",
+                       (attempt, now + 600 * 2**(attempt-1), head, *key))
+
+    threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible, on_admit=reserve,
+                    repairPr=pr, repairRepo=repo, repairAttempt=attempt)
 
 
 def judgement(tid, msg):
@@ -149,8 +152,68 @@ def judgement(tid, msg):
             events.record_event(tid, "pr-recovery", "PR repair needs semantic judgement", "now")
 
 
+def discover():
+    """Cycle over saved branch claims, then page open PRs once per repository.
+
+    Never derive ownership from a webhook body or a PR title. Revalidate each claim at dispatch.
+    """
+    from .cloudmerge import PROTECTED
+    while True:
+        origins: dict[str, str] = {}
+        claims: dict[str, dict[str, str]] = {}
+        for i, path in enumerate((config.DATA / "own-branches").glob("*.json")):
+            if i and i % 256 == 0:
+                yield
+            tid = path.stem
+            with store.lock:
+                t = store.state["threads"].get(tid) or {}
+                cwd = t.get("cwd") if t.get("status") != "done" and t.get("kind") not in ("review", "probe", "orch") else ""
+            if not cwd or tid == "ORCH":
+                continue
+            if cwd not in origins:
+                if len(origins) % 32 == 31:
+                    yield
+                origins[cwd] = policy.repo_identity(cwd)
+            repo = origins[cwd]
+            if repo:
+                owners = claims.setdefault(repo, {})
+                for branch in ownbranches.of(tid):
+                    if branch and not PROTECTED.match(branch):
+                        owners[branch] = "" if branch in owners else tid
+        for repo, owners in claims.items():
+            page = 1
+            while owners:
+                items = ghcalls.json_call("pr_recovery", ["api", f"repos/{repo}/pulls?state=open&per_page=100&page={page}"], timeout=12)
+                if not isinstance(items, list):
+                    break
+                for item in items:
+                    head, base = item.get("head") or {}, item.get("base") or {}
+                    branch = head.get("ref")
+                    owner = owners.get(branch)
+                    if (owner and str((head.get("repo") or {}).get("full_name")).lower() == repo and
+                            base.get("ref") == (base.get("repo") or {}).get("default_branch") and type(item.get("number")) is int):
+                        track(repo, item["number"], owner, branch, base.get("ref"))
+                if len(items) < 100:
+                    break
+                page += 1
+                yield
+            yield
+        # Avoid continually rereading the entire ledger when it is small.
+        for _ in range(20):
+            yield
+
+
+_scan = discover()
+
+
 def worker():
+    global _scan
     try:
+        try:
+            next(_scan)
+        except Exception as exc:
+            _scan = discover()
+            store.log_decision({"thread": "BOARD", "decision": "pr-discovery-error", "reason": type(exc).__name__})
         now = time.time()
         for row in due(now):
             try:

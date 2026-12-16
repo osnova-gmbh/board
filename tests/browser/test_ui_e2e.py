@@ -1030,7 +1030,9 @@ def test_snoozed_screens(tmp_path, width):
                 expect(card).to_have_count(0)
                 page.reload()
                 screens()
+                expect(feed.locator("[data-scr-open]").nth(1)).to_be_attached()
                 feed.press("End")
+                expect(page.locator("#scr-pos")).to_have_text(re.compile(r"^(\d+) / \1\b"))
                 expect(card).to_have_count(0)
                 capture(page, [], f"snooze-{width}.png", "screens")
             with server(tmp_path, reset=False) as (url, _):

@@ -261,7 +261,7 @@ class SqliteBoardStore:
                 repo TEXT, pr INTEGER, tid TEXT, branch TEXT, base TEXT, due REAL,
                 attempts INTEGER DEFAULT 0, retry REAL DEFAULT 0, ejected TEXT DEFAULT '',
                 reviewed TEXT DEFAULT '', escalated INTEGER DEFAULT 0, PRIMARY KEY(repo,pr))""")
-            db.execute("CREATE INDEX IF NOT EXISTS schedule ON prs(due)")
+            db.execute("CREATE INDEX IF NOT EXISTS schedule ON prs(due,repo,pr)")
             yield db
 
     @staticmethod
