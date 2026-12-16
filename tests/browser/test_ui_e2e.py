@@ -506,6 +506,7 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         stale = context.request.post(url + "/api/threads/cloud-request/abandon", data={**body, "run": "stale"},
                                      headers={"Origin": url})
         assert stale.status == 409 and guard.exists()
+        page.locator('[data-f="waiting"]').click()
         page.locator('tr[data-t="T509"]').click(button="right")
         control = page.get_by_role("menuitem", name="abandon local cloud wait", exact=True)
         expect(control).to_be_visible()
