@@ -2,11 +2,13 @@
   "order": "rtmnyveu",
   "tested_revision": "52a4f796f1ec2eb08099aa32cc5d405b23235361",
   "files": {
+    "current-regressions.log": "679a7e58e0021cd0b8627ffe58f8f5c7dc747813e67198f1adf026713ac68b60",
     "usage.jsonl": "c653ae1e7f81b496fb22d90a7043c29dce6cad3fc72da930062f6c14032aff7d",
     "runtime-receipt.json": "522e142668ef9d958034aaac83f62fe52b26fa0dd35954e6d6564ce31299f9c4",
-    "README.md": "cf6e11a80784a20ed3c2507cf095570f6efbc09fedab9d6406d2cd645cef6e12",
+    "README.md": "8949716df91e34b95dee4b95e7bb2997898b3dbaf3bb897258369039eae925e0",
     "live-probe.py.txt": "9683e9cc8aaaff9f0f35402b1c070a63d3256d65f34811eedc188c758b760275",
     "cloud-observation.log": "bf8409ddda1eea96c24f9d2c1215103b03b32e770c4a3651c5367b77209b57a5",
-    "reviewer-process.jsonl": "a926c921105f28394cff5e97ead02d8efb4d4214e0227db9b1c8e74daaed444a"
+    "reviewer-process.jsonl": "a926c921105f28394cff5e97ead02d8efb4d4214e0227db9b1c8e74daaed444a",
+    "native-client-startup.log": "1b51d5948c80b035791207dd1e78cf9e31382789b814b2aad36356771e0d001e"
   }
 }

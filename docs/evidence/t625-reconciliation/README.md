@@ -94,3 +94,18 @@ absence in this checkout does not invalidate or supersede outcomes retained else
 - If the original unconditional cloud/local and push-trigger policies are to be restored,
   reconcile that instruction with the later explicit local-snapshot and CI-cost policies first.
   No demonstrated application defect requiring a patch was established by this trial.
+
+## Focused current-source regression validation
+
+The unmodified detached source at `52a4f796` passed **88 tests and 4 subtests** in
+10.55 seconds: cloud-review placement, reviewer failover, Antigravity arguments,
+visual critic behavior and local Codex worktree/gate behavior. The exact command was:
+
+```sh
+uv run --with pydantic --with pytest --with pyyaml python -m pytest tests/test_cloud_reviews_t625.py tests/test_review_engine_fallback.py tests/test_antigravity_engine.py tests/test_visual_review_wave6a.py tests/test_codex_local_work.py -q -p no:cacheprovider
+```
+
+`current-regressions.log` retains its result. These regressions include controlled seams;
+they are not substituted for the separate real-process failure receipt. Encoding validation
+passed on this evidence-only checkpoint. No unchanged full suite, obsolete merge CI, or
+native model submission was repeated after the isolated trial.
