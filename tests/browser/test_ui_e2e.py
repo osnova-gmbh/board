@@ -786,6 +786,7 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
     build(tmp_path)
     path = tmp_path / "state.json"
     state = json.loads(path.read_text(encoding="utf-8"))
+    state["threads"]["T503"]["title"] = "Review customer export permissions"
     state["batches"] = {"theme-batch": {"id": "theme-batch", "topic": "Evening review"}}
     for tid in ("T507", "T509"):
         state["threads"][tid]["batch"] = "theme-batch"
@@ -824,6 +825,9 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
             prefix = f"theme-{theme}-{width}"
 
             def shot(view, prefix=prefix):
+                if view in {"screens", "permission-chat"}:
+                    page.evaluate("scrollTo(0,0)")
+                page.mouse.move(0, 0)
                 capture(page, screenshots, f"{prefix}-{view}.png", "main" if view == "main" else view)
                 assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
 

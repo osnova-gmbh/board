@@ -657,6 +657,7 @@ html.dark tbody tr:hover,html.dark tbody tr.orch{background:var(--wash)}
 html.dark tbody tr[aria-selected="true"]{background:var(--btn-hover)}
 html.dark .row-now,html.dark .row-miss,html.dark .screen .sc-now,html.dark .who-about{color:var(--muted)}
 html.dark .empty strong{color:var(--head)}
+html.dark td .number{white-space:normal;overflow-wrap:anywhere}
 /* Keep subdued rows readable: the light theme's .55 opacity loses AA contrast on dark paper. */
 html.dark tr.snoozed td{opacity:.85}
 html.dark tr.snoozed td:has(.snooze-menu){opacity:1}
