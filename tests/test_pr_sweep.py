@@ -139,3 +139,11 @@ if __name__ == "__main__":
         assert t["cloud"] and t["cloudProvider"] == t["engine"] == "codex"
         assert "MERGE REQUEST:" in msg["text"]
     assert all("inactive" in item["line"] for item in ciwatch.open_items())
+    # Stale local "queued" record without live Trunk check stops hiding ejection after pr_unqueued_minutes.
+    stale_pr = pull(10, updatedAt="2025-01-01T00:00:00Z", statusCheckRollup=[
+        {"__typename": "CheckRun", "name": "tests", "conclusion": "FAILURE", "startedAt": "2025-01-01T00:00:00Z"},
+        {"__typename": "CheckRun", "name": "tests", "conclusion": "SUCCESS", "startedAt": "2025-01-01T00:05:00Z"},
+    ])
+    from board import pr_sweep
+    reason, _ = pr_sweep.classify(stale_pr, store.ts("2025-01-01T00:20:00Z"), {"head": "10"*40, "state": "queued"})
+    assert reason == "green and unqueued", reason

@@ -1,18 +1,16 @@
 name: checks
 
 on:
-  push:
-    # Trunk Merge Queue tests speculative commits via temporary draft PRs on
-    # trunk-merge/** (pull_request), so omit trunk-merge/** here to avoid
-    # running the full suite twice per queued PR.
-    branches: [main]
+  # Trunk Merge Queue tests speculative commits via temporary draft PRs on
+  # trunk-merge/** (pull_request). Skip on.push for main so Trunk-tested
+  # merges do not re-run the entire suite post-merge; nightly workflows and
+  # workflow_dispatch cover main.
   pull_request:
   merge_group:
   workflow_dispatch:
 
-# A newer push to the same regular pull request supersedes its run. Main and
-# Trunk queue runs are not cancelled once started; a burst of merges queues
-# only the newest main run.
+# A newer push to the same regular pull request supersedes its run.
+# Trunk queue runs are not cancelled once started.
 concurrency:
   group: checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') }}
@@ -24,6 +22,7 @@ jobs:
   lint:
     outputs:
       ui: ${{ steps.paths.outputs.ui }}
+      windows: ${{ steps.paths.outputs.windows }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,11 +31,14 @@ jobs:
       # On pull_request HEAD is the test merge and its first parent is the base.
       # Disabling rename detection checks both old and new names.
       - id: paths
-        if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
+        if: github.event_name == 'pull_request'
         run: |
           git diff --no-renames --name-only -z HEAD^1 HEAD > "$RUNNER_TEMP/changed"
           if grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload)\.py)' "$RUNNER_TEMP/changed"; then
             echo "ui=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -zEq '^(policy_hook\.py|pi_gate\.py|[^/]*_runner\.py|board/local_worktree\.py|board/engines/|scripts/test_shard\.py|.*\.(cmd|ps1)$)' "$RUNNER_TEMP/changed"; then
+            echo "windows=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@v4
         with:
@@ -56,7 +58,7 @@ jobs:
 
   ui-gate:
     needs: lint
-    if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true' || startsWith(github.head_ref, 'trunk-merge/')
+    if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -116,7 +118,8 @@ jobs:
 
   tests-windows:
     name: tests (windows-latest)
-    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'trunk-merge/')
+    needs: lint
+    if: github.event_name != 'pull_request' || needs.lint.outputs.windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:

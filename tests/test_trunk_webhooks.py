@@ -446,6 +446,34 @@ class TrunkWebhooksTest(unittest.TestCase):
         self.assertEqual(len(tracked), 1)
         self.assertEqual((tracked[0]["repo"], tracked[0]["pr"], tracked[0]["thread"]), (REPO, 730, "T30"))
 
+    def test_ejection_not_swallowed_when_ci_watch_disabled_or_thread_done(self) -> None:
+        from board import pr_recovery
+        # 1. ci_watch=False disables pr_sweep, so ejection must wake the active thread instead of returning silent.
+        self.settings.write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
+        self._add_thread("T40", pr=740, cloud=True, status_val="need")
+        now_int = int(time.time())
+        raw1 = json.dumps({
+            "type": "pull_request.removed",
+            "data": {"repository": REPO, "pull_request": {"number": 740, "head_sha": HEAD1}, "reason": "conflict"},
+        }).encode()
+        code1, resp1 = _http_post(self.port, "/webhooks/trunk", raw1, trunk_webhooks.sign_svix(raw1, SECRET, svix_id="msg_ci_off", svix_timestamp=now_int))
+        self.assertEqual(code1, 200)
+        self.assertTrue(resp1["woke"])
+
+        # 2. Done thread tracked in pr_recovery must escalate rather than deferring silently to pr_recovery.
+        self.settings.write_text("{}", encoding="utf-8")
+        self._add_thread("T41", pr=741, cloud=True, status_val="done")
+        pr_recovery.track(REPO, 741, "T41", "feat/t41", "main")
+        raw2 = json.dumps({
+            "type": "pull_request.removed",
+            "data": {"repository": REPO, "pull_request": {"number": 741, "head_sha": HEAD1}, "reason": "test failed"},
+        }).encode()
+        code2, resp2 = _http_post(self.port, "/webhooks/trunk", raw2, trunk_webhooks.sign_svix(raw2, SECRET, svix_id="msg_done_esc", svix_timestamp=now_int))
+        self.assertEqual(code2, 200)
+        self.assertTrue(resp2["escalated"])
+        with store.lock:
+            self.assertTrue(any(e["thread"] == "T41" and e["decision"] == "trunk-ejection" for e in events.events_box()["pending"]))
+
 
 if __name__ == "__main__":
     unittest.main()
