@@ -694,3 +694,32 @@ dialog.fv::backdrop{background:#292d2766}
   .fv-body{padding:12px 14px 40px}
   .fv-md{font-size:15px}
 }
+
+/* Continuous editorial Markdown; palette variables follow light and html.dark. */
+.md-p{margin:0 0 .65em;overflow-wrap:anywhere}
+.md-h1,.md-h2,.md-h3,.md-h4{font-family:var(--sans);font-weight:600;line-height:1.3;margin:1em 0 .45em;text-transform:none;overflow-wrap:anywhere;color:var(--ink)}
+.md-h1{font-size:1.22em}.md-h2{font-size:1.12em}.md-h3{font-size:1.05em}.md-h4{font-size:1em}
+.md-list{padding-left:1.6em;margin:.4em 0 .8em;white-space:normal}
+.md-list li{margin:.25em 0}.md-list li>.md-p{margin-bottom:.25em}.md-list .md-list{margin:.3em 0}
+.md-quote{border-left:2px solid var(--green);margin:.7em 0;padding:.15em 0 .15em 1em;color:var(--muted);white-space:normal}
+.md-quote>:last-child{margin-bottom:0}.md-hr{border:0;border-top:1px solid var(--line);margin:1em 0}
+.md-lang{font:400 10px var(--mono);color:var(--muted);margin:8px 0 -3px}
+.md-code{max-width:100%;overflow-wrap:normal}.md-code code{font:inherit}
+.md-tw{max-width:100%}.md-t .md-align-left{text-align:left}.md-t .md-align-center{text-align:center}.md-t .md-align-right{text-align:right}
+.sum-body,.scr-body,.scr-fulltext{white-space:normal;min-width:0;overflow-wrap:anywhere}
+.scr-body{max-height:17em;overflow:hidden;font-size:15px;line-height:1.55}
+.scr-fulltext a{color:var(--green)}
+.sum-body>:first-child,.scr-body>:first-child,.scr-fulltext>:first-child{margin-top:0}
+
+html.dark{color-scheme:dark;--table:#181a18;--paper:#242721;--ink:#eeeee7;--muted:#b3b8aa;--line:#454b40;--field:#2b3028;--green:#acc7ab;--head:#b7c8ac;--rule:#6e7866;--wash:#323e2f;--user:#c4cdb9}
+
+/* Thread-table phone column hiding must not hide Markdown table columns. */
+.md-t th:nth-child(n),.md-t td:nth-child(n){display:table-cell;width:auto}
+html.dark{--orange:#dfa480;--orange-dark:#dfa480;--warn-ink:#edb797;--warn-bg:#3c2d24;--warn-line:#79543d}
+
+html.dark{--btn:#30372c;--btn-hover:#3c4736;--btn-line:#75846b;--row:#454b40;--green-dark:#c4d9bd}
+html.dark .table-container{background:var(--table)}
+html.dark tbody tr.orch,html.dark tbody tr:hover{background:var(--field)}
+html.dark .key{background:var(--btn);border-color:var(--btn-line)}
+html.dark .key:hover:not(:disabled){background:var(--btn-hover)}
+html.dark .act.primary,html.dark .scr-b.primary{color:var(--paper)}
