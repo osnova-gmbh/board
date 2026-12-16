@@ -19,6 +19,20 @@ passes those changes through `BoardStore` outside that lock. This does not yet r
 the snapshot deep copy or serialization scan, and the cache still contains thread,
 permission and configuration data.
 
+Finished message content cannot be replaced by a later snapshot: `write_state`
+raises `FinishedMessageConflict` and rolls back the entire snapshot. Answered,
+failed and deleted messages are finished; a stopped run becomes finished when its
+final `answeredAt` is recorded (the initial stop request can still settle).
+Summaries, generated buttons, live cleanup and retry/drop markers remain mutable
+presentation data, stored with display order in a separate `kv` projection. Those
+updates do not rewrite the finished message's `body_json` or sequence. Unknown
+content fields are protected too. Existing version-1 databases acquire the
+projection on their next successful snapshot; their history is guarded immediately.
+Archive/clear can still remove rows. This protects retained content, not an
+append-only retention policy or a SQL trigger against arbitrary database clients.
+Import into an existing database applies the same guard; restore changed history
+into a fresh database rather than overwriting finished content in place.
+
 After the first successful database commit, **the database is authoritative**.
 Editing `state.json` no longer changes persisted Board state. A failed cache replace
 cannot lose a committed snapshot. The existing durable send journal is replayed over

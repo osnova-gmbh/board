@@ -1,5 +1,6 @@
 """Storage contracts exercised against real files and independent processes."""
 import ast
+import copy
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import threading
@@ -13,7 +14,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from board.db import IdempotencyConflict, RevisionConflict, SqliteBoardStore, export_json, import_json, verify_parity
+from board.db import FinishedMessageConflict, IdempotencyConflict, RevisionConflict, SqliteBoardStore, export_json, import_json, verify_parity
 
 
 def fixture_state():
@@ -66,6 +67,94 @@ def test_unchanged_snapshot_does_not_rewrite_finished_rows(tmp_path):
     store.write_state(state)
     assert changes[-1] == 1
     assert store.read_state() == state
+
+
+@pytest.mark.parametrize("field,value", [("text", "replacement request"), ("answer", "replacement report"),
+                                        ("state", "queued"), ("thread", "U"), ("unknown", {"changed": True}), ("unknown", 1)])
+@pytest.mark.parametrize("finished", ["answered", "failed", "stopped", "deleted"])
+def test_finished_content_rejected_atomically_across_process_restart(tmp_path, field, value, finished):
+    path = tmp_path / "board.db"
+    original = {"threads": {"T": {"title": "before"}, "U": {}},
+                "messages": [{"id": "m", "thread": "T", "state": finished,
+                              "answeredAt": "2026-01-01T00:00:00Z", "text": "request", "answer": "report", "unknown": True}],
+                "permissions": [], "ciWatch": {"before": True}}
+    store = SqliteBoardStore(path)
+    store.write_state(original)
+    with sqlite3.connect(path) as con:
+        persisted = con.execute("SELECT id, body_json FROM messages").fetchall()
+    changed = copy.deepcopy(original)
+    changed["threads"]["T"]["title"] = "must roll back"
+    changed["ciWatch"] = {"must": "roll back"}
+    changed["messages"][0][field] = value
+    with pytest.raises(FinishedMessageConflict, match="cannot be changed"):
+        store.write_state(changed)
+    # A new interpreter reopens the actual database, not an in-memory cache.
+    exported = tmp_path / "restarted.json"
+    subprocess.run([sys.executable, "-m", "board.db", "export", str(path), str(exported)], check=True)
+    assert json.loads(exported.read_text(encoding="utf-8")) == original
+    with sqlite3.connect(path) as con:
+        assert con.execute("SELECT id, body_json FROM messages").fetchall() == persisted
+
+
+def test_finished_projection_reorder_archive_and_export_are_lossless(tmp_path):
+    path = tmp_path / "board.db"
+    store = SqliteBoardStore(path)
+    state = {"threads": {"T": {}}, "messages": [
+        {"id": "a", "thread": "T", "state": "answered", "answer": "é🙂", "live": "old", "summarizing": True},
+        {"id": "b", "thread": "T", "state": "failed", "answer": "failed"}], "permissions": [],
+        "@message_views": "legacy user key"}
+    store.write_state(state)
+    with sqlite3.connect(path) as con:
+        rows = con.execute("SELECT id, seq, body_json FROM messages ORDER BY id").fetchall()
+    state["messages"].reverse()
+    state["messages"][0]["dropped"] = "2026-01-01T00:00:00Z"
+    completed = state["messages"][1]
+    completed.pop("live")
+    completed.pop("summarizing")
+    completed.update(summary="late summary", title="title", buttons=[{"label": "next"}])
+    store.write_state(state)
+    with sqlite3.connect(path) as con:
+        assert con.execute("SELECT id, seq, body_json FROM messages ORDER BY id").fetchall() == rows
+    export = tmp_path / "full.json"
+    export_json(SqliteBoardStore(path), export)
+    restored = SqliteBoardStore(tmp_path / "restored.db")
+    import_json(restored, export)
+    verify_parity(restored, state)
+    # Removing archived history remains supported and the remaining row is unchanged.
+    state["messages"] = state["messages"][1:]
+    store.write_state(state)
+    verify_parity(SqliteBoardStore(path), state)
+    state["messages"] = []
+    store.write_state(state)
+    verify_parity(SqliteBoardStore(path), state)
+
+
+def test_queued_edits_and_completion_remain_supported(tmp_path):
+    store = SqliteBoardStore(tmp_path / "board.db")
+    state = {"threads": {}, "messages": [{"id": "q", "state": "queued", "text": "before"}]}
+    store.write_state(state)
+    state["messages"][0]["text"] = "edited"
+    store.write_state(state)
+    state["messages"][0].update(state="answered", answer="finished")
+    store.write_state(state)
+    verify_parity(SqliteBoardStore(store.path), state)
+
+
+def test_existing_v1_rows_are_guarded_without_a_projection(tmp_path):
+    path = tmp_path / "board.db"
+    store = SqliteBoardStore(path)
+    state = {"threads": {}, "messages": [{"id": "m", "state": "answered", "text": "legacy"}]}
+    store.write_state(state)
+    with sqlite3.connect(path) as con:
+        con.execute("DELETE FROM kv WHERE key=?", ("@message_views",))
+    verify_parity(SqliteBoardStore(path), state)
+    changed = copy.deepcopy(state)
+    changed["messages"][0]["text"] = "replacement"
+    with pytest.raises(FinishedMessageConflict):
+        SqliteBoardStore(path).write_state(changed)
+    verify_parity(SqliteBoardStore(path), state)
+    store.write_state(state)
+    verify_parity(SqliteBoardStore(path), state)
 
 
 def test_cas_across_independent_connections(tmp_path):

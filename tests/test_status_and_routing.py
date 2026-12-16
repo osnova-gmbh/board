@@ -43,6 +43,7 @@ class Base(unittest.TestCase):
         wait_for(lambda: not decisions._engine_busy, secs=2.0)
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
+        store.flush()  # checkpoint the scenario reset after earlier decision threads settle
         store.procs.clear()
         decisions._engine_busy.clear()
         with store._dec_lock:

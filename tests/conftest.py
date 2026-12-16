@@ -10,6 +10,7 @@ import tempfile
 
 os.environ.setdefault("BOARD_POLICY", "strict")
 _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
+_SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")
 os.environ["BOARD_AUTHORITY"] = str(_NONE / "authority.md")
 
@@ -84,6 +85,29 @@ def _own_board(request):
                 del sys.modules[k]
         sys.modules.update(mods)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _own_snapshot(request):
+    # Legacy scenario suites reset their in-memory dictionaries and reuse IDs
+    # such as m0 in each test. Clear their previous real snapshot between cases:
+    # an earlier test's finished history must not become the next case's input.
+    # Use the real store's supported clear operation, not a bypass of its guard.
+    # Use the suite's actual store reference: some suites import other test
+    # helpers while collecting, which can replace the sys.modules snapshot.
+    store = getattr(request.module, "store", None)
+    if callable(getattr(store, "board_store", None)):
+        config = store.config
+        path = config.STATE_FILE.with_name("board.db")
+        if path.exists():
+            assert path.resolve().is_relative_to(_SYSTEM_TEMP), "test data must be temporary"
+            # Retire any snapshot captured by the previous case before waiting
+            # for the same disk mutex used by the real asynchronous writer.
+            with store.lock:
+                store._save_generation += 1
+                store._dirty.clear()
+            with store._disk:
+                store.board_store().write_state({"threads": {}, "messages": [], "permissions": []})
 
 
 # Nothing a test does may end the test process: an os._exit, a signal to itself or a kill of its own process id would

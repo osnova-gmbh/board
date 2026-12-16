@@ -1,5 +1,6 @@
 """Late reviews and finite decision recovery on a real, isolated Board."""
 import os
+import copy
 import pathlib
 import sys
 import tempfile
@@ -51,9 +52,13 @@ def test_late_review_preserves_parent(parent, change, must):
     expected = dict(t)
     expected.pop("waitingReview")
     size = len(store.state["messages"])
+    original = copy.deepcopy(msg)
     reviews.deliver_review("T1", "R1", "quality", {"verdict": "ok", "must_fix": must}, "report", False)
     assert t == expected
-    assert len(store.state["messages"]) == size
+    assert len(store.state["messages"]) == size + 1  # retained history, never a new queued instruction
+    assert next(m for m in store.state["messages"] if m["id"] == original["id"]) == original
+    assert msg["supersedes"] == original["id"]
+    assert not any(m["state"] == "queued" for m in store.state["messages"])
     assert "report" in msg["answer"]
 
 
@@ -109,11 +114,14 @@ def test_reviewer_question_blocks_automatic_resume(parent):
     t.update(complete=True, waitingProbe="T2")
     store.state["messages"].insert(0, dict(thread="T1", id="work", at=msg["at"], state="answered", answer="done"))
     question = "Deploy to production now?"
+    original = copy.deepcopy(msg)
     reviews.deliver_review("T1", "R1", "quality", {"verdict": "ok", "needs": question}, "report", False)
     assert status.asks_user("T1")
     assert not t["complete"] and question in t["needs"]
     assert threads.enqueue("T1", "Continue now", auto=True) is None
-    assert len(store.state["messages"]) == 2
+    assert len(store.state["messages"]) == 3
+    assert next(m for m in store.state["messages"] if m["id"] == original["id"]) == original
+    assert not any(m["state"] == "queued" for m in store.state["messages"])
 
 
 @pytest.mark.parametrize("closed", [False, True])

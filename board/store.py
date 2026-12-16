@@ -13,9 +13,10 @@ import re
 import sys
 import threading
 import time
+import uuid
 from typing import Any
 from . import config, orders, payload as page_payload, peers, quiet
-from .db import BoardStore, SqliteBoardStore, verify_parity
+from .db import BoardStore, SqliteBoardStore, message_finished, verify_parity
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -82,6 +83,30 @@ def _recover(got):
 def board_store() -> BoardStore:
     """Select the persistence backend once; callers depend only on BoardStore."""
     return SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
+
+
+def preserve_finished(msg, *, carry_authority=False):
+    """Keep committed history when an explicit retry/review delivery continues it.
+
+    Existing callers retain their live object; it gets a fresh identity, while
+    the previous record remains in history. This does not submit any agent turn.
+    """
+    with lock:
+        if not message_finished(msg):
+            return
+        index = next((i for i, item in enumerate(state["messages"]) if item is msg), None)
+        if index is None:
+            return  # detached planning inputs are not persisted message identities
+        previous = copy.deepcopy(msg)
+        msg["id"] = uuid.uuid4().hex
+        msg["supersedes"] = previous["id"]
+        msg["auto"] = True  # a continuation is not another message or approval from the user
+        if carry_authority:
+            previous["retried"] = msg["id"]  # old failures must not offer a second automatic retry
+        state["messages"].insert(index, previous)
+        if carry_authority:
+            from . import grants
+            grants.continue_message(state["threads"][msg["thread"]], previous["id"], msg["id"])
 
 
 def load() -> dict[str, Any]:
