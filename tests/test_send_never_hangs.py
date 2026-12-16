@@ -76,9 +76,25 @@ class BusyThreadSend(unittest.TestCase):
                   headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
                            "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
         r = c.getresponse()
+        self.retry_after = r.getheader("Retry-After")
         out = (r.status, json.loads(r.read() or b"{}"))
         c.close()
         return out
+
+    def test_replay_precedes_capacity_and_conflicting_reuse_never_dispatches(self):
+        from unittest.mock import patch
+
+        first = self.send("durable admission", request_id="stable")
+        self.assertEqual(first[0], 200)
+        with patch.object(web, "SENDER_LIMIT", 0):
+            self.assertEqual(self.send("durable admission", request_id="stable"), first)
+            self.assertEqual(self.send("other", request_id="stable"), (409, {"error": "idempotency_conflict"}))
+            self.assertEqual(self.send("new"), (429, {"error": "backend_overloaded"}))
+            self.assertEqual(self.retry_after, "1")
+        with patch.object(web, "GLOBAL_LIMIT", 0):
+            self.assertEqual(self.send("new"), (503, {"error": "capacity_unavailable"}))
+            self.assertEqual(self.retry_after, "1")
+        self.assertEqual(self.offered, [1])
 
     def test_replay_does_not_hold_state_while_writing_http(self):
         from concurrent.futures import ThreadPoolExecutor
@@ -113,7 +129,7 @@ class BusyThreadSend(unittest.TestCase):
     def exercise_send(self, block_snapshot):
         from unittest.mock import patch
         payload = web.payload
-        tid = "T624"
+        tid = "T624" if block_snapshot else "T625"
         store.state["threads"][tid] = {"id": tid, "driver": "board", "status": "need"}
         store.flush()
         self.addCleanup(store.state["threads"].pop, tid)
