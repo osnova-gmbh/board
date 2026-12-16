@@ -73,8 +73,8 @@ PLAN's concrete newline canonicalization takes precedence over SPEC's illustrati
 Raw-secret HMAC **cannot** be verified with only SHA512(secret). The latest shared Android CONTEXT and user
 instruction choose a raw runtime environment key for v1. Hash-only storage, QR pairing, generated per-device
 keys, multi-device registry and multi-tenant identity are deferred; none is simulated.
-`/api/run-settings` is absent from this main baseline; authenticated requests reach dispatch and return 404.
-Existing engine changes use `/api/engine`; this patch does not invent a global settings API.
+`/api/run-settings` is implemented on `main` (GET returns 200; POST validates `key`/`value`/`reset` via `runsettings.save()` and returns 400 for empty or invalid authenticated requests).
+Existing engine changes use `/api/engine`; mobile auth routes authenticated `/api/run-settings` requests through standard dispatch and validation.
 
 ## Transport evidence
 
