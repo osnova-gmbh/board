@@ -442,7 +442,7 @@ class Cloud(Base):
         self.assertIn("PR state", text)
         self.assertEqual(self.started, [("T1", msg)])
         # Persisted state on isolated BOARD_DATA reflects the cloud-to-cloud move
-        persisted = json.loads((TMP / "state.json").read_text(encoding="utf-8"))["threads"]["T1"]
+        persisted = store.load()["threads"]["T1"]
         self.assertTrue(persisted["cloud"])
         self.assertEqual((persisted["engine"], persisted["cloudProvider"]), ("antigravity", "antigravity"))
         self.assertNotIn("cloudSid", persisted)

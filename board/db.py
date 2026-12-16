@@ -5,7 +5,7 @@ Connections live for one operation so Windows never needs to replace an open dat
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -102,6 +102,49 @@ def export_json(store: BoardStore, target: Path) -> None:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
 
+
+
+class _SnapshotReplaced(Exception):
+    """A full import replaced the incremental writer's baseline."""
+
+
+class SnapshotRows(list):
+    """Detached list with a stable Phase 1 key per position, including duplicate ids.
+
+    Track dirty positions against one generation without retaining old snapshots.
+    Rebuild keys on structural edits or when a concurrent writer won the race.
+    """
+
+    def __init__(self, rows, prior=None, dirty=None):
+        super().__init__(rows)
+        self.token = object()
+        self.base = getattr(prior, "token", None)
+        self.dirty = dirty
+        self.keys: list[tuple[str, int]] = []
+        self.counts: dict[str, int] = {}
+
+    @staticmethod
+    def identity(item):
+        return str(item["id"]) if item.get("id") is not None else canonical(item)
+
+    def prepare(self, prior):
+        if (prior is not None and self.base is prior.token and len(self) >= len(prior)
+                and all(i >= len(prior) or self.identity(self[i]) == prior.keys[i][0] for i in self.dirty)):
+            if len(self) == len(prior):
+                self.keys, self.counts = prior.keys, prior.counts
+                return self.dirty, ()
+            self.keys, self.counts = prior.keys.copy(), prior.counts.copy()
+            positions = self.dirty
+        else:
+            positions = range(len(self))
+            self.keys, self.counts = [], {}
+        for i in range(len(self.keys), len(self)):
+            identity = self.identity(self[i])
+            occurrence = self.counts.get(identity, 0)
+            self.counts[identity] = occurrence + 1
+            self.keys.append((identity, occurrence))
+        removed = set(prior.keys) - set(self.keys) if prior is not None and positions is not self.dirty else ()
+        return positions, removed
 
 
 class SqliteBoardStore:
@@ -217,23 +260,14 @@ class SqliteBoardStore:
     def write_state(self, state: dict[str, Any]) -> None:
         self._write(state, None)
 
-    @staticmethod
-    def _index(rows):
-        # Duplicate and missing legacy ids retain their Phase 1 identity.
-        counts: dict[str, int] = {}
-        index = {}
-        for seq, item in enumerate(rows):
-            identity = str(item["id"]) if item.get("id") is not None else canonical(item)
-            occurrence = counts.get(identity, 0)
-            counts[identity] = occurrence + 1
-            index[identity, occurrence] = seq, item
-        return index
-
-    def write_changes(self, state: dict[str, Any], previous: dict[str, Any]) -> None:
+    def write_changes(self, state: dict[str, Any], previous: dict[str, Any] | None, writer: str) -> None:
         """For the single Board writer only. Unmodified rows share identity with the last committed snapshot."""
-        self._write(state, previous)
+        try:
+            self._write(state, previous, writer)
+        except _SnapshotReplaced:
+            self._write(state, None, writer)
 
-    def _write(self, state, previous):
+    def _write(self, state, previous, writer=None):
         old = previous or {}
         threads = state.get("threads", {})
         before = old.get("threads", {})
@@ -242,6 +276,8 @@ class SqliteBoardStore:
                   if k not in ("threads", "messages", "permissions") and (k not in old or v is not old[k])}
         if previous is None or list(state) != list(old):
             values["@snapshot"] = canonical(list(state))
+        if writer and previous is None:
+            values["@writer"] = canonical(writer)
         obsolete = {"state:" + k for k in old.keys() - state.keys()}
         updates = []
         removed: list[tuple[str, str]] = []
@@ -250,17 +286,32 @@ class SqliteBoardStore:
             prior = old.get(table, [])
             if rows is prior and threads.keys() == before.keys():
                 continue
-            index = self._index(rows)
-            was = self._index(prior)
+            if not isinstance(rows, SnapshotRows) or (previous is None and rows.keys):
+                rows = SnapshotRows(rows)
+            if not isinstance(prior, SnapshotRows):
+                prior = SnapshotRows(prior)
+                prior.prepare(None)
+            deleted: Iterable[tuple[str, int]]
+            if rows is prior:
+                positions, deleted = range(len(rows)), ()
+            else:
+                positions, deleted = rows.prepare(prior)
+                if threads.keys() != before.keys():
+                    positions = range(len(rows))
+
             def row_id(key, table=table):
                 return str(uuid.uuid5(uuid.NAMESPACE_URL, canonical([table, *key])))
-            for key, (seq, item) in index.items():
+
+            for seq in positions:
+                item = rows[seq]
                 tid = item.get("thread")
-                if key in was and was[key][0] == seq and was[key][1] is item and (tid in threads) == (tid in before):
+                if seq < len(prior) and prior[seq] is item and (tid in threads) == (tid in before):
                     continue
-                updates.append((table, row_id(key), seq, item, tid if tid in threads else None, canonical(item)))
-            removed.extend((table, row_id(key)) for key in was.keys() - index.keys())
+                updates.append((table, row_id(rows.keys[seq]), seq, item, tid if tid in threads else None, canonical(item)))
+            removed.extend((table, row_id(key)) for key in deleted)
         with self._transaction() as con:
+            if previous is not None and con.execute("SELECT value_json FROM kv WHERE key='@writer'").fetchone() != (canonical(writer),):
+                raise _SnapshotReplaced
             if previous is None:
                 # Imports and cold starts reconcile against arbitrary existing data.
                 keep = {(table, rid) for table, rid, *_ in updates}

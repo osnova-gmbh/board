@@ -75,8 +75,9 @@ def parse_summary(text):
     out: dict[str, Any] = {"options": []}
     # A paired claim feeds the same verification gates as the usual closing
     # lines. Preserve explicit contradictions, requests and outstanding work.
-    claims = re.findall(r"(?im)^[ \t*-]*STATUS[ *]*:[ *]*([^\n]+)$", text or "")
-    remaining = re.findall(r"(?im)^[ \t*-]*REMAINING ORIGINAL WORK[ *]*:[ *]*([^\n]+)$", text or "")
+    markers = re.sub(r"(?i)(STATUS: *COMPLETE) +(?:/ +)?(?=REMAINING ORIGINAL WORK:)", r"\1\n", text or "")
+    claims = re.findall(r"(?im)^[ \t*-]*STATUS[ *]*:[ *]*([^\n]+)$", markers)
+    remaining = re.findall(r"(?im)^[ \t*-]*REMAINING ORIGINAL WORK[ *]*:[ *]*([^\n]+)$", markers)
     listing = ""        # a LEFT or NEEDS YOU line with nothing after it: the bullet lines under it are its value
     for line in split_closing(text).splitlines():
         s = line.strip().lstrip("*-").strip()

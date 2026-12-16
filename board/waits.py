@@ -183,7 +183,7 @@ def _parked_prs(now_s):
                 continue
             conds = park.get("conds") or []
             if len(conds) == 1 and conds[0].get("pr") and conds[0].get("prState") == "MERGED":
-                put(tid, t, conds, "Verify the merge and continue any remaining original work.", "board")
+                put(tid, t, conds, "Check the result and continue any remaining original work.", "board")
 
 
 def due(now_s: float | None = None) -> list[str]:

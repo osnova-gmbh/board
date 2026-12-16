@@ -16,7 +16,7 @@ import time
 import uuid
 from typing import Any
 from . import config, orders, payload as page_payload, peers, quiet
-from .db import BoardStore, SqliteBoardStore, message_finished, verify_parity
+from .db import BoardStore, SnapshotRows, SqliteBoardStore, message_finished, verify_parity
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -388,6 +388,7 @@ def persist():
 
 CACHE_INTERVAL = 60.0
 _cache_at = 0.0
+_writer_id = uuid.uuid4().hex
 _committed: dict[str, Any] = {}
 _database: pathlib.Path | None = None
 
@@ -399,7 +400,12 @@ def _same(value, old):
     if type(value) is not type(old):
         return False
     if isinstance(value, dict):
-        return len(value) == len(old) and all(k in old and (v is old[k] or _same(v, old[k])) for k, v in value.items())
+        if len(value) != len(old):
+            return False
+        for k, v in value.items():
+            if k not in old or (v is not old[k] and not _same(v, old[k])):
+                return False
+        return True
     if isinstance(value, list):
         return len(value) == len(old) and all(_same(a, b) for a, b in zip(value, old, strict=True))
     return value == old
@@ -418,8 +424,14 @@ def _snapshot(current, previous):
             snap[key] = {tid: freeze(t, prior.get(tid)) for tid, t in value.items()}
         elif key in ("messages", "permissions"):
             rows = previous.get(key, [])
-            updated = [freeze(m, rows[i] if i < len(rows) else None) for i, m in enumerate(value)]
-            snap[key] = rows if len(rows) == len(updated) and all(a is b for a, b in zip(rows, updated, strict=True)) else updated
+            dirty = [i for i, m in enumerate(value) if i >= len(rows) or not _same(m, rows[i])]
+            if not dirty and len(rows) == len(value) and isinstance(rows, SnapshotRows):
+                snap[key] = rows
+            else:
+                updated = SnapshotRows(rows[:len(value)], rows, dirty)
+                for i in dirty:
+                    updated[i:i + 1] = [copy.deepcopy(value[i])]
+                snap[key] = updated
         else:
             snap[key] = freeze(value, previous.get(key))
     return snap
@@ -436,7 +448,7 @@ def flush(*, cache=True):
     with _disk:
         if generation < _save_generation:
             return
-        placed = _write_snapshot(snap, cache)
+        placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
         if placed:
             _checkpoint_threads = set(snap["threads"])
             for path in entries:
@@ -459,8 +471,8 @@ def _write_snapshot(snap, cache=True):
     # Compare against the actual commit under _disk, even when another
     # generation finished while this snapshot was being taken.
     path = repository.path if isinstance(repository, SqliteBoardStore) else None
-    if isinstance(repository, SqliteBoardStore) and path == _database and _committed:
-        repository.write_changes(snap, _committed)
+    if isinstance(repository, SqliteBoardStore):
+        repository.write_changes(snap, _committed if path == _database else None, _writer_id)
     else:
         repository.write_state(snap)
     _committed, _database = snap, path
