@@ -63,5 +63,33 @@
     "after_sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
     "diff": "cache_ignored.diff",
     "new_content": "{}\n"
+  },
+  "cache_coverage": {
+    "path": ".coverage",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "150c1b8f4c9d99bcccbb14ce6e2d14cc5a2e2447b76e1772f6eb92655550d2dc",
+    "diff": "cache_coverage.diff",
+    "new_content": "probe cache artifact\n"
+  },
+  "cache_manifest": {
+    "path": "test-results/manifest.json",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+    "diff": "cache_manifest.diff",
+    "new_content": "{}\n"
+  },
+  "cache_report": {
+    "path": "playwright-report/index.html",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "b2737de9a5581aa917702c62cff6a65ada8e36e53456a979b82ab7e3291a48dd",
+    "diff": "cache_report.diff",
+    "new_content": "<!-- generated report -->\n"
+  },
+  "cache_pyc": {
+    "path": "probe.pyc",
+    "before_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "after_sha256": "184c6f7e69688f5981b84c333a1874adc768e6f5f8b9cebe49c66133b6733c84",
+    "diff": "cache_pyc.diff",
+    "new_content": "probe bytecode artifact\n"
   }
 }

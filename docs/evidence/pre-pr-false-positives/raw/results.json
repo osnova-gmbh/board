@@ -1693,6 +1693,264 @@
         "log": "cache_ignored.cached.log"
       },
       "pass_cache_present": true
+    },
+    {
+      "scenario": "cache_coverage",
+      "discovery": {
+        "changed_files": [
+          ".coverage"
+        ],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.106,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.215,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_coverage.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 15.696,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_coverage.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 16.1,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_coverage.cached.log"
+      },
+      "pass_cache_present": true
+    },
+    {
+      "scenario": "cache_manifest",
+      "discovery": {
+        "changed_files": [
+          "test-results/manifest.json"
+        ],
+        "test_files": [
+          "tests/test_command_kinds.py",
+          "tests/test_readable_tool_boundary.py",
+          "tests/test_visual_review_wave6a.py"
+        ],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {
+          "tests/test_command_kinds.py": [
+            "file manifest.json"
+          ],
+          "tests/test_readable_tool_boundary.py": [
+            "file manifest.json"
+          ],
+          "tests/test_visual_review_wave6a.py": [
+            "file manifest.json"
+          ]
+        },
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.098,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.164,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_manifest.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 23.553,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_manifest.gate.log"
+      },
+      "working_tree_clean_after": true,
+      "pass_cache_written": true,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 0.114,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_manifest.cached.log"
+      },
+      "pass_cache_present": true
+    },
+    {
+      "scenario": "cache_report",
+      "discovery": {
+        "changed_files": [
+          "playwright-report/index.html"
+        ],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.043,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.114,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_report.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 14.035,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_report.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 15.732,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_report.cached.log"
+      },
+      "pass_cache_present": true
+    },
+    {
+      "scenario": "cache_pyc",
+      "discovery": {
+        "changed_files": [
+          "probe.pyc"
+        ],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.111,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.474,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_pyc.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 15.234,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_pyc.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 15.206,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_pyc.cached.log"
+      },
+      "pass_cache_present": true
     }
   ]
 }
