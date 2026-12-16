@@ -81,21 +81,6 @@ class BusyThreadSend(unittest.TestCase):
         c.close()
         return out
 
-    def test_replay_precedes_capacity_and_conflicting_reuse_never_dispatches(self):
-        from unittest.mock import patch
-
-        first = self.send("durable admission", request_id="stable")
-        self.assertEqual(first[0], 200)
-        with patch.object(web, "SENDER_LIMIT", 0):
-            self.assertEqual(self.send("durable admission", request_id="stable"), first)
-            self.assertEqual(self.send("other", request_id="stable"), (409, {"error": "idempotency_conflict"}))
-            self.assertEqual(self.send("new"), (429, {"error": "backend_overloaded"}))
-            self.assertEqual(self.retry_after, "1")
-        with patch.object(web, "GLOBAL_LIMIT", 0):
-            self.assertEqual(self.send("new"), (503, {"error": "capacity_unavailable"}))
-            self.assertEqual(self.retry_after, "1")
-        self.assertEqual(self.offered, [1])
-
     def test_replay_does_not_hold_state_while_writing_http(self):
         from concurrent.futures import ThreadPoolExecutor
         from unittest.mock import patch

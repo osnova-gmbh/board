@@ -692,3 +692,9 @@ At `3d64f2e0`, the new routing baseline passed in 18.04 seconds. Making the real
 actual started messages. Receipts are in `routing-mutations/`. The mutation was
 restored, detached-worktree diff verified empty, and that worktree removed before
 this evidence commit. No production mutation is retained.
+
+### Actual inbox capacity (after 31ec39af)
+
+Replaced the patched zero sender/global quota scenario in `test_send_never_hangs.py` with two production HTTP/SQLite cases in `test_send_capacity_http.py`. Actual public-store reservations fill the configured sender/global capacities; replay, conflicting reuse, Retry-After, unchanged canonical state and successful admission after releasing reservations are observed through HTTP and fresh database reads. The accepted queued message itself occupies one sender slot (the initial baseline correctly failed when the fixture tried to reserve all 64 additional slots; corrected to 63). Both replacement cases pass, as do Ruff and mypy. Mutation verification of these two new cases remains pending. Other blocked-launch/write and JavaScript send scenarios in the old module remain to be replaced.
+
+At the preceding pushed head 31ec39af, the full Ubuntu authenticity workflow passed; Windows passed the native security preflight and replacement stage and was still in its core suite at this checkpoint. The authenticity workflow now preserves running validation across required checkpoint pushes instead of cancelling a long Windows run. PR remains draft and the full audit inventory is not yet replaced.
