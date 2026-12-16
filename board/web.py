@@ -763,10 +763,9 @@ class H(BaseHTTPRequestHandler):
                 q = payload.feed.subscribe(store.state)
             try:
                 while True:
-                    with store.lock:
-                        if q not in payload.feed.listeners:
-                            self.close_connection = True
-                            break
+                    if not payload.feed.has(q):
+                        self.close_connection = True
+                        break
                     try:
                         data = q.get(timeout=15)
                         frame = f"data: {data}\n\n".encode()

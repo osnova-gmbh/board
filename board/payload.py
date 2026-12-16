@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import queue
+import threading
 import time
 from dataclasses import asdict
 from typing import Any
@@ -166,6 +167,7 @@ class Feed:
         self.stats_version = 0
         self.seq = 0
         self.ready = False
+        self._listeners_lock = threading.Lock()
         self.listeners: list[queue.Queue[str]] = []
 
     @staticmethod
@@ -265,9 +267,15 @@ class Feed:
             return
         self._broadcast(self.update(state))
 
+    def has(self, q: queue.Queue[str]) -> bool:
+        with self._listeners_lock:
+            return q in self.listeners
+
     def _broadcast(self, upd: str) -> None:
         if upd:
-            for q in list(self.listeners):
+            with self._listeners_lock:
+                listeners = list(self.listeners)
+            for q in listeners:
                 try:
                     if isinstance(q, queue.Queue):
                         q.put_nowait(upd)
@@ -281,7 +289,8 @@ class Feed:
         self._broadcast(self.update(state))
         q: queue.Queue[str] = queue.Queue(maxsize=BACKLOG)
         q.put_nowait(self.full())
-        self.listeners.append(q)
+        with self._listeners_lock:
+            self.listeners.append(q)
         return q
 
     def resync(self, q: queue.Queue[str]) -> None:
@@ -294,8 +303,9 @@ class Feed:
         q.put(self.full())
 
     def unsubscribe(self, q: queue.Queue[str]) -> None:
-        if q in self.listeners:
-            self.listeners.remove(q)
+        with self._listeners_lock:
+            if q in self.listeners:
+                self.listeners.remove(q)
 
 
 feed = Feed()
