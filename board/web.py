@@ -85,6 +85,7 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
 def warm_stats() -> None:
     """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
     try:
+        usage.summary()
         statscache.start()
         # The builder precomputes the default scorecards without a competing ledger scan.
     except Exception as error:

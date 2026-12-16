@@ -200,3 +200,74 @@ def test_paid_helper_records_one_invocation_and_enforces_its_cost(tmp_path, monk
     answer, info = pi.ENGINE.ask("again", str(tmp_path), summary_thread="Tpaid")
     assert answer == "" and "cost cap" in info["error"]
     assert marker.read_text() == "started\n"
+
+
+def test_runsettings_describe_does_not_block_on_store_lock(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(store, "state", {"threads": {"T1": {}, "T2": {"cloud": True}}})
+    monkeypatch.setattr(runs, "_reserved", set())
+    monkeypatch.setattr(store, "procs", {"T1": type("P", (), {"pid": 1})()})
+    with store.lock:
+        runs.refresh_local_running()
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_lock():
+        with store.lock:
+            entered.set()
+            release.wait(5.0)
+
+    holder = threading.Thread(target=hold_lock, daemon=True)
+    holder.start()
+    assert entered.wait(2.0)
+    try:
+        t0 = time.perf_counter()
+        desc = runsettings.describe()
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 0.5
+        assert desc["local_running"] == 1
+    finally:
+        release.set()
+        holder.join(timeout=2.0)
+
+
+def test_usage_summary_cache_incremental_and_reset(tmp_path, monkeypatch):
+    ledger = tmp_path / "usage.jsonl"
+    monkeypatch.setattr(usage, "LEDGER", ledger)
+    rows = [
+        {"ev": "start", "run": "r1", "thread": "T1", "engine": "claude", "at": 1},
+        {"ev": "end", "run": "r1", "tokens": 100, "cum": True, "spend": 0.1},
+        {"ev": "call", "callId": "c1", "kind": "decider", "engine": "pi", "cost": 0.25, "at": 2},
+    ]
+    # Write without trailing newline to ensure trailing-line handling works.
+    ledger.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    first = {r["engine"]: r for r in usage.summary()["engines"]}
+    assert first["claude"]["tokens"] == 100
+    assert first["pi"]["estimated_spend"] == 0.25
+
+    # Cache hit on unchanged file returns identical result without reading disk.
+    with monkeypatch.context() as m:
+        m.setattr(usage, "_build_summary", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should hit cache")))
+        second = {r["engine"]: r for r in usage.summary()["engines"]}
+        assert second == first
+
+    # Incremental append updates summary with new run + paid call.
+    with ledger.open("a", encoding="utf-8") as f:
+        f.write("\n" + json.dumps({"ev": "start", "run": "r2", "thread": "T2", "engine": "codex", "at": 3}) + "\n")
+        f.write(json.dumps({"ev": "end", "run": "r2", "tokens": 220}) + "\n")
+    third = {r["engine"]: r for r in usage.summary()["engines"]}
+    assert third["codex"]["runs"] == 1
+    assert third["codex"]["tokens"] == 220
+    assert third["claude"]["tokens"] == 100
+
+    # Truncation/rewrite resets cache cleanly.
+    ledger.write_text(json.dumps({"ev": "start", "run": "r3", "thread": "T3", "engine": "antigravity", "at": 4}) + "\n",
+                      encoding="utf-8")
+    fourth = {r["engine"]: r for r in usage.summary()["engines"]}
+    assert fourth["claude"]["runs"] == 0
+    assert fourth["codex"]["runs"] == 0
+    assert fourth["antigravity"]["runs"] == 1

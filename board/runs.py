@@ -125,6 +125,7 @@ def launch(tid, msg, args, cwd, prompt=None):
         return fail_start(tid, msg, str(e)[:300])
     with store.lock:
         store.procs[tid] = p
+        refresh_local_running()
         t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
         t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
@@ -206,10 +207,30 @@ def counts_locally(tid, t) -> bool:
     return tid != "ORCH" and not (t or {}).get("cloud")
 
 
+_local_running_count = 0
+
+
 def local_running(but="") -> int:
     """The local agent runs going now (call with the lock)."""
     ths = store.state["threads"]
     return sum(1 for x in store.procs.keys() | _reserved if x != but and counts_locally(x, ths.get(x)))
+
+
+def refresh_local_running() -> int:
+    """Update the lock-free active local run count (call with store.lock)."""
+    global _local_running_count
+    _local_running_count = local_running()
+    return _local_running_count
+
+
+def local_running_fast() -> int:
+    """Return active local run count without blocking on store.lock."""
+    if store.lock.acquire(blocking=False):
+        try:
+            return refresh_local_running()
+        finally:
+            store.lock.release()
+    return _local_running_count
 
 
 def slot_text(n) -> str:
@@ -237,6 +258,7 @@ def waits_for_slot(tid, msg) -> bool:
         if cap <= 0 or n < cap:
             if tid in _starting:
                 _reserved.add(tid)
+                refresh_local_running()
             t.pop("slotWait", None)
             return False
         first = not t.get("slotWait")
@@ -347,6 +369,7 @@ def start_run(tid, msg):
             with store.lock:
                 _starting.pop(tid, None)
                 _reserved.discard(tid)
+                refresh_local_running()
 
 
 def _start_run(tid, msg):
@@ -512,6 +535,7 @@ def _start_run(tid, msg):
     pid_started = peers.started(p.pid)        # read process start time outside store.lock
     with store.lock:
         store.procs[tid] = p
+        refresh_local_running()
         t["run"], t["runId"], t["status"], t["pid"], t["log"] = "running", run_id, "working", p.pid, str(log_path)
         t["pidStarted"] = pid_started        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
@@ -1387,6 +1411,7 @@ def _read_run(
             msg["skillReceipts"] = {name: turn.verified(name) for name in expected}
         if current:
             store.procs.pop(tid, None)
+            refresh_local_running()
         for o in (store.state["messages"] if current else ()):   # handed to the runner but never confirmed: it runs next
             if o["thread"] == tid and o["state"] == "steering":
                 if store.steer_taken(t, o["id"]):      # the runner took the file: the agent has it, so it is never sent again
@@ -1768,6 +1793,7 @@ def start_compact(tid, msg):
                        title="compact didn't run")
             t["needs"] = before["needs"] or ""
             _reserved.discard(tid)
+            refresh_local_running()
         store.save_and_push()
         free_slots()
         return
@@ -1775,6 +1801,7 @@ def start_compact(tid, msg):
     with store.lock:
         t["log"] = str(log_path)
         store.procs[tid] = p
+        refresh_local_running()
         t["runner"] = False                   # nothing to steer into while it compacts: messages wait their turn
         t.pop("steerDir", None)
         t.pop("runnerEngine", None)
@@ -1820,6 +1847,7 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
             usage.seen(rid, {"type": "board.engine", "model": models[0]})
     with store.lock:
         store.procs.pop(tid, None)
+        refresh_local_running()
         stopped = msg.get("state") == "stopped"
         msg.update(state="stopped" if stopped else "answered", answeredAt=store.now(), live="",
                    answer=("stopped by you." if stopped else
