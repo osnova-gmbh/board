@@ -43,7 +43,7 @@
     "path": "board/payload.py",
     "before_sha256": "85485f979c2ca870c53bea2003b9e8531bbb40099bbb78bce582746f82533348",
     "after_sha256": "1d4e02fa78dc4802bdccaac2415d48030d3c9b0ac79725793b7901eb40d9c090",
-    "diff": "initial/private_helper.diff"
+    "diff": "long-ui/private_helper.diff"
   },
   "static_comment": {
     "path": "static/board.js",

@@ -555,6 +555,134 @@
       "pass_cache_present": false,
       "pass_cache_written": false,
       "cached": null
+    },
+    {
+      "scenario": "private_helper",
+      "discovery": {
+        "changed_files": [
+          "board/payload.py"
+        ],
+        "test_files": [
+          "tests/test_antigravity_approval_boundary.py",
+          "tests/test_approval_metadata_boundary.py",
+          "tests/test_durability_wave3a.py",
+          "tests/test_frontend_wave5a.py",
+          "tests/test_fuzz_invariants.py",
+          "tests/test_page_payload.py",
+          "tests/test_queued_message_and_card.py",
+          "tests/test_real_http_lifecycle.py",
+          "tests/test_review_rounds.py",
+          "tests/test_stagnant_waiting_surface.py",
+          "tests/test_state_size.py",
+          "tests/test_stats.py",
+          "tests/test_stop_projection.py",
+          "tests/test_trunk_webhooks.py",
+          "tests/test_cloud_reviews_t625.py"
+        ],
+        "browser_tests": [
+          "tests/browser/test_answer_controls.py",
+          "tests/browser/test_concurrency_steering_ui.py",
+          "tests/browser/test_file_reader.py",
+          "tests/browser/test_local_worktree.py",
+          "tests/browser/test_markdown.py",
+          "tests/browser/test_relay_provenance.py",
+          "tests/browser/test_rename.py",
+          "tests/browser/test_senders.py",
+          "tests/browser/test_ui_e2e.py"
+        ],
+        "ui_changed": true,
+        "reasons": {
+          "tests/test_antigravity_approval_boundary.py": [
+            "imports board.payload"
+          ],
+          "tests/test_approval_metadata_boundary.py": [
+            "imports board.payload"
+          ],
+          "tests/test_cloud_reviews_t625.py": [
+            "path board/payload.py",
+            "file payload.py"
+          ],
+          "tests/test_durability_wave3a.py": [
+            "imports board.payload"
+          ],
+          "tests/test_frontend_wave5a.py": [
+            "imports board.payload"
+          ],
+          "tests/test_fuzz_invariants.py": [
+            "imports board.payload"
+          ],
+          "tests/test_page_payload.py": [
+            "imports board.payload",
+            "symbol thread_view"
+          ],
+          "tests/test_queued_message_and_card.py": [
+            "imports board.payload"
+          ],
+          "tests/test_real_http_lifecycle.py": [
+            "imports board.payload"
+          ],
+          "tests/test_review_rounds.py": [
+            "imports board.payload"
+          ],
+          "tests/test_stagnant_waiting_surface.py": [
+            "imports board.payload"
+          ],
+          "tests/test_state_size.py": [
+            "imports board.payload",
+            "path board/payload.py",
+            "file payload.py"
+          ],
+          "tests/test_stats.py": [
+            "imports board.payload"
+          ],
+          "tests/test_stop_projection.py": [
+            "imports board.payload"
+          ],
+          "tests/test_trunk_webhooks.py": [
+            "imports board.payload"
+          ]
+        },
+        "modules": [
+          "board.payload"
+        ],
+        "routes": [],
+        "symbols": [
+          "thread_view"
+        ]
+      },
+      "discovery_seconds": 1.535,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 1.757,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "private_helper.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 548.521,
+        "exit_code": 1,
+        "timeout": false,
+        "log": "private_helper.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_present": false,
+      "pass_cache_written": false,
+      "cached": null
     }
   ]
 }
