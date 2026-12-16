@@ -314,7 +314,7 @@ concurrency:
 jobs:
   canary:
     name: private-runner-canary
-    if: ${{ github.repository_visibility == 'private' }}
+    if: ${{ github.event.repository.private == true }}
     runs-on:
       group: hetzner-private
       labels: [self-hosted, linux, x64, hetzner-private]
