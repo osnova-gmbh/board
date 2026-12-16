@@ -10,7 +10,7 @@ The measured repository is `768541c5c2942f581ba702aeaddd33663a4a7fc6`, the confi
 
 Each normal gate run ignores the pass cache, as the CLI does by default. Cache scenarios additionally invoke `--cached`, using only a real pass cache written by the successful baseline; no passing result is fabricated. `pass_cache_present` and `pass_cache_written` are distinct. A dirty scenario may leave the baseline's cache present without writing it.
 
-Runs are serial within the probe, with warm tool caches carried between scenarios. This is a single-sample latency probe, not a statistical benchmark. Checkpoint gates also ran in the same machine while the study ran, so small differences should not be attributed to an edit. Wall-clock values include process startup and all gates reached. A timeout is a measured lower bound on completion cost, never a successful run. Exit codes and complete logs are retained, including setup failures and retries.
+Runs are serial within the probe, with warm tool caches carried between scenarios. This is a single-sample latency probe, not a statistical benchmark. Checkpoint gates also ran in the same machine while the study ran, so small differences should not be attributed to an edit. Wall-clock values include process startup and all gates reached. A timeout is a measured lower bound on completion cost, never a successful run. Exit codes and complete logs are retained, including setup failures and retries. The harness continues after a target failure; a successful harness exit means evidence collection completed, not that every measured gate passed.
 
 ## Reproduction
 
@@ -42,7 +42,7 @@ python docs/evidence/pre-pr-false-positives/probe.py --repo . \
   --browser-component-only --timeout 600
 ```
 
-To retry individual scenarios, use a fresh `--out` and `--scenarios docs_skill web_comment`. The `SCENARIOS` dictionary gives the exact appended/new bytes. Tracked edits are also preserved as unified diffs; new/ignored artifacts have their exact content in the edit manifest. All applied edits remain in disposable clones, which are reset and cleaned at the end. Ignored tool caches are intentionally retained. The final tracked/untracked status is recorded separately.
+To retry individual scenarios, use a fresh `--out` and `--scenarios docs_skill web_comment`. The `SCENARIOS` dictionary gives the exact appended/new bytes. Cache-path cases use harmless placeholder artifacts; they test path/status handling, not coverage or bytecode parsing. Tracked edits are also preserved as unified diffs; new/ignored artifacts have their exact content in the edit manifest. All applied edits remain in disposable clones, which are reset and cleaned at the end. Ignored tool caches are intentionally retained. The final tracked/untracked status is recorded separately.
 
 ## Evidence matrix
 
