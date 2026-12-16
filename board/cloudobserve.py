@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 
-from . import cloud, cloudmerge, cloudturns, config, store, textrules
+from . import cloud, cloudmerge, cloudturns, config, delivery, store, textrules
 from .engines import codex_cloud
 
 _busy = threading.Lock()
@@ -57,17 +57,31 @@ def observe(tid, exe):
         if not record or not record.get("session") or not record.get("message"):
             return
         cwd = t["cwd"]
+        waiting_since = next((m.get("remoteWait") for m in store.state["messages"]
+                              if m["thread"] == tid and m.get("id") == record["message"]), None)
     args = [record["session"]]
     if record.get("turn"):
         args.append(record["turn"])
-    data = json.loads(read(exe, cwd, *args))
-    answer = match(record, data)
+    refused = record.get("status") == "refused-active"
+    ready = None
+    try:
+        data = json.loads(read(exe, cwd, *args)) if exe else {}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        if not refused:
+            raise
+        data = {}
+    if refused and waiting_since and time.time() - waiting_since >= delivery.OBSERVE_SECONDS:
+        ready = cloud.available_providers()
+    answer = None if refused else match(record, data)
     with store.lock:
         current = cloudturns.request_info(tid)
         if not current.get("can_abandon") or current["version"] != info["version"] or current["run"] != info["run"]:
             return
         t = store.state["threads"][tid]
         if t.get("hold") or t.get("runId") != info["run"]:
+            return
+        if refused:
+            delivery.resolve(tid, info, record, data, ready)
             return
         if not answer:
             if data.get("session") != record["session"]:
@@ -116,19 +130,24 @@ def worker():
     global _cursor
     try:
         with store.lock:
+            waiting = {m["thread"] for m in store.state["messages"] if m.get("remoteWait")}
             ids = [tid for tid, t in store.state["threads"].items() if t.get("cloud") and cloud.provider(t) == "codex"
                    and t.get("run") != "running" and t.get("status") != "done" and not t.get("hold") and t.get("runId")]
         if not ids:
             return
         exe = codex_cloud.executable()
-        if not codex_cloud.standalone(exe) or config.refused_exe(exe) or not pathlib.Path(exe).is_file():
-            return
-        if read(exe, config.HERE) != "board-history-v1":
-            return
+        try:
+            if (not codex_cloud.standalone(exe) or config.refused_exe(exe) or not pathlib.Path(exe).is_file()
+                    or read(exe, config.HERE) != "board-history-v1"):
+                exe = ""
+        except (OSError, subprocess.SubprocessError):
+            exe = ""
         probes = 0
         for _ in range(min(256, len(ids))):
             tid = ids[_cursor % len(ids)]
             _cursor += 1
+            if not exe and tid not in waiting:
+                continue
             if not cloudturns.guard(tid).exists():
                 with store.lock:
                     t = store.state["threads"].get(tid) or {}

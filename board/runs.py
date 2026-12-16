@@ -350,15 +350,23 @@ def start_run(tid, msg):
 
 
 def _start_run(tid, msg):
-    from . import cloudturns
+    from . import cloudturns, delivery
     with store.lock:
         t = store.state["threads"][tid]
         if t.get("cloud") and cloud.provider(t) == engines.CODEX and (stop_held(t) or t.get("status") == "done"):
             return
+        if msg.get("deliveryId") and (msg.get("state") != "queued" or not t.get("cloud") or cloud.provider(t) not in cloud.PROVIDERS):
+            return
+        if t.get("cloud") and msg.get("state") == "queued" and not msg.get("review"):
+            queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
+            msg = delivery.next_message(queued) or msg
+            if any(m.get("remoteWait") for m in queued):
+                return
         blocked = cloudturns.reason(tid, t, str(msg.get("id") or ""))
         if blocked:
             # Keep the queued request and all user holds/options; this is a wait, never another submission.
-            t["needs"] = blocked
+            if not msg.get("remoteWait"):
+                t["needs"] = blocked
             t.pop("limit", None)
     if blocked:
         store.save_and_push()
@@ -1295,7 +1303,7 @@ def _read_run(
         # out of procs nor mark the thread idle: the thread would look free while its run goes on, and the next
         # message would start yet another run beside it
         current = is_current(tid, pid, run_id)
-        from . import cloudturns
+        from . import cloudturns, delivery
         unresolved = bool(current and cloud_run and cloud.provider(t) == engines.CODEX
                           and (cloudturns.guard(tid).exists() or cloudturns.legacy_receipt(tid, t)))
         if unresolved:
@@ -1482,6 +1490,8 @@ def _read_run(
         t.pop("parked", None)                # every finished run is judged fresh
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
         if current:
+            if t.get("claimsDone") and delivery.pending(tid):
+                t.update(claimsDone=False, complete=False)
             status.show_need(tid, t, msg, check_latest=False)
         moved = bool(not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
@@ -1494,7 +1504,8 @@ def _read_run(
                     "until": limits.until(msg.get("limit"))} if msg.get("limit") else {}), eng,
                     available_cloud=cloud_ready)
         if unresolved:
-            t["needs"] = cloudturns.WAIT
+            if not delivery.wait(tid, t, msg):
+                t["needs"] = cloudturns.WAIT
             t.pop("autoContinue", None)
             t.pop("limit", None)
         if msg.get("state") == "answered":
@@ -1550,7 +1561,7 @@ def _read_run(
             t["needs"] = status.DECIDING_NOTE
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
-        if t.get("limit") or not current:
+        if unresolved or t.get("limit") or not current:
             nxt = None                       # at the limit it would end there too; beside the current run, that one's end starts it
         if stop_held(t):
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
@@ -1967,7 +1978,7 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
-        if nxt and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
+        if nxt and not any(m.get("remoteWait") for m in queued) and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
             out.append((tid, nxt))
     return out
 
