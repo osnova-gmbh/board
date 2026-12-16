@@ -660,9 +660,12 @@ def run_once(force: bool = False) -> str:
 
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
+    from . import orch
     folder, effective_mode = _rev("HEAD"), mode()
     off = effective_mode == "off"
     why = "turned off" if off else _s["why"]
     return {"running": START[:7], "folder": folder[:7], "state": "off" if off else _s["state"], "why": why,
             "target": str(_s.get("target") or "")[:7], "enabled": effective_mode == "auto",
-            "saveProblem": store.save_problem()}     # state.json can't be saved: the page's header says so
+            "saveProblem": store.save_problem(),     # state.json or board.db fault: the page's header says so
+            "saveFault": store.save_fault_view(),
+            "watches": orch.watch_health()}

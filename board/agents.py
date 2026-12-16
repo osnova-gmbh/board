@@ -195,7 +195,7 @@ def tier_of(t):
 
 
 _SID: list[str] = []
-_OWNER_ACCESS_CACHE: dict[str, tuple[float, bool]] = {}
+_OWNER_ACCESS_CACHE: dict[tuple[str, str], tuple[float, bool]] = {}
 _owner_access_lock = threading.Lock()
 OWNER_ACCESS_OK_TTL = 600.0
 OWNER_ACCESS_FAIL_TTL = 60.0
@@ -256,11 +256,19 @@ def owner_access(folder: str, *, sid: str = "") -> bool:
     and in a folder whose access list names only OWNER RIGHTS (Python's temporary folders, 11 Dec) the board's own
     user can't even read it. Before a Codex run the folder gets this user's inheritable access only when the current
     user does not already have effective modify/full access (directly or via Authenticated Users / Administrators), and
-    checked folders are cached so launches never block on repeated icacls walks. True when the user has it now."""
+    checked folders are cached per (resolved_folder, sid) so launches never block on repeated icacls walks.
+    True when the user has it now."""
     sid = sid or user_sid()
-    if not sid or not folder or not pathlib.Path(folder).is_dir():
+    if not sid or not folder:
         return True
-    key = os.path.normcase(os.path.abspath(folder))
+    path = pathlib.Path(folder)
+    if not path.is_dir():
+        return True
+    try:
+        resolved = os.path.normcase(str(path.resolve()))
+    except OSError:
+        resolved = os.path.normcase(os.path.abspath(folder))
+    key = (resolved, sid)
     now = time.monotonic()
     with _owner_access_lock:
         cached = _OWNER_ACCESS_CACHE.get(key)

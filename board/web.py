@@ -852,11 +852,12 @@ class H(BaseHTTPRequestHandler):
             runs.stop_run(tid)
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
+        dismiss_guard = None
         with store.lock:
             if to == "done":
                 from . import delivery
                 if manual_done:
-                    delivery.dismiss(tid)
+                    dismiss_guard = delivery.dismiss(tid, release_guard=False)
                 elif delivery.pending(tid):
                     return self._json(409, {"error": "user message pending"})
                 cycle.close(tid, t, acceptance or "manual", bool(acceptance))
@@ -881,6 +882,9 @@ class H(BaseHTTPRequestHandler):
                              f"out yourself, with read-only checks in your own folder, what it was to find out "
                              f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
                              "your goal and report.")
+        if dismiss_guard is not None:
+            from . import delivery
+            delivery.release_dismissed_guard(*dismiss_guard)
         store.save_and_push()
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
