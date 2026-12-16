@@ -47,3 +47,26 @@ Both Main and Staging expose `GET /api/health` on loopback without a session coo
 - **Test a local/PR branch in staging:** `python -I scripts/board_env.py update-staging --dir ../board-staging --ref <branch> --restart`
 - **Stop staging:** `python -I scripts/board_env.py stop --dir ../board-staging`
 - **Promote verified commit to Main:** `scripts\promote-to-main.cmd` (fast-forwards `main` only when clean and on `origin/main`, then schedules an idle-aware restart via `scripts/restart-when-idle.ps1` on Windows).
+
+## Cloud-to-Staging Windows Verification Helper
+
+Linux cloud runs cannot execute Windows-only checks (Win32 APIs, ACLs, restart scripts, `scripts/board_env.py`, `*.cmd`/`*.ps1`). Configure `windows_staging_verify` in `board-settings.json` (or `BOARD_STAGING_DIR`) pointing at your isolated staging checkout (never Main):
+
+```json
+"windows_staging_verify": {
+  "enabled": true,
+  "staging_dir": "C:\\ai\\_experiments\\board-staging",
+  "auto_trigger": true,
+  "require_pass_for_merge": true,
+  "timeout_s": 300,
+  "max_tests": 12
+}
+```
+
+When a cloud branch modifies Windows-specific paths/code or emits:
+
+```text
+WINDOWS VERIFY REQUEST: osnova-gmbh/board@<feature-branch> <40-char-sha>
+```
+
+Board fetches the feature branch and main through temporary private refs in staging, checks out a clean detached worktree (`git worktree add --detach`) without mutating Main or staging's checked-out branch, runs bounded targeted/smoke pytest with temporary `BOARD_DATA`, removes the detached worktree, and sends a structured `WINDOWS VERIFY RECEIPT` (PASS/FAIL) back to the originating cloud thread. Use a dedicated low-privilege Windows account or disposable VM for trusted branches. A worktree and scrubbed environment isolate checkout state but pytest still executes branch code with the account’s filesystem and network permissions. Status and manual triggers are also available at `GET/POST /api/threads/win-verify`.

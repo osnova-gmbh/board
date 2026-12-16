@@ -1,0 +1,96 @@
+....FF.                                                                  [100%]
+=================================== FAILURES ===================================
+_______ test_ensure_hooks_configures_git_repo_and_is_non_fatal_elsewhere _______
+
+tmp_path = PosixPath('/workspace/osnova-gmbh/board/.scratch/fresh-verification-tmp/pytest-of-agent/pytest-0/test_ensure_hooks_configures_g0')
+
+    def test_ensure_hooks_configures_git_repo_and_is_non_fatal_elsewhere(tmp_path: pathlib.Path) -> None:
+        plain = tmp_path / "plain"
+        plain.mkdir()
+>       assert cloud.ensure_hooks(str(plain)) is False
+E       AssertionError: assert True is False
+E        +  where True = <function ensure_hooks at 0x7f45169a36a0>('/workspace/osnova-gmbh/board/.scratch/fresh-verification-tmp/pytest-of-agent/pytest-0/test_ensure_hooks_configures_g0/plain')
+E        +    where <function ensure_hooks at 0x7f45169a36a0> = cloud.ensure_hooks
+E        +    and   '/workspace/osnova-gmbh/board/.scratch/fresh-verification-tmp/pytest-of-agent/pytest-0/test_ensure_hooks_configures_g0/plain' = str(PosixPath('/workspace/osnova-gmbh/board/.scratch/fresh-verification-tmp/pytest-of-agent/pytest-0/test_ensure_hooks_configures_g0/plain'))
+
+tests/test_pre_pr_check.py:177: AssertionError
+_ test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_deletes _
+
+tmp_path = PosixPath('/workspace/osnova-gmbh/board/.scratch/fresh-verification-tmp/pytest-of-agent/pytest-0/test_pre_push_hook_blocks_fail0')
+
+    def test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_deletes(tmp_path: pathlib.Path) -> None:
+        origin, local = _setup_mini_repo(tmp_path)
+        assert cloud.ensure_hooks(str(local)) is True
+    
+        _git(local, "checkout", "-b", "feat/pre-push-e2e")
+        # 1. Introduce a real failing behavior change and commit it.
+        (local / "app.py").write_text(
+            'def compute_total(value: int) -> int:\n    return value + 99\n\n\n'
+            'def handle_route(path: str) -> str:\n    if path == "/api/widget-ping":\n        return "pong"\n    return "miss"\n',
+            encoding="utf-8",
+        )
+        _git(local, "commit", "-am", "break compute_total")
+    
+        # Real git push (NOT safe prefix, so .githooks/pre-push actually runs!) must be blocked.
+        blocked = _git(local, "push", "-u", "origin", "feat/pre-push-e2e", check=False, safe=False)
+        assert blocked.returncode != 0
+        assert "Blocked push" in blocked.stderr
+        assert "scripts/pre_pr_check.py" in blocked.stderr
+        assert not (local / ".git" / "pre-pr-pass.json").exists()
+        assert _git(origin, "rev-parse", "--verify", "refs/heads/feat/pre-push-e2e", check=False).returncode != 0
+    
+        # 2. Fix the bug, commit, run scripts/pre_pr_check.py directly, verify pass cache is written.
+        (local / "app.py").write_text(
+            'def compute_total(value: int) -> int:\n    return value + 1\n\n\n'
+            'def handle_route(path: str) -> str:\n    if path == "/api/widget-ping":\n        return "pong-ok"\n    return "miss"\n',
+            encoding="utf-8",
+        )
+        _git(local, "commit", "-am", "fix compute_total")
+    
+        direct = subprocess.run(
+            [sys.executable, "-I", "scripts/pre_pr_check.py"],
+            cwd=local,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+>       assert direct.returncode == 0, direct.stdout + direct.stderr
+E       AssertionError: [pre-pr-check] Comparing HEAD (7a84001552c2) vs origin/main (merge-base 2ac4cd2d2279): 1 changed file(s), 2 affected test file(s).
+E         [pre-pr-check]   * tests/test_app.py (imports app; symbol compute_total)
+E         [pre-pr-check]   * tests/test_widget_caller.py (route /api/widget-ping)
+E         [pre-pr-check] ==> ruff: ruff check .
+E         S101 Use of `assert` detected
+E          --> tests/test_app.py:5:5
+E           |
+E         4 | def test_compute_total() -> None:
+E         5 |     assert app.compute_total(4) == 5
+E           |     ^^^^^^
+E         
+E         S101 Use of `assert` detected
+E          --> tests/test_unrelated.py:2:5
+E           |
+E         1 | def test_unrelated() -> None:
+E         2 |     assert 2 + 2 == 4
+E           |     ^^^^^^
+E         
+E         S101 Use of `assert` detected
+E          --> tests/test_widget_caller.py:3:5
+E           |
+E         1 | def test_route_reference() -> None:
+E         2 |     route = "/api/widget-ping"
+E         3 |     assert route.startswith("/api/")
+E           |     ^^^^^^
+E         
+E         Found 3 errors.
+E         [pre-pr-check] FAILED (1): ruff
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/workspace/osnova-gmbh/board/.venv/bin/python', '-I', 'scripts/pre_pr_check.py'], returncode=1...    assert route.startswith("/api/")\n  |     ^^^^^^\n\nFound 3 errors.\n', stderr='[pre-pr-check] FAILED (1): ruff\n').returncode
+
+tests/test_pre_pr_check.py:235: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_pre_pr_check.py::test_ensure_hooks_configures_git_repo_and_is_non_fatal_elsewhere
+FAILED tests/test_pre_pr_check.py::test_pre_push_hook_blocks_failing_push_allows_verified_and_ignores_remote_deletes
+2 failed, 5 passed in 2.96s

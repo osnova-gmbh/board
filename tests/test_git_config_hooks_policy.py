@@ -78,6 +78,22 @@ READ_ONLY_GETTERS = [
 ]
 
 ADVERSARIAL_SKIP_CHECKS = [
+    "git config core.hooksPath*",
+    "git config core.hooksPath?",
+    "git config core.hooksPath[ab]",
+    "git config core.hooksPath{a,b}",
+    # Shell expansion can turn one apparent key into a key/value write.
+    "git config core.hooksPath$0",
+    "git config core.hooksPath$1",
+    "git config core.hooksPath$9",
+    "git config core.hooksPath${1}",
+    "git config core.hooksPath$$",
+    "git config core.hooksPath$-",
+    "git config core.hooksPath @values",
+    "bash -c 'git config $1 $2' _ core.hooksPath /dev/null",
+    "bash -c 'git config core.hooksPath' _ /dev/null",
+    'git --config-env="core.hooksPath=EVIL" commit -m x',
+    'git -c core."hooksPath"=/dev/null commit -m x',
     # Direct setters (implicit and explicit)
     "git config core.hooksPath /dev/null",
     "git config core.hooksPath .githooks",
@@ -220,6 +236,17 @@ class GitConfigHooksPolicyTests(unittest.TestCase):
         for cmd in ps_cases:
             with self.subTest(powershell=cmd):
                 self.assertEqual(_run_hook(cmd, str(self.policy_path), self.tmp, tool="PowerShell"), "", cmd)
+
+    def test_shell_expanded_config_arguments_do_not_pass_as_readonly_glue(self) -> None:
+        commands = [
+            "git config core.hooks*", "git config core.hooks?ath",
+            "git config core.hooks[Pp]ath", "git config core.hooks{Path,Path}",
+            "git config @values",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertFalse(policy._git_config_readonly(command))
+                self.assertEqual(_run_hook(command, str(self.policy_path), self.tmp), "ask")
 
     def test_file_scoped_read_is_not_skip_checks_but_still_asks_at_hook_gate(self) -> None:
         cmd = "git config --file .git/config --get core.hooksPath"
