@@ -1,0 +1,25 @@
+bringing up nodes...
+bringing up nodes...
+
+...............uuuu...uuuu..uu.uu..uu..uu..uuuu.uu.uuuu...uuuuuuu..uuuuu [  0%]
+uuuu..uuuu......uuuuu.uuu...uuuuuu.......uuuuu....uuuuuuuuuuuuuu.uuuuuuu [  1%]
+uuuuuuuuuuuu.uuuuuuuuuuuuu.uuuuuuuuu.uuu.....uuuuuuuuuuu...uuu.uuuuuuuuu [  1%]
+.uuuuuuuuuuu.uuuuuuuuuuuu..................u.......u..u........u....u... [  2%]
+u.....u.u...u..u....u...uuuuuuuuuu..uuuuuuuuuuuuu.uuuu....u.....uuuuuuuu [  3%]
+uuuu..u....u.u......u..uuuuuuuuuu....u.u..uuuuuuuuuuuuuu......u..uuuuuuu [  4%]
+uuuu.uuu.u.uuuuuuuuu.uuuuuu...u.u.uuu.........u...........uuu.uuuu.uuuuu [  5%]
+uuu.uu..uuu..u..uuuuuuu.....uuuuu...uu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [  5%]
+uuuuuu.................u...u...u..........u....u.......u....u..uu.u..... [  7%]
+u.u......u.uu..........u....uuuuuuuuuu.uuuuuu.....u............u..uu..uu [  8%]
+uu..uuuuuu.uu.........u.....u................u.......uuuu....u.......... [  9%]
+....u...............u..uu.u.u.u..u.u.......u..u.u...u...u...u..u.u.u...u [ 11%]
+u.u.u..uuu.u.u....uu..u....u.....u...........uuuuuuuuu.uuuu.....u.uuuuuu [ 12%]
+uuuuuuu..u......uuu.uuuuuuuuuuuuuuuuuuu.uu.uuuuuuu..u.u................. [ 12%]
+.....u...uu...u...uu................u.u.u.uu.u.uuuu..uuu.......u.uuuuuu. [ 14%]
+...uuuuuuuuu.u...............u..uuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuu [ 14%]
+uu.u...uuuuuuu.....uuu...u...u.........u..............uu................ [ 16%]
+..............u..uu..u..u..........u...........................u........ [ 17%]
+.............................uuuuuuuuuuuuuuuuuuuuuuu.uuuuuu.uuuuuuuuuuuu [ 18%]
+uu...u.uu...uuu.....................................................uu.u [ 20%]
+u..............................uu.........uuuuuuuuu..uuu................ [ 21%]
+.........uu..uuuu.........uuuuuuuuuuuu....u.u.uu..uu.uu...

@@ -1,0 +1,282 @@
+{
+  "screenshots": [
+    {
+      "path": "01_desktop_1440_main.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "02_desktop_1440_screens.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "screens"
+    },
+    {
+      "path": "03_desktop_1440_done_chat.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "done chat"
+    },
+    {
+      "path": "04_desktop_1440_quota.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "quota comparison"
+    },
+    {
+      "path": "04_desktop_1440_stats.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats"
+    },
+    {
+      "path": "04_mobile_390_stats.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "stats evidence"
+    },
+    {
+      "path": "05_desktop_1440_new_thread.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "new thread"
+    },
+    {
+      "path": "06_narrow_970_main.png",
+      "viewport": {
+        "width": 970,
+        "height": 800
+      },
+      "view": "main"
+    },
+    {
+      "path": "07_mobile_390_main.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "main"
+    },
+    {
+      "path": "08_desktop_1440_grouped.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "grouped"
+    },
+    {
+      "path": "09_desktop_1280_main.png",
+      "viewport": {
+        "width": 1280,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "10_accept_disabled.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "accepted"
+    },
+    {
+      "path": "11_desktop_1440_waiting.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "waiting"
+    },
+    {
+      "path": "12_mobile_390_waiting.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "waiting mobile"
+    },
+    {
+      "path": "accept-orchestrator-390.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "orchestrator accept"
+    },
+    {
+      "path": "accept-row-390.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "row accept"
+    },
+    {
+      "path": "settings-1440-decisions.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Decisions"
+    },
+    {
+      "path": "settings-1440-limits.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Limits & Safety"
+    },
+    {
+      "path": "settings-1440-paths.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Never Touch Paths"
+    },
+    {
+      "path": "settings-1440-repository-error.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: visible repository error"
+    },
+    {
+      "path": "settings-1440-repository.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: repository controls"
+    },
+    {
+      "path": "settings-1440-reviews.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Reviews"
+    },
+    {
+      "path": "settings-1440-runs.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Runs"
+    },
+    {
+      "path": "settings-390-decisions.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Decisions"
+    },
+    {
+      "path": "settings-390-limits.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Limits & Safety"
+    },
+    {
+      "path": "settings-390-paths.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Never Touch Paths"
+    },
+    {
+      "path": "settings-390-repository-error.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: visible repository error"
+    },
+    {
+      "path": "settings-390-repository.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: repository controls"
+    },
+    {
+      "path": "settings-390-reviews.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Reviews"
+    },
+    {
+      "path": "settings-390-runs.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Runs"
+    }
+  ],
+  "videos": [
+    "settings-videos/page@3e12b8caf1be4570c0c6257c66fb6344.webm",
+    "settings-videos/page@5db85f502fc3fba435c8df3fa41d4f40.webm"
+  ],
+  "timings_ms": {
+    "cold_load_samples": [
+      4331.736423000621,
+      2805.862813999738,
+      2515.909785999611
+    ],
+    "cold_load_median": 2805.862813999738,
+    "stats_warm": 63.580089999959455
+  },
+  "payload_bytes": {
+    "state_gzip": 19008,
+    "initial_sse": 310351
+  },
+  "errors": [],
+  "settings_verification": {
+    "1440": {
+      "revision": "01d503e148a4bb8405f103314077aba0600f43de",
+      "url": "http://127.0.0.1:36761",
+      "settings_file": "/tmp/pytest-of-agent/pytest-12/test_settings_four_tabs_persis0/settings.json",
+      "policy_file": "/tmp/pytest-of-agent/pytest-12/test_settings_four_tabs_persis0/policy.json",
+      "browser_errors": [],
+      "video": "settings-videos/page@3e12b8caf1be4570c0c6257c66fb6344.webm",
+      "restart_persistence": "pass"
+    },
+    "390": {
+      "revision": "01d503e148a4bb8405f103314077aba0600f43de",
+      "url": "http://127.0.0.1:60779",
+      "settings_file": "/tmp/pytest-of-agent/pytest-12/test_settings_four_tabs_persis1/settings.json",
+      "policy_file": "/tmp/pytest-of-agent/pytest-12/test_settings_four_tabs_persis1/policy.json",
+      "browser_errors": [],
+      "video": "settings-videos/page@5db85f502fc3fba435c8df3fa41d4f40.webm",
+      "restart_persistence": "pass"
+    }
+  }
+}
