@@ -90,5 +90,19 @@
     ],
     "exit_code": 0,
     "seconds": 362.86
+  },
+  {
+    "name": "browser",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmp2bayqJ/bin/python",
+      "-m",
+      "pytest",
+      "tests/browser/",
+      "-vs",
+      "-p",
+      "no:cacheprovider"
+    ],
+    "exit_code": 0,
+    "seconds": 427.19
   }
 ]
