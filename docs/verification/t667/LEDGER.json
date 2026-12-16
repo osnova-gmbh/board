@@ -1,0 +1,53 @@
+{
+  "source": "5ba20146f38a75bef2ad784c692b7bce148aec25",
+  "environment": "selected cloud; isolated Board HTTP/SQLite/Git fixtures",
+  "production_actions_performed": false,
+  "external_model_calls": 0,
+  "findings": [
+    {
+      "id": "BRANCH-001",
+      "severity": "high",
+      "expected": "Reject ref created before thread",
+      "observed": "Accepted; durable ownership and attribution decision written",
+      "evidence": "attempt-2/results.json:branch.21; Git first-ref reflog; explicit-tool-events-false.json"
+    },
+    {
+      "id": "PROOF-001",
+      "severity": "high",
+      "expected": "Continue operational completion without proof under defaults",
+      "observed": "complete=True; status=need",
+      "evidence": "attempt-2/results.json:completion.T66731; HTTP and SQLite snapshots"
+    },
+    {
+      "id": "PROOF-002",
+      "severity": "high",
+      "expected": "Reject undisclosed mock-only coverage with guarded auto-accept",
+      "observed": "Report All tests passed admitted and status=done; actual only test was MagicMock; zero preceding health requests",
+      "evidence": "attempt-2/results.json:completion.T66733; mock-only-unittest.log; work/tests/test_mock_only.py"
+    }
+  ],
+  "positive_controls": {
+    "fresh_ref": true,
+    "guarded_no_proof": true,
+    "real_http_proof": true
+  },
+  "candidate_ci": {
+    "run": 49690394088,
+    "status": "success",
+    "jobs": 9
+  },
+  "harness_failures_preserved": [
+    "transcript.log (old state.json.messages assumption)",
+    "reload-transcript.log (status-equality assumption)"
+  ],
+  "corrected_harnesses": [
+    "reproduce-v2.py",
+    "reload_probe-v2.py"
+  ],
+  "blocked_evidence": {
+    "production_loaded_sha": "unknown; no configured Board connection",
+    "eligible_open_T667_PR": [],
+    "model_network": "saved 403; prior grant canceled; no retries in this audit"
+  },
+  "scope": "Only T667 ownership/verification and production preparation; UI/global health not audited; no recovery/dispatch performed"
+}

@@ -1,0 +1,16 @@
+{
+  "BOARD_URL_present": false,
+  "remote_configs": [
+    {
+      "path": "/home/agent/.config/board/remote.json",
+      "exists": false
+    },
+    {
+      "path": "/home/agent/.board/remote.json",
+      "exists": false
+    }
+  ],
+  "local_cloud_port": 7820,
+  "local_cloud_probe": "ConnectionRefusedError",
+  "scope": "configured discovery only; no PC credential, relay key, model retry or production dispatch"
+}

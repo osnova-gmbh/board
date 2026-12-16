@@ -1,0 +1,15 @@
+{
+  "saved_trace": "/tmp/t667-live-completion/codex-diagnostic.stdout.jsonl",
+  "saved_403_entries": 10,
+  "denied_host": "chatgpt.com",
+  "prior_request_result": "aborted by user",
+  "applied_change_receipt": null,
+  "cancellation_source": "conversation request_changes tool result and saved prior RESULTS.md",
+  "policy_snapshot_this_audit": {
+    "revision": "1",
+    "mode": "restricted",
+    "state": "enforced",
+    "allowed_hosts": []
+  },
+  "retry_of_denied_action_this_audit": false
+}
