@@ -246,3 +246,394 @@ def test_normal_saves_write_zero_bytes_to_state_json_and_existing_v1_db_gains_ru
     assert not (tmp_path / "state.pending.json").exists()
     assert not (tmp_path / "state.tmp").exists()
     assert not (tmp_path / "cloud-requests").exists()
+
+
+def test_damaged_abandoned_archives_block_retired_run_replay_and_stay_fail_closed(tmp_path: Path) -> None:
+    """Damaged legacy abandoned/collected archives block replay locally and after DB copy without unblocking legacy_receipt."""
+    src_data = tmp_path / "src"
+    copy_data = tmp_path / "copy"
+    src_data.mkdir()
+    copy_data.mkdir()
+    cr = src_data / "cloud-requests"
+
+    # Case A: torn request.json + valid released.json (retired run must still block replay).
+    ab_torn_req = cr / "abandoned" / f"{_h('T_A')}-{_h('r_a')}"
+    ab_torn_req.mkdir(parents=True)
+    (ab_torn_req / "request.json").write_text("{", encoding="utf-8")
+    (ab_torn_req / "released.json").write_text(json.dumps({"run": "r_a", "at": "2026-01-01T00:00:00Z"}), encoding="utf-8")
+
+    # Case B: valid request.json (with blocked_messages) + torn released.json (must block claim AND keep retired=False).
+    ab_torn_rel = cr / "abandoned" / f"{_h('T_B')}-{_h('r_b')}"
+    ab_torn_rel.mkdir(parents=True)
+    (ab_torn_rel / "request.json").write_text(json.dumps({
+        "thread": "T_B", "message": "m_b1", "run": "r_b", "provider": "codex",
+        "by": "user", "status": "abandoned", "blocked_messages": ["m_b1", "m_b2"],
+    }), encoding="utf-8")
+    (ab_torn_rel / "released.json").write_text("{", encoding="utf-8")
+
+    # Case C: torn request.json without released.json, plus an empty archive dir.
+    ab_torn_only = cr / "abandoned" / f"{_h('T_C')}-{_h('r_c')}"
+    ab_torn_only.mkdir(parents=True)
+    (ab_torn_only / "request.json").write_text("{", encoding="utf-8")
+
+    ab_empty = cr / "abandoned" / f"{_h('T_D')}-{_h('r_d')}"
+    ab_empty.mkdir(parents=True)
+
+    # Case D: torn collected receipt file.
+    col_dir = cr / "collected"
+    col_dir.mkdir(parents=True)
+    (col_dir / f"{_h('T_E')}-{_h('m_e')}.json").write_text("{", encoding="utf-8")
+
+    # Case E: symlinked archive inside abandoned/.
+    outside = tmp_path / "outside-archive"
+    outside.mkdir()
+    ab_link = cr / "abandoned" / f"{_h('T_F')}-{_h('r_f')}"
+    ab_link.symlink_to(outside, target_is_directory=True)
+
+    # Also seed a native launch receipt for T_B / r_b so we verify legacy_receipt stays blocked when released.json is torn.
+    run_dir = src_data / "runs" / "T_B-r_b"
+    run_dir.mkdir(parents=True)
+    log_dir = src_data / "logs"
+    log_dir.mkdir(parents=True)
+    log_file = log_dir / "T_B-r_b.jsonl"
+    log_file.write_text('{"type":"turn.started"}\n', encoding="utf-8")
+    (run_dir / "run.json").write_text(json.dumps({
+        "codex": True, "standalone": True, "session": "sess-b", "environment": "env-b",
+        "thread": "T_B", "run": "r_b", "message": "m_b1", "stop_file": str(run_dir / "stop"),
+    }), encoding="utf-8")
+
+    _run_board(src_data, """
+        import pytest
+        from board import cloudturns, config
+
+        # All damaged/symlinked runs must block claim() replay.
+        for tid, run_id, msg_id in (
+            ("T_A", "r_a", "m_a_new"),
+            ("T_B", "r_b", "m_b_new"),
+            ("T_B", "r_b_new", "m_b2"),
+            ("T_C", "r_c", "m_c_new"),
+            ("T_D", "r_d", "m_d_new"),
+            ("T_E", "r_e_new", "m_e"),
+            ("T_F", "r_f", "m_f_new"),
+        ):
+            with pytest.raises(FileExistsError):
+                cloudturns.claim({
+                    "thread": tid, "run": run_id, "message": msg_id,
+                    "request_guard": str(cloudturns.guard(tid)),
+                })
+
+        # Valid released.json marks T_A/r_a retired; torn/missing released.json keeps T_B/r_b, T_C/r_c, T_D/r_d unretired.
+        assert cloudturns.retired(cloudturns.guard("T_A"), "r_a") is True
+        assert cloudturns.retired(cloudturns.guard("T_B"), "r_b") is False
+        assert cloudturns.retired(cloudturns.guard("T_C"), "r_c") is False
+        assert cloudturns.retired(cloudturns.guard("T_D"), "r_d") is False
+        assert cloudturns.seen(cloudturns.guard("T_B"), "m_b2") is True
+        assert cloudturns.seen(cloudturns.guard("T_E"), "m_e") is True
+
+        # Because released.json is torn for T_B/r_b, legacy_receipt still blocks reason() with WAIT.
+        t_b = {"id": "T_B", "cloud": True, "cloudProvider": "codex", "runId": "r_b",
+               "log": str(config.LOGS / "T_B-r_b.jsonl")}
+        assert "unresolved" in cloudturns.reason("T_B", t_b)
+
+        # Repeated compact() must NOT re-report already-recorded damaged archives.
+        assert cloudturns.compact() == 0
+    """)
+
+    # Damaged files and symlink must remain intact on disk (never silently deleted).
+    assert (ab_torn_req / "request.json").exists()
+    assert (ab_torn_rel / "released.json").exists()
+    assert (ab_torn_only / "request.json").exists()
+    assert ab_empty.exists()
+    assert (col_dir / f"{_h('T_E')}-{_h('m_e')}.json").exists()
+    assert ab_link.is_symlink()
+
+    # Copy ONLY board.db to a clean machine (no cloud-requests/ directory) and verify replay blocks survive inside board.db.
+    src_con = sqlite3.connect(src_data / "board.db")
+    dst_con = sqlite3.connect(copy_data / "board.db")
+    try:
+        src_con.backup(dst_con)
+    finally:
+        dst_con.close()
+        src_con.close()
+
+    _run_board(copy_data, """
+        import pytest
+        from board import cloudturns
+
+        for tid, run_id, msg_id in (
+            ("T_A", "r_a", "m_a_copy"),
+            ("T_B", "r_b", "m_b_copy"),
+            ("T_B", "r_b_copy", "m_b2"),
+            ("T_C", "r_c", "m_c_copy"),
+            ("T_D", "r_d", "m_d_copy"),
+            ("T_E", "r_e_copy", "m_e"),
+        ):
+            with pytest.raises(FileExistsError):
+                cloudturns.claim({
+                    "thread": tid, "run": run_id, "message": msg_id,
+                    "request_guard": str(cloudturns.guard(tid)),
+                })
+
+        assert cloudturns.retired(cloudturns.guard("T_A"), "r_a") is True
+        assert cloudturns.retired(cloudturns.guard("T_B"), "r_b") is False
+        assert cloudturns.retired(cloudturns.guard("T_C"), "r_c") is False
+        assert cloudturns.retired(cloudturns.guard("T_D"), "r_d") is False
+        assert cloudturns.seen(cloudturns.guard("T_E"), "m_e") is True
+    """)
+
+
+def test_documented_rollback_preserves_guards_and_replay_protection(tmp_path: Path) -> None:
+    """Both `python -m board.db rollback` and `export ... state.json` preserve active guards and replay receipts after removing board.db."""
+    live_dir = tmp_path / "live"
+    rollback_dir = tmp_path / "rollback-cli"
+    live_dir.mkdir()
+    rollback_dir.mkdir()
+
+    # Build rich runtime state inside live_dir/board.db (zero cloud-requests files on disk).
+    _run_board(live_dir, """
+        import hashlib, sqlite3
+        from board import cloudturns, config, store
+
+        def h(v: str) -> str:
+            return hashlib.sha256(v.encode()).hexdigest()
+
+        store.state.update(
+            threads={
+                tid: {"id": tid, "cloud": True, "cloudProvider": "codex", "run": "idle", "status": "need"}
+                for tid in ("T_ACT", "T_TORN", "T_EMPTY", "T_COL", "T_AB", "T_STAGED", "T_OLD")
+            },
+            messages=[{"id": "m_hist", "thread": "T_COL", "state": "answered", "text": "hello", "answer": "done"}],
+            permissions=[],
+        )
+        store.flush()
+
+        # 1. Active healthy guard.
+        g_act = cloudturns.guard("T_ACT")
+        cloudturns.claim({"thread": "T_ACT", "message": "m_act", "run": "r_act", "session": "s_act",
+                          "request_guard": str(g_act)})
+        cloudturns.receipt(g_act, turn="turn-act", watcher_pid=1073741831)
+
+        # 2. Completed message receipt (uncompacted).
+        g_col = cloudturns.guard("T_COL")
+        cloudturns.claim({"thread": "T_COL", "message": "m_col", "run": "r_col", "request_guard": str(g_col)})
+        cloudturns.completed(g_col)
+
+        # 3. Released abandoned run + message tombstone (uncompacted).
+        g_ab = cloudturns.guard("T_AB")
+        cloudturns.claim({"thread": "T_AB", "message": "m_ab", "run": "r_ab", "request_guard": str(g_ab)})
+        cloudturns.release_guard("T_AB", "r_ab", state="abandoned", reason="user-stop", audit_extra={"by": "user"})
+
+        # 4. Active torn guard, empty guard, unreleased abandoning run, and compacted old receipts.
+        repo = store.board_store()
+        repo.import_legacy_cloud_runs([
+            {"id": f"guard:{h('T_TORN')}:1", "thread_id": "T_TORN", "thread_hash": h("T_TORN"),
+             "kind": "guard", "state": "active", "payload_json": "{"},
+            {"id": f"guard:{h('T_EMPTY')}:1", "thread_id": "T_EMPTY", "thread_hash": h("T_EMPTY"),
+             "kind": "guard", "state": "active", "payload_json": ""},
+            {"id": f"run:{h('T_STAGED')}-{h('r_staged')}", "thread_id": "T_STAGED", "thread_hash": h("T_STAGED"),
+             "run_id": "r_staged", "kind": "run", "state": "abandoning", "released_at": None,
+             "payload_json": '{"thread":"T_STAGED","run":"r_staged","by":"user","status":"abandoning"}'},
+            {"id": f"msg:{h('T_OLD')}-{h('m_old')}", "thread_id": "T_OLD", "thread_hash": h("T_OLD"),
+             "run_id": "r_old", "message_id": "m_old", "kind": "message", "state": "completed",
+             "released_at": "2025-01-01T00:00:00Z", "compacted": 1,
+             "payload_json": '{"_compact":true,"message":"m_old","run":"r_old","status":"completed","thread":"T_OLD"}'},
+            {"id": f"run:{h('T_OLD')}-{h('r_old')}", "thread_id": "T_OLD", "thread_hash": h("T_OLD"),
+             "run_id": "r_old", "kind": "run", "state": "abandoned",
+             "released_at": "2025-01-01T00:00:00Z", "compacted": 1,
+             "payload_json": '{"_compact":true,"by":"user","run":"r_old","status":"abandoned","thread":"T_OLD"}'},
+        ])
+        assert not (config.DATA / "cloud-requests").exists()
+        assert not config.STATE_FILE.exists()
+    """)
+
+    # Test Flow A: explicit `python -m board.db rollback <board.db> <rollback_dir>`.
+    res_a = subprocess.run(
+        [sys.executable, "-m", "board.db", "rollback", str(live_dir / "board.db"), str(rollback_dir)],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert res_a.returncode == 0, res_a.stderr
+
+    # Test Flow B: `python -m board.db export <board.db> <live_dir>/state.json`, then move board.db* away.
+    res_b = subprocess.run(
+        [sys.executable, "-m", "board.db", "export", str(live_dir / "board.db"), str(live_dir / "state.json")],
+        cwd=ROOT, capture_output=True, text=True, check=False,
+    )
+    assert res_b.returncode == 0, res_b.stderr
+    for sidecar in (live_dir / "board.db", live_dir / "board.db-wal", live_dir / "board.db-shm"):
+        sidecar.unlink(missing_ok=True)
+
+    # Verify both rolled-back directories contain complete pre-T913 on-disk artifacts with NO board.db.
+    for target in (rollback_dir, live_dir):
+        assert not (target / "board.db").exists()
+        exported_state = json.loads((target / "state.json").read_text(encoding="utf-8"))
+        assert exported_state["messages"][0]["answer"] == "done"
+
+        cr = target / "cloud-requests"
+        assert json.loads((cr / _h("T_ACT") / "request.json").read_text(encoding="utf-8"))["turn"] == "turn-act"
+        assert (cr / _h("T_TORN") / "request.json").read_text(encoding="utf-8") == "{"
+        assert (cr / _h("T_EMPTY")).is_dir() and not (cr / _h("T_EMPTY") / "request.json").exists()
+        assert (cr / "collected" / f"{_h('T_COL')}-{_h('m_col')}.json").is_file()
+        assert (cr / "abandoned" / f"{_h('T_AB')}-{_h('r_ab')}" / "request.json").is_file()
+        assert (cr / "abandoned" / f"{_h('T_AB')}-{_h('r_ab')}" / "released.json").is_file()
+        assert (cr / "abandoned" / f"{_h('T_STAGED')}-{_h('r_staged')}" / "request.json").is_file()
+        assert not (cr / "abandoned" / f"{_h('T_STAGED')}-{_h('r_staged')}" / "released.json").exists()
+
+        # Verify history.sqlite3 + fence integrity matches pre-T913 Board expectations.
+        idx = cr / "history.sqlite3"
+        fence = idx.with_suffix(".required")
+        assert idx.is_file() and fence.is_file()
+        fence_id = json.loads(fence.read_text(encoding="utf-8"))["identity"]
+        with contextlib.closing(sqlite3.connect(idx)) as con:
+            assert con.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()[0] == fence_id
+            keys = {(k, key) for k, key in con.execute("SELECT kind, key FROM receipts").fetchall()}
+        assert ("message", f"{_h('T_OLD')}-{_h('m_old')}") in keys
+        assert ("run", f"{_h('T_OLD')}-{_h('r_old')}") in keys
+        assert ("run", f"{_h('T_STAGED')}-{_h('r_staged')}") not in keys
+
+        # Re-migrating the rolled-back data back into a fresh board.db preserves every guard and replay block!
+        _run_board(target, """
+            import pytest
+            from board import cloudturns, store
+            assert store.state["messages"][0]["answer"] == "done"
+            assert cloudturns.has_guard("T_ACT") and cloudturns.get_guard("T_ACT")["turn"] == "turn-act"
+            assert cloudturns.has_guard("T_TORN") and cloudturns.request_info("T_TORN")["damaged"] is True
+            assert cloudturns.has_guard("T_EMPTY") and cloudturns.request_info("T_EMPTY")["damaged"] is True
+            assert cloudturns.seen(cloudturns.guard("T_COL"), "m_col") is True
+            assert cloudturns.seen(cloudturns.guard("T_OLD"), "m_old") is True
+            assert cloudturns.retired(cloudturns.guard("T_AB"), "r_ab") is True
+            assert cloudturns.retired(cloudturns.guard("T_OLD"), "r_old") is True
+            assert cloudturns.retired(cloudturns.guard("T_STAGED"), "r_staged") is False
+
+            for tid, run_id, msg_id in (
+                ("T_ACT", "r_new", "m_new"),
+                ("T_TORN", "r_new", "m_new"),
+                ("T_EMPTY", "r_new", "m_new"),
+                ("T_COL", "r_new", "m_col"),
+                ("T_AB", "r_ab", "m_new"),
+                ("T_STAGED", "r_staged", "m_new"),
+                ("T_OLD", "r_new", "m_old"),
+                ("T_OLD", "r_old", "m_new"),
+            ):
+                with pytest.raises(FileExistsError):
+                    cloudturns.claim({
+                        "thread": tid, "run": run_id, "message": msg_id,
+                        "request_guard": str(cloudturns.guard(tid)),
+                    })
+        """)
+
+
+def test_compaction_excludes_compacted_rows_across_multiple_batches_and_upgrades_existing_runs_table(tmp_path: Path) -> None:
+    """Compaction excludes already-compacted rows in SQL before LIMIT 500 so 1,150+ old rows drain cleanly across batches."""
+    db_path = tmp_path / "board.db"
+    # Build a pre-T940 board.db whose runs table lacks the compacted column, pre-seeded with 10 already-compacted rows
+    # plus 1,150 old uncompacted rows, 5 recent rows, 2 active guards, and 1 unreleased abandoning run.
+    from board.db import SqliteBoardStore
+    SqliteBoardStore(db_path).write_state({"threads": {}, "messages": [], "permissions": []})
+    with contextlib.closing(sqlite3.connect(db_path)) as con, con:
+        con.execute("DROP TABLE runs")
+        con.execute("""
+            CREATE TABLE runs (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL DEFAULT '',
+                thread_hash TEXT NOT NULL,
+                run_id TEXT NOT NULL DEFAULT '',
+                message_id TEXT NOT NULL DEFAULT '',
+                kind TEXT NOT NULL,
+                state TEXT NOT NULL,
+                provider TEXT NOT NULL DEFAULT 'codex',
+                rev INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                released_at TEXT,
+                payload_json TEXT NOT NULL)
+        """)
+        old_ts = "2025-01-01T00:00:00Z"
+        recent_ts = "2099-01-01T00:00:00Z"
+        bloat = "x" * 2048
+        # 10 already-compacted rows that predate the compacted column.
+        for i in range(10):
+            tid, mid = f"T_PRE_{i}", f"m_pre_{i}"
+            con.execute(
+                "INSERT INTO runs VALUES (?, ?, ?, ?, ?, 'message', 'completed', 'codex', 2, ?, ?, ?, ?)",
+                (f"msg:{_h(tid)}-{_h(mid)}", tid, _h(tid), f"r_pre_{i}", mid, old_ts, old_ts, old_ts,
+                 json.dumps({"_compact": True, "thread": tid, "message": mid, "status": "completed"}, separators=(",", ":"))),
+            )
+        # 1,150 old uncompacted rows (mix of messages and retired runs > 2 full 500-row batches).
+        for i in range(1150):
+            tid = f"T_BATCH_{i}"
+            if i % 2 == 0:
+                mid = f"m_{i}"
+                payload = json.dumps({"thread": tid, "message": mid, "run": f"r_{i}", "status": "completed",
+                                      "at": old_ts, "blob": bloat})
+                con.execute(
+                    "INSERT INTO runs VALUES (?, ?, ?, ?, ?, 'message', 'completed', 'codex', 1, ?, ?, ?, ?)",
+                    (f"msg:{_h(tid)}-{_h(mid)}", tid, _h(tid), f"r_{i}", mid, old_ts, old_ts, old_ts, payload),
+                )
+            else:
+                rid = f"r_{i}"
+                payload = json.dumps({"thread": tid, "run": rid, "status": "abandoned", "by": "user",
+                                      "at": old_ts, "blob": bloat})
+                con.execute(
+                    "INSERT INTO runs VALUES (?, ?, ?, ?, '', 'run', 'abandoned', 'codex', 1, ?, ?, ?, ?)",
+                    (f"run:{_h(tid)}-{_h(rid)}", tid, _h(tid), rid, old_ts, old_ts, old_ts, payload),
+                )
+        # 5 recent completed rows (must NOT be compacted).
+        for i in range(5):
+            tid, mid = f"T_NEW_{i}", f"m_new_{i}"
+            payload = json.dumps({"thread": tid, "message": mid, "run": f"r_new_{i}", "status": "completed", "blob": bloat})
+            con.execute(
+                "INSERT INTO runs VALUES (?, ?, ?, ?, ?, 'message', 'completed', 'codex', 1, ?, ?, ?, ?)",
+                (f"msg:{_h(tid)}-{_h(mid)}", tid, _h(tid), f"r_new_{i}", mid, recent_ts, recent_ts, recent_ts, payload),
+            )
+        # 2 active guards + 1 unreleased abandoning run (must NOT be compacted even with old timestamps).
+        for i in range(2):
+            tid = f"T_ACTIVE_{i}"
+            con.execute(
+                "INSERT INTO runs VALUES (?, ?, ?, ?, ?, 'guard', 'active', 'codex', 1, ?, ?, NULL, ?)",
+                (f"guard:{_h(tid)}:{i}", tid, _h(tid), f"r_act_{i}", f"m_act_{i}", old_ts, old_ts,
+                 json.dumps({"thread": tid, "run": f"r_act_{i}", "blob": bloat})),
+            )
+        con.execute(
+            "INSERT INTO runs VALUES (?, 'T_UNREL', ?, 'r_unrel', '', 'run', 'abandoning', 'codex', 1, ?, ?, NULL, ?)",
+            (f"run:{_h('T_UNREL')}-{_h('r_unrel')}", _h("T_UNREL"), old_ts, old_ts,
+             json.dumps({"thread": "T_UNREL", "run": "r_unrel", "blob": bloat})),
+        )
+
+    _run_board(tmp_path, """
+        import contextlib, json, sqlite3, pytest
+        from board import cloudturns, config
+
+        # Opening board.db via cloudturns.compact() upgrades runs with compacted column & backfills pre-compacted rows.
+        fixed_now = 1_800_000_000.0  # year 2027, well past 2025 cutoff but well before 2099 recent rows
+        assert cloudturns.compact(now=fixed_now) == 500
+        assert cloudturns.compact(now=fixed_now) == 500
+        assert cloudturns.compact(now=fixed_now) == 150
+        assert cloudturns.compact(now=fixed_now) == 0
+
+        with contextlib.closing(sqlite3.connect(config.DATA / "board.db")) as con:
+            cols = {row[1] for row in con.execute("PRAGMA table_info(runs)").fetchall()}
+            assert "compacted" in cols
+            assert con.execute("SELECT COUNT(*) FROM runs WHERE compacted = 1").fetchone()[0] == 1160
+            assert con.execute("SELECT COUNT(*) FROM runs WHERE compacted = 0").fetchone()[0] == 8
+            # Every compacted row stripped the large blob and retains _compact: true.
+            for (payload,) in con.execute("SELECT payload_json FROM runs WHERE compacted = 1").fetchall():
+                rec = json.loads(payload)
+                assert rec.get("_compact") is True
+                assert "blob" not in rec
+            # Recent and active/unreleased rows keep their full uncompacted payloads.
+            for (payload,) in con.execute("SELECT payload_json FROM runs WHERE compacted = 0").fetchall():
+                assert "blob" in json.loads(payload)
+
+        # Replay protection remains intact for compacted rows from every batch (first, middle, last).
+        for idx in (0, 500, 1148):
+            assert cloudturns.seen(cloudturns.guard(f"T_BATCH_{idx}"), f"m_{idx}") is True
+            with pytest.raises(FileExistsError):
+                cloudturns.claim({"thread": f"T_BATCH_{idx}", "run": "r_replay", "message": f"m_{idx}",
+                                  "request_guard": str(cloudturns.guard(f"T_BATCH_{idx}"))})
+        for idx in (1, 501, 1149):
+            assert cloudturns.retired(cloudturns.guard(f"T_BATCH_{idx}"), f"r_{idx}") is True
+            with pytest.raises(FileExistsError):
+                cloudturns.claim({"thread": f"T_BATCH_{idx}", "run": f"r_{idx}", "message": "m_replay",
+                                  "request_guard": str(cloudturns.guard(f"T_BATCH_{idx}"))})
+    """)
+

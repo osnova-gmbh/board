@@ -238,7 +238,7 @@ class ACP:
             if update.get("status") in ("completed", "failed"):
                 emit({"type": "user", "message": {"content": [{
                     "type": "tool_result", "tool_use_id": tool["id"],
-                    **({"is_error": True} if update.get("status") == "failed" else {}),
+                    "is_error": update.get("status") == "failed",
                 }]}})
         elif self.live and kind == "agent_thought_chunk":
             emit({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": ""}]}})
