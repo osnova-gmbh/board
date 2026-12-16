@@ -116,7 +116,7 @@ and subscription failover continue to use Board's continuity settings.
 
 ## Standing PR recovery
 
-With `ci_watch` enabled, Board checks open PRs in known GitHub checkouts whose owner appears in policy `own_orgs`. A finished thread still supplies a checkout. An ORCH hold pauses the sweep. Individual holds keep the PR visible without starting work. The watch rotates repositories and processes up to 16 actionable PRs per repository per turn.
+With `ci_watch` enabled, Board checks osnova-gmbh/board and the folder and cloud repositories of open or recently finished work threads, subject to policy `own_orgs` and client exclusions. A finished thread counts for seven days after its last update (configure `pr_recent_days`). A default folder alone does not select a repository. For a cloud-only repository, Board creates an empty Git repository under `BOARD_DATA/pr-remotes` with that origin so review and landing checks use the right repository. No code is fetched there. An ORCH hold pauses the sweep. Individual holds keep the PR visible without starting work. The watch rotates repositories and processes up to 16 actionable PRs per repository per turn.
 
 Set `pr_unqueued_minutes` (default 10) and `pr_stale_hours` (default 24) in board-settings.json. Configure client exclusions with `excluded_client_repos` (a list of names or owner/name values) or the comma-separated environment variable `EXCLUDED_CLIENT_REPOS`. Opera is always excluded.
 

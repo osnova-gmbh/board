@@ -9,9 +9,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 REPO = "osnova-gmbh/board"
 OTHER = "osnova-gmbh/other"
-GH = '''import json, os, sys, urllib.request
+GH = '''import json, os, pathlib, sys, urllib.request
 args = sys.argv[1:]
-if os.path.basename(os.getcwd()) == "other":
+cfg = pathlib.Path(".git/config")
+if cfg.is_file() and "osnova-gmbh/other.git" in cfg.read_text(encoding="utf-8"):
+
     args.append("fixture-other")
 with urllib.request.urlopen(os.environ["FIXTURES"], json.dumps(args).encode(), timeout=5) as response:
     if "-i" in args:
@@ -44,7 +46,7 @@ def test_standing_sweep(tmp_path):
             other = OTHER in args or "fixture-other" in args
             direct = pull(3, url=f"https://github.com/{OTHER}/pull/3", mergeCommit={"oid": "c" * 40})
             if args[:2] == ["pr", "list"]:
-                data = [direct] if other else pulls
+                data = [direct] if other else pulls if REPO in args else []
             elif args[:2] == ["pr", "view"]:
                 data = direct if other else pulls[int(args[2])-1]
             elif args[:2] == ["pr", "diff"]:
@@ -85,7 +87,11 @@ def test_standing_sweep(tmp_path):
         server.shutdown()
         worker.join()
         server.server_close()
-    assert not any("osnova-gmbh/client" in str(a) or "osnova-gmbh/opera" in str(a) for a in calls)
+    assert {a[a.index("-R")+1] for a in calls if a[:2] == ["pr", "list"]} == {
+        REPO, OTHER, "osnova-gmbh/recent", "osnova-gmbh/active", "osnova-gmbh/recent-cloud"}
+    for forbidden in ("client", "opera", "expired", "expired-cloud", "unused"):
+        assert not any(f"osnova-gmbh/{forbidden}" in str(a) for a in calls)
+    assert not any(a[0] == "api" and "orgs/" in str(a) for a in calls)
     assert [a for a in calls if a[:2] == ["pr", "comment"]] == [["pr", "comment", "3", "-R", REPO, "--body", "/trunk merge --direct"]]
     assert [a for a in calls if a[:2] == ["pr", "merge"]] == [
         ["pr", "merge", "3", "-R", OTHER, "--merge", "--match-head-commit", "3"*40, "fixture-other"]]
@@ -97,18 +103,26 @@ if __name__ == "__main__":
     quiet.RESTARTING.set()  # Real admission, with external agent launches paused during restart.
     orch = {"id": "ORCH", "run": "idle"}
     store.state.update(threads={"ORCH": orch}, messages=[])
-    for i, repo in enumerate((REPO, "osnova-gmbh/client", "osnova-gmbh/opera", OTHER)):
-        folder = pathlib.Path.cwd() / repo
+    for name in ("active", "client", "opera", "recent", "expired", "unused"):
+        folder = pathlib.Path.cwd() / name
         folder.mkdir(parents=True)
         subprocess.run(["git", *config.GIT_SAFE, "init", "-q"], cwd=folder, check=True)
-        subprocess.run(["git", *config.GIT_SAFE, "remote", "add", "origin", f"https://github.com/{repo}.git"], cwd=folder, check=True)
-        if repo == OTHER:
+        subprocess.run(["git", *config.GIT_SAFE, "remote", "add", "origin", f"https://github.com/osnova-gmbh/{name}.git"],
+                       cwd=folder, check=True)
+        if name == "unused":
             orch["cwd"] = str(folder)
-        else:
-            store.state["threads"][f"T{i}"] = {"cwd": str(folder), "status": "done"}
+            continue
+        t = {"cwd": str(folder), "status": "working"}
+        if name == "active":
+            t["cloudRepos"] = [f"https://github.com/{OTHER}.git", "osnova-gmbh/client", "osnova-gmbh/opera"]
+        if name in ("recent", "expired"):
+            t.update(status="done", updated=store.now() if name == "recent" else "2020-01-01T00:00:00Z",
+                     cloudRepos=[f"osnova-gmbh/{name}-cloud"])
+        store.state["threads"][name] = t
+    assert set(ciwatch.watched(store.ts(store.now()) + 8*86400)) == {REPO, OTHER, "osnova-gmbh/active"}
     config.SETTINGS_FILE.write_text('{"ci_watch":false}')
     ciwatch.run_watch(force=True)
-    config.SETTINGS_FILE.write_text('{}')
+    config.SETTINGS_FILE.write_text(json.dumps({"default_folder": orch["cwd"]}))
     orch["hold"] = {"by": "user"}
     ciwatch.run_watch(force=True)
     assert not store.state["messages"]

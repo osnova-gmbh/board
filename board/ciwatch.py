@@ -1,4 +1,4 @@
-"""Watch main and owned red PRs, and run pr_sweep for every known own-organization checkout.
+"""Watch main and owned red PRs, and run pr_sweep for active own-organization repositories.
 GitHub reads rotate by repository, use ETags for REST and back off on unchanged healthy checks.
 ORCH holds and ci_watch=false stop the watcher. While ORCH is busy, autonomous work can
 continue and its notifications wait. The review round reads outstanding items from ciWatch.
@@ -152,11 +152,12 @@ def running(tid: str) -> bool:
             or any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
 
 
-def watched() -> dict[str, dict[str, Any]]:
-    """Index answers once. Retain known own-repository folders even after their last thread finishes."""
+def watched(now_s: float | None = None) -> dict[str, dict[str, Any]]:
+    """Only open/recent work selects repositories. Older answers can still identify a PR owner."""
+    cutoff = (time.time() if now_s is None else now_s) - 86400 * pr_sweep.threshold("pr_recent_days", 7)
     with store.lock:
-        orch_cwd = (store.state["threads"].get("ORCH") or {}).get("cwd")
-        rows = [(tid, str(t.get("cwd") or ""), t.get("status") == "done", t.get("adoptedPr"))
+        rows = [(tid, str(t.get("cwd") or ""), t.get("status") == "done", t.get("adoptedPr"),
+                 t.get("updated") or t.get("created"), tuple(t.get("cloudRepos") or ()))
                 for tid, t in store.state["threads"].items()
                 if tid != "ORCH" and t.get("kind") not in ("review", "probe")]
         answers = [(m["thread"], m["answer"]) for m in store.state["messages"] if m.get("answer") and not m.get("review")]
@@ -168,38 +169,53 @@ def watched() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     origins: dict[str, str] = {}
     scope: dict[str, tuple[bool, bool]] = {}
+
+    def include(repo: str, folder: str, active_folder: bool = False) -> None:
+        if not repo:
+            return
+        if repo not in scope:
+            scope[repo] = pr_sweep.excluded(repo), pr_sweep.own(repo)
+        excluded, sweep = scope[repo]
+        if excluded or (not active_folder and not sweep):
+            return
+        w = out.setdefault(repo, {"threads": [], "prs": {}, "branches": {}, "cwd": folder, "sweep": sweep})
+        if folder and not w["cwd"]:
+            w["cwd"] = folder
+
     rows.sort(key=lambda row: row[2])
-    for tid, cwd, done, adopted in rows:
+    for tid, cwd, done, _, updated, extras in rows:
+        if done and (not updated or store.ts(updated) < cutoff):
+            continue
+        for remote in extras:
+            if isinstance(remote, str):
+                name = remote.strip().lower()
+                if re.fullmatch(r"[a-z0-9][a-z0-9.-]*/[a-z0-9_.-]+", name):
+                    name = "https://github.com/" + name
+                include(policy._github_name(name), "")
         if not cwd:
             continue
         if cwd not in origins:
             origins[cwd] = REPO_OF(cwd)
         repo = origins[cwd]
-        if not repo:
+        include(repo, cwd, not done)
+        if repo not in out:
             continue
-        if repo not in scope:
-            scope[repo] = pr_sweep.excluded(repo), pr_sweep.own(repo)
-        excluded, sweep = scope[repo]
-        if excluded or (done and not sweep):
-            continue
-        w = out.setdefault(repo, {"threads": [], "prs": {}, "branches": {}, "cwd": cwd, "sweep": sweep})
-        if adopted and adopted.startswith(repo + "#"):
-            w["prs"][int(adopted.split("#")[1])] = tid
+        w = out[repo]
         if not done:
             w["threads"].append(tid)
         if not done or ownbranches.has_record(tid):
             for branch in BRANCHES(tid):
                 if branch not in ("main", "master"):
                     w["branches"].setdefault(branch, tid)
-    # A new Board may only have its orchestrator. Include its checkout and configured work folder.
-    if policy.load()["own_orgs"]:
-        for folder in (orch_cwd, config.setting("default_folder", "")):
-            if not isinstance(folder, str) or not folder or config.is_unc(folder) or folder in origins:
-                continue
-            repo = REPO_OF(folder)
-            if repo and pr_sweep.own(repo):
-                out.setdefault(repo, {"threads": [], "prs": {}, "branches": {}, "cwd": folder, "sweep": True})
-    for tid, _, _, _ in rows:
+    # Board itself remains covered even on a fresh install with no work threads.
+    board = pr_sweep.BOARD_REPO
+    if board not in out and pr_sweep.own(board):
+        include(board, str(config.HERE) if REPO_OF(str(config.HERE)) == board else "")
+    for tid, _, _, adopted, _, _ in rows:
+        if adopted:
+            repo, _, number = adopted.partition("#")
+            if repo in out and number.isdigit():
+                out[repo]["prs"][int(number)] = tid
         for repo, num in prs.get(tid, []):
             if repo in out:
                 out[repo]["prs"].setdefault(num, tid)
@@ -225,7 +241,7 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
     green when the newest run of every workflow on it passed, red when one of them failed. Asks gh; takes the lock
     itself."""
     found: list[dict[str, Any]] = []
-    every = watched()
+    every = watched(now_s)
     names = sorted(every)
     with store.lock:
         b = box()

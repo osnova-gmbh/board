@@ -1,10 +1,12 @@
 """Standing recovery for same-repository PRs in Board's own organizations."""
+import hashlib
 import os
 import re
 import subprocess
 
 from . import cloudmerge, config, events, fence, ghcalls, ownbranches, policy, pr_recovery, reviewgate, store, threads, trunk_webhooks
 
+BOARD_REPO = "osnova-gmbh/board"
 EXCLUDED_CLIENT_REPOS = {"opera"}
 
 
@@ -21,6 +23,22 @@ def excluded(repo):
 
 def own(repo):
     return repo.split("/")[0].lower() in {o.lower() for o in policy.load()["own_orgs"]} and not excluded(repo)
+
+
+def cloud_folder(repo):
+    """Provide an isolated origin for cloud-only work. No checkout, fetch or local agent run."""
+    if not own(repo) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*/[a-z0-9_.-]+", repo) or repo.split("/")[1] in (".", ".."):
+        return ""
+    folder = config.DATA / "pr-remotes" / hashlib.sha256(repo.encode()).hexdigest()
+    try:
+        if not (folder / ".git").exists():
+            folder.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", *config.GIT_SAFE, "init", "-q"], cwd=folder, check=True, timeout=10)
+            subprocess.run(["git", *config.GIT_SAFE, "remote", "add", "origin", f"https://github.com/{repo}.git"],
+                           cwd=folder, check=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return str(folder) if policy.repo_identity(str(folder)) == repo else ""
 
 
 def enabled():
@@ -165,7 +183,7 @@ def queue(repo, cwd, p, tid):
             or info.get("baseRefName") != p["baseRefName"] or info.get("reviewDecision") == "CHANGES_REQUESTED"
             or info.get("mergeStateStatus") in ("DIRTY", "DRAFT", "UNKNOWN")):
         return False
-    mode = "trunk-direct" if repo == "osnova-gmbh/board" else "direct"
+    mode = "trunk-direct" if repo == BOARD_REPO else "direct"
     # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
     if mode == "direct" and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
         return False
@@ -223,6 +241,8 @@ def sweep(repo, w, prs, now):
             turns[repo] = start + i + 1
         if not own(repo):
             return
+        if not w["cwd"]:
+            w["cwd"] = cloud_folder(repo)
         if policy.repo_identity(w["cwd"]) != repo:
             continue
         if not enabled() or ghcalls.low("core") or ghcalls.low("graphql"):
