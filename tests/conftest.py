@@ -107,11 +107,11 @@ def _own_snapshot(request):
     # Use the real store's supported clear operation, not a bypass of its guard.
     if request.path.name not in _SCENARIO_SNAPSHOTS:
         return
-    mods = _BOARDS.get(str(request.path), {})
-    config = mods.get("board.config")
-    db = mods.get("board.db")
-    store = mods.get("board.store")
-    if config is not None and db is not None:
+    # Use the suite's actual store reference: some suites import other test
+    # helpers while collecting, which can replace the sys.modules snapshot.
+    store = getattr(request.module, "store", None)
+    if store is not None:
+        config = store.config
         path = config.STATE_FILE.with_name("board.db")
         if path.exists():
             assert path.resolve().is_relative_to(pathlib.Path(tempfile.gettempdir()).resolve()), "test data must be temporary"
@@ -121,7 +121,7 @@ def _own_snapshot(request):
                 store._save_generation += 1
                 store._dirty.clear()
             with store._disk:
-                db.SqliteBoardStore(path).write_state({})
+                store.board_store().write_state({})
 
 
 # Nothing a test does may end the test process: an os._exit, a signal to itself or a kill of its own process id would
