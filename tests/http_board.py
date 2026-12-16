@@ -66,12 +66,16 @@ class HTTPBoard(unittest.TestCase):
                                 "driver": "board", "cwd": str(self.data), "hold": {"by": "user", "why": "test hold"}}
                             for tid, title in (("ORCH", "orchestrator"), ("T5", "the work"), ("T6", "other work"))},
                 "messages": [], "permissions": []}
+        self.prepare_seed(seed)
         self.proc.stdin.write(json.dumps(seed) + "\n")
         self.proc.stdin.flush()
         self.port = json.loads(self.proc.stdout.readline())["port"]
         self.origin = f"http://127.0.0.1:{self.port}"
         headers, _ = self.request("/login", expected=303, auth=False)
         self.cookie = headers["Set-Cookie"].split(";", 1)[0]
+
+    def prepare_seed(self, seed):
+        """Subclasses provide initial persisted scenario state before the server starts."""
 
     def process(self, code, *args):
         proc = subprocess.Popen([sys.executable, "-B", "-I", "-u", "-c", code, *args], env=self.env,
@@ -131,7 +135,6 @@ class HTTPBoard(unittest.TestCase):
 
     def snapshot(self):
         # Read the authoritative database in a fresh process, never the compatibility cache.
-        self.command(op="flush")
         code = ('import json,sys; sys.path.insert(0,sys.argv[1]); from board.db import SqliteBoardStore; '
                 'from pathlib import Path; print(json.dumps(SqliteBoardStore(Path(sys.argv[2])).read_state()))')
         result = subprocess.run([sys.executable, "-B", "-I", "-c", code, str(ROOT), str(self.data / "board.db")],
