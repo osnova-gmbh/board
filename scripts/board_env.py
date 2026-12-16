@@ -267,13 +267,32 @@ def _proc_listening_pids(port: int) -> list[int]:
 
 def _listening_pids(port: int) -> list[int]:
     if os.name == "nt":
+        suffix = f":{int(port)}"
+        try:
+            r = subprocess.run(["netstat", "-ano"], capture_output=True, text=True,
+                               timeout=10, creationflags=_creationflags())
+            if r.returncode == 0:
+                pids: set[int] = set()
+                for line in (r.stdout or "").splitlines():
+                    parts = line.split()
+                    if (
+                        len(parts) >= 5
+                        and parts[0].upper() == "TCP"
+                        and parts[1].endswith(suffix)
+                        and parts[3].upper() == "LISTENING"
+                        and parts[4].isdigit()
+                    ):
+                        pids.add(int(parts[4]))
+                return sorted(pids)
+        except (OSError, subprocess.SubprocessError):
+            pass
         ps = (
             f"Get-NetTCPConnection -LocalPort {int(port)} -State Listen -ErrorAction SilentlyContinue "
             "| Select-Object -ExpandProperty OwningProcess -Unique"
         )
         r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
                            timeout=15, creationflags=_creationflags())
-        return [int(x) for x in (r.stdout or "").split() if x.strip().isdigit()]
+        return sorted({int(x) for x in (r.stdout or "").split() if x.strip().isdigit()})
     if shutil.which("lsof"):
         r = subprocess.run(["lsof", "-tiTCP:" + str(int(port)), "-sTCP:LISTEN"], capture_output=True, text=True,
                            timeout=15)
@@ -627,24 +646,25 @@ def promote(
     new_main = _git_ok(main_dir, "rev-parse", "--verify", "HEAD^{commit}")
 
     restart_note = "none"
-    main_port = env_port(main_dir)
-    main_pids = _listening_pids(main_port)
-    if restart and main_pids:
-        ps_script = main_dir / "scripts" / "restart-when-idle.ps1"
-        if os.name == "nt" and ps_script.is_file():
-            ps_env = _scrubbed_env(main_dir, port=main_port, data_dir=env_data(main_dir))
-            subprocess.Popen(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_script), "-OldPid", str(main_pids[0])],
-                cwd=str(main_dir),
-                env=ps_env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=_creationflags(detached=True),
-            )
-            restart_note = f"scheduled-idle-restart (pid {main_pids[0]})"
-        else:
-            restart_note = "running; restart from Board Settings menu when idle"
+    if restart:
+        main_port = env_port(main_dir)
+        main_pids = _listening_pids(main_port)
+        if main_pids:
+            ps_script = main_dir / "scripts" / "restart-when-idle.ps1"
+            if os.name == "nt" and ps_script.is_file():
+                ps_env = _scrubbed_env(main_dir, port=main_port, data_dir=env_data(main_dir))
+                subprocess.Popen(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps_script), "-OldPid", str(main_pids[0])],
+                    cwd=str(main_dir),
+                    env=ps_env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=_creationflags(detached=True),
+                )
+                restart_note = f"scheduled-idle-restart (pid {main_pids[0]})"
+            else:
+                restart_note = "running; restart from Board Settings menu when idle"
 
     return {
         "status": "promoted" if old_main != new_main else "current",

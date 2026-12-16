@@ -40,6 +40,9 @@ class Reconnect(unittest.TestCase):
                     "environment": "saved-env", "text": "work", "stop_file": str(self.folder / "stop"),
                     "request_guard": str(cloudturns.guard(self.tid)), "thread": self.tid, "message": "m1", "run": "r1"}
         self.addCleanup(lambda: shutil.rmtree(cloudturns.guard(self.tid), ignore_errors=True))
+        p = mock.patch.object(cloudobserve.summaries, "summarize_then_settle")
+        self.mock_summarize = p.start()
+        self.addCleanup(p.stop)
 
     def _clear_active_guard(self):
         th = hashlib.sha256(self.tid.encode()).hexdigest()
@@ -702,6 +705,36 @@ class Reconnect(unittest.TestCase):
         self.assertEqual(self.msg["state"], "answered")
         self.assertIn("DONE: fixed mobile nav", self.msg["answer"])
         self.assertFalse(cloudturns.has_guard(path))
+
+    def test_collected_answer_triggers_summary(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, client_message="cli-sum-1")
+        self.msg.update(text="Check status", ref="sum12345")
+        self.thread["runId"] = "r1"
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "turn-sum", "status": "completed"}, "items": [
+                {"turnId": "turn-sum", "item": {"type": "userMessage", "text": "Check status\n\n(message sum12345: begin your reply)"}},
+                {"turnId": "turn-sum", "item": {"type": "agentMessage", "phase": "final_answer", "text": "DONE: checked\nLEFT: none\nNEEDS YOU: none\nGOAL REACHED: yes"}}]},
+        ]}
+        script = self.folder / "observe_sum_cli.py"
+        script.write_text(f"import json\nprint(json.dumps({json.dumps(result)}))\n", encoding="utf-8")
+        if os.name == "nt":
+            shim = self.folder / "observe_sum_cli.cmd"
+            shim.write_text(f'@"{sys.executable}" -I "{script}" %*\r\n', encoding="utf-8")
+        else:
+            shim = self.folder / "observe_sum_cli"
+            shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{script}" "$@"\n', encoding="utf-8")
+            shim.chmod(0o755)
+        self.mock_summarize.reset_mock()
+        cloudobserve.observe(self.tid, str(shim))
+        for _ in range(50):
+            if self.mock_summarize.called:
+                break
+            import time
+            time.sleep(0.02)
+        self.assertTrue(self.msg.get("summarizing"))
+        self.mock_summarize.assert_called_once_with(self.msg)
 
     def test_keep_orch_buttons_on_finished_message_never_blocks_cloudobserve_flush(self):
         from board import db as board_db

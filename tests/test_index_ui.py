@@ -1021,6 +1021,24 @@ class WhoDecides(unittest.TestCase):
         self.assertIn("Spend unknown", rendered)
         self.assertIn("1/2 runs measured", rendered)
 
+    def test_usage_component_rounds_large_tokens_and_spend(self):
+        component = func("usageHtml")
+        data = {"note": "Estimates", "engines": [
+            {"engine": "codex", "runs": 10, "measured_runs": 10, "tokens": 1000000028,
+             "spend_runs": 10, "estimated_spend": 183.42, "tracking": "subscription"},
+            {"engine": "claude", "runs": 5, "measured_runs": 5, "tokens": 183400000,
+             "spend_runs": 5, "estimated_spend": 1240.0, "tracking": "subscription"},
+            {"engine": "pi", "runs": 2, "measured_runs": 2, "tokens": 18200000,
+             "spend_runs": 2, "estimated_spend": 2.45, "tracking": "paid"},
+        ]}
+        rendered = run(component + "\nconsole.log(JSON.stringify(usageHtml(" + json.dumps(data) + "))); ")
+        self.assertIn("1.0B tokens", rendered)
+        self.assertIn("$183 estimated", rendered)
+        self.assertIn("183M tokens", rendered)
+        self.assertIn("$1.2K estimated", rendered)
+        self.assertIn("18M tokens", rendered)
+        self.assertIn("$2.45 estimated", rendered)
+
 
 @unittest.skipUnless(NODE, "node is not installed")
 class PanelAndServerAgree(unittest.TestCase):
