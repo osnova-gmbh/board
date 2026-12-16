@@ -10,6 +10,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import textwrap
 from typing import Any
 
@@ -95,52 +96,54 @@ def test_verify_and_install_key_rejects_additional_signing_keys(tmp_path: Path) 
     fn_def = script_text[start:end]
 
     def make_gpg_key(name: str) -> tuple[str, Path]:
-        home = tmp_path / f"gnupg_{name}"
-        home.mkdir(mode=0o700)
-        subprocess.run(
-            [
-                "gpg",
-                "--homedir",
-                str(home),
-                "--batch",
-                "--passphrase",
-                "",
-                "--quick-generate-key",
-                f"{name} <{name}@example.test>",
-                "default",
-                "default",
-                "never",
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        colons = subprocess.run(
-            ["gpg", "--homedir", str(home), "--list-keys", "--with-colons"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        fpr = ""
-        want = False
-        for line in colons.splitlines():
-            parts = line.split(":")
-            if parts[0] == "pub":
-                want = True
-            elif parts[0] == "sub":
-                want = False
-            elif parts[0] == "fpr" and want:
-                fpr = parts[9]
-                break
-        assert len(fpr) == 40
-        out = tmp_path / f"{name}.asc"
-        exported = subprocess.run(
-            ["gpg", "--homedir", str(home), "--armor", "--export", fpr],
-            check=True,
-            capture_output=True,
-        ).stdout
-        out.write_bytes(exported)
-        return fpr, out
+        # Keep the GnuPG homedir short so S.gpg-agent.extra stays under Linux's 108-byte AF_UNIX limit under xdist.
+        with tempfile.TemporaryDirectory(prefix=f"gpg-{name[:3]}-") as raw_home:
+            home = Path(raw_home)
+            home.chmod(0o700)
+            subprocess.run(
+                [
+                    "gpg",
+                    "--homedir",
+                    str(home),
+                    "--batch",
+                    "--passphrase",
+                    "",
+                    "--quick-generate-key",
+                    f"{name} <{name}@example.test>",
+                    "default",
+                    "default",
+                    "never",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            colons = subprocess.run(
+                ["gpg", "--homedir", str(home), "--list-keys", "--with-colons"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+            fpr = ""
+            want = False
+            for line in colons.splitlines():
+                parts = line.split(":")
+                if parts[0] == "pub":
+                    want = True
+                elif parts[0] == "sub":
+                    want = False
+                elif parts[0] == "fpr" and want:
+                    fpr = parts[9]
+                    break
+            assert len(fpr) == 40
+            out = tmp_path / f"{name}.asc"
+            exported = subprocess.run(
+                ["gpg", "--homedir", str(home), "--armor", "--export", fpr],
+                check=True,
+                capture_output=True,
+            ).stdout
+            out.write_bytes(exported)
+            return fpr, out
 
     good_fpr, good_asc = make_gpg_key("vendor")
     rogue_fpr, rogue_asc = make_gpg_key("attacker")

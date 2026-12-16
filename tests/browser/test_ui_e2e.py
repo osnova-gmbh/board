@@ -8,8 +8,10 @@ import statistics
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterable
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -38,13 +40,13 @@ def test_manifest_revision_without_git_metadata(tmp_path):
     assert checkout_revision(tmp_path) == "unknown"
 
 
-def _update_manifest(updater):
+def _update_manifest(updater: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
     """Cross-process locked, atomic read-modify-write for OUT/manifest.json under pytest-xdist."""
     OUT.mkdir(parents=True, exist_ok=True)
     lock_path = OUT / ".manifest.lock"
     manifest_path = OUT / "manifest.json"
     with lock_path.open("a+b") as lock_file:
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
             lock_file.seek(0)
             msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
@@ -52,21 +54,25 @@ def _update_manifest(updater):
             import fcntl
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+            manifest: dict[str, Any] = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
             updater(manifest)
             tmp = OUT / f"manifest.{os.getpid()}.tmp"
             tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
             os.replace(tmp, manifest_path)
             return manifest
         finally:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 lock_file.seek(0)
                 msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
-def _merge_manifest_media(manifest, screenshots=(), videos=()):
+def _merge_manifest_media(
+    manifest: dict[str, Any],
+    screenshots: Iterable[dict[str, Any]] = (),
+    videos: Iterable[str] = (),
+) -> None:
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     if videos:
@@ -525,7 +531,7 @@ def test_board(tmp_path):
     assert any(e["metric"] == "ssePayloadKB" and e["value"] > 0 for e in events)
     assert any(e["metric"] == "statsLatencyMs" and e["phase"] == "warm" for e in events)
     (OUT / "cold-load.jsonl").write_text("".join(json.dumps(s)+"\n" for s in samples), encoding="utf-8")
-    def _save_board_manifest(manifest):
+    def _save_board_manifest(manifest: dict[str, Any]) -> None:
         _merge_manifest_media(manifest, screenshots=screenshots, videos=videos)
         manifest["timings_ms"] = {"cold_load_samples": timings, "cold_load_median": median, "stats_warm": warm}
         manifest["payload_bytes"] = {"state_gzip": state_size, "initial_sse": size}
@@ -744,7 +750,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
     revision = checkout_revision()
     video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
 
-    def _save_settings_manifest(manifest):
+    def _save_settings_manifest(manifest: dict[str, Any]) -> None:
         _merge_manifest_media(manifest, screenshots=screenshots, videos=(video_rel,))
         manifest.setdefault("settings_verification", {})[str(viewport_width)] = {
             "revision": revision, "url": url,
