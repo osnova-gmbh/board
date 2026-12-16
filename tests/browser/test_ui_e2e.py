@@ -2188,6 +2188,9 @@ def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, hei
             {"id": "m1", "thread": tid, "at": "2026-12-16T14:50:00Z", "answeredAt": "2026-12-16T14:51:00Z",
              "state": "answered", "text": "Fix the panel layout", "answer": "Applied first pass.\nDONE: First pass\nLEFT: Verify\nNEEDS YOU: none\nGOAL REACHED: no",
              "title": "First pass", "subtitle": "Ready", "summary": "Applied first pass."},
+            {"id": "order", "thread": tid, "at": "2026-12-16T14:51:00Z", "answeredAt": "2026-12-16T14:52:00Z",
+             "state": "answered", "from_agent": True, "decider": "orchestrator", "ref": "ord999",
+             "text": "Orchestrator: INTERNAL ORDER", "answer": "Checked the layout."},
             {"id": "m2", "thread": tid, "at": "2026-12-16T14:52:00Z", "answeredAt": "2026-12-16T14:53:00Z",
              "state": "answered", "by_orch": True, "decider": "engine", "orch_kind": "continue", "ref": "dec999",
              "text": "Decision: INTERNAL KITCHEN PROMPT MUST NOT APPEAR IN PANEL",
@@ -2210,6 +2213,10 @@ def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, hei
         expect(page.locator("#conv")).to_contain_text("Cleaned internal noise.")
         expect(page.locator("#conv")).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
         expect(page.locator("#conv")).not_to_contain_text("decision engine")
+        expect(page.locator("#conv")).not_to_contain_text("INTERNAL ORDER")
+        expect(page.locator("#conv")).to_contain_text("Checked the layout.")
+        expect(page.locator("#conv")).not_to_contain_text("ord999")
+        expect(page.locator("#conv")).not_to_contain_text("dec999")
         expect(page.locator("#conv")).not_to_contain_text("Independent quality review (14:54)")
         page.screenshot(path=str(OUT / f"kitchen-hidden-chat-{width}.png"))
 
@@ -2221,5 +2228,9 @@ def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, hei
         expect(hist).to_contain_text("Fix the panel layout")
         expect(hist).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
         expect(hist).not_to_contain_text("decision engine")
+        expect(hist).not_to_contain_text("INTERNAL ORDER")
+        expect(hist).to_contain_text("Checked the layout.")
+        expect(hist).not_to_contain_text("ord999")
+        expect(hist).not_to_contain_text("dec999")
         page.screenshot(path=str(OUT / f"kitchen-hidden-screens-{width}.png"))
         browser.close()
