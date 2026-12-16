@@ -1394,11 +1394,16 @@ def test_full_history_phone(tmp_path):
         page.goto('/#' + tid)
         page.reload()
         timeline = page.locator(f'[data-history="{tid}"]').first
+        # The history is folded under the card's answer; it opens on request, never as a wall of text.
+        earlier = page.locator(f'details[data-full="scr-hist:{tid}"]').first
+        expect(earlier).not_to_have_attribute("open", "")
+        expect(timeline).to_be_hidden()
+        earlier.locator('summary').click()
         expect(timeline).to_contain_text('History question 54')
         for _ in range(8):
             if timeline.locator('[data-history-id="h000"]').count():
                 break
-            sc = timeline.locator('..')
+            sc = timeline.locator('xpath=ancestor::div[contains(@class,"scr-scroll")]')
             sc.evaluate('(el) => { el.scrollTop=el.scrollHeight; el.dispatchEvent(new Event("scroll")); }')
             page.wait_for_timeout(200)
         expect(timeline).to_contain_text('History question 0')
