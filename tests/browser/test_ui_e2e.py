@@ -1257,7 +1257,10 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator(".panel").evaluate("el=>el.scrollIntoView({block:'start'})")
             shot("permission-chat")
             contrast(".perm,.perm code,.md-code,#msg,.full-cp .cp")
-            page.locator('#conv .flink[data-fpath="theme-notes.md"]').click()
+            with page.expect_response("**/api/file?*", timeout=30000) as opened_file:
+                page.locator('#conv .flink[data-fpath="theme-notes.md"]').click()
+            assert opened_file.value.ok, opened_file.value.status
+            opened_file.value.finished()
             expect(page.locator("#fv")).to_be_visible()
             expect(page.locator(".fv-md h2")).to_have_text("Export review")
             shot("file-reader")
