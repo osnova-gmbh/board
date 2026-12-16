@@ -259,7 +259,7 @@ def test_windows_owner_access_fast_path_and_caching(tmp_path: Path) -> None:
         posix_check = f"""
         agents._OWNER_ACCESS_CACHE.clear()
         assert agents.owner_access({str(fast_dir)!r}) is True
-        key = os.path.normcase(os.path.abspath({str(fast_dir)!r}))
+        key = (os.path.normcase(str(pathlib.Path({str(fast_dir)!r}).resolve())), agents.user_sid())
         assert key in agents._OWNER_ACCESS_CACHE and agents._OWNER_ACCESS_CACHE[key][1] is True
         assert agents.owner_access({str(fast_dir)!r}) is True
         """
