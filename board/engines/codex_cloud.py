@@ -11,6 +11,20 @@ from .. import agents, cloudturns, config, store
 from .base import RunContext, RunPlan
 
 
+def check_login() -> None:
+    """Warn once per Board launch. Other credential stores may still work."""
+    home = pathlib.Path(os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex")
+    try:
+        tokens = json.loads((home / "auth.json").read_text(encoding="utf-8")).get("tokens") or {}
+        if tokens.get("account_id"):
+            return
+    except (OSError, ValueError, AttributeError):
+        pass
+    reason = "Codex Cloud history may be unavailable: missing ChatGPT account ID. Refresh the subscription login."
+    print(reason, file=sys.stderr, flush=True)
+    store.log_decision({"decision": "native-auth-account-id-missing", "reason": reason})
+
+
 def executable() -> str:
     """The cloud-only client, when installed, never changes agents.find_codex() for local sessions."""
     selected = os.environ.get("BOARD_CODEX_CLOUD") or config.setting("codex_cloud_executable", "")

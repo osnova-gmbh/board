@@ -179,6 +179,8 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
     if (not isinstance(record, dict) or record.get("thread") != tid or record.get("provider") != "codex"
             or not expected_run or record.get("run") != expected_run):
         return "the unresolved request changed or has no matching receipt"
+    if record.get("status") == "refused-active":
+        return "the instruction is queued for delivery, not an uncertain submission"
     pid = record.get("watcher_pid") or (t.get("pid") if t.get("runId") == expected_run else None)
     if not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or runs.pid_alive(pid):
         return "the local watcher must be verifiably gone before local abandonment"
@@ -257,11 +259,11 @@ def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
         return None  # older run configs and standalone relay callers
     path = pathlib.Path(cfg["request_guard"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    if seen(path, str(cfg.get("message") or "")):
+    if retired(path, str(cfg.get("run") or "")) or seen(path, str(cfg.get("message") or "")):
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     path.mkdir()  # FileExistsError: another run owns this thread, even if its watcher died
     # Completion can race the first archive check and release the guard just before mkdir.
-    if seen(path, str(cfg.get("message") or "")):
+    if retired(path, str(cfg.get("run") or "")) or seen(path, str(cfg.get("message") or "")):
         path.rmdir()
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     record = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
