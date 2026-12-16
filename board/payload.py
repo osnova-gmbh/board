@@ -196,6 +196,10 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
                                      "last": r.get("last") if isinstance(r.get("last"), dict) else None}
     emitted_messages: list[dict[str, Any]] = []
     if db_loaded is None and only_tid is None and tabs is None:
+        for tid_o, ms_o in by.items():
+            if tid_o not in raw_threads:
+                idx_o = kept(ms_o, tid_o, limit=2 if lazy else None)
+                kept_msgs_by_tid[tid_o] = [ms_o[i] for i in idx_o]
         kept_ids = {id(m) for ms_list in kept_msgs_by_tid.values() for m in ms_list}
         emitted_messages = [_msg(m) for m in messages if isinstance(m, dict) and id(m) in kept_ids]
     else:

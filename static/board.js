@@ -690,12 +690,13 @@
       const d=await r.json();
       const t=(d.threads||{})[tid];
       if(!t) return;
+      const wasMissing=!(S.threads&&tid in S.threads)||Boolean(S.threads[tid]&&S.threads[tid].lazyStub);
       const byM=new Map((S.messages||[]).map(x=>[String(x.id),x]));
       (d.messages||[]).forEach(x=>byM.set(String(x.id),x));
       const byP=new Map((S.permissions||[]).map(x=>[String(x.id),x]));
       (d.permissions||[]).forEach(x=>byP.set(String(x.id),x));
       S={...S, threads:{...(S.threads||{}),[tid]:t}, messages:[...byM.values()], permissions:[...byP.values()], ...(d.tabCounts?{tabCounts:d.tabCounts}:{})};
-      if(view==="screens"&&(sel===tid||scrPin===tid)) scrFresh=true;
+      if(wasMissing&&view==="screens"&&(sel===tid||scrPin===tid)) scrFresh=true;
     }catch(_){} finally{ hydrating.delete(tid); render(); }
   }
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
@@ -2321,11 +2322,11 @@
     if(Array.isArray(d.messages)) return {threads:d.threads||{},messages:d.messages,permissions:d.permissions||[],alwaysAllowed:d.alwaysAllowed||{},batches:d.batches||{},...(d.tabCounts?{tabCounts:d.tabCounts}:{})};
     let out={...S};
     if(d.threads){ const th={...S.threads}; Object.entries(d.threads.set||{}).forEach(([k,v])=>{ th[k]=v; });
-      const keepSel=new Set([typeof sel!=="undefined"?sel:"",typeof scrPin!=="undefined"?scrPin:""].filter(Boolean));
+      const keepSel=new Set(typeof view!=="undefined"&&view==="chat"&&typeof sel!=="undefined"&&sel?[sel]:[]);
       (d.threads.del||[]).forEach(k=>{ if(!keepSel.has(k)) delete th[k]; }); out.threads=th;
       if(typeof loadedTabs!=="undefined"&&(d.threads.del||[]).length&&(loadedTabs.has("done")||loadedTabs.has("all"))){ loadedTabs.delete("done"); loadedTabs.delete("all"); } }
     for(const k of ["messages","permissions"]){ const p=d[k]; if(!p) continue;
-      const keepSel=new Set([typeof sel!=="undefined"?sel:"",typeof scrPin!=="undefined"?scrPin:""].filter(Boolean));
+      const keepSel=new Set(typeof view!=="undefined"&&view==="chat"&&typeof sel!=="undefined"&&sel?[sel]:[]);
       const delKeep=d.threads&&Array.isArray(d.threads.del)?new Set(d.threads.del.filter(id=>keepSel.has(id))):null;
       const by=new Map((S[k]||[]).map(x=>[String(x.id),x])), added=[];
       (p.set||[]).forEach(x=>{ const i=String(x.id); if(!by.has(i)) added.push(i); by.set(i,x); });
@@ -2357,8 +2358,7 @@
       if(d.full&&(filter==="done"||filter==="all")) ensureTabLoaded(filter);
       if(!d.full&&d.threads&&(d.threads.del||[]).length){
         if(filter==="done"||filter==="all") ensureTabLoaded(filter);
-        if(sel&&d.threads.del.includes(sel)) hydrateThread(sel);
-        if(scrPin&&scrPin!==sel&&d.threads.del.includes(scrPin)) hydrateThread(scrPin);
+        if(view==="chat"&&sel&&d.threads.del.includes(sel)) hydrateThread(sel);
       }
       if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^T\d+$/.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first) render(); else renderSoon(); };
