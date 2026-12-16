@@ -18,7 +18,8 @@ class Persistence(BoardCase):
         self.path = self.data / "state.json"
 
     def disk_state(self):
-        return json.loads(self.path.read_text(encoding="utf-8"))
+        from board.db import SqliteBoardStore
+        return SqliteBoardStore(self.data / "board.db").read_state()
 
     def test_round_trip(self):
         self.store.state.update(permissions=[dict(id="p", thread="T", state="allowed")],
@@ -31,6 +32,8 @@ class Persistence(BoardCase):
     def test_newest_valid_sibling(self):
         self.store.save_and_push()
         old = self.disk_state()
+        (self.data / "board.db").unlink()
+        self.path.write_text(json.dumps(old), encoding="utf-8")
         pending = self.data / "state.pending.json"
         new = dict(old, messages=[])
         pending.write_text(json.dumps(new), encoding="utf-8")
@@ -56,6 +59,33 @@ class Persistence(BoardCase):
                          {"thread": "T", "ccid": "old", "messages": self.history})
         self.assertEqual(self.disk_state()["messages"], [other])
         self.assertEqual(self.store.load()["messages"], [other])
+
+    def test_message_history_is_absent_from_compact_cache(self):
+        from test_board_db import fixture_state
+        self.store.state = fixture_state()
+        full = json.dumps(self.store.state)
+        self.store.flush()
+        cache = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("messages", json.loads(cache))
+        self.assertLess(len(cache), len(full) * .2)
+        self.assertEqual(self.store.load(), self.store.state)
+
+    def test_database_commit_survives_death_before_cache_write(self):
+        self.store.save_and_push()
+        before = self.disk_state()
+        self.store.state["messages"].append(dict(id="new", thread="T", state="queued", text="durable"))
+        with patch.object(self.store, "_place", side_effect=RuntimeError("power loss")):
+            with self.assertRaises(RuntimeError):
+                self.store.flush()
+        self.assertEqual(self.store.load(), self.store.state)
+        self.assertNotEqual(self.store.load(), before)
+        self.assertEqual(json.loads((self.data / "state.pre-sqlite.json").read_text(encoding="utf-8")), before)
+
+    def test_compact_cache_without_database_fails_closed(self):
+        self.store.save_and_push()
+        (self.data / "board.db").unlink()
+        with self.assertRaisesRegex(RuntimeError, "requires board.db"):
+            self.store.load()
 
     def test_decisions_across_month_boundary(self):
         def read(name):

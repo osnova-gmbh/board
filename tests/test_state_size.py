@@ -46,7 +46,8 @@ class LiveText(unittest.TestCase):
         self.assertEqual(sent["a"]["live"], "x")
         from board import payload
         self.assertEqual(payload._msg(store.state["messages"][1]).get("live"), "x")   # b, should the page get it
-        self.assertEqual(config.STATE_FILE.read_text(encoding="utf-8"), json.dumps(store.state))
+        self.assertEqual(store.load(), store.state)
+        self.assertNotIn("messages", json.loads(config.STATE_FILE.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":
