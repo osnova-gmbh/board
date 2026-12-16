@@ -1199,7 +1199,7 @@ class Screens(unittest.TestCase):
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join(["const fetched={}, olderAutoTried=new Set(); let view=\"chat\",scrPin=null,sel=null;", func("threadMsgs"), const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
-                      const("scrSnoozedAway"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
+                      const("scrSnoozedAway"), const("scrHidden"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), func("scrButtons"), const("scrStart")])
 
@@ -1342,6 +1342,20 @@ class Screens(unittest.TestCase):
         got = page_run(f"S.threads={json.dumps(th)}; threads=Object.values(S.threads);"
                        "console.log(JSON.stringify(resumableHeld().map(t=>t.id)));")
         self.assertEqual(got, ["user"])
+
+    def test_snoozed_questions_and_permissions_stay_out_of_screens(self):
+        got = self.ask(self.state() +
+            "S.threads.Z1={id:'Z1',title:'snoozed question',status:'need',run:'idle',driver:'board',updated:'2026-01-02T20:00:00Z',"
+            "snoozeUntil:'2999-01-01T08:00:00Z',needs:'pick one',options:[{label:'go',text:'go on',rec:true}]};"
+            "S.threads.Z2={id:'Z2',title:'snoozed and working',status:'need',run:'running',driver:'board',updated:'2026-01-02T21:00:00Z',"
+            "snoozeUntil:'2999-01-01T08:00:00Z'};"
+            "S.permissions.push({id:'p2',thread:'Z3',tool:'Bash',input:{command:'ls'},at:'2026-01-02T22:00:00Z',state:'waiting'});"
+            "S.threads.Z3={id:'Z3',title:'snoozed card',status:'working',run:'running',driver:'board',updated:'2026-01-02T22:00:00Z',"
+            "snoozeUntil:'2999-01-01T08:00:00Z'};"
+            f"const f={self.feed()};"
+            "console.log(JSON.stringify(f.map(s=>s.tid)));")
+        self.assertEqual(got[0], "ORCH")
+        self.assertTrue(set(got).isdisjoint({"Z1", "Z2", "Z3"}))
 
     def test_snoozed_threads_are_excluded_even_from_seen_and_pin(self):
         got = self.ask(self.state() +
@@ -1939,7 +1953,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             "const setTimeout=()=>{};",
             "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
             f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'{run_state}'}}}};",
-            const("scrSnoozedAway"), const("scrNeeds"), afunc("send"),
+            const("scrSnoozedAway"), const("scrHidden"), const("scrNeeds"), afunc("send"),
             "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
         ])
         return run(body)

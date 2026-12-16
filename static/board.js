@@ -95,7 +95,7 @@
     return `<div class="row-park clamp"><b>${rep?"kept open by its report"+(own?":":""):own?"waits for:":"waiting"}</b>${own||!rep?" "+esc(own||parkNote(t)):""}</div>`
       +(small?`<div class="row-since clamp"${said?` title="${esc(said)}"`:""}>${esc(small)}</div>`:""); };
   // a snooze that runs out brings the thread back without a reload
-  let snoozeSeen=""; setInterval(()=>{ const k=threads.map(t=>snoozed(t)?"1":"0").join(""); if(k!==snoozeSeen){ snoozeSeen=k; renderTable(); } },30000);
+  let snoozeSeen=""; setInterval(()=>{ const k=threads.map(t=>snoozed(t)?"1":"0").join(""); if(k!==snoozeSeen){ snoozeSeen=k; renderTable(); scrRender(true); } },30000);
   // live view: only the last few lines of what the agent is doing; strip raw PowerShell wrapper paths so ORCH stays readable
   const cleanDoing=s=>{ s=String(s||"").replace(/^running:\s*/i,"").trim();
     if(/["']?[A-Za-z]:\\[^"']*?(?:pwsh|powershell)(?:\.exe)?["']?\s+-NoProfile/i.test(s)) return "running PowerShell check…";
@@ -1716,7 +1716,8 @@
   // a thread on hold is no card: it waits for what its hold says, not for an answer of yours (heldByYou)
   // Optimistically hide a thread as soon as its snooze is requested.
   const scrSnoozedAway=new Set();
-  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&!snoozed(t)&&!scrSnoozedAway.has(t.id)&&tabOf(t)==="need";
+  const scrHidden=t=>snoozed(t)||scrSnoozedAway.has(t.id);
+  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&!scrHidden(t)&&tabOf(t)==="need";
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
@@ -1785,7 +1786,7 @@
   function scrFeed(list,done,seen,keep,pin){
     // Once the server confirms the snooze, its timestamp owns expiry and wake-up.
     list.forEach(t=>{ if(snoozed(t)) scrSnoozedAway.delete(t.id); });
-    const excluded=new Set(list.filter(t=>snoozed(t)||scrSnoozedAway.has(t.id)).map(t=>t.id));
+    const excluded=new Set(list.filter(scrHidden).map(t=>t.id));
     for(const [key,s] of seen) if(excluded.has(s.tid)){ seen.delete(key); done.delete(key); }
     const live=new Set();
     list.filter(scrNeeds).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
@@ -1873,8 +1874,9 @@
     const on=view==="screens"; box.hidden=!on; $("scr-actions").hidden=!on; document.body.classList.toggle("in-screens",on);
     // the panel's own key: an icon, always called "screens"; pressed while the screens show
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
+    for(const id of scrSnoozedAway) if(snoozed(S.threads[id])) scrSnoozedAway.delete(id);
     if(!on) return;
-    if(!force&&!scrFresh&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
+    if(!force&&!scrFresh&&!scrList.some(s=>S.threads[s.tid]&&scrHidden(S.threads[s.tid]))&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
     const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
     // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
     // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)

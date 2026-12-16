@@ -1185,3 +1185,64 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
         expect(feed.locator('[data-scr-open="T2"], [data-scr-open="T3"]')).to_have_count(0)
         assert not errors, errors
         browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_snoozed_screens(tmp_path, width):
+    build(tmp_path)
+    OUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        opts = {"record_video_dir": str(OUT)} if os.getenv("BOARD_RECORD_UAT") == "1" else {}
+        ctx = browser.new_context(viewport={"width": width, "height": 900}, **opts)
+        page = ctx.new_page()
+
+        def screens():
+            toggle = page.locator("#panel-view")
+            expect(toggle).to_be_visible()
+            if toggle.get_attribute("data-view") == "screens":
+                toggle.click()
+            expect(page.locator("#scr-feed")).to_be_visible()
+
+        try:
+            with server(tmp_path) as (url, _):
+                page.goto(url + "/#ORCH")
+                screens()
+                feed = page.locator("#scr-feed")
+                feed.press("Home")
+                feed.press("ArrowRight")
+                tid = feed.locator("[data-scr-open]").nth(1).get_attribute("data-scr-open")
+                card = feed.locator(f'[data-scr-open="{tid}"]')
+                table = ctx.new_page()
+                table.goto(url)
+                table.locator('[data-f="need"]').click()
+                table.locator(f'[data-snooze-open="{tid}"]').click()
+                with table.expect_response("**/api/snooze") as response:
+                    table.locator(f'[data-snooze][data-thread="{tid}"]').first.click()
+                assert response.value.json()["until"]
+                table.close()
+                expect(card).to_have_count(0)
+                page.reload()
+                screens()
+                expect(feed.locator("[data-scr-open]").nth(1)).to_be_attached()
+                feed.press("End")
+                expect(card).to_have_count(0)
+                page.wait_for_function("""() => {
+                    const feed = document.getElementById("scr-feed");
+                    return Math.abs(feed.scrollLeft - feed.children[feed.children.length - 1].offsetLeft) < 2;
+                }""")
+                capture(page, [], f"snooze-{width}.png", "screens")
+            with server(tmp_path, reset=False) as (url, _):
+                page.goto(url + "/#ORCH")
+                screens()
+                assert page.request.get(url + "/api/state").json()["threads"][tid]["snoozeUntil"]
+                expect(card).to_have_count(0)
+                table = ctx.new_page()
+                table.goto(url)
+                table.locator('[data-f="waiting"]').click()
+                table.locator(f'[data-snooze-open="{tid}"]').click()
+                table.locator(f'[data-snooze="0"][data-thread="{tid}"]').click()
+                expect(card).to_have_count(1)
+        finally:
+            ctx.close()
+            browser.close()
