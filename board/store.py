@@ -37,33 +37,23 @@ def _journal():
 
 
 _checkpoint_threads: set[str] = set()
-_last_entry = 0
 
 
-def record_send(msg, before, thread):
-    """One durable file per admission. Keep just the thread changes needed to replay it."""
-    global _last_entry
-    folder = _journal()
-    folder.mkdir(exist_ok=True)
-    _last_entry = max(time.time_ns(), _last_entry + 1)
-    path = folder / f"{_last_entry:020}-{msg['id']}.json"
-    tmp = path.with_suffix(".tmp")
+def record_send(repository: BoardStore, seq: int, msg, before, thread, receipt):
+    """Commit the admission receipt and restart patch in one transaction."""
     data = {"message": msg, "set": {k: v for k, v in thread.items() if k not in before or v != before[k]},
             "remove": list(before.keys() - thread.keys())}
     if msg["thread"] not in _checkpoint_threads:
         # A newly created thread may itself still be waiting for its first snapshot.
         data["newThread"] = thread
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f)
-        f.flush()
-        os.fsync(f.fileno())
-    tmp.replace(path)
+    repository.enqueue(seq, data, receipt)
 
 
 def _recover(got):
     seen = {m.get("id") for m in got["messages"] if isinstance(m, dict)}
-    for path in sorted(_journal().glob("*.json")):
-        entry = json.loads(path.read_text(encoding="utf-8"))
+    # Phase 1 journals precede every inbox admission.
+    entries = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(_journal().glob("*.json"))]
+    for entry in entries + board_store().recover_queue():
         msg = entry["message"]
         if msg["id"] in seen:
             continue

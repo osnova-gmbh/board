@@ -63,6 +63,10 @@ def orch_call(path, body):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # These tests disable snapshots. Give each fresh in-memory board its own durable inbox too.
+        data = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.addCleanup(setattr, config, "STATE_FILE", config.STATE_FILE)
+        config.STATE_FILE = data / "state.json"
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
