@@ -1353,8 +1353,10 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Work threads location", exact=True)).to_have_value("local")
         expect(page.get_by_label("Orchestrator (ORCH) location", exact=True)).to_have_value("cloud")
 
-        # 2. Decisions tab: 3-button preset selector switches granular settings and persists across reload.
+        # 2. Decisions tab: dual-selector labels + 3-button preset selector + customized-preset highlight clearing.
         page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator("#settings-decisions")).to_contain_text("Quick mode (policy + auto-accept + delays)")
+        expect(page.locator("#who-body")).to_contain_text("Authority rules only:")
         restrict_btn = page.locator('[data-decision-preset="restrict"]')
         approve_btn = page.locator('[data-decision-preset="approve"]')
         yolo_btn = page.locator('[data-decision-preset="yolo"]')
@@ -1378,6 +1380,18 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "true")
         expect(page.locator('input[name="who-merge-pr"][value="orchestrator"]')).to_be_checked()
 
+        # Customizing a single policy rule clears the top preset highlight immediately and across reload.
+        page.locator('input[name="who-merge-pr"][value="user"]').click()
+        expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "false")
+        expect(page.locator('[data-decision-preset="restrict"]')).to_have_attribute("aria-pressed", "false")
+        expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
+
+        page.reload()
+        open_settings()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "false")
+        expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+
         # Switch to "YOLO / Turbo"
         page.locator('[data-decision-preset="yolo"]').click()
         expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "true")
@@ -1386,14 +1400,16 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.locator('input[name="who-close-thread"][value="orchestrator"]')).to_be_checked()
         capture(page, screenshots, f"decisions-presets-{viewport_width}-yolo.png", "Decisions presets: YOLO / Turbo")
 
-        # Granular edit on top of YOLO persists independently across reload.
+        # Granular edit on top of YOLO persists independently and clears YOLO highlight immediately and after reload.
         page.locator("#setting-auto_accept_complete_after_minutes").fill("60")
         page.locator("#settings-save").click()
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
 
         page.reload()
         open_settings()
         page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
         expect(page.locator("#setting-auto_accept_complete")).to_be_checked()
         expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("60")
 

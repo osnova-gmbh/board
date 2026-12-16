@@ -157,12 +157,7 @@ def current(raw: dict[str, Any], s: dict[str, Any]) -> tuple[Any, bool]:
 def _active_decision_preset(raw: dict[str, Any]) -> str:
     """Return the active bulk Decision preset id ('restrict' | 'approve' | 'yolo'), or '' if customized."""
     pol = policy.load()
-    cur_auto = bool(raw.get("auto_accept_complete", False))
-    cur_mins = raw.get("auto_accept_complete_after_minutes", 0)
-    try:
-        cur_mins_int = int(cur_mins)
-    except (TypeError, ValueError):
-        cur_mins_int = 0
+    cat_by_key = {s["key"]: s for s in catalog()}
     for preset in DECISION_PRESETS:
         p_pol = preset["policy"]
         p_set = preset["settings"]
@@ -170,17 +165,30 @@ def _active_decision_preset(raw: dict[str, Any]) -> str:
             continue
         if (pol.get("moved") or {}) != p_pol["classes"]:
             continue
-        if cur_auto != bool(p_set["auto_accept_complete"]):
-            continue
-        if cur_mins_int != int(p_set["auto_accept_complete_after_minutes"]):
-            continue
-        return str(preset["id"])
-    saved = raw.get("decision_preset")
-    if isinstance(saved, str) and saved in DECISION_PRESET_BY_ID:
-        # Customized away from exact match; only report active when policy preset & auto-accept match.
-        p = DECISION_PRESET_BY_ID[saved]
-        if pol.get("preset") == p["policy"]["preset"] and cur_auto == bool(p["settings"]["auto_accept_complete"]):
-            return saved
+        matched = True
+        for key, expected in p_set.items():
+            item = cat_by_key.get(key)
+            if not item:
+                matched = False
+                break
+            val, _ = current(raw, item)
+            if item["type"] == "bool":
+                if bool(val) != bool(expected):
+                    matched = False
+                    break
+            elif item["type"] == "int":
+                try:
+                    if int(val) != int(expected):
+                        matched = False
+                        break
+                except (TypeError, ValueError):
+                    matched = False
+                    break
+            elif val != expected:
+                matched = False
+                break
+        if matched:
+            return str(preset["id"])
     return ""
 
 
