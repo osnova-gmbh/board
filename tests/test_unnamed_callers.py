@@ -16,6 +16,7 @@ ROUTES = [
     ("rename", "/api/threads/rename", {"thread": "T5", "title": "renamed"}),
     ("batch", "/api/threads/batch", {"threads": ["T5"], "topic": "a topic"}),
     ("review limit", "/api/threads/review-limit", {"thread": "T5", "decision": "accept", "why": "probe"}),
+    ("stats baseline", "/api/stats/baseline", {"days": 1}),
     ("repository rule", "/api/policy/repo-rules", {"action": "add", "repo": "osnova-gmbh/probe", "allow": ["admin-merge"]}),
 ]
 
