@@ -1135,10 +1135,17 @@ VERIFICATION_NON_EXECUTION = re.compile(
 VERIFICATION_NEGATED_REPORT = re.compile(
     rf"(?i)(?:"
     rf"(?:did\s+not|didn't|haven't|hasn't|never|unable\s+to|could\s+not|couldn't|failed\s+to|skip(?:ped|ping)?|"
-    rf"defer(?:red|ring)?|without)\s+(?:run|running|execute|executing|verify|verifying|test|testing|check|checking)\b"
+    rf"defer(?:red|ring)?|without)\s+"
+    rf"(?:run|running|execute|executing|verify|verifying|test|testing|check|checking|pass|passing|perform|performing|complete|completing)\b"
     rf"[^\n;]{{0,60}}\b{_VERIF_TARGET}\b"
-    rf"|\b{_VERIF_TARGET}\b[^\n;]{{0,40}}\b(?:was|were|is|are)?\s*(?:not\s+(?:yet\s+)?(?:run|tested|verified|executed|checked)|"
-    rf"skipped|deferred|unverified|untested)\b"
+    rf"|\b{_VERIF_TARGET}\b[^\n;]{{0,40}}\b(?:(?:was|were|is|are)\s+)?"
+    rf"(?:not\s+(?:yet\s+)?(?:run|tested|verified|executed|checked|done|completed|performed|passing)|"
+    rf"did\s+not\s+(?:run|pass|execute|complete|succeed)|didn't\s+(?:run|pass|execute|complete|succeed)|"
+    rf"failed\s+to\s+(?:run|pass|start|execute|complete|verify)|"
+    rf"missing|absent|lacking|skipped|deferred|unverified|untested)\b"
+    rf"|\b(?:no|missing|lacking|absent|without(?:\s+any)?)\s+"
+    rf"(?:live|real|browser|e2e|end-to-end)?\s*(?:verification|e2e|end-to-end|browser\s+(?:verification|test|tests|check|checks)|"
+    rf"live\s+(?:verification|test|tests|check|checks|run|execution))\b"
     rf"|\b(?:skip(?:ped|ping)?|defer(?:red|ring)?)\s+(?:the\s+|live\s+|real\s+|browser\s+|e2e\s+)?{_VERIF_TARGET}\b"
     rf"|\b(?:mock-only|only\s+mocked|source\s+grep)\b"
     rf")"
@@ -1155,8 +1162,10 @@ VERIFICATION_HARD_FAILURE = re.compile(
 VERIFICATION_FAILURE = re.compile(
     r"(?i)(?:"
     r"\b(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
-    r"tests?|checks?|ci|build|suite)\s+(?:is\s+|are\s+|was\s+|were\s+)?"
+    r"tests?|checks?|ci|build|suite|(?:live\s+|browser\s+|e2e\s+|end-to-end\s+)?verification|"
+    r"(?:live\s+)?(?:e2e|end-to-end)|(?:live\s+|real\s+)?server)\s+(?:is\s+|are\s+|was\s+|were\s+)?"
     r"(?:failing|failed|errored|broken|timed\s+out|red)\b"
+    r"|\b(?:live\s+|real\s+)?(?:server|app|board)\s+failed\s+to\s+start\b"
     r")"
 )
 VERIFICATION_FAILURE_RESOLVED = re.compile(

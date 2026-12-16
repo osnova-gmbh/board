@@ -26,7 +26,7 @@ DECISION_PRESETS: list[dict[str, Any]] = [
         "id": "restrict",
         "title": "Restrict everything",
         "about": "Ask you on merges, pushes, and external actions; no auto-accept.",
-        "policy": {"preset": "strict", "classes": {}},
+        "policy": {"preset": "strict", "classes": {"push-feature": "user"}},
         "settings": {
             "auto_accept_complete": False,
             "auto_accept_complete_after_minutes": 0,

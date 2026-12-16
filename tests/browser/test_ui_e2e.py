@@ -1421,6 +1421,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("0")
         expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("300")
         expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+        expect(page.locator('input[name="who-push-feature"][value="user"]')).to_be_checked()
         assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
 
         page.reload()
@@ -1430,6 +1431,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.locator("#setting-auto_accept_complete")).not_to_be_checked()
         expect(page.get_by_label("soon notification delay (seconds)", exact=True)).to_have_value("300")
         expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+        expect(page.locator('input[name="who-push-feature"][value="user"]')).to_be_checked()
 
         assert not errors, errors
         context.close()
