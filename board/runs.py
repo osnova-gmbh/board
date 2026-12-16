@@ -1199,7 +1199,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                     o["state"] = "answered" if orders.quoted(final, o.get("ref")) else "queued"
         at_limit = "" if msg.get("state") == "stopped" or msg.get("stalled") else limits.notice(final)
         # the end of the run may be its account's (a limit, a spent quota, a sign-in): read per engine
-        eng = "cloud" if t.get("cloud") and cloud.provider(t) == engines.CLAUDE else str(t.get("engine") or engines.CLAUDE)
+        src_cloud = cloud.provider(t) if t.get("cloud") else ""
+        eng = "cloud" if src_cloud == engines.CLAUDE else (src_cloud or str(t.get("engine") or engines.CLAUDE))
         # only a run that ended in an error: Claude's is_error result, or the runners' own "the run ended with an
         # error: …" (Pi, Antigravity). An ordinary answer that mentions a login or a quota is an answer
         errored = errored or (final or "").startswith("the run ended with an error:")

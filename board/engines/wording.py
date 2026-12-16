@@ -27,10 +27,12 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
         ("model", re.compile(r"(?i)\b(?:issue with the selected model|not_found_error\b.{0,60}\bmodel)\b")),
     ],
     "codex": [
-        ("limit", re.compile(r"(?i)\bhit your usage limit\b")),       # "... try again at Dec 10th, 2026 10:40 AM."
-        ("quota", re.compile(r"(?i)\b(?:insufficient_quota|exceeded your current quota)\b")),
+        ("limit", re.compile(r"(?i)\b(?:hit your (?:[\w-]+\s+){0,2}usage limit|usage[ _]limit[ _](?:reached|exceeded))\b")),
+        ("quota", re.compile(r"(?i)\b(?:insufficient_quota|exceeded your current quota|"
+                             r"(?:out of|insufficient) (?:usage |cloud )?credits)\b")),
         ("auth", re.compile(r"(?i)\b(?:provided authentication token is expired|401 unauthorized|"
-                            r"not logged in|please (?:run )?codex login|refresh token (?:was )?(?:already used|expired))\b")),
+                            r"not logged in|please (?:run )?codex login|login required|"
+                            r"refresh token (?:was )?(?:already used|expired))\b")),
         ("model", re.compile(r"(?i)\b(?:model is not supported when using codex|model_not_in_accessible_catalog)\b|"
                              r"'[\w.-]+' model is not supported")),
     ],
@@ -45,8 +47,12 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
     ],
     # the agy CLI's own wording (its engine's runner and tests), and codes named in its binary
     "antigravity": [
-        ("quota", re.compile(r"(?i)\b(?:quota exceeded for quota metric|\w*user_quota_exhausted)\b")),
-        ("limit", re.compile(r"(?i)\b(?:reached your (?:[\w-]+\s+)?quota limit|exhausted (?:your|the) quota|"
+        ("quota", re.compile(r"(?i)\b(?:quota exceeded for quota metric|\w*user_quota_exhausted|"
+                             r"(?:out of|insufficient) (?:usage |cloud )?credits)\b")),
+        ("limit", re.compile(r"(?i)\b(?:reached your (?:[\w-]+\s+)?quota limit|"
+                             r"hit your (?:[\w-]+\s+)?(?:usage|quota) limit|"
+                             r"quota\s+limit\s+(?:reached|exceeded)|"
+                             r"exhausted (?:your|the) quota|"
                              r"out of quota|resource_exhausted|model_capacity_exhausted|exhausted your capacity|"
                              r"quota (?:will )?reset)\b")),
         ("auth", re.compile(r"(?i)\b(?:authentication required|unauthenticated|please (?:sign|log) ?in|"
