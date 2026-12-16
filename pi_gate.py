@@ -332,7 +332,7 @@ def agy_call(hook: object) -> dict:
         return {"tool": "pass", "cwd": cwd}
     if name in AGY_ASK or name.startswith("browser_"):
         return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": args, "cwd": cwd}
-    return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name or "(no name)"), "cwd": cwd}
+    return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name), "cwd": cwd}
 
 
 # Codex's tools (hooks.PreToolUse of `codex exec` and `codex app-server`, set by the board for the run, see
