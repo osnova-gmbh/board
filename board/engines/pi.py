@@ -105,6 +105,8 @@ class Pi:
         if summary_thread is not None:
             args[args.index("--tools")] = "--no-tools"
             args.remove(PI_READ_TOOLS)
+        kind = "summary" if summary_thread is not None else "decider"
+        call_id = usage.record_call(kind, usage.facts_of(args), cwd, summary_thread or "")
         env = dict(os.environ)
         for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
             env.pop(k, None)
@@ -115,11 +117,20 @@ class Pi:
             r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=180 if summary_thread is not None else 900, env=env, input=prompt)
             final, info = reply(r.stdout)
+            spent = usage.TokenCount(fresh=True)           # what the call used, for the run ledger
+            for line in (r.stdout or "").splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(ev, dict):
+                    spent.see(ev)
+            usage.record_call_use(kind, usage.facts_of(args), spent, summary_thread or "", call_id)
             if not final and not info.get("error"):
                 info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"
         except Exception as e:
             info["error"] = type(e).__name__
-        usage.record_call("summary" if summary_thread is not None else "decider", {**usage.facts_of(args), **info}, cwd, summary_thread or "")
+        usage.record_call_cost(call_id, info.get("cost_usd"), "pi", summary_thread or "")
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 

@@ -165,3 +165,38 @@ def test_paid_caps_block_real_dispatch_and_driver_before_launch(tmp_path, monkey
     assert continuity.over_cap("pi", "T9") == ""
     usage.LEDGER.write_text(json.dumps({"ev": "start", "run": "r2", "thread": "R1", "budget_thread": "T1", "engine": "pi", "cost": 5, "at": time.time()}) + "\n")
     assert "per thread" in continuity.over_cap("pi", "T1")
+
+
+def test_paid_helper_records_one_invocation_and_enforces_its_cost(tmp_path, monkeypatch):
+    from board import continuity, tokenstats
+    from board.engines import pi
+
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"continuity": {"cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
+    monkeypatch.setattr(config, "SETTINGS_FILE", settings)
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(usage, "LEDGER", tmp_path / "usage.jsonl")
+    marker = tmp_path / "provider-starts"
+    event = {"type": "message_end", "message": {"role": "assistant", "model": "deepseek",
+             "content": [{"type": "text", "text": "ok"}],
+             "usage": {"input": 2, "output": 1, "cost": {"total": 5}}}}
+    cli = tmp_path / "provider.py"
+    cli.write_text("from pathlib import Path\n"
+                   f"with Path({str(marker)!r}).open('a') as f: f.write('started\\n')\n"
+                   f"print({json.dumps(event)!r})\n")
+    # Only the provider command is substituted; launch, parsing, ledger and caps are real.
+    monkeypatch.setattr(config, "pi_command", lambda: [sys.executable, str(cli)])
+    answer, info = pi.ENGINE.ask("summarize", str(tmp_path), model="deepseek", summary_thread="Tpaid")
+    assert answer == "ok" and info["cost_usd"] == 5
+    calls = usage.calls()
+    assert len(calls) == 1
+    assert len(tokenstats._ledger()[2]) == 1
+    assert usage.paid_calls()[0]["callId"] == calls[0]["callId"]
+    # Re-observing the same call's cost cannot double its contribution to a cap.
+    usage.record_call_cost(calls[0]["callId"], 5, "pi", "Tpaid")
+    measured = next(r for r in usage.summary()["engines"] if r["engine"] == "pi")
+    assert measured["estimated_spend"] == 5 and measured["measured_calls"] == 1
+    assert "per thread" in continuity.over_cap("pi", "Tpaid")
+    answer, info = pi.ENGINE.ask("again", str(tmp_path), summary_thread="Tpaid")
+    assert answer == "" and "cost cap" in info["error"]
+    assert marker.read_text() == "started\n"
