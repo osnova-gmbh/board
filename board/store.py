@@ -79,15 +79,18 @@ def _recover(got):
     return got
 
 
+def board_store() -> BoardStore:
+    """Select the persistence backend once; callers depend only on BoardStore."""
+    return SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
+
+
 def load() -> dict[str, Any]:
     """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
     open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
     A copy that doesn't parse (cut off mid-write) is passed over."""
-    database = config.STATE_FILE.with_name("board.db")
-    if database.exists():
-        saved = SqliteBoardStore(database).read_state()
-        if saved is not None:
-            return _recover(saved)
+    saved = board_store().read_state()
+    if saved is not None:
+        return _recover(saved)
     found = []
     for f in (config.STATE_FILE, pending_file(), config.STATE_FILE.with_suffix(".tmp")):
         try:
@@ -378,7 +381,7 @@ def flush():
 
 
 def _write_snapshot(snap):
-    repository: BoardStore = SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
+    repository = board_store()
     backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
     if not backup.exists() and repository.read_state() is None:
         # Preserve the complete recovered state before the first DB transaction.

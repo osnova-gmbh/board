@@ -236,3 +236,26 @@ def test_inbox_receipt_survives_snapshot_replacement(tmp_path):
     assert reopened.accept("target", "principal", "send", "key", envelope, {"accepted": False}) == receipt
     with pytest.raises(IdempotencyConflict):
         reopened.accept("target", "principal", "send", "key", {"op": "changed"}, {})
+
+
+def test_core_schema_and_connection_configuration(tmp_path):
+    store = SqliteBoardStore(tmp_path / "board.db")
+    with store._connection() as con:
+        assert con.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert con.execute("PRAGMA synchronous").fetchone()[0] == 1
+        assert con.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
+        assert con.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 1
+        tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        assert tables == {"threads", "messages", "permissions", "kv", "principals", "capability_grants",
+                          "inbox", "outbox", "changes", "remote_threads", "audit_events"}
+        assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 0
+        for table in ("threads", "messages", "permissions"):
+            columns = {row[1]: row[2] for row in con.execute(f"PRAGMA table_info({table})")}
+            assert columns["id"] == "TEXT" and columns["body_json"] == "TEXT"
+        columns = {row[1]: row[2] for row in con.execute("PRAGMA table_info(threads)")}
+        assert columns["rev"] == "INTEGER" and columns["updated_at"] == "TEXT"
+        columns = {row[1]: row[2] for row in con.execute("PRAGMA table_info(messages)")}
+        assert columns["seq"] == "INTEGER" and columns["created_at"] == "TEXT"
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute("INSERT INTO principals (principal_id, issuer, subject) VALUES ('p1','issuer','subject'), ('p2','issuer','subject')")
