@@ -65,4 +65,9 @@ PASSED
 tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[970-configured] made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:49899
 PASSED
-tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[970-wide] 
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[970-wide] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:45713
+PASSED
+tests/browser/test_ui_e2e.py::test_orch_lost_receipt made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:58135
