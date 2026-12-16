@@ -1,0 +1,7 @@
+# Final fallback reconciliation — decision 3ytwtlvg
+
+Read final-assessment.md and final-delivery.txt in full. Retained assessment contains explicit CONCERNS at exact1ed93835d77a811d4c7ee021d47af67eb40bc138; superseded original e56047e history; F1 MUST FIX and F2 SHOULD FIX quotations, accepted original routing and tested closure; code versus decision-prompt sources; commands/outcomes and real process/HTTP/SQLite/browser/native Windows evidence; historical limitations, upstream opaque-input boundary, owners/recommendations and completion statement.
+
+ORCH report location: review/T800/1ed9383/final-assessment.md, committed092e450e on review/approval-input-quality-20261216. Exact final delivery failure: `URLError <urlopen error [Errno 111] Connection refused>` for `http://127.0.0.1:7820/`, before session acquisition and before `/api/send` POST. Evidence: review/T800/1ed9383/final-delivery.txt. Final assessment is not claimed received by T793; original F1/F2 routing was separately confirmed by ORCH. The previous final reply explicitly reported this reason and linked the assessment. This reconciliation repeats that report to ORCH, satisfying the original fallback without an alternate route.
+
+No new finding or missing assessment content was identified by this check. No delivery retry, live Board restoration or alternate route is required or attempted. Review work is complete; recipient acknowledgement, implementation and landing are not unfinished T800 tasks. No implementation or live-state changes.
