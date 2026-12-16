@@ -38,5 +38,17 @@
     "before_sha256": "85485f979c2ca870c53bea2003b9e8531bbb40099bbb78bce582746f82533348",
     "after_sha256": "3e41f4c61a8fa0e244241f17c22923774e119a23859e7b80dfad49ac64cc8688",
     "diff": "payload_docstring.diff"
+  },
+  "private_helper": {
+    "path": "board/payload.py",
+    "before_sha256": "85485f979c2ca870c53bea2003b9e8531bbb40099bbb78bce582746f82533348",
+    "after_sha256": "1d4e02fa78dc4802bdccaac2415d48030d3c9b0ac79725793b7901eb40d9c090",
+    "diff": "private_helper.diff"
+  },
+  "static_comment": {
+    "path": "static/board.js",
+    "before_sha256": "6e46c281806a05b4cf9101e6c90fcafcea42d03df908ae6cb15e506fa2404609",
+    "after_sha256": "07ff89f90d2adbfac48b76ebd1feb68f3ae6554163db949609990442bf5d96a5",
+    "diff": "static_comment.diff"
   }
 }
