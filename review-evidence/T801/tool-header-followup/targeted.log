@@ -1,0 +1,7 @@
+test_header_boundary (__main__.HeaderTrial.test_header_boundary) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 1.016s
+
+OK
+CONFIRMED: real gate/HTTP preserved multiline 17000+ tool label; both prompt builders render it before DATA fence; argument-only cap does not cover label. Controlled user denial; no action/model executed.

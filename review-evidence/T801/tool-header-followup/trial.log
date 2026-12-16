@@ -1,0 +1,23 @@
+test_escaped_representation_limit_blocks_before_the_engine (__main__.HeaderTrial.test_escaped_representation_limit_blocks_before_the_engine) ... ok
+test_exact_rendered_limit_preserves_the_whole_input_or_refuses_it (__main__.HeaderTrial.test_exact_rendered_limit_preserves_the_whole_input_or_refuses_it) ... ok
+test_header_boundary (__main__.HeaderTrial.test_header_boundary) ... ok
+test_malformed_fences_cannot_erase_protected_actions_from_decision_evidence (__main__.HeaderTrial.test_malformed_fences_cannot_erase_protected_actions_from_decision_evidence) ... ok
+test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved (__main__.HeaderTrial.test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved) ... ok
+test_oversize_tool_input_is_refused_before_decision_engine (__main__.HeaderTrial.test_oversize_tool_input_is_refused_before_decision_engine) ... ok
+test_readable_task_and_ordinary_json_escaping_reach_decision_intact (__main__.HeaderTrial.test_readable_task_and_ordinary_json_escaping_reach_decision_intact) ... ok
+test_real_request_runs_decision_prompt_with_complete_task (__main__.HeaderTrial.test_real_request_runs_decision_prompt_with_complete_task) ... ok
+test_user_only_mutation_still_blocks_even_when_text_claims_permission (__main__.HeaderTrial.test_user_only_mutation_still_blocks_even_when_text_claims_permission) ... ok
+test_escaped_representation_limit_blocks_before_the_engine (test_readable_tool_boundary.ReadableToolBoundary.test_escaped_representation_limit_blocks_before_the_engine) ... ok
+test_exact_rendered_limit_preserves_the_whole_input_or_refuses_it (test_readable_tool_boundary.ReadableToolBoundary.test_exact_rendered_limit_preserves_the_whole_input_or_refuses_it) ... ok
+test_malformed_fences_cannot_erase_protected_actions_from_decision_evidence (test_readable_tool_boundary.ReadableToolBoundary.test_malformed_fences_cannot_erase_protected_actions_from_decision_evidence) ... ok
+test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved (test_readable_tool_boundary.ReadableToolBoundary.test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved) ... ok
+test_oversize_tool_input_is_refused_before_decision_engine (test_readable_tool_boundary.ReadableToolBoundary.test_oversize_tool_input_is_refused_before_decision_engine) ... ok
+test_readable_task_and_ordinary_json_escaping_reach_decision_intact (test_readable_tool_boundary.ReadableToolBoundary.test_readable_task_and_ordinary_json_escaping_reach_decision_intact) ... ok
+test_real_request_runs_decision_prompt_with_complete_task (test_readable_tool_boundary.ReadableToolBoundary.test_real_request_runs_decision_prompt_with_complete_task) ... ok
+test_user_only_mutation_still_blocks_even_when_text_claims_permission (test_readable_tool_boundary.ReadableToolBoundary.test_user_only_mutation_still_blocks_even_when_text_claims_permission) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 18.623s
+
+OK
+CONFIRMED: real gate/HTTP preserved multiline 17000+ tool label; both prompt builders render it before DATA fence; argument-only cap does not cover label. Controlled user denial; no action/model executed.
