@@ -1,0 +1,12 @@
+diff --git a/board/store.py b/board/store.py
+index e03248b6..be0f68b0 100644
+--- a/board/store.py
++++ b/board/store.py
+@@ -1116,5 +1116,7 @@ def recent_decisions(tid: str, n: int = 5, since_s: float | None = None) -> list
+         out = list(_index.get(tid) or ())
+     if since_s is not None:
+         cut = time.time() - since_s
+         out = [d for d in out if ts(d.get("at")) >= cut]
+     return out[-n:] if n > 0 else []
++
++# Clarify persistence documentation.

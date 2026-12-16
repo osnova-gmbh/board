@@ -1033,6 +1033,666 @@
       "pass_cache_written": false,
       "cached": null,
       "pass_cache_present": true
+    },
+    {
+      "scenario": "store_comment",
+      "discovery": {
+        "changed_files": [
+          "board/store.py"
+        ],
+        "test_files": [
+          "tests/test_agent_boundaries.py",
+          "tests/test_antigravity_cloud.py",
+          "tests/test_antigravity_engine.py",
+          "tests/test_batches.py",
+          "tests/test_board_menu.py",
+          "tests/test_bridge_restart.py",
+          "tests/test_cards_say_something.py",
+          "tests/test_ci_watch.py",
+          "tests/test_claude_routing.py",
+          "tests/test_clear_questions.py",
+          "tests/test_close_in_words.py",
+          "tests/test_cloud_default.py",
+          "tests/test_cloud_reviews_t625.py",
+          "tests/test_cloud_skills.py",
+          "tests/test_cloud_threads.py",
+          "tests/test_cloud_turn_reconnect.py",
+          "tests/test_codex_cloud.py",
+          "tests/test_codex_local_work.py",
+          "tests/test_concurrency_steering_and_trust.py",
+          "tests/test_continue_after_restart.py",
+          "tests/test_continuity.py",
+          "tests/test_cost_per_run.py",
+          "tests/test_decide_and_ask.py",
+          "tests/test_decision_buttons.py",
+          "tests/test_decision_engine.py",
+          "tests/test_decisions_index.py",
+          "tests/test_decisions_presets_and_env.py",
+          "tests/test_durability_wave3a.py",
+          "tests/test_engine_per_thread.py",
+          "tests/test_engine_table.py",
+          "tests/test_extend_yes.py",
+          "tests/test_feature_branch_and_cleanup.py",
+          "tests/test_fence.py",
+          "tests/test_fewer_questions.py",
+          "tests/test_file_links.py",
+          "tests/test_followups.py",
+          "tests/test_full_history.py",
+          "tests/test_fuzz_invariants.py",
+          "tests/test_gh_calls.py",
+          "tests/test_hold.py",
+          "tests/test_hook_allows_go_aheads.py",
+          "tests/test_idle_working_rows.py",
+          "tests/test_intake_failover.py",
+          "tests/test_limits.py",
+          "tests/test_live_saves_coalesce.py",
+          "tests/test_local_slots.py",
+          "tests/test_local_worktree.py",
+          "tests/test_merge_question_lock.py",
+          "tests/test_message_via.py",
+          "tests/test_mobile_auth.py",
+          "tests/test_no_waiting_state.py",
+          "tests/test_open_in_prose.py",
+          "tests/test_orch_discard.py",
+          "tests/test_orch_intake.py",
+          "tests/test_order_ids.py",
+          "tests/test_page_payload.py",
+          "tests/test_pi_engine.py",
+          "tests/test_policy_flow.py",
+          "tests/test_pr_recovery.py",
+          "tests/test_pr_sweep.py",
+          "tests/test_processes_skills_wave3b.py",
+          "tests/test_proposal_buttons.py",
+          "tests/test_queue_delivery.py",
+          "tests/test_queued_compact.py",
+          "tests/test_queued_message_and_card.py",
+          "tests/test_real_http_lifecycle.py",
+          "tests/test_reattach_offset.py",
+          "tests/test_remembered_yes.py",
+          "tests/test_remote_delivery.py",
+          "tests/test_repo_rules.py",
+          "tests/test_restart_keeps_timers.py",
+          "tests/test_review_conversation.py",
+          "tests/test_review_engine_fallback.py",
+          "tests/test_review_fixed.py",
+          "tests/test_review_gate.py",
+          "tests/test_review_limit.py",
+          "tests/test_review_rechecks.py",
+          "tests/test_review_rounds.py",
+          "tests/test_review_wait.py",
+          "tests/test_run_model_effort.py",
+          "tests/test_scenarios.py",
+          "tests/test_scorecard.py",
+          "tests/test_second_look.py",
+          "tests/test_security.py",
+          "tests/test_security_wave2b.py",
+          "tests/test_self_cleanup.py",
+          "tests/test_self_update.py",
+          "tests/test_selfupdate_canary_wave4a.py",
+          "tests/test_settings_sheet.py",
+          "tests/test_signals_telemetry_review_wave5b.py",
+          "tests/test_stagnant_waiting_surface.py",
+          "tests/test_start_when.py",
+          "tests/test_state_size.py",
+          "tests/test_stats.py",
+          "tests/test_status_and_routing.py",
+          "tests/test_steering.py",
+          "tests/test_step_failover.py",
+          "tests/test_stop_projection.py",
+          "tests/test_t649_admission.py",
+          "tests/test_t649_gate.py",
+          "tests/test_t649_parse.py",
+          "tests/test_t649_reviews.py",
+          "tests/test_t908_orch_autosteer_and_closing_format.py",
+          "tests/test_token_counts.py",
+          "tests/test_trunk_mergequeue_wave6b.py",
+          "tests/test_trunk_webhooks.py",
+          "tests/test_unanswered_cards.py",
+          "tests/test_undecided_answers.py",
+          "tests/test_usage.py",
+          "tests/test_user_question_stays.py",
+          "tests/test_visual_review_wave6a.py",
+          "tests/test_waiting_cards_and_always.py",
+          "tests/test_waiting_rounds_http.py",
+          "tests/test_waits.py",
+          "tests/test_yes_from_words.py",
+          "tests/test_dual_environment_workflow.py",
+          "tests/test_layers.py",
+          "tests/test_sqlite_runs_persistence.py",
+          "tests/test_brakes_behavior.py",
+          "tests/test_button_grants.py",
+          "tests/test_cloud_merge.py",
+          "tests/test_real_state_persistence.py"
+        ],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {
+          "tests/test_agent_boundaries.py": [
+            "imports board.store"
+          ],
+          "tests/test_antigravity_cloud.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_antigravity_engine.py": [
+            "imports board.store"
+          ],
+          "tests/test_batches.py": [
+            "imports board.store"
+          ],
+          "tests/test_board_menu.py": [
+            "imports board.store"
+          ],
+          "tests/test_brakes_behavior.py": [
+            "symbol recent_decisions"
+          ],
+          "tests/test_bridge_restart.py": [
+            "imports board.store"
+          ],
+          "tests/test_button_grants.py": [
+            "symbol recent_decisions"
+          ],
+          "tests/test_cards_say_something.py": [
+            "imports board.store"
+          ],
+          "tests/test_ci_watch.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_claude_routing.py": [
+            "imports board.store"
+          ],
+          "tests/test_clear_questions.py": [
+            "imports board.store"
+          ],
+          "tests/test_close_in_words.py": [
+            "imports board.store"
+          ],
+          "tests/test_cloud_default.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_cloud_merge.py": [
+            "symbol recent_decisions"
+          ],
+          "tests/test_cloud_reviews_t625.py": [
+            "imports board.store"
+          ],
+          "tests/test_cloud_skills.py": [
+            "imports board.store"
+          ],
+          "tests/test_cloud_threads.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_cloud_turn_reconnect.py": [
+            "imports board.store"
+          ],
+          "tests/test_codex_cloud.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_codex_local_work.py": [
+            "imports board.store"
+          ],
+          "tests/test_concurrency_steering_and_trust.py": [
+            "imports board.store"
+          ],
+          "tests/test_continue_after_restart.py": [
+            "imports board.store"
+          ],
+          "tests/test_continuity.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_cost_per_run.py": [
+            "imports board.store"
+          ],
+          "tests/test_decide_and_ask.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_decision_buttons.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_decision_engine.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_decisions_index.py": [
+            "imports board.store",
+            "path board/store.py",
+            "file store.py",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_decisions_presets_and_env.py": [
+            "imports board.store"
+          ],
+          "tests/test_dual_environment_workflow.py": [
+            "references board.store"
+          ],
+          "tests/test_durability_wave3a.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_engine_per_thread.py": [
+            "imports board.store"
+          ],
+          "tests/test_engine_table.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_extend_yes.py": [
+            "imports board.store"
+          ],
+          "tests/test_feature_branch_and_cleanup.py": [
+            "imports board.store"
+          ],
+          "tests/test_fence.py": [
+            "imports board.store"
+          ],
+          "tests/test_fewer_questions.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_file_links.py": [
+            "imports board.store"
+          ],
+          "tests/test_followups.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_full_history.py": [
+            "imports board.store"
+          ],
+          "tests/test_fuzz_invariants.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_gh_calls.py": [
+            "imports board.store"
+          ],
+          "tests/test_hold.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_hook_allows_go_aheads.py": [
+            "imports board.store"
+          ],
+          "tests/test_idle_working_rows.py": [
+            "imports board.store"
+          ],
+          "tests/test_intake_failover.py": [
+            "imports board.store"
+          ],
+          "tests/test_layers.py": [
+            "file store.py"
+          ],
+          "tests/test_limits.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_live_saves_coalesce.py": [
+            "imports board.store"
+          ],
+          "tests/test_local_slots.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_local_worktree.py": [
+            "imports board.store"
+          ],
+          "tests/test_merge_question_lock.py": [
+            "imports board.store"
+          ],
+          "tests/test_message_via.py": [
+            "imports board.store"
+          ],
+          "tests/test_mobile_auth.py": [
+            "imports board.store"
+          ],
+          "tests/test_no_waiting_state.py": [
+            "imports board.store"
+          ],
+          "tests/test_open_in_prose.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_orch_discard.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_orch_intake.py": [
+            "imports board.store"
+          ],
+          "tests/test_order_ids.py": [
+            "imports board.store"
+          ],
+          "tests/test_page_payload.py": [
+            "imports board.store"
+          ],
+          "tests/test_pi_engine.py": [
+            "imports board.store"
+          ],
+          "tests/test_policy_flow.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_pr_recovery.py": [
+            "imports board.store"
+          ],
+          "tests/test_pr_sweep.py": [
+            "imports board.store"
+          ],
+          "tests/test_processes_skills_wave3b.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_proposal_buttons.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_queue_delivery.py": [
+            "imports board.store"
+          ],
+          "tests/test_queued_compact.py": [
+            "imports board.store"
+          ],
+          "tests/test_queued_message_and_card.py": [
+            "imports board.store"
+          ],
+          "tests/test_real_http_lifecycle.py": [
+            "imports board.store"
+          ],
+          "tests/test_real_state_persistence.py": [
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_reattach_offset.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_remembered_yes.py": [
+            "imports board.store"
+          ],
+          "tests/test_remote_delivery.py": [
+            "imports board.store"
+          ],
+          "tests/test_repo_rules.py": [
+            "imports board.store"
+          ],
+          "tests/test_restart_keeps_timers.py": [
+            "imports board.store",
+            "file store.py"
+          ],
+          "tests/test_review_conversation.py": [
+            "imports board.store"
+          ],
+          "tests/test_review_engine_fallback.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_review_fixed.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_review_gate.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_review_limit.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_review_rechecks.py": [
+            "imports board.store"
+          ],
+          "tests/test_review_rounds.py": [
+            "imports board.store"
+          ],
+          "tests/test_review_wait.py": [
+            "imports board.store"
+          ],
+          "tests/test_run_model_effort.py": [
+            "imports board.store"
+          ],
+          "tests/test_scenarios.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_scorecard.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_second_look.py": [
+            "imports board.store"
+          ],
+          "tests/test_security.py": [
+            "imports board.store"
+          ],
+          "tests/test_security_wave2b.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_self_cleanup.py": [
+            "imports board.store"
+          ],
+          "tests/test_self_update.py": [
+            "imports board.store"
+          ],
+          "tests/test_selfupdate_canary_wave4a.py": [
+            "imports board.store",
+            "file store.py",
+            "symbol log_decision"
+          ],
+          "tests/test_settings_sheet.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_signals_telemetry_review_wave5b.py": [
+            "imports board.store"
+          ],
+          "tests/test_sqlite_runs_persistence.py": [
+            "references board.store"
+          ],
+          "tests/test_stagnant_waiting_surface.py": [
+            "imports board.store"
+          ],
+          "tests/test_start_when.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_state_size.py": [
+            "imports board.store"
+          ],
+          "tests/test_stats.py": [
+            "imports board.store"
+          ],
+          "tests/test_status_and_routing.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_steering.py": [
+            "imports board.store"
+          ],
+          "tests/test_step_failover.py": [
+            "imports board.store"
+          ],
+          "tests/test_stop_projection.py": [
+            "imports board.store"
+          ],
+          "tests/test_t649_admission.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_t649_gate.py": [
+            "imports board.store"
+          ],
+          "tests/test_t649_parse.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_t649_reviews.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_t908_orch_autosteer_and_closing_format.py": [
+            "imports board.store"
+          ],
+          "tests/test_token_counts.py": [
+            "imports board.store"
+          ],
+          "tests/test_trunk_mergequeue_wave6b.py": [
+            "imports board.store",
+            "symbol log_decision"
+          ],
+          "tests/test_trunk_webhooks.py": [
+            "imports board.store"
+          ],
+          "tests/test_unanswered_cards.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_undecided_answers.py": [
+            "imports board.store",
+            "symbol log_decision",
+            "symbol recent_decisions"
+          ],
+          "tests/test_usage.py": [
+            "imports board.store"
+          ],
+          "tests/test_user_question_stays.py": [
+            "imports board.store"
+          ],
+          "tests/test_visual_review_wave6a.py": [
+            "imports board.store"
+          ],
+          "tests/test_waiting_cards_and_always.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_waiting_rounds_http.py": [
+            "imports board.store"
+          ],
+          "tests/test_waits.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ],
+          "tests/test_yes_from_words.py": [
+            "imports board.store",
+            "symbol recent_decisions"
+          ]
+        },
+        "modules": [
+          "board.store"
+        ],
+        "routes": [],
+        "symbols": [
+          "invalidate_decision",
+          "last_user_message",
+          "log_decision",
+          "recent_decisions",
+          "rotate_log"
+        ]
+      },
+      "discovery_seconds": 1.354,
+      "working_tree_clean_before": false,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 1.622,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "store_comment.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 168.036,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "store_comment.gate.log"
+      },
+      "working_tree_clean_after": false,
+      "pass_cache_written": false,
+      "cached": null,
+      "pass_cache_present": true
+    },
+    {
+      "scenario": "cache_ignored",
+      "discovery": {
+        "changed_files": [],
+        "test_files": [],
+        "browser_tests": [],
+        "ui_changed": false,
+        "reasons": {},
+        "modules": [],
+        "routes": [],
+        "symbols": []
+      },
+      "discovery_seconds": 0.043,
+      "working_tree_clean_before": true,
+      "list": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--list"
+        ],
+        "seconds": 0.114,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_ignored.list.log"
+      },
+      "gate": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main"
+        ],
+        "seconds": 15.239,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_ignored.gate.log"
+      },
+      "working_tree_clean_after": true,
+      "pass_cache_written": true,
+      "cached": {
+        "command": [
+          "/workspace/osnova-gmbh/board/.venv/bin/python",
+          "-I",
+          "scripts/pre_pr_check.py",
+          "--base",
+          "origin/main",
+          "--cached"
+        ],
+        "seconds": 0.114,
+        "exit_code": 0,
+        "timeout": false,
+        "log": "cache_ignored.cached.log"
+      },
+      "pass_cache_present": true
     }
   ]
 }
