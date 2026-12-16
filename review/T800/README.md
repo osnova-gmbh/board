@@ -42,3 +42,5 @@ pytest tests/browser/ -vs
 ```
 
 The installed validation tools live in /tmp/t800-review-venv/bin; subsequent runs use that environment's Python/tools. Initial missing tools and failed editable installation are retained in separate logs. Explicit CI-style dependency installation succeeded. Chromium installation failed with HTTP 403 `Domain forbidden` from cdn.playwright.dev. No network-policy or permission changes were made.
+
+Validation update: lint passes; mypy passes (116 source files). The first full non-browser collection stopped on missing PyYAML (3 collection errors); installed PyYAML and pytest-xdist, then started the complete suite using the repository's CI loadfile distribution with four workers. The first browser run had 36 failures because Playwright's downloaded executable was absent after the blocked download; this is an environment limitation, not attributed to T798/T799 or this PR. System Chromium exists at /usr/bin/chromium, so a second actual browser run uses a temporary PLAYWRIGHT_BROWSERS_PATH fixture pointing to that executable, without application or test-source changes.
