@@ -7,6 +7,7 @@ import os
 import pathlib
 import queue
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -269,7 +270,7 @@ def _browser(launch_args, profile):
         if job:
             launch_args = [*launch_args, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"]
         browser = subprocess.Popen(launch_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   creationflags=0x4 if job else 0)  # CREATE_SUSPENDED: assign before children exist.
+                                   start_new_session=job is None, creationflags=0x4 if job else 0)  # CREATE_SUSPENDED: assign before children exist.
         if job:
             job.start(browser)
         yield browser
@@ -288,7 +289,18 @@ def _browser(launch_args, profile):
                 except Exception as cleanup:
                     failures.append(cleanup)
         try:
-            if browser and browser.poll() is None:
+            if browser and job is None:
+                # The renderer may exit while its children still write to the profile.
+                try:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(browser.pid, signal.SIGTERM)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        browser.wait(timeout=5)
+                finally:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(browser.pid, signal.SIGKILL)
+                    browser.wait(timeout=5)
+            elif browser and browser.poll() is None:
                 browser.terminate()
                 try:
                     browser.wait(timeout=5)

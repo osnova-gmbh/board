@@ -71,6 +71,13 @@ is added, and native history matching/admission checks remain mandatory.
   dedicated persistence/server fixtures retain their own lifecycle. The guard
   is never disabled to make scenarios pass.
 
+Exact-shard local validation also exposed a legacy browser fixture leaving child
+processes writing a profile after the parent exited. The fixture now owns and
+stops its process tree before temporary-profile cleanup. Real Chromium replay
+tests and a real subprocess/HTTP-callback regression cover that lifecycle; the
+portable regression is included in Windows smoke. This is test-harness code,
+not an application UI change or a relaxed rendering/performance assertion.
+
 ## Original Phase 1 reconciliation
 
 The existing protocol, eleven core tables, WAL/settings/version gate, importer,
