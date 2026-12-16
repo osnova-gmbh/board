@@ -116,7 +116,8 @@ EXPECTED_MANIFESTS: dict[Path, dict[str, Any]] = {
 }
 
 
-def test_no_tracked_root_agent_or_claude_skills() -> None:
+def test_no_tracked_root_agent_or_claude_skills(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(ROOT))
     from board import config
 
     tracked = subprocess.run(
