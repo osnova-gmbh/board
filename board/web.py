@@ -198,7 +198,47 @@ def _local_path(path: str) -> bool:
 _send_locks: dict[str, threading.Lock] = {}
 
 
+def _orch_fast_route(tid: str, msg: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Immediate, non-blocking routing for a busy ORCH: parallel intake or live auto-steer for real user messages.
+    Internal machine events (Events, Review round) and agent messages stay queued for the main lane."""
+    if tid != "ORCH" or msg is None:
+        return None
+    with store.lock:
+        if msg.get("state") != "queued":
+            return None
+        t = store.state["threads"].get(tid)
+        if not t or not (tid in store.procs or t.get("run") == "running" or intake.running()):
+            return None
+        try_intake = intake.enabled() and intake.eligible(msg)
+        snap = dict(t)
+    # Check engine availability and warm skill refs outside store.lock (never hold store.lock across subprocess I/O).
+    use_intake = try_intake and intake.can_intake(snap)
+    if not use_intake and steer.is_user_message(msg):
+        agents.skill_refs(snap, str(msg.get("text") or ""))
+    steered = False
+    with store.lock:
+        if msg.get("state") != "queued":
+            return None
+        t = store.state["threads"].get(tid)
+        if not t or not (tid in store.procs or t.get("run") == "running" or intake.running()):
+            return None
+        if use_intake:
+            msg.pop("notifyOrch", None)
+            intake.offer()
+            return {"intake": True, "settle_s": intake.SETTLE}
+        if steer.auto_steer_orch(t, msg):
+            msg.pop("notifyOrch", None)
+            steered = True
+    if steered:
+        store.save_and_push()
+        return {"steered": True}
+    return None
+
+
 def _after_send(tid, msg):
+    fast = _orch_fast_route(tid, msg)
+    if fast is not None:
+        return fast
     with store.lock:
         guard = _send_locks.setdefault(tid, threading.Lock())
 
@@ -212,27 +252,17 @@ def _after_send(tid, msg):
                         orch.user_answered(tid, answer["text"])
                         answer.pop("notifyOrch", None)
                         store.persist()
+                fast_later = _orch_fast_route(tid, msg)
+                if fast_later is not None:
+                    return fast_later
                 with store.lock:
                     if msg is None or msg["state"] != "queued":
                         return
                     t = store.state["threads"].get(tid)
                     if not t:
                         return
-                    if tid == "ORCH" and intake.enabled() and intake.eligible(msg) and (
-                            tid in store.procs or intake.running()):
-                        if intake.can_intake(t):
-                            intake.offer()
-                            return {"intake": True, "settle_s": intake.SETTLE}
-                        if steer.can_steer(tid, t, msg):
-                            try:
-                                steer.steer_into(t, msg)
-                            except OSError:
-                                msg["state"] = "queued"
-                            if msg["state"] == "steering":
-                                store.save_and_push()
-                                return {"steered": True}
                     if not msg.get("review") and (tid in store.procs or (
-                            tid == "ORCH" and intake.running() and intake.eligible(msg)) or
+                            tid == "ORCH" and (t.get("run") == "running" or (intake.running() and intake.eligible(msg)))) or
                             (store.background and runs._next_queued(tid) is not msg)):
                         return
                 runs.start_run(tid, msg)

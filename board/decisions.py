@@ -45,6 +45,10 @@ def board_check_lines(open_now: str) -> list[str]:
             "or with your go-ahead: give it that work, and never tell it what its closing lines should say), ask-user (the",
             "policy keeps it for the user, and they have not been asked or have not answered yet) or park (nothing can or",
             "should happen now)."]
+    if open_now in ("it doesn't say the goal is reached", "it has no LEFT line"):
+        return [*head, "If the work itself is already done and only the literal closing lines are missing, send one crisp "
+                "continue asking the agent to reply with the exact literal DONE:, LEFT:, NEEDS YOU:, and GOAL REACHED: "
+                "lines without redoing work or launching extra reviews."]
     if useronly.legacy():
         return [*head, "Park it too when you find nothing really left and only the agent's wording keeps it open: say so in WAITS",
                 "FOR, and the user closes the thread when they agree."]
@@ -536,6 +540,11 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
         # and with the same answer on to the orchestrator). The second time in a row it is decided as usual.
         if wait_nudge_due(msg):
             return nudge_wait(tid, t, msg, revision)
+        # a complete-looking answer or paraphrased completion label (e.g. STATUS: COMPLETE) without literal DONE:/LEFT:/GOAL REACHED:
+        # receives one crisp 1-turn literal format reminder instead of bouncing through vague decision/review rounds
+        format_why = closing_format_nudge_due(msg)
+        if format_why:
+            return nudge_closing_format(tid, t, msg, format_why, revision)
         # a report that names something still open is driven to completion, never put to the user: the thread is
         # sent its next step (the engine, below); when it can't do it in its own session, or came back with the same
         # item, the item goes to the orchestrator (11 Dec, T114: "there is no Docker in this session")
@@ -762,6 +771,28 @@ def nudge_wait(tid: str, t: Thread, msg: Message, revision: int) -> str:
     sent = threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge",
                            eligible=lambda: current_turn(tid, t, msg, revision), on_admit=admitted)
     return "wait-nudge" if sent else "superseded"
+
+
+def closing_format_nudge_due(msg: Message) -> str:
+    """The answer looks complete or uses paraphrased completion labels without literal DONE:/LEFT:/GOAL REACHED:,
+    and the message that started this run was not already this 1-turn reminder."""
+    if msg.get("review") or msg.get("reviewThread") or msg.get("orch_kind") == "closing-format-nudge":
+        return ""
+    return textrules.closing_format_issue(msg.get("answer") or "", textrules.note_of(msg))
+
+
+def nudge_closing_format(tid: str, t: Thread, msg: Message, why: str, revision: int) -> str:
+    """Send one crisp literal closing-line format reminder without calling the decision engine or bouncing reviews."""
+    def admitted() -> None:
+        t.pop("deciding", None)
+        store.log_decision({"thread": tid, "decision": "closing-format-nudge", "source": "rule",
+                            "reason": "missing literal closing lines: " + textrules.short(why, 160),
+                            "inputs": {"run": msg.get("id")}})
+
+    sent = threads.enqueue(tid, prompts.CLOSING_FORMAT_REMINDER, by_orch=True, auto=True,
+                           orch_kind="closing-format-nudge",
+                           eligible=lambda: current_turn(tid, t, msg, revision), on_admit=admitted)
+    return "closing-format-nudge" if sent else "superseded"
 
 
 def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str, str]:

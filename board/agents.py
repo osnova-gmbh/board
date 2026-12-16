@@ -685,7 +685,7 @@ def codex_session_file(sid):
 
 def skill_refs(t, text):
     """Skills named in a message with /name or $name, as Codex skill inputs ({name, path}). Never fails a send."""
-    if "/" not in (text or "") and "$" not in (text or ""):
+    if not config.skills.REF.search(text or ""):
         return []
     try:
         return config.skills.find_refs(text, config.skills.list_skills(find_codex(), t.get("cwd") or str(config.HERE)))
