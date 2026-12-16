@@ -1394,7 +1394,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                             "proposed": brakes.norm_kind(d.get("decision")), "source": source, **brakes.cost_fields(info)})
         return "superseded"
 
+    from . import delivery
     with store.lock:
+        if brakes.norm_kind(d.get("decision")) == "complete" and delivery.pending(tid):
+            t.update(complete=False, claimsDone=False)
+            store.log_decision({"thread": tid, "decision": "park", "reason": "user message pending", "brake": True})
+            store.save_and_push()
+            return "park"
         if not fresh():
             return superseded()
     kind = brakes.norm_kind(d.get("decision"))
@@ -1573,7 +1579,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         # Guarded auto-accept hard guards: immediately classify and bounce unverified / unmerged-PR / non-empty-LEFT
         # completions back to continue BEFORE ORCH wastes time on them. Active probes defer auto-accept without bouncing.
         guard_code, guard_why = auto_accept_guard_violation(tid, t, answer, note, summ)
-        if guard_code and guard_code != "active_probe":
+        if guard_code and guard_code not in ("active_probe", "user_pending"):
             kind = "continue"
             reason = f"guarded auto-accept refused ({guard_code}): {guard_why}"
             message = auto_accept_bounce_message(guard_why, stamp)
@@ -1778,11 +1784,8 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         with store.lock:
             if not fresh():
                 return superseded()
-            from . import delivery
             if kind == "complete" and delivery.pending(tid):
-                t.update(complete=False, claimsDone=False)
-                store.log_decision({"thread": tid, "decision": "park", "reason": "user message pending", "brake": True})
-                return "park"
+                return superseded()
             commit()
             opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:3] if o.get("label") and o.get("text")]
             if kind == "pause":

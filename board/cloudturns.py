@@ -179,6 +179,8 @@ def abandon(tid: str, expected_run: str, why: str, expected_version: str = "") -
     if (not isinstance(record, dict) or record.get("thread") != tid or record.get("provider") != "codex"
             or not expected_run or record.get("run") != expected_run):
         return "the unresolved request changed or has no matching receipt"
+    if record.get("status") == "refused-active":
+        return "the instruction is queued for delivery, not an uncertain submission"
     pid = record.get("watcher_pid") or (t.get("pid") if t.get("runId") == expected_run else None)
     if not isinstance(pid, int) or pid <= 0 or pid == os.getpid() or runs.pid_alive(pid):
         return "the local watcher must be verifiably gone before local abandonment"

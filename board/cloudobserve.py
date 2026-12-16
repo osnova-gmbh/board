@@ -57,6 +57,8 @@ def observe(tid, exe):
         if not record or not record.get("session") or not record.get("message"):
             return
         cwd = t["cwd"]
+        waiting_since = next((m.get("remoteWait") for m in store.state["messages"]
+                              if m["thread"] == tid and m.get("id") == record["message"]), None)
     args = [record["session"]]
     if record.get("turn"):
         args.append(record["turn"])
@@ -68,7 +70,7 @@ def observe(tid, exe):
         if not refused:
             raise
         data = {}
-    if refused and not (isinstance(data, dict) and data.get("session") == record["session"] and data.get("history")):
+    if refused and waiting_since and time.time() - waiting_since >= 120:
         ready = cloud.available_providers()
     answer = None if refused else match(record, data)
     with store.lock:

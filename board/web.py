@@ -1680,12 +1680,15 @@ class H(BaseHTTPRequestHandler):
                     if t.get("status") == "done" and not msg.get("review") and tid != "ORCH":
                         t["episodeId"] = uuid.uuid4().hex
                         measurements.emit("created", thread=tid, episodeId=t["episodeId"])
+                    if self._user() and not msg.get("review"):
+                        t.update(complete=False, claimsDone=False)
                     if own_words and not msg.get("review"):
                         # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
                         # asked, so its card goes at once, and the thread is working from here (its run starts now, or one
                         # is going): 13 Dec, the card stayed through the run their message started. A click keeps the
                         # buttons, marked sent on the page, until the run it starts sets new ones
-                        t["options"], t["needs"], t["status"] = [], "", "working"
+                        waiting_remote = any(m["thread"] == tid and m.get("remoteWait") for m in store.state["messages"])
+                        t["options"], t["needs"], t["status"] = [], t.get("needs", "") if waiting_remote else "", "working"
                     if not msg.get("review") and tid != "ORCH":
                         if self._user():
                             # the user's own words: their go-ahead for the steps they name (a no takes it back)

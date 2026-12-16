@@ -152,6 +152,8 @@ def main() -> None:
         return
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
+    from .engines import codex_cloud
+    codex_cloud.check_login()
     relay.key()                                   # the user's relay key (board/relay.py): made now, so scripts/relay.py finds it
     for name in config.copy_examples():           # first start: the user's own copies of the example files
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
@@ -160,8 +162,6 @@ def main() -> None:
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         from . import delivery
         delivery.backfill()
-        from .engines import codex_cloud
-        codex_cloud.check_login()
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
         pending_summaries = []

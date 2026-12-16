@@ -88,6 +88,7 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
     threading.Thread(target=_lines, args=(child.stdout, lines), daemon=True).start()
     ended, reported_error = False, False
     stream_cfg = dict(cfg)
+    cfg["native_event"] = False
     while True:
         if pathlib.Path(cfg["stop_file"]).exists():
             _interrupt(child)
@@ -102,7 +103,6 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
         event = event_of(raw, stream_cfg)
         if event:
             cfg["native_event"] = True
-        if event:
             path = pathlib.Path(cfg["request_guard"]) if cfg.get("request_guard") else None
             if event.get("type") == "board.cloud":
                 stream_cfg["session"] = event["session"]

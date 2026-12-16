@@ -355,9 +355,13 @@ def _start_run(tid, msg):
         t = store.state["threads"][tid]
         if t.get("cloud") and cloud.provider(t) == engines.CODEX and (stop_held(t) or t.get("status") == "done"):
             return
+        if msg.get("deliveryId") and (msg.get("state") != "queued" or not t.get("cloud") or cloud.provider(t) not in cloud.PROVIDERS):
+            return
         if t.get("cloud") and msg.get("state") == "queued" and not msg.get("review"):
             queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
             msg = delivery.next_message(queued) or msg
+            if any(m.get("remoteWait") for m in queued):
+                return
         blocked = cloudturns.reason(tid, t, str(msg.get("id") or ""))
         if blocked:
             # Keep the queued request and all user holds/options; this is a wait, never another submission.
@@ -1486,6 +1490,8 @@ def _read_run(
         t.pop("parked", None)                # every finished run is judged fresh
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
         if current:
+            if t.get("claimsDone") and delivery.pending(tid):
+                t.update(claimsDone=False, complete=False)
             status.show_need(tid, t, msg, check_latest=False)
         moved = bool(not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",

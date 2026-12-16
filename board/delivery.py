@@ -3,7 +3,7 @@ import json
 import re
 import time
 
-from . import cloudturns, holds, store
+from . import cloudturns, holds, store, textrules
 
 WAIT = "Queued · waiting for remote turn"
 REFUSAL = "Error: remote thread already has an active turn"
@@ -21,7 +21,7 @@ def pending(tid):
         key = (m.get("text"), repr(m.get("attachments")))
         if m.get("state") == "answered":
             answered.add(key)
-        elif owner(m) and (m.get("state") in ("queued", "running", "steering", "pending", "intake")
+        elif owner(m) and (m.get("state") in ("queued", "running", "steering", "steered", "pending", "intake")
                            or (m.get("state") == "failed" and key not in answered)):
             return True
     return False
@@ -30,6 +30,7 @@ def pending(tid):
 def backfill():
     answered = set()
     lost: dict[str, list[str]] = {}
+    excerpt = {}
     for m in reversed(store.state["messages"]):
         tid = m["thread"]
         thread = store.state["threads"].get(tid) or {}
@@ -44,11 +45,15 @@ def backfill():
         elif (m.get("state") == "failed" and owner(m) and not m.get("dropped") and key not in answered
               and re.search(r"active turn|thread/resume failed", m.get("answer") or "", re.I)):
             lost.setdefault(tid, []).append(str(m["id"]))
+            excerpt[tid] = textrules.short(m.get("text") or "", 160)
+    for tid, item in store.state["threads"].items():
+        if tid not in lost:
+            item.pop("undelivered", None)
     for tid, ids in lost.items():
         t = store.state["threads"].get(tid)
         if t and t.get("undelivered") != ids:
             t.update(undelivered=ids, complete=False, claimsDone=False,
-                     needs="Undelivered instruction · " + ", ".join(reversed(ids)))
+                     needs="Undelivered instruction · " + ", ".join(reversed(ids)) + " · " + excerpt[tid])
             if t.get("status") == "done":
                 t["status"] = "need"
 
@@ -80,8 +85,7 @@ def wait(tid, t, msg):
 
 
 def next_message(queued):
-    return (next((m for m in queued if m.get("remoteWait")), None)
-            or next((m for m in queued if owner(m)), None)
+    return (next((m for m in queued if owner(m)), None)
             or next((m for m in queued if m.get("now")), queued[0] if queued else None))
 
 
@@ -90,10 +94,11 @@ def resolve(tid, info, record, data, ready):
     from . import continuity
     t = store.state["threads"][tid]
     msg = next((m for m in store.state["messages"] if m["thread"] == tid and m["id"] == record["message"]), None)
-    if not msg or msg["state"] != "queued" or not rejected(tid, t, msg):
+    if not msg or msg["state"] != "queued" or not msg.get("remoteWait") or rejected(tid, t, msg) != record:
         return
     history = data.get("history") if isinstance(data, dict) and data.get("session") == record["session"] else None
-    turns = [p["turn"] for p in history] if isinstance(history, list) else []
+    turns = [p["turn"] for p in history] if (isinstance(history, list) and all(
+        isinstance(p, dict) and isinstance(p.get("turn"), dict) for p in history)) else []
     active = next((r.get("id") for r in turns if r.get("status") == "inProgress"), None)
     if active:
         if msg.get("blockingTurn") != active:
