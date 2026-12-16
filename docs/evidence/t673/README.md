@@ -216,3 +216,14 @@ The preceding complete local core run after the ACP isolation repair passed:
 3967 tests, 4839 subtests, 21 existing skips and six expected failures in 523.69s.
 It predates these caller replacements and collected the five subsequently removed
 source/HTML checks; it is not a full-suite receipt for this new head.
+
+
+Windows CI at 16c1feb0 passed 38 replacement checks but failed the new intake
+scenario's exact PID equality assertion. Its portable console-launcher executable
+starts a Python child on Windows; the recorded production PID correctly named
+the launcher, while startup TCP traffic correctly came from that child. The test
+now checks real OS ancestry by run identity, including exclusion of the other
+lane's root, rather than assuming Linux exec semantics. This is a test portability
+repair; the authentication and persisted root-identity checks remain intact.
+The preceding complete browser run passed 51 cases in 527.69s; it predates the
+latest caller-fixture change and is retained with that qualification.

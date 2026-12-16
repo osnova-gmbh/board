@@ -122,7 +122,12 @@ runpy.run_path({str(FAKE)!r},run_name='__main__')
         current = main['intakeLane']['cur']
         self.assertNotEqual(main['pid'], current['pid'])
         self.assertEqual({row['run'] for row in records}, {main['runId'], current['run']})
-        self.assertEqual({row['pid'] for row in records}, {main['pid'], current['pid']})
+        roots = {main['runId']: main['pid'], current['run']: current['pid']}
+        for record in records:
+            chain = self.evaluate('from board import peers; print(json.dumps(peers.ancestry(int(sys.argv[2]))))', record['pid'])
+            self.assertIsNotNone(chain)
+            self.assertIn(roots[record['run']], chain)
+            self.assertNotIn(next(pid for run, pid in roots.items() if run != record['run']), chain)
         self.assertEqual(sorted(message['state'] for message in saved['messages']), ['intake', 'running'])
         self.request('/api/stop-all', {})
         self.until(self.snapshot, lambda state: not state['threads']['ORCH'].get('intakeLane', {}).get('cur'))
