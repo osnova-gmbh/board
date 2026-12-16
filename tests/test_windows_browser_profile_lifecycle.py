@@ -48,6 +48,7 @@ def observed_cleanup():
             assert all(job.api.WaitForSingleObject(handle, 0) == 0 for handle in handles)
             assert job.process_handles() == [], "no owned process may remain"
             assert job.profile_released(profile), "profile must allow exclusive file access"
+            assert kwargs["browser"].poll() == 0, "real browsers must complete normal shutdown before forced fallback"
         finally:
             for handle in handles:
                 job.api.CloseHandle(handle)
@@ -75,14 +76,31 @@ def test_repeated_success_releases_profile_and_processes(browser):
 
 
 def test_timeout_cleans_each_retry_before_profile_removal(browser):
+    ready = []
+
+    @contextlib.contextmanager
+    def no_measurement(page, *, report):
+        with REAL_SERVE(page, report=report) as (url, result):
+            get = result.get
+
+            def wait_for_measurement(*args, **kwargs):
+                assert get(*args, **kwargs) == "page loaded"
+                ready.append(url)
+                raise queue.Empty
+
+            with mock.patch.object(result, "get", wait_for_measurement):
+                yield url, result
+
     with observed_cleanup() as counts:
         with tempfile.TemporaryDirectory(prefix="board-browser-timeout-") as directory:
             page = pathlib.Path(directory) / "page.html"
-            page.write_text("<html><title>never reports</title></html>", encoding="utf-8")
-            with pytest.raises(queue.Empty):
+            page.write_text('<html><title>never reports</title><script>fetch("result", '
+                            '{method:"POST",body:"page loaded"})</script></html>', encoding="utf-8")
+            with mock.patch.object(browser_fixture, "serve", no_measurement), pytest.raises(queue.Empty):
                 browser_fixture.render(page, args(browser, page.parent / "profile"), timeout=10)
         assert not pathlib.Path(directory).exists()
     assert len(counts) == 2
+    assert len(ready) == 2, "both actual loopback pages must load before their measurement times out"
 
 
 @contextlib.contextmanager
@@ -158,3 +176,20 @@ def test_launch_failure_and_profile_ownership_checks(browser):
             browser_fixture.render(page, args(browser, profile))
         assert marker.read_text(encoding="utf-8") == "already exists"
     assert not pathlib.Path(directory).exists()
+
+
+def test_shutdown_transport_error_still_waits_for_real_exit(browser):
+    close = browser_fixture._request_browser_close
+
+    def lost_acknowledgement(profile):
+        close(profile)
+        raise OSError("shutdown transport closed after acknowledgement")
+
+    with observed_cleanup():
+        with tempfile.TemporaryDirectory(prefix="board-browser-transport-") as directory:
+            page = pathlib.Path(directory) / "page.html"
+            page.write_text("<html><title>W123</title></html>", encoding="utf-8")
+            with mock.patch.object(browser_fixture, "_request_browser_close", lost_acknowledgement):
+                result = browser_fixture.render(page, args(browser, page.parent / "profile"))
+            assert "<title>W123</title>" in result.stdout
+        assert not pathlib.Path(directory).exists()

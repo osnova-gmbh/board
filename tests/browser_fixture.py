@@ -1,5 +1,8 @@
 """Run generated UI fixtures over loopback, including on hosts without file URL support."""
 import contextlib
+import base64
+import hashlib
+import json
 import os
 import pathlib
 import queue
@@ -9,6 +12,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.client import HTTPConnection
 
 CSS = pathlib.Path(__file__).resolve().parents[1] / "static" / "board.css"
 # Each fixture writes its measurement into the top document's title when ready.
@@ -153,10 +157,21 @@ class _WindowsBrowserJob:
                 self.api.CloseHandle(handle)
             raise
 
-    def stop(self, profile, timeout=45.0):
-        deadline = time.monotonic() + timeout
+    def stop(self, profile, *, browser, timeout=45.0):
         handles = self.process_handles()
+        shutdown_errors = []
         try:
+            if handles and browser.poll() is None:
+                grace_deadline = time.monotonic() + timeout
+                try:
+                    _request_browser_close(profile)
+                except Exception as error:
+                    shutdown_errors.append(error)
+                try:
+                    browser.wait(timeout=max(0, grace_deadline - time.monotonic()))
+                except Exception as error:
+                    shutdown_errors.append(error)
+            deadline = time.monotonic() + timeout
             self.check(self.api.TerminateJobObject(self.handle, 1))
             for handle in handles:
                 result = self.api.WaitForSingleObject(handle, max(0, int((deadline - time.monotonic()) * 1000)))
@@ -175,6 +190,10 @@ class _WindowsBrowserJob:
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"fixture browser still owns processes or profile files: {profile}")
                 time.sleep(0.025)
+        except Exception as cleanup:
+            if shutdown_errors:
+                cleanup.add_note("Normal shutdown attempt: " + "; ".join(f"{type(e).__name__}: {e}" for e in shutdown_errors))
+            raise
         finally:
             for handle in handles:
                 self.api.CloseHandle(handle)
@@ -200,11 +219,55 @@ class _WindowsBrowserJob:
         self.check(self.api.CloseHandle(self.handle))
 
 
+def _request_browser_close(profile):
+    """Use only this new profile's loopback endpoint to let Chromium flush and close its databases."""
+    port, target = (profile / "DevToolsActivePort").read_text(encoding="utf-8").splitlines()
+    port = int(port)
+    if not 0 < port < 65536 or not target.startswith("/devtools/browser/"):
+        raise ValueError("invalid fixture browser endpoint")
+    key = base64.b64encode(secrets.token_bytes(16)).decode("ascii")
+    accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii"),
+                                          usedforsecurity=False).digest()).decode("ascii")
+    deadline = time.monotonic() + 5
+    with contextlib.closing(HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+        connection.request("GET", target, headers={"Upgrade": "websocket", "Connection": "Upgrade",
+                           "Sec-WebSocket-Key": key, "Sec-WebSocket-Version": "13"})
+        response = connection.getresponse()
+        if response.status != 101 or response.getheader("Sec-WebSocket-Accept") != accept:
+            raise OSError("fixture browser rejected shutdown handshake")
+        sock = connection.sock
+        if sock is None:
+            raise OSError("fixture browser shutdown socket closed")
+        message = b'{"id":1,"method":"Browser.close"}'
+        mask = secrets.token_bytes(4)
+        sock.sendall(bytes((0x81, 0x80 | len(message))) + mask + bytes(c ^ mask[i % 4] for i, c in enumerate(message)))
+
+        def receive(length):
+            data = b""
+            while len(data) < length:
+                sock.settimeout(max(0.001, deadline - time.monotonic()))
+                part = sock.recv(length - len(data))
+                if not part or time.monotonic() >= deadline:
+                    raise OSError("fixture browser did not acknowledge shutdown")
+                data += part
+            return data
+
+        # A single bounded, unmasked text reply: no subscriptions or general-purpose CDP transport.
+        opcode, length = receive(2)
+        if opcode != 0x81 or length > 125:
+            raise OSError("unexpected fixture browser shutdown frame")
+        reply = json.loads(receive(length))
+        if not isinstance(reply, dict) or reply.get("id") != 1 or "result" not in reply:
+            raise OSError("fixture browser rejected shutdown command")
+
+
 @contextlib.contextmanager
 def _browser(launch_args, profile):
     job = _WindowsBrowserJob() if os.name == "nt" else None
     browser = None
     try:
+        if job:
+            launch_args = [*launch_args, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"]
         browser = subprocess.Popen(launch_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                    creationflags=0x4 if job else 0)  # CREATE_SUSPENDED: assign before children exist.
         if job:
@@ -215,7 +278,7 @@ def _browser(launch_args, profile):
         failures = []
         try:
             if job and browser:
-                job.stop(profile)
+                job.stop(profile, browser=browser)
         except Exception as cleanup:
             failures.append(cleanup)
         finally:
