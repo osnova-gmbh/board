@@ -94,3 +94,16 @@ test modules before later replacements were edited:
 The platform skips and expected failures above belong to the existing suite;
 these replacements add no skips. CI must validate the final branch head after
 all changes; the earlier full run is not a claim about a later untested head.
+
+Three further mutations ran in a detached worktree at `e2ddeb8e` after the
+cloud-merge replacements passed (`9 passed, 9 subtests passed in 4.11s`):
+
+- Empty real ownership lookup: the positive merge assertion failed with
+  "not this thread's own".
+- Unconditionally green production head/check evaluator: failing and pending
+  remote check responses were incorrectly accepted and the refusal assertions failed.
+- No-op real merge worker: no outcome reached the persisted queue and the test failed.
+
+All three exited 1. Their sources were restored, the worktree diff was verified
+empty, and the worktree was removed. The evidence now contains ten mutation
+checks, covering specific behavior rather than claiming exhaustive mutation coverage.
