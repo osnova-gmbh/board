@@ -1,5 +1,7 @@
 # T800 independent review continuation — 782357e
 
+**Latest status (decision nqjuzp6k): PR 721 is now at 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c, OPEN/unmerged. The completed assessment and diagnostic cover 782357ecc19343116ac610001713daec09722d39 only and are stale for the replacement head, which was not reviewed or tested.**
+
 **CONCERNS on PR 721 exact head `782357ecc19343116ac610001713daec09722d39`. No go-ahead.**
 
 GitHub API and `git ls-remote origin refs/pull/721/head` confirmed this head initially. Final GitHub check still reports exactly this SHA, OPEN and unmerged (final-pr-state.json). Run **49717331820** independently reports completed/success for this exact head (ci.json, checks-watch.txt). No head mismatch at completion.

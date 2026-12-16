@@ -1,5 +1,7 @@
 # T800 final assessment — evidence reconciliation
 
+**Latest status (decision nqjuzp6k): PR 721 is now at 2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c, OPEN/unmerged. The completed assessment and diagnostic cover 782357ecc19343116ac610001713daec09722d39 only and are stale for the replacement head, which was not reviewed or tested.**
+
 **CONCERNS for osnova-gmbh/board PR 721, exact head `782357ecc19343116ac610001713daec09722d39`. No go-ahead.**
 
 The originally assigned `e56047e0d7abfb197c472d9841deacc997dad070` is **superseded**. Its report and observations remain preserved separately. The complete cumulative five-file diff and e56047e..782357e delta were reviewed; retained GitHub PR diff equals the cumulative diff. The new delta changes diagnosis documentation and test cleanup, not application/prompt implementation. GitHub run 49717331820 succeeded for 782357e; this does not settle the independent findings or platform limits.
