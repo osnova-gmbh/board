@@ -357,6 +357,11 @@ def test_gha_runner_net_validates_existing_network_isolation_and_unexpected_subn
     state_file.write_text(json.dumps(state), encoding="utf-8")
     assert subprocess.run([str(net_script)], env=base_env, capture_output=True, text=True, check=False).returncode != 0
 
+    # Missing IPv6 state is ambiguous, not evidence that IPv6 is disabled.
+    del state["networks"]["gha-slot-1"]["EnableIPv6"]
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    assert subprocess.run([str(net_script)], env=base_env, capture_output=True, text=True, check=False).returncode != 0
+
     # Disabled br_netfilter sysctl MUST fail closed.
     state["networks"]["gha-slot-1"]["EnableIPv6"] = False
     state_file.write_text(json.dumps(state), encoding="utf-8")
@@ -449,6 +454,19 @@ def test_gha_jit_runner_rejects_unexpected_network_subnets_before_launch(tmp_pat
     res = subprocess.run([str(jit_script), "1"], env=env, capture_output=True, text=True, check=False)
     assert res.returncode != 0
     assert "failed isolation check before launch" in res.stderr
+    net = json.loads(state_file.read_text(encoding="utf-8"))
+    net[0]["IPAM"]["Config"].pop()
+    del net[0]["EnableIPv6"]
+    state_file.write_text(json.dumps(net), encoding="utf-8")
+    res = subprocess.run([str(jit_script), "1"], env=env, capture_output=True, text=True, check=False)
+    assert "failed isolation check before launch" in res.stderr
+    original = env_file.read_text(encoding="utf-8")
+    for invalid in (original.replace("tok_test_123", "bad\nheader"), original.replace("/ops/", "/svc/")):
+        env_file.write_text(invalid, encoding="utf-8")
+        res = subprocess.run([str(jit_script), "1"], env=env, capture_output=True, text=True, check=False)
+        assert res.returncode != 0
+        assert "invalid Keyhole endpoint or token format" in res.stderr
+        assert "bad" not in res.stderr
     assert not curl_called.exists()
 
 
@@ -597,6 +615,7 @@ def test_inventory_redacts_credential_labels_and_rejects_ambiguous_denied_reads(
           endpoint: {secret_tokens[8]}
         merge:
           required_statuses:
+            - PRIVATE-check
             - lint
             - tests (ubuntu-latest)
             - build-and-test-ubuntu-24-04-python-3-12
@@ -622,8 +641,8 @@ def test_inventory_redacts_credential_labels_and_rejects_ambiguous_denied_reads(
           group: ci-${{{{ github.ref }}}}
           cancel-in-progress: ${{{{ !startsWith(github.head_ref, 'trunk-merge/') }}}}
         jobs:
-          test_{secret_tokens[0]}:
-            runs-on: ubuntu-latest
+          PRIVATE_job_{secret_tokens[0]}:
+            runs-on: [self-hosted, PRIVATE-host]
             services:
               postgres:
                 image: postgres:16
@@ -697,7 +716,7 @@ def test_inventory_redacts_credential_labels_and_rejects_ambiguous_denied_reads(
             cfg[f"repos/osnova-gmbh/{repo}"] = {
                 "full_name": f"osnova-gmbh/{repo}",
                 "private": True,
-                "default_branch": "main",
+                "default_branch": "PRIVATE-branch",
             }
             cfg[f"repos/osnova-gmbh/{repo}/contents"] = [
                 {"name": "README.md", "type": "file"},
@@ -707,9 +726,9 @@ def test_inventory_redacts_credential_labels_and_rejects_ambiguous_denied_reads(
                     "content": base64.b64encode(trunk_yaml.encode("utf-8")).decode("ascii")
                 }
             cfg[f"repos/osnova-gmbh/{repo}/contents/.github/workflows"] = [
-                {"name": "ci.yml", "type": "file"}
+                {"name": "PRIVATE.yml", "type": "file"}
             ]
-            cfg[f"repos/osnova-gmbh/{repo}/contents/.github/workflows/ci.yml"] = {
+            cfg[f"repos/osnova-gmbh/{repo}/contents/.github/workflows/PRIVATE.yml"] = {
                 "content": base64.b64encode(workflow_yaml.encode("utf-8")).decode("ascii")
             }
         return cfg
@@ -717,19 +736,40 @@ def test_inventory_redacts_credential_labels_and_rejects_ambiguous_denied_reads(
     cfg_path = tmp_path / "gh_cfg.json"
     env = {**os.environ, "PATH": f"{shim_bin}:{os.environ['PATH']}", "FAKE_GH_CFG": str(cfg_path)}
 
-    # 1. Happy path succeeds, preserves normal check names, and redacts ALL credential-shaped status labels & job IDs.
-    cfg_path.write_text(json.dumps(make_happy_cfg()), encoding="utf-8")
-    res_ok = subprocess.run([str(INVENTORY_SCRIPT), "osnova-gmbh"], env=env, capture_output=True, text=True, check=False)
+    def probe(cfg: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+        res = subprocess.run([str(INVENTORY_SCRIPT), "osnova-gmbh"], env=env, capture_output=True, text=True, check=False)
+        for marker in [*secret_tokens, "PRIVATE", "tests (ubuntu-latest)", "build-and-test-ubuntu-24-04-python-3-12"]:
+            assert marker not in res.stdout + res.stderr
+        return res
+
+    res_ok = probe(make_happy_cfg())
     assert res_ok.returncode == 0, res_ok.stderr
-    combined = res_ok.stdout + res_ok.stderr
-    for leaked in secret_tokens:
-        assert leaked not in combined, f"Credential/secret leaked in inventory output: {leaked}"
-    assert '"lint"' in res_ok.stdout
-    assert '"tests (ubuntu-latest)"' in res_ok.stdout
-    assert '"build-and-test-ubuntu-24-04-python-3-12"' in res_ok.stdout
+    assert '"required_status_count": 13' in res_ok.stdout
+    assert '"self_hosted_label": true' in res_ok.stdout
     assert '"has_sudo_or_apt": true' in res_ok.stdout
     assert '"has_services": true' in res_ok.stdout
     assert '"has_docker_cmd": true' in res_ok.stdout
+
+    directory = "repos/osnova-gmbh/agent-db/contents/.github/workflows"
+    cfg = make_happy_cfg()
+    cfg[directory] = []
+    empty = probe(cfg)
+    assert empty.returncode == 0
+    assert empty.stdout.count('"workflow_count": 0') == 1
+    for invalid in ({"message": "PRIVATE"}, [{}], [{"type": "file", "name": "PRIVATE\n.yml"}], "PRIVATE"):
+        cfg[directory] = invalid
+        result = probe(cfg)
+        assert result.returncode != 0
+        assert "workflow_count" not in result.stdout
+
+    cfg = make_happy_cfg()
+    del cfg[directory]
+    cfg["repos/osnova-gmbh/agent-db/contents"] = [{"type": "dir", "name": ".github"}]
+    cfg["repos/osnova-gmbh/agent-db/contents/.github"] = [{"type": "dir", "name": "workflows"}]
+    inconsistent = probe(cfg)
+    assert inconsistent.returncode != 0
+    assert "workflow_count" not in inconsistent.stdout
 
     # 2. Denied AND ambiguous reads MUST fail closed (exit 1).
     denied_mutations = [
@@ -771,14 +811,13 @@ def test_inventory_redacts_credential_labels_and_rejects_ambiguous_denied_reads(
         ),
         (
             "workflow_file_403",
-            lambda c: c.__setitem__("repos/osnova-gmbh/agent-db/contents/.github/workflows/ci.yml", {"__http_error__": 403}),
+            lambda c: c.__setitem__("repos/osnova-gmbh/agent-db/contents/.github/workflows/PRIVATE.yml", {"__http_error__": 403}),
         ),
     ]
     for label, mutate in denied_mutations:
         cfg = make_happy_cfg()
         mutate(cfg)
-        cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
-        res_denied = subprocess.run([str(INVENTORY_SCRIPT), "osnova-gmbh"], env=env, capture_output=True, text=True, check=False)
+        res_denied = probe(cfg)
         assert res_denied.returncode != 0, f"Expected fail-closed exit on {label}, got 0"
 
 
