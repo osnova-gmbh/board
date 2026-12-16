@@ -115,9 +115,12 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
         visible = [m for m in by.get(tid, []) if id(m) in sent]
         nt["tab"] = status.board_tab(t, visible, perms)
         # T606 owns the tab; the stop projection is observational only.
-        facts = stops.Facts(running=t.get("run") == "running", deciding=bool(t.get("deciding")),
+        runnable = {"running", "steering", "intake"}
+        if not t.get("startWhen") and not t.get("hold") and not t.get("held"):
+            runnable.add("queued")
+        facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
-                            queued=any(m.get("state") in ("queued", "running", "steering", "pending", "intake") for m in by.get(tid, [])), permission=tid in cards)
+                            queued=any(m.get("state") in runnable for m in by.get(tid, [])), permission=tid in cards)
         nt["effective"] = asdict(stops.effective_state(t, now, facts))
         nt["olderCount"] = older.get(tid, 0)
         nt["autoAllowed"] = auto.get(tid, 0)
