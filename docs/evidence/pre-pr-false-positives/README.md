@@ -4,7 +4,7 @@ This evidence closes T952's reproducibility gap: the earlier report linked files
 
 ## Revision and method
 
-The measured repository is `768541c5c2942f581ba702aeaddd33663a4a7fc6`, the configured `origin/main` on 2026-12-16. Its `scripts/pre_pr_check.py` blob is `82cd0d6c29f03ad9d19966644aec2582d2158bd2`, identical to that file at the earlier report's `6c4f1cf1f38a`. The test corpus has changed, so these counts supersede the old numbers for this revision.
+The measured repository is `768541c5c2942f581ba702aeaddd33663a4a7fc6`, the configured `origin/main` at study setup on 2026-12-16. Main advanced while the study ran; the baseline stays pinned so the test corpus and gate logic do not drift. Its `scripts/pre_pr_check.py` blob is `82cd0d6c29f03ad9d19966644aec2582d2158bd2`, identical to that file at the earlier report's `6c4f1cf1f38a`. The test corpus has changed, so these counts supersede the old numbers for this revision.
 
 [probe.py](probe.py) creates a disposable clone, pins its `origin/main` to the measured revision, preserves the configured GitHub origin URL, applies exactly one benign edit at a time, invokes the real discovery function, runs the actual `--base origin/main --list` CLI, and runs the actual gate. The default CLI cap is 60 unit-test files; the JSON also preserves the full uncapped selection and every selection reason. Browser counts are file counts, not test-case counts. Browser selection does not prove execution: the gate stops at its first failing stage.
 

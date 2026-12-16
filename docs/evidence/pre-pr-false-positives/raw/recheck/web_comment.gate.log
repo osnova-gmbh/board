@@ -103,3 +103,16 @@ uuuuuuuuuuuu.uuuuuu.uuuuuuuuu.uuuuuuu....uuuuu.uuuuuuu..............uuu. [ 63%]
 uuuuuuu..........uuu.uuuuuuu.uuuu.uuu........uuuu....................... [ 66%]
 .uuuuu.uuu.uuuuuuuu.uuuuuuuuuuuu.uuuuuu............uuuuuu............... [ 67%]
 ........................................................................ [ 72%]
+.................................................uuuuuuuu.uu............ [ 75%]
+...................uu.................uu...........................uuuuu [ 79%]
+uu.uuuuuuuu.uuuuuuuuuuuuuuuu...uuuuu..uu...uu.uuuuuuuuu...uuuu.......... [ 80%]
+........................................uuuuuuu......................... [ 84%]
+u.uuu.........uuuuu.uuuuuuu..uuuuuu.....uuuuuuuuuuuu.................... [ 86%]
+..................uu.................................................... [ 90%]
+..................................................uuuuuuuuuuuuuuuuuuuuuu [ 93%]
+uuuuuuuuuuuuuuuuuu....uuuuuuu....uu..................uu................. [ 95%]
+........................................................................ [ 99%]
+.                                                                        [100%]
+1745 passed, 488 subtests passed in 169.09s (0:02:49)
+[pre-pr-check] ==> browser tests (9 files): /workspace/osnova-gmbh/board/.venv/bin/python -m pytest tests/browser/test_answer_controls.py tests/browser/test_concurrency_steering_ui.py tests/browser/test_file_reader.py tests/browser/test_local_worktree.py tests/browser/test_markdown.py tests/browser/test_relay_provenance.py tests/browser/test_rename.py tests/browser/test_senders.py tests/browser/test_ui_e2e.py -q -p no:cacheprovider
+......FF...FF.....FFFF...
