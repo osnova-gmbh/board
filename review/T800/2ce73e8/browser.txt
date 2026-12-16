@@ -87,3 +87,24 @@ PASSED
 tests/browser/test_ui_e2e.py::test_theme_before_app_script[light-dark-False-dark] made authority.md from its example: edit it freely, it stays out of git
 made the orchestrator's row
 the board: http://127.0.0.1:45145
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark-light-False-light] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:59691
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark-invalid-False-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:41001
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[None-dark-True-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:45335
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[None--True-light] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:56339
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[1440-900] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:54079
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844] made authority.md from its example: edit it freely, it stays out of git
