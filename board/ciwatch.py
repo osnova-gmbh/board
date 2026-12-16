@@ -284,9 +284,9 @@ def look(now_s: float) -> tuple[set[str], set[str], list[dict[str, Any]]]:
         if prs is None:
             continue                                 # gh could not tell: what was found before stays as it is
         prs_read.add(repo)
-        _pr_backoff(repo, prs, w, now_s)
         if w["sweep"]:
             pr_sweep.sweep(repo, w, prs, now_s)
+        _pr_backoff(repo, prs, w, now_s)
         for pr in prs:
             if experiment(pr) or (w["sweep"] and (pr.get("draft") or pr["branch"].startswith("exp/"))):
                 continue                             # the user's experiment: nobody merges it, nobody fixes it
@@ -352,6 +352,10 @@ def _pr_backoff(repo: str, prs: list[dict[str, Any]], w: dict[str, Any], now_s: 
     own = sorted((p["number"], p["head"], tuple(sorted((c["name"], c["conclusion"], c["state"]) for c in p["checks"])))
                  for p in prs if not experiment(p) and not p.get("fork") and (w.get("sweep") or _owner(w, p["number"], p["branch"])))
     quiet = all(c[1] not in RED and c[2] not in RED and (bool(c[1]) or c[2] in policy.GREEN) for _n, _h, cs in own for c in cs)
+    if quiet and w.get("sweep"):
+        with store.lock:
+            if any(k.startswith(repo + "#") for k in box().get("hanging", {})):
+                quiet = False
     sig = repr(own)
     last_sig, pause = _pr_seen.get(repo, ("", 0.0))
     if quiet and sig == last_sig:

@@ -404,11 +404,13 @@ def pr_diff(cwd: str, number: str) -> dict[str, Any]:
     by = added_by_file(raw)
     repo = "/".join(str(j.get("url") or "").split("/")[3:5])
     head = str(j.get("headRefOid") or "")
+    from . import policy
     return {"files": len(per), "lines": int(j.get("additions") or 0) + int(j.get("deletions") or 0), "paths": list(per),
             "per_file": per, "added": "\n".join(by.values()), "added_by": by, "sig": "pr:" + head,
             "diffHash": hashlib.sha256(raw.encode()).hexdigest() if raw else "", "head": head,
             "branch": str(j.get("headRefName") or ""), "pr": str(number), "repo": repo, "where": f"PR #{number}",
-            "ci": ci_of(j.get("statusCheckRollup")), "src": [{"kind": "pr", "pr": str(number), "repo": repo, "head": head}]}
+            "ci": ci_of(policy.latest_checks(j.get("statusCheckRollup"))),
+            "src": [{"kind": "pr", "pr": str(number), "repo": repo, "head": head}]}
 
 
 def ci_of(rollup: Any) -> str:
