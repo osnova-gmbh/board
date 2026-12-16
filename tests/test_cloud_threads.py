@@ -40,6 +40,15 @@ class TheSetting(unittest.TestCase):
         self.assertEqual(cloud.github_url("not a repo"), "")
         self.assertEqual(cloud.github_url("https://gitlab.com/a/b"), "")
 
+    def test_effort_change_starts_a_fresh_claude_cloud_session(self):
+        t = thread(cloud=True, cloudSid="session_existing", cloudModel="claude-sonnet-5-5",
+                   cloudPick="claude-sonnet-5-5", cloudEffort="low", effort="low")
+        self.assertEqual(cloud.session(t), "session_existing")
+        t["effort"] = "high"
+        self.assertEqual(cloud.session(t), "")
+        cfg = cloud.run_config("T5", t, "read-only review")
+        self.assertEqual((cfg["model"], cfg["effort"], cfg["session"]), ("claude-sonnet-5-5", "high", ""))
+
     def test_on_with_extra_repos_and_off_forgets_the_session(self):
         t = thread()
         self.assertEqual(cloud.set_cloud("T5", True, ["https://github.com/osnova-gmbh/cogit-core.git"]), "")
@@ -473,7 +482,7 @@ class TheRunner(unittest.TestCase):
     def test_a_new_session_then_the_message_then_its_answer(self):
         cfg = {"claude": "claude", "name": "board T5: x", "repos": ["https://github.com/osnova-gmbh/board",
                "https://github.com/osnova-gmbh/agent-db"], "model": "claude-sonnet-5-5", "env_id": "env_1",
-               "text": "carry on", "session": "", "poll": 1}
+               "text": "carry on", "session": "", "poll": 1, "effort": "low"}
         made = {}
 
         def create(inp):
@@ -483,11 +492,12 @@ class TheRunner(unittest.TestCase):
                    "list_runs": lambda i: 'HTTP 200\n{"data":[{"id":"cse_1","url":"https://claude.ai/code/session_1"}]}',
                    "get_run_log": lambda i: LOG}
         out, sent = self.run_main(cfg, answers)
+        self.assertEqual(made["job_config"]["ccr"]["session_context"]["effort"], "low")
         srcs = made["job_config"]["ccr"]["session_context"]["sources"]
         self.assertEqual([s["git_repository"]["url"] for s in srcs], cfg["repos"])
         self.assertEqual(out[0], {"type": "board.cloud", "session": "session_1", "url": "https://claude.ai/code/session_1",
                                   "trigger": "trig_9", "model": "claude-sonnet-5-5",
-                                  "env": "env_1"})
+                                  "env": "env_1", "effort": "low"})
         self.assertEqual([(sid, t.split(cloud_runner.USAGE_STEP[:20])[0]) for sid, t in sent], [("session_1", "carry on")])
         self.assertEqual(out[-1]["result"], "Pushed feat/x; the pull request is open.")     # the full reply, not the cut one
         self.assertNotIn("ready.", json.dumps(out))                                     # the opener's reply is not the task's

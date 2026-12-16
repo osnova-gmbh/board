@@ -37,13 +37,18 @@ _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "cur
                       "busy": False}
 
 
-def enabled() -> bool:
+def mode() -> str:
+    """Effective mode, including the legacy environment opt-in/disable."""
     override = os.environ.get("BOARD_SELF_UPDATE")
     settings = config.setting("self_update", {})
     mode = settings.get("mode") if isinstance(settings, dict) else None
     if mode in ("off", "manual", "auto"):
-        return mode == "auto" and override != "0"
-    return override == "1"
+        return "off" if mode == "auto" and override == "0" else mode
+    return "auto" if override == "1" else "manual"
+
+
+def enabled() -> bool:
+    return mode() == "auto"
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:

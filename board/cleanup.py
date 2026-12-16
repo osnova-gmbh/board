@@ -17,8 +17,9 @@ What is the board's own (T534's security review):
   is not believed); right before the stop the start time is read again, so a number that went to another process
   meanwhile is not stopped.
 
-Never touched: the live data folder (config.DATA), the board's own folder, anything that is not such a folder
-directly in the temp folder, a symbolic link or junction (it is skipped, never followed).
+Temp cleanup never touches the live data folder (config.DATA), the board's own folder, anything that is not such
+a folder directly in the temp folder, or a symbolic link/junction. Separately, the hourly loop asks cloudturns to
+compact only its owned old request receipts, retaining permanent replay identities and decision audit.
 
 Each round that did something writes one line to data/cleanup.jsonl and the board's output: what went and how much
 it freed. totals() sums them for the stats page."""
@@ -532,6 +533,8 @@ def loop() -> None:
     while True:
         try:
             run_once()
+            from . import cloudturns
+            cloudturns.compact()
         except Exception as e:                            # never takes the board down
             print("cleanup:", type(e).__name__, e, flush=True)
         time.sleep(EVERY_S)

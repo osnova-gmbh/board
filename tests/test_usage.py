@@ -310,7 +310,13 @@ class Hooks(unittest.TestCase):
         with mock.patch.object(usage, "ensure_backfill"):
             r.do_GET()
         self.assertEqual(r.out[1]["totals"]["runs"], 1)
+        # A warm request serves the immutable snapshot even when backfill is unavailable.
         with mock.patch.object(usage, "ensure_backfill", side_effect=OSError("C:/secret/path")):
+            r.do_GET()
+        self.assertEqual(r.out[0], 200)
+        self.assertEqual(r.out[1]["totals"]["runs"], 1)
+        # Errors assembling a response must still redact private paths.
+        with mock.patch.object(web.scorecard, "report", side_effect=OSError("C:/secret/path")):
             r.do_GET()
         self.assertEqual(r.out, (500, {"error": "couldn't count the runs: OSError"}))
 

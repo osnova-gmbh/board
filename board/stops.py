@@ -62,8 +62,15 @@ def effective_state(t: Mapping[str, Any], now: float, facts: Facts = NO_FACTS) -
     if obj("handoff"):
         return result("needs", "review-limit" if obj("reviewLimit") else "handoff", "orchestrator",
                       obj("handoff"), obj("handoff").get("item"))
+    if obj("reviewLimit"):
+        review = obj("reviewLimit")
+        return result("needs", "review-limit", "orchestrator", review,
+                      f"review limit reached for {review.get('kind') or 'review'}")
     if obj("limit"):
-        return result("rest", str(obj("limit").get("rest") or "usage-limit"), "board", obj("limit"))
+        limit = obj("limit")
+        fallback = f"usage limit resets: {limit['when']}" if limit.get("when") else "waiting for usage limit reset"
+        return result("rest", str(limit.get("rest") or "usage-limit"), "board", limit,
+                      limit.get("why") or limit.get("text") or fallback)
     if obj("hold"):
         return result("hold", "hold", "user" if obj("hold").get("by") == "user" else "orchestrator", obj("hold"))
     if obj("startWhen"):
@@ -74,6 +81,10 @@ def effective_state(t: Mapping[str, Any], now: float, facts: Facts = NO_FACTS) -
         return result("wait", "condition", "board", obj("waitFor"))
     if t.get("held"):
         return result("needs", "start", "user", {}, "legacy proposal awaits start or discard")
+    if t.get("waitingReview") or t.get("waitingProbe"):
+        kind = "review" if t.get("waitingReview") else "probe"
+        child = t.get("waitingReview") or t.get("waitingProbe")
+        return result("wait", kind, "board", {}, f"waiting for {kind} {child}")
     if t.get("complete"):
         return result("needs", "accept", "user", {})
     snooze = str(t.get("snoozeUntil") or "")
@@ -89,6 +100,4 @@ def effective_state(t: Mapping[str, Any], now: float, facts: Facts = NO_FACTS) -
         return result("wait" if outside else "needs", "park", "board" if outside else "user", park, park.get("note"))
     if not textrules.is_none(t.get("needs")):
         return result("needs", "question", "user", {}, t.get("needs"))
-    if t.get("waitingReview") or t.get("waitingProbe"):
-        return result("wait", "review" if t.get("waitingReview") else "probe", "board", {})
     return result("needs", "idle", "user", {}, "nothing is going and nothing is asked")

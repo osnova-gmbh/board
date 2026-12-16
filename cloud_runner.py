@@ -172,6 +172,7 @@ def usage_events():
     ev = {"type": "turn.completed", "usage": {"input_tokens": tin, "cached_input_tokens": cached, "output_tokens": out},
           "source": "board-usage"}
     extra = {"board_usage": {"turn": turn, "session": usage_seen.get("all") or {}, "model_cost_usd": round(cost, 6),
+                             "cost_by_model": {m: round(model_cost({m: n}), 6) for m, n in turn.items() if m in PRICES},
                              "relay_cost_usd": round(spent, 6),
                              "unpriced": sorted(m for m in turn if m not in PRICES)}}
     return ev, extra
@@ -213,6 +214,8 @@ def remote(claude, inp, timeout=240):
             continue
         if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
             spent += ev["total_cost_usd"]
+            if isinstance(ev.get("modelUsage"), dict):       # the helper's own tokens, for the board's run ledger
+                emit({"type": "board.usage", "kind": "cloud-helper", "modelUsage": ev["modelUsage"]})
         if ev.get("type") == "result" and isinstance(ev.get("result"), str):
             said = ev["result"]
         msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
@@ -394,7 +397,7 @@ def start(cfg):
                                    "events": [{"data": {"message": {"content": opener, "role": "user"},
                                                         "parent_tool_use_id": None, "session_id": "", "type": "user",
                                                         "uuid": str(uuid.uuid4())}}],
-                                   "session_context": {"model": cfg["model"], "allowed_tools": tools,
+                                   "session_context": {"model": cfg["model"], "effort": cfg.get("effort", "medium"), "allowed_tools": tools,
                                                        "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}}}}
     made = create(cfg, body)
     trig = (made.get("trigger") or {}).get("id")
@@ -534,7 +537,7 @@ def main():
         if not sid:
             sid, url, trig = start(cfg)
             emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"],
-                  "env": cfg.get("env_id")})
+                  "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
             say(f"· the cloud session started: {url}")
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
         send(cfg, sid, with_usage_step(cfg["text"], since))

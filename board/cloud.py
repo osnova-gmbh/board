@@ -25,7 +25,7 @@ SKILLS = ("core",)
 SKILL_CHECK = "core:review-work"
 # the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
 KEYS = ("cloud", "cloudProvider", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
-        "cloudSessionEnv", "cloudToolEvents", "cloudSessionSkills")
+        "cloudSessionEnv", "cloudToolEvents", "cloudSessionSkills", "cloudEffort")
 MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
 LEGACY = "claude-sonnet-5-5"                     # the model of a session made before the board noted it (11 Dec)
 ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
@@ -340,6 +340,9 @@ def session(t: dict[str, Any]) -> str:
     if provider(t) in (CODEX, ANTIGRAVITY):
         same = t.get("cloudModel") == model(t) and str(t.get("cloudSessionEnv") or "") == env_id(t)
         return str(t.get("cloudSid") or "") if same else ""
+    from . import agents
+    if t.get("effort") and t.get("cloudEffort") != agents.claude_effort(t["effort"]):
+        return ""
     if t.get("cloudSkills") and t["cloudSkills"] != t.get("cloudSessionSkills"):
         return ""  # the existing session never passed this plugin opener
     same = (t.get("cloudModel") or LEGACY) == model(t) and (t.get("cloudSessionEnv") or ENV_ID) == env_id(t)
@@ -441,7 +444,7 @@ def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
              if agents.read_only(t) else f"{PUSH_RULE}\n\n{MERGE_RULE}")
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
-            "model": model(t), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
+            "model": model(t), "effort": agents.claude_effort(t.get("effort")), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
             # a session the account's limit makes unreadable ends the run, so continuity can move the thread on
             "end_on_limit": continuity.enabled()}

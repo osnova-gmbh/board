@@ -330,6 +330,9 @@ def save_and_push():
         return
     with lock:
         expired = clear_expired_snoozes()
+        if not _live_only.get() or expired:
+            from . import cycle
+            cycle.transition(state)
         keep_orch_buttons()
         drop_old_live()
         # Retire unsafe global grants inherited from an older board on the next save.
