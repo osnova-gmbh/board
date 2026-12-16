@@ -691,7 +691,11 @@
       (j.messages||[]).forEach(m=>by.set(m.id,m));
       fetched[tid]={messages:[...by.values()].sort((a,b)=>String(a.at).localeCompare(String(b.at))||a.id.localeCompare(b.id)),permissions:j.permissions||[],next:j.next};
       loadingOlder.delete(tid);
-      if(sel===tid){ const all=threadMsgs(tid), i=convFirst?all.findIndex(m=>m.id===convFirst):-1; convFirst=(all[Math.max(0,(i<0?all.length:i)-PAGE)]||{}).id||null; if(i>=0) convGrow=true; renderPanel(); }
+      if(sel===tid&&view==="chat"){
+        const all=threadMsgs(tid), i=all.findIndex(m=>m.id===convFirst);
+        convGrow=readingChat&&i>0;
+        convFirst=all[Math.max(0,(convGrow?i:all.length)-PAGE)]?.id||null;
+        renderPanel(); }
       if(view==="screens"&&(sel===tid||scrPin===tid)) scrRender(true); }
     catch(e){ if(loadingOlder.get(tid)!==request) return; loadingOlder.delete(tid); status(e.timeout?"the board didn't answer: try again.":e.message,true); if(btn&&btn.isConnected){ btn.disabled=false; btn.textContent="earlier messages"; } else if(sel===tid) renderPanel(); } }
   async function clearHistory(tid){
@@ -726,7 +730,7 @@
     // a different thread: start again at its last PAGE messages and open at its latest answer
     const sw=t.id!==convSel;
     if(sw){
-      convFirst=null;
+      convFirst=null; convGrow=false; readingChat=false; userScrollAt=0;
       // The hidden chat never reaches the scroll code that normally records the selection.
       if(view==="screens") convSel=t.id;
       const keep=id=>id===t.id||(view==="screens"&&id===scrPin);
@@ -752,7 +756,7 @@
     if(!onBoard) html.push(`<div class="driver-note">${esc(t.driverNote||"")}</div>`);
     // screens, in the style of the Bot Maker bots: a welcome screen on top, a "your call" or "done" screen at the end
     const orchT=isOrch(t), stands=t.done||t.now||"";
-    const autoLoading=!all.length&&olderN&&!fetched[t.id]&&typeof loadingOlder!=="undefined"&&typeof olderAutoTried!=="undefined"&&(loadingOlder.has(t.id)||!olderAutoTried.has(t.id));
+    const autoLoading=olderN&&!fetched[t.id]&&typeof loadingOlder!=="undefined"&&typeof olderAutoTried!=="undefined"&&(loadingOlder.has(t.id)||!olderAutoTried.has(t.id));
     if(autoLoading&&!olderAutoTried.has(t.id)){ olderAutoTried.add(t.id); loadOlder(t.id); }
     if(convMore) html.push(`<div class="older">earlier messages load as you scroll up</div>`);
     else if(autoLoading) html.push(`<div class="older">loading conversation…</div>`);
@@ -856,7 +860,7 @@
     if(!orchT&&t.followups) html.push(followBlock(t));
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
-    const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
+    const conv=$("conv");
     outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · not sent yet: no board connection</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
@@ -870,15 +874,10 @@
     if(!force&&(ctx||selInConv()||scrolling)){ convPending=true; }
     else if(!force&&newHtml===convDrawn && conv.childElementCount){ convPending=false; }
     else { convPending=false; const prevTop=conv.scrollTop, h0=conv.scrollHeight; conv.innerHTML=newHtml; convDrawn=newHtml;
-      const lastAns=lastAnswer(conv), key=t.id+":"+(lastAns?lastAns.dataset.mid:"");
-      if(sw){ convSel=t.id; jumpAt=Date.now(); conv.scrollTop=0; }
-      if(convGrow){ convGrow=false; conv.scrollTop=prevTop+conv.scrollHeight-h0; }   // older messages added on top: keep your place
-      else if(jumping()){ seenAns[t.id]=key; toLatest(); }   // just opened: stay on the latest answer while history and images arrive
-      else { conv.scrollTop=prevTop;   // a redraw never moves what you're reading
-        if(lastAns && seenAns[t.id]!==key){ seenAns[t.id]=key; toLastAnswer(); }
-        else if(atEnd) conv.scrollTop=conv.scrollHeight; }
-      if(sw) followLate();
-      if(convMore && conv.scrollHeight<=conv.clientHeight+80) setTimeout(older,0); }   // too short to scroll up: fetch more now
+      convSel=t.id;
+      if(readingChat) conv.scrollTop=prevTop+(convGrow?conv.scrollHeight-h0:0);
+      else toLatest();
+      convGrow=false; chatTop=conv.scrollTop; }
     updateDock();
     const qn=$("q-edit"); if(qn&&qd){ qn.value=qv; if(qf){ qn.focus({preventScroll:true}); qn.setSelectionRange(qs,qs); } }   // keep an edit in progress across live updates
   }
@@ -945,24 +944,15 @@
   let dockRaf=0; const dockSoon=()=>{ if(!dockRaf) dockRaf=requestAnimationFrame(()=>{ dockRaf=0; updateDock(); }); };
   $("conv").addEventListener("scroll",dockSoon,{passive:true}); window.addEventListener("resize",dockSoon);
   // the latest answer in the chat (only answer bubbles carry data-mid on the .message itself)
-  const lastAnswer=c=>[...c.querySelectorAll(".message[data-mid]")].pop();
-  const toLastAnswer=()=>landAt($("conv"), false);
-  // where an opened chat lands: the orchestrator's at its very bottom (it ends with every waiting thread's buttons),
-  // a work thread at its latest answer
-  function landAt(c, orch){ const a=lastAnswer(c); if(orch||!a){ c.scrollTop=c.scrollHeight; return; }
-    c.scrollTop+=a.getBoundingClientRect().top-c.getBoundingClientRect().top-8; }
-  const toLatest=()=>landAt($("conv"), isOrch(S.threads[sel]));
-  // for a few seconds after opening a thread, until you scroll yourself
-  const jumping=()=>Date.now()-jumpAt<4000 && userScrollAt<jumpAt;
-  // what renders after the switch (images, the line of open questions under the chat that makes it shorter, buttons)
-  // moves the place you landed on: land again whenever the chat's size changes, while jumping() lasts
-  let lateTimer=0;
-  function followLate(){ const c=$("conv"); let seen=""; clearTimeout(lateTimer);
-    const step=()=>{ lateTimer=0; if(!jumping()) return; const k=c.scrollHeight+"/"+c.clientHeight;
-      if(k!==seen){ seen=k; toLatest(); } lateTimer=setTimeout(step,16); };
-    step(); }
+  // Keep following late media and dock resizes until the reader scrolls up.
+  function toLatest(){ const c=$("conv"); c.scrollTop=c.scrollHeight; chatTop=c.scrollTop; }
+  function followLate(){ if(view==="chat"&&convSel===sel&&!readingChat) toLatest(); }
+  if(window.ResizeObserver) new ResizeObserver(followLate).observe($("conv"));
+  $("conv").addEventListener("load",followLate,true);
+  if(document.fonts) document.fonts.ready.then(followLate);
   // load the PAGE messages before the first one shown
-  function older(){ const t=S.threads[sel]; if(!t||!convMore||convGrow) return;
+  function older(){ const t=S.threads[sel]; if(view!=="chat"||!t||!convMore||convGrow) return;
+    readingChat=true;
     const all=threadMsgs(t.id), i=all.findIndex(m=>m.id===convFirst); if(i<=0){ loadOlder(t.id); return; }
     convFirst=all[Math.max(0,i-PAGE)].id; convGrow=true; renderPanel(); }
 
@@ -1563,11 +1553,19 @@
 
   // right-click on selected text (or a whole message) -> new orchestrator thread from it
   let editing=null;
-  let ctx=null, convPending=false, convDrawn="", convTimer=null, userScrollAt=0; const seenAns={};
+  let ctx=null, convPending=false, convDrawn="", convTimer=null, userScrollAt=0;
   // the chat shows the last PAGE messages; scrolling to the top loads PAGE more. convSel: the thread the chat shows now
-  const PAGE=20; let convSel=null, convFirst=null, convMore=false, convGrow=false, jumpAt=0;
-  $("conv").addEventListener("scroll",()=>{ if($("conv").scrollTop<80) older(); },{passive:true});
-  $("conv").addEventListener("touchmove",()=>{ if($("conv").scrollTop<80) older(); },{passive:true});
+  const PAGE=20; let convSel=null, convFirst=null, convMore=false, convGrow=false, readingChat=false, chatTop=0;
+  $("conv").addEventListener("scroll",()=>{
+    if(view!=="chat"||convSel!==sel) return;
+    const c=$("conv"), up=c.scrollTop<chatTop;
+    chatTop=c.scrollTop;
+    if(c.scrollHeight-c.clientHeight-chatTop<=1) readingChat=false;
+    else if(up){ readingChat=true; if(chatTop<80) older(); }
+  },{passive:true});
+  let touchY=0;
+  $("conv").addEventListener("touchstart",e=>{ touchY=e.touches[0].clientY; },{passive:true});
+  $("conv").addEventListener("touchmove",e=>{ const y=e.touches[0].clientY; if(y>touchY&&$("conv").scrollTop<80) older(); touchY=y; },{passive:true});
   $("conv").addEventListener("wheel",e=>{ if(e.deltaY<0 && $("conv").scrollTop<80) older(); },{passive:true});   // already at the very top: no scroll event
   // your own scrolling in the chat (wheel, touch, scrollbar drag, keys) holds back redraws for a moment
   ["wheel","touchmove","pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,e=>{ const c=$("conv"); if(!c||!c.contains(e.target)) return; if(ev==="keydown"&&!/^(Arrow|Page|Home|End| )/.test(e.key)) return; if(ev==="pointerdown"&&!(e.target===c&&e.clientX>c.getBoundingClientRect().left+c.clientWidth)) return; userScrollAt=Date.now(); },{passive:true,capture:true}));
@@ -1688,6 +1686,7 @@
   window.addEventListener("resize",closeCtx);
   document.addEventListener("selectionchange",()=>{ if(convPending&&!ctx&&!selInConv()) renderPanel(); });
   function selectThread(tid){ sel=tid;
+    history.replaceState(null,"","#"+tid);
     if(view==="screens"){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; }
     render(); }
   function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ selectThread(h); } }
@@ -1723,8 +1722,8 @@
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
     const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; render(); return; }
-    const row=e.target.closest("tbody tr[data-t]"); if(row){ sel=row.dataset.t; status(""); render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
-      if(view==="screens") scrPick(sel); else if(!$("msg").disabled) $("msg").focus({preventScroll:true});
+    const row=e.target.closest("tbody tr[data-t]"); if(row){ status(""); selectThread(row.dataset.t);
+      if(view==="chat"&&!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
       return; }
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
@@ -1932,8 +1931,8 @@
       .sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));
     let n=0;
     const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
-    const head=[], o=list.find(t=>isOrch(t)&&!excluded.has(t.id)), p=pin&&!isOrch(pin)&&!excluded.has(pin.id)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
-    [o,p].forEach(t=>{ if(!t) return; const s=scrOf(t); head.push(done.has(s.key)?{...done.get(s.key),head:true,state:"answered"}:{...s,head:true,state:"open"}); });
+    const head=[], o=list.find(t=>isOrch(t)&&!excluded.has(t.id)), p=pin&&!isOrch(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
+    [o,p].forEach(t=>{ if(!t) return; const s=scrOf(t); head.push(t!==p&&done.has(s.key)?{...done.get(s.key),head:true,state:"answered"}:{...s,head:true,state:"open"}); });
     return head.concat(needs).filter((c,i,all)=>all.findIndex(x=>x.key===c.key)===i); }   // one card per key
   // the next card that still needs you after index i (then from the top), or -1: nothing does. the cards in front
   // (the orchestrator's, the opened thread's) are not waited for
@@ -1957,7 +1956,7 @@
   function scrHtml(s,i,n,err,icons,open,mine,histOpen){
     const sent=s.state==="answered", pick=sent?s.chosen:-2;
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll" data-tid="${esc(s.tid)}"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
       +(s.lines.length?`<div class="scr-body">${mdb(s.lines.join("\n"))}</div>`:"")
@@ -1999,7 +1998,9 @@
     ["touchend","touchcancel"].forEach(ev=>feed.addEventListener(ev,()=>{ scrTouch=false; setTimeout(scrAlign,400); },{passive:true}));
     setInterval(()=>scrAlign(),1000); }   // whatever else moved it is put back within a second, while nothing is being swiped
   // the text box under the cards writes to the thread of the card in view
-  function scrFollow(i){ if(view!=="screens") return; const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
+  function scrTop(i){ const c=$("scr-feed").children[i]?.firstElementChild;
+    if(c){ scrReadAt.delete(c); c.querySelector(".scr-scroll").scrollTop=0; } }
+  function scrFollow(i){ if(view!=="screens") return; const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ scrTop(i); sel=s.tid; history.replaceState(null,"","#"+sel); markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
   function scrGo(i,smooth){ i=Math.max(0,Math.min(scrList.length-1,i));
     const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
     scrFollow(i); scrActions(i);
@@ -2024,7 +2025,13 @@
     // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
     // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)
     // a card that is answered, snoozed or otherwise closed leaves the deck as soon as you are not looking at it
+    // A new snooze dismisses the card, including a snooze from another tab.
+    // An explicit later selection can still pin the snoozed thread for reading.
+    if(!scrFresh&&scrPin&&S.threads[scrPin]&&scrHidden(S.threads[scrPin])&&scrList.some(s=>s.tid===scrPin&&!s.zz)) scrPin=null;
     scrList=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]).filter(s=>s.state==="open"||s.key===aKey);
+    // Reload must not turn a dismissed card back into an explicit selection.
+    if(!scrFresh&&location.hash==="#"+sel&&!scrList.some(s=>s.tid===sel&&s.state==="open"))
+      history.replaceState(null,"",location.pathname+location.search);
     const n=scrList.length;
     const mineOn=new Set();   // your waiting or running messages go on the first (newest) card of their thread only
     const want=scrList.map((s,i)=>{ const mine=mineOn.has(s.tid)?[]:(mineOn.add(s.tid),scrMine(s.tid));
@@ -2038,7 +2045,7 @@
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
     if(scrFresh&&scrPin&&!S.threads[scrPin]) return;   // the create response can arrive before its SSE update
-    if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
+    if(scrFresh&&dataAt){ scrFresh=false; const i=scrStart(scrList,sel); scrTop(i); scrGo(i,false); }   // scrGo also points the text box at that card's thread
     else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey), keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0;   // a leftover offset is never carried over
       if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+keep))>1) feed.scrollLeft=a.offsetLeft+keep; }
     scrActions(scrIndex()); scrAlign(); }
@@ -2052,7 +2059,7 @@
   // stay: words written in the text box keep the card and the sent message in view.
   function scrMark(s,k,text,stay){ const key=s.key;
     scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""});
-    if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
+    if(!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
     scrRender(true);
     if(stay) return;
     setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); setTimeout(()=>scrRender(true),600); },450); }
@@ -2067,7 +2074,7 @@
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
     const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
-    if(a.local==="chat"){ scrOpen(s.tid); return true; }
+    if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
     if(s.state!=="open") return false;
     scrMark(s,k,text);
     try{ await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
@@ -2075,10 +2082,6 @@
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
     else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
-  // a card's thread, in the chat
-  function scrOpen(tid){ if(!S.threads[tid]) return; sel=tid; setView("chat"); render(); }
-  // a thread picked in the table while the panel shows cards: its card
-  function scrPick(tid){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; scrRender(true); }
   // left and right: one card, clamped to the deck; home and end: the first and the last card;
   // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; scrActions(scrIndex());
@@ -2108,7 +2111,7 @@
         if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),true); },{passive:false});
       document.addEventListener("click",e=>{
         const b=e.target.closest("[data-scr-act]"); if(b){ scrSend($("scr-actions").dataset.key,+b.dataset.scrAct); return; }
-        const o=e.target.closest("[data-scr-open]"); if(o) scrOpen(o.dataset.scrOpen); });
+        const o=e.target.closest("[data-scr-open]"); if(o&&S.threads[o.dataset.scrOpen]) selectThread(o.dataset.scrOpen); });
     }
     document.addEventListener("click",e=>{ const v=e.target.closest("[data-view]"); if(v){ e.preventDefault(); setView(v.dataset.view); } });
     document.addEventListener("keydown",e=>{ if(view!=="screens"||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey) return;
@@ -2174,7 +2177,7 @@
       const first=!dataAt;
       if(d.full){ loadingOlder.clear(); olderAutoTried.clear(); for(const id of Object.keys(fetched)) delete fetched[id]; }
       S=applyPush(S,d); dataAt=Date.now();
-      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
+      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first) render(); else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;
