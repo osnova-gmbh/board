@@ -91,7 +91,7 @@ def board_approves(event: dict, command: str) -> str:
     if not (thread and run and port.isdigit()):
         return ""
     tool = event.get("tool_name")
-    inp = {"command": command}
+    inp: dict[str, object] = {"command": command}
     context = {"cwd": str(event.get("cwd") or "")}
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         key = "notebook_path" if tool == "NotebookEdit" else "file_path"
@@ -359,8 +359,9 @@ def decide(event: dict, expect: str = "") -> dict | None:
     if file_tool:
         verdict = policy.file_verdict(event["tool_name"], event.get("tool_input"), cwd)
     else:
-        verdict = policy.command_verdict(command, cwd)
-        if verdict.action in SILENT and sensitive_cli(policy, command) and not cli_understood(policy, command, cwd):
+        cmd = str(command or "")
+        verdict = policy.command_verdict(cmd, cwd)
+        if verdict.action in SILENT and sensitive_cli(policy, cmd) and not cli_understood(policy, cmd, cwd):
             return failed("the rule parser cannot fully classify this network or CLI command")
     if verdict.action == "allow":
         answer, why = "allow", verdict.why
