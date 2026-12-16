@@ -106,3 +106,41 @@ review, commit, upload and separate Git-hook permission card remain unresolved.
 The required independent quality/security rechecks and PR landing are still
 open. Board has not been restarted; this triage adds evidence and cannot change
 the running process or restore upstream opaque reviewer plaintext.
+
+## Validation after malformed-envelope and sizing corrections
+
+Implementation `44aff32dbfafcfbf6427aacec680dca60f8eba0c` adds type validation,
+bounded JSON sizing, bounded HTTP 413 diagnostics and resumed-denial audit logs.
+The focused HTTP/file/resume/readable/bridge run passed 41 tests and 68 subtests;
+the approval/caller/Codex-gate/user-only run passed 220 tests, with one existing
+skip and 35 subtests. Ruff, both mypy targets, JavaScript syntax, encoding and
+nine strict telemetry tests passed. No assertion or timeout was weakened.
+
+The complete Windows backend run reported **3841 passed, 10 failed, 10 setup
+errors, 11 skipped, 6 xfailed and 4804 subtests passed**. Seven failures and all
+ten setup errors were profile-removal `WinError 32`; the other failures were
+symlink privilege, the unchanged 12244/12000 command-length assertion, and
+`CloudRunnerAtTheLimit.test_in_the_middle_of_a_session_the_run_ends_with_the_notice`.
+That last case did not observe its expected `board.unread` event. Both runner
+tests then passed separately on retained base `91032655` (6.89 seconds) and
+corrected head `44aff32d` (6.11 seconds). Runner and fixture source are unchanged
+between those revisions. The original missing-event outcome is not erased by
+the reruns; its cause has not been established.
+
+The complete browser suite reported **35 passed, 1 failed**. The mobile case
+`test_theme_surfaces_and_persistence[390-844]` failed at
+`tests/browser/test_ui_e2e.py:1207`: `.dash-svg` detached during
+`scroll_into_view_if_needed`. An isolated run of that same unmodified case on
+retained base `91032655` failed at line 1210 because
+`.cmp-tab.first.bounding_box()` returned `None` (43.78 seconds). The isolated
+corrected-head run passed (32.07 seconds). The test, stylesheet, JavaScript and
+relevant runner sources were not changed by this correction. The base failure
+is a different measurement failure, not a reproduction of the exact detached
+SVG outcome. These observations show that this browser case also fails on the
+base, without establishing the underlying cause or certifying a clean full run.
+Its measurement/lifecycle stability is a separate follow-up, not a reason to
+weaken checks or change approval logic here.
+
+This section adds evidence only; it changes no application code or prompt.
+Source snapshots and synthetic captures remain local and no original captured
+review was retried. Existing Windows portability ownership remains as above.
