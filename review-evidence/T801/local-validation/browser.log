@@ -52,3 +52,55 @@ the board: http://127.0.0.1:36607
 FAILED
 tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_thread] made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:47689
+the board: http://127.0.0.1:40461
+PASSED
+tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_day] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:49401
+the board: http://127.0.0.1:54243
+PASSED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[390-configured] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:55901
+PASSED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[1440-configured] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:35219
+PASSED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[970-configured] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:54399
+PASSED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[970-wide] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:59193
+PASSED
+tests/browser/test_ui_e2e.py::test_orch_lost_receipt made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:46307
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[None--False-light] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:42799
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark--False-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:52209
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[light-dark-False-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:54479
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark-light-False-light] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:54563
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark-invalid-False-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:60441
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[None-dark-True-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:42431
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[None--True-light] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:40907
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[1440-900] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:54827
