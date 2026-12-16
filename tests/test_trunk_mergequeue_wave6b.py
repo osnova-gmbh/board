@@ -151,12 +151,14 @@ class Queue(unittest.TestCase):
         self.assertIn("merge_group", triggers)
 
         shard_job = doc["jobs"]["tests-ubuntu-shard"]
+        self.assertEqual(shard_job.get("name"), "tests-ubuntu-shard (${{ matrix.shard }}/3)")
         self.assertEqual(shard_job["runs-on"], "ubuntu-latest")
         self.assertNotIn("needs", shard_job)
-        self.assertEqual(shard_job["strategy"]["matrix"]["shard"], [1, 2])
+        self.assertEqual(shard_job["strategy"]["matrix"]["shard"], [1, 2, 3])
         self.assertFalse(shard_job["strategy"]["fail-fast"])
         shard_cmd = "\n".join(str(step.get("run", "")) for step in shard_job["steps"])
         self.assertIn("scripts/test_shard.py", shard_cmd)
+        self.assertIn("--total 3", shard_cmd)
         self.assertIn("--run", shard_cmd)
         self.assertIn("pytest-xdist", shard_cmd)
         self.assertIn("-n auto", shard_cmd)
@@ -197,6 +199,7 @@ class Queue(unittest.TestCase):
         )
         for total, expected_heads in (
             (2, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py"]),
+            (3, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py", "tests/test_followups_http.py"]),
             (4, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py",
                  "tests/test_followups_http.py", "tests/test_status_and_routing.py"]),
         ):
@@ -231,8 +234,9 @@ class Queue(unittest.TestCase):
         ):
             self.assertIn(required_smoke, smoke_files)
         for bad_args in (
+            ["--shard", "4", "--total", "3"],
             ["--shard", "3", "--total", "2"],
-            ["--windows-smoke", "--shard", "1", "--total", "2"],
+            ["--windows-smoke", "--shard", "1", "--total", "3"],
         ):
             bad = subprocess.run(
                 [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), *bad_args],
