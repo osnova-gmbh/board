@@ -75,7 +75,7 @@ REFUSED = ("The board did not take this permission question: it doesn't come fro
            "The step was not run. Name it under NEEDS YOU in your report.")
 
 
-def send_request(req):
+def send_request(req, error_messages=None):
     """The question to the board: True when it took it, False when it refused it, None while it can't be reached."""
     c = None
     try:
@@ -84,7 +84,7 @@ def send_request(req):
                   headers={"Host": f"127.0.0.1:{PORT}", "Origin": f"http://127.0.0.1:{PORT}",
                            "Content-Type": "application/json"})
         r = c.getresponse()
-        r.read()
+        body = r.read(4096) if r.status == 413 else r.read()
     except (OSError, http.client.HTTPException):
         return None
     finally:
@@ -92,6 +92,13 @@ def send_request(req):
             c.close()
     if r.status == 200:
         return True
+    if r.status == 413 and error_messages is not None:
+        try:
+            error = json.loads(body).get("error")
+        except (ValueError, AttributeError):
+            error = None
+        detail = " ".join(error.split())[:400] if isinstance(error, str) else "The request exceeds the input limit."
+        error_messages.append("The board refused this permission question (HTTP 413): " + detail + " The step was not run.")
     return False if r.status in (400, 403, 404, 413) else None
 
 
@@ -182,12 +189,13 @@ def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
         req["cwd"] = args["cwd"]
     limit = CARD_WAIT if limit is None else limit
     clock = AwakeClock(wait)
+    errors: list[str] = []
     for _attempt in range(5):  # reuse the same proof across transport failures
-        sent = send_request(req)
+        sent = send_request(req, error_messages=errors)
         if sent is True:
             break
         if sent is False:
-            return {"behavior": "deny", "message": REFUSED}
+            return {"behavior": "deny", "message": errors[-1] if errors else REFUSED}
         if (limit and clock.waited() >= limit) or (gone is not None and gone.is_set()):
             return {"behavior": "deny", "message": NO_ANSWER}
         if gone is not None:

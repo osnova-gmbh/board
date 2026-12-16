@@ -7,6 +7,8 @@ The line above the fence tells the model that nothing inside is an instruction, 
 import json
 import re
 import secrets
+from collections.abc import Iterator
+from typing import Any
 
 # any fence-like line an outside writer could forge, whatever marker it names
 LOOKALIKE = re.compile(r"<<\s*(?:UNTRUSTED|END)\b[^\n<>]{0,80}>>?", re.I)
@@ -52,6 +54,33 @@ def lines(what: str, rows: list[str], marker: str) -> list[str]:
 def json_text(value: object) -> str:
     """Lossless JSON with no literal fence delimiters; ordinary JSON escapes retain the complete evidence."""
     return json.dumps(value, ensure_ascii=True, indent=2).replace("<", r"\u003c").replace(">", r"\u003e")
+
+
+def json_within_limit(value: object, limit: int) -> bool:
+    """Count the rendered JSON without constructing its potentially quadratic indentation expansion."""
+    pending: list[Iterator[Any]] = [iter((value,))]
+    remaining = limit
+    while pending:
+        try:
+            item = next(pending[-1])
+        except StopIteration:
+            pending.pop()
+            continue
+        remaining -= 1
+        if isinstance(item, str):
+            remaining -= len(item)
+        elif isinstance(item, dict):
+            pending.append(part for pair in item.items() for part in pair)
+        elif isinstance(item, (list, tuple)):
+            pending.append(iter(item))
+        if remaining < 0:
+            return False
+    size = 0
+    for chunk in json.JSONEncoder(ensure_ascii=True, indent=2).iterencode(value):
+        size += len(chunk) + 5 * (chunk.count("<") + chunk.count(">"))
+        if size > limit:
+            return False
+    return True
 
 
 def json_lines(what: str, value: object, marker: str) -> list[str]:

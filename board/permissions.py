@@ -362,11 +362,15 @@ def request_limit_error(req: dict[str, Any]) -> str:
     if req.get("inputIncomplete"):
         return "The complete tool input is unavailable. This step was not run."
     tool = req.get("tool")
-    if isinstance(tool, str) and len(tool) > TOOL_NAME_LIMIT:
+    if not isinstance(tool, str):
+        return "The tool name must be a string. This step was not run."
+    if not isinstance(req.get("input"), dict):
+        return "The tool input must be a JSON object. This step was not run."
+    if len(tool) > TOOL_NAME_LIMIT:
         return "The tool name exceeds the limit of 200 characters. This step was not run."
     if tool not in ("Bash", "PowerShell", *policy.FILE_TOOLS):
         try:
-            if len(fence.json_text(req.get("input") or {})) > DECISION_INPUT_LIMIT:
+            if not fence.json_within_limit(req["input"], DECISION_INPUT_LIMIT):
                 return INPUT_LIMIT_MESSAGE
         except (TypeError, ValueError, RecursionError):
             return "The complete tool input cannot be represented as JSON. This step was not run."
@@ -855,7 +859,7 @@ REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256", "c
 def request_fields(raw: dict[str, Any]) -> dict[str, Any]:
     """Keep the bridge envelope; the execution folder is context, never a new file permission."""
     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
-    if req.get("tool") in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
+    if isinstance(req.get("tool"), str) and req["tool"] in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
         key = policy.FILE_TOOLS[req["tool"]]
         req["input"] = {key: req["input"].get(key)}
     cwd = req.get("cwd")
@@ -932,8 +936,8 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
     its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept."""
-    req = request_fields(raw)
-    if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or not isinstance(req.get("input", {}), dict):
+    req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+    if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")):
         return ""
     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
         return ""                                    # over HTTP only the bridge that keeps the secret can ask
@@ -943,6 +947,7 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
             f.unlink(missing_ok=True)
             return "deny"
         return ""                                    # no partial card or unbounded denied input is persisted
+    req = request_fields(raw)
     memo = look_ahead(req)
     with store.lock:
         if again := next((p for p in store.state["permissions"] if p["id"] == req["id"]), None):
@@ -1003,6 +1008,8 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
     on: it is booked as an allowed step, and the hook tells Claude Code "allow", so the auto-mode classifier does not
     second-guess what the board approved. Anything else (a no, a card, the orchestrator's look) is left to the normal
     path: nothing is booked, no card shown, and the hook goes on as before. Returns {"allow": bool, "why": str}."""
+    if request_limit_error(raw):
+        return {"allow": False}
     req = request_fields(raw)
     req.pop("proof_sha256", None)
     if req.get("tool") not in ("Bash", "PowerShell", *policy.FILE_TOOLS) or not isinstance(req.get("input", {}), dict):

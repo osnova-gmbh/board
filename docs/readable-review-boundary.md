@@ -219,12 +219,48 @@ response reproduces the old resume bypass without executing any proposal.
 Exactly 16000 rendered argument characters still reach the normal decision;
 16001, angle-bracket expansion beyond the limit, and oversized names do not.
 
+Security review T834 confirmed a remaining malformed-envelope defect: the limit
+helper did not reject non-string tool names or non-object input before request
+projection. Some names could raise an unhashable-value error, while false-valued
+input could become apparently empty evidence in a resumed decision. Validation
+now requires a string tool and a JSON object input before projection or routing;
+it also applies to the command hook's peek. Actual HTTP rejects these shapes
+with 400, an older file bridge receives a bounded denial, and resumed decisions
+discard invalid tool metadata as well as input. They remain explicitly denied
+with `inputIncomplete`, never converted into supported empty calls.
+
+Sizing no longer constructs the complete `indent=2` representation just to
+reject it. `fence.json_within_limit` first walks a bounded lower-size budget,
+rejecting huge strings or containers before encoding them. It then counts the
+standard encoder's chunks, including the angle-bracket escape expansion, and
+stops as soon as the rendered ceiling is exceeded. It never joins an oversized
+pretty representation. Supported inputs still use the same complete JSON in
+the actual prompt, with the exact 16000/16001 boundary retained. A regression
+measures sizing of 650-level synthetic JSON below 512000 bytes of traced peak
+allocation and also denies that input through the real gate/HTTP path.
+
+`perm_mcp.send_request` keeps its True/False/None transport contract. On HTTP 413
+it reads at most 4096 error-body bytes and returns the bounded size explanation
+to the denied tool call, rather than misreporting an agent-identity failure.
+It does not retry that refusal or change the request/proof or answer-matching
+contract. Other transport failures retain their existing handling. Resumed
+validation denials now write a bounded `decisions.jsonl` entry with verdict,
+reason and run/request references, outside `store.lock`; raw input, malformed
+tool values and proof material are not logged.
+
+`tests/test_approval_shape_boundary.py` exercises real authenticated HTTP and
+file intake, SQLite persistence, resumed decisions, denial logging and bounded
+sizing with harmless synthetic shapes. These follow-up changes are **code and
+bridge-denial message changes**; the previously corrected decision prompt
+framing and `prompts/` files are unchanged. Existing supported empty objects
+continue through their normal policy path.
+
 T822 also noted `pi_gate.agy_call`: on inspected current main
 `6477b826d04528bdfb5e667456468e9f56d82d8b`, its arguments still use
 `value if isinstance(value := tc.get("args"), dict) else {}` and its `shown`
 projection still applies `list(args.items())[:12]` and `str(v)[:500]`. That
 Antigravity normalization parity issue is outside this Codex readable-review
-diagnosis. It remains a named follow-up, not a change to the protocol snapshots
+diagnosis. T833 owns that follow-up after this PR lands; it is not a change to the protocol snapshots
 or T619's receipt-matching work. No Antigravity trial or refused launch was run.
 
 ## Supported input and retained boundaries
