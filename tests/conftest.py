@@ -10,6 +10,7 @@ import tempfile
 
 os.environ.setdefault("BOARD_POLICY", "strict")
 _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
+_SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")
 os.environ["BOARD_AUTHORITY"] = str(_NONE / "authority.md")
 
@@ -114,7 +115,7 @@ def _own_snapshot(request):
         config = store.config
         path = config.STATE_FILE.with_name("board.db")
         if path.exists():
-            assert path.resolve().is_relative_to(pathlib.Path(tempfile.gettempdir()).resolve()), "test data must be temporary"
+            assert path.resolve().is_relative_to(_SYSTEM_TEMP), "test data must be temporary"
             # Retire any snapshot captured by the previous case before waiting
             # for the same disk mutex used by the real asynchronous writer.
             with store.lock:

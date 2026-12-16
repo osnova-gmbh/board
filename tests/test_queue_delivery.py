@@ -79,6 +79,7 @@ class Base(unittest.TestCase):
         decisions.decide_next = lambda *a, **k: None
         buttons.match_decision_buttons = lambda tid: None
         store.state = {"threads": {}, "messages": [], "permissions": []}
+        store.flush()  # a new scenario must not inherit the previous run's history
         store.procs.clear()
         config.LOGS.mkdir(parents=True, exist_ok=True)
 
