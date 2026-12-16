@@ -1,0 +1,376 @@
+﻿2026-12-16T05:49:43.7211290Z Current runner version: '2.338.2'
+2026-12-16T05:49:43.7230945Z ##[group]Runner Image Provisioner
+2026-12-16T05:49:43.7231500Z Hosted Compute Agent
+2026-12-16T05:49:43.7231834Z Version: 20261207.648
+2026-12-16T05:49:43.7232180Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+2026-12-16T05:49:43.7232610Z Build Date: 2026-12-07T12:11:09Z
+2026-12-16T05:49:43.7233013Z Worker ID: {20ff2d6c-49ee-4266-8d33-258191526500}
+2026-12-16T05:49:43.7233412Z Region: centralus
+2026-12-16T05:49:43.7233744Z Cloud: Azure
+2026-12-16T05:49:43.7234051Z ##[endgroup]
+2026-12-16T05:49:43.7234816Z ##[group]Operating System
+2026-12-16T05:49:43.7235192Z Microsoft Windows Server 2025
+2026-12-16T05:49:43.7235530Z 10.0.26100
+2026-12-16T05:49:43.7235843Z Datacenter
+2026-12-16T05:49:43.7236131Z ##[endgroup]
+2026-12-16T05:49:43.7236429Z ##[group]Runner Image
+2026-12-16T05:49:43.7236761Z Image: windows-2025-vs2026
+2026-12-16T05:49:43.7237121Z Version: 20261213.340.1
+2026-12-16T05:49:43.7238012Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261213.340/images/windows/Windows2025-VS2026-Readme.md
+2026-12-16T05:49:43.7239286Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261213.340
+2026-12-16T05:49:43.7239842Z ##[endgroup]
+2026-12-16T05:49:43.7240482Z ##[group]GITHUB_TOKEN Permissions
+2026-12-16T05:49:43.7241743Z Contents: read
+2026-12-16T05:49:43.7242062Z Metadata: read
+2026-12-16T05:49:43.7242376Z ##[endgroup]
+2026-12-16T05:49:43.7243850Z Secret source: Actions
+2026-12-16T05:49:43.7244395Z Cache mode: write
+2026-12-16T05:49:43.7244792Z Prepare workflow directory
+2026-12-16T05:49:43.7476021Z Prepare all required actions
+2026-12-16T05:49:43.7543492Z Getting action download info
+2026-12-16T05:49:44.1494507Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-16T05:49:44.2212683Z Download action repository 'astral-sh/setup-uv@v6' (SHA:d0cc045d04ccac9d8b7881df0226f9e82c39688e)
+2026-12-16T05:49:44.7012645Z Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+2026-12-16T05:49:44.9955441Z Complete job name: evidence
+2026-12-16T05:49:45.1062590Z ##[group]Run actions/checkout@v4
+2026-12-16T05:49:45.1063351Z with:
+2026-12-16T05:49:45.1063628Z   ref: 3d7d34599ad4e707eea7b355d763ceac8ebbfedb
+2026-12-16T05:49:45.1064337Z   repository: osnova-gmbh/board
+2026-12-16T05:49:45.1066815Z   token: ***
+2026-12-16T05:49:45.1067055Z   ssh-strict: true
+2026-12-16T05:49:45.1067303Z   ssh-user: git
+2026-12-16T05:49:45.1067554Z   persist-credentials: true
+2026-12-16T05:49:45.1067830Z   clean: true
+2026-12-16T05:49:45.1068150Z   sparse-checkout-cone-mode: true
+2026-12-16T05:49:45.1068504Z   fetch-depth: 1
+2026-12-16T05:49:45.1068745Z   fetch-tags: false
+2026-12-16T05:49:45.1068991Z   show-progress: true
+2026-12-16T05:49:45.1069255Z   lfs: false
+2026-12-16T05:49:45.1069496Z   submodules: false
+2026-12-16T05:49:45.1069749Z   set-safe-directory: true
+2026-12-16T05:49:45.1070073Z   allow-unsafe-pr-checkout: false
+2026-12-16T05:49:45.1070521Z ##[endgroup]
+2026-12-16T05:49:45.2101870Z Syncing repository: osnova-gmbh/board
+2026-12-16T05:49:45.2103129Z ##[group]Getting Git version info
+2026-12-16T05:49:45.2103483Z Working directory is 'D:\a\board\board'
+2026-12-16T05:49:45.2626253Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-16T05:49:45.5678056Z git version 2.56.1.windows.2
+2026-12-16T05:49:45.5713889Z ##[endgroup]
+2026-12-16T05:49:45.5728087Z Temporarily overriding HOME='D:\a\_temp\56e04d0e-535f-4fdf-98bc-125251d216f8' before making global git config changes
+2026-12-16T05:49:45.5729940Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-16T05:49:45.5735595Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\board\board
+2026-12-16T05:49:45.6275634Z Deleting the contents of 'D:\a\board\board'
+2026-12-16T05:49:45.6280787Z ##[group]Initializing the repository
+2026-12-16T05:49:45.6287475Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\board\board
+2026-12-16T05:49:45.6938803Z Initialized empty Git repository in D:/a/board/board/.git/
+2026-12-16T05:49:45.6983083Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/osnova-gmbh/board
+2026-12-16T05:49:45.7598629Z ##[endgroup]
+2026-12-16T05:49:45.7600642Z ##[group]Disabling automatic garbage collection
+2026-12-16T05:49:45.7604227Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+2026-12-16T05:49:45.7913635Z ##[endgroup]
+2026-12-16T05:49:45.7915087Z ##[group]Setting up auth
+2026-12-16T05:49:45.7924225Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-16T05:49:45.8197731Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-16T05:49:47.1068734Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-16T05:49:47.1342125Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-16T05:49:47.5333557Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-16T05:49:47.5601632Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-16T05:49:47.9556911Z [command]"C:\Program Files\Git\bin\git.exe" config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+2026-12-16T05:49:47.9841636Z ##[endgroup]
+2026-12-16T05:49:47.9842130Z ##[group]Fetching the repository
+2026-12-16T05:49:47.9850490Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin 3d7d34599ad4e707eea7b355d763ceac8ebbfedb
+2026-12-16T05:49:49.7115597Z From https://github.com/osnova-gmbh/board
+2026-12-16T05:49:49.7116405Z  * branch            3d7d34599ad4e707eea7b355d763ceac8ebbfedb -> FETCH_HEAD
+2026-12-16T05:49:49.7151023Z ##[endgroup]
+2026-12-16T05:49:49.7151575Z ##[group]Determining the checkout info
+2026-12-16T05:49:49.7153429Z ##[endgroup]
+2026-12-16T05:49:49.7161164Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+2026-12-16T05:49:49.7579837Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+2026-12-16T05:49:49.7855099Z ##[group]Checking out the ref
+2026-12-16T05:49:49.7862453Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force 3d7d34599ad4e707eea7b355d763ceac8ebbfedb
+2026-12-16T05:49:50.0279188Z Note: switching to '3d7d34599ad4e707eea7b355d763ceac8ebbfedb'.
+2026-12-16T05:49:50.0279689Z 
+2026-12-16T05:49:50.0279950Z You are in 'detached HEAD' state. You can look around, make experimental
+2026-12-16T05:49:50.0280820Z changes and commit them, and you can discard any commits you make in this
+2026-12-16T05:49:50.0281367Z state without impacting any branches by switching back to a branch.
+2026-12-16T05:49:50.0281715Z 
+2026-12-16T05:49:50.0281970Z If you want to create a new branch to retain commits you create, you may
+2026-12-16T05:49:50.0283341Z do so (now or later) by using -c with the switch command. Example:
+2026-12-16T05:49:50.0283638Z 
+2026-12-16T05:49:50.0283825Z   git switch -c <new-branch-name>
+2026-12-16T05:49:50.0284052Z 
+2026-12-16T05:49:50.0284182Z Or undo this operation with:
+2026-12-16T05:49:50.0284353Z 
+2026-12-16T05:49:50.0284442Z   git switch -
+2026-12-16T05:49:50.0284563Z 
+2026-12-16T05:49:50.0284727Z Turn off this advice by setting config variable advice.detachedHead to false
+2026-12-16T05:49:50.0284972Z 
+2026-12-16T05:49:50.0285164Z HEAD is now at 3d7d345 Reject non-object Codex hook arguments before approval
+2026-12-16T05:49:50.0397293Z ##[endgroup]
+2026-12-16T05:49:50.0810952Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+2026-12-16T05:49:50.1065813Z 3d7d34599ad4e707eea7b355d763ceac8ebbfedb
+2026-12-16T05:49:50.1489019Z ##[group]Run astral-sh/setup-uv@v6
+2026-12-16T05:49:50.1489224Z with:
+2026-12-16T05:49:50.1489349Z   activate-environment: false
+2026-12-16T05:49:50.1489493Z   working-directory: D:\a\board\board
+2026-12-16T05:49:50.1489667Z   server-url: https://github.com
+2026-12-16T05:49:50.1491072Z   github-token: ***
+2026-12-16T05:49:50.1491184Z   enable-cache: auto
+2026-12-16T05:49:50.1491490Z   cache-dependency-glob: **/*requirements*.txt
+**/*requirements*.in
+**/*constraints*.txt
+**/*constraints*.in
+**/pyproject.toml
+**/uv.lock
+**/*.py.lock
+
+2026-12-16T05:49:50.1491819Z   restore-cache: true
+2026-12-16T05:49:50.1491934Z   save-cache: true
+2026-12-16T05:49:50.1492040Z   prune-cache: true
+2026-12-16T05:49:50.1492186Z   ignore-nothing-to-cache: false
+2026-12-16T05:49:50.1492324Z   ignore-empty-workdir: false
+2026-12-16T05:49:50.1492468Z   add-problem-matchers: true
+2026-12-16T05:49:50.1492597Z ##[endgroup]
+2026-12-16T05:49:50.3021200Z (node:3600) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-16T05:49:50.3021720Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-16T05:49:50.3022808Z Trying to find version for uv in: D:\a\board\board\uv.toml
+2026-12-16T05:49:50.3023721Z Could not find file: D:\a\board\board\uv.toml
+2026-12-16T05:49:50.3024253Z Trying to find version for uv in: D:\a\board\board\pyproject.toml
+2026-12-16T05:49:50.3047155Z Could not determine uv version from uv.toml or pyproject.toml. Falling back to latest.
+2026-12-16T05:49:50.3048383Z Getting latest version from GitHub API...
+2026-12-16T05:49:50.6277713Z manifest-file not provided, reading from local file.
+2026-12-16T05:49:50.6320051Z manifest-file does not contain version 0.13.16, arch x86_64, platform pc-windows-msvc. Falling back to GitHub releases.
+2026-12-16T05:49:50.6321046Z Downloading uv from "https://github.com/astral-sh/uv/releases/download/0.13.16/uv-x86_64-pc-windows-msvc.zip" ...
+2026-12-16T05:49:51.1172295Z [command]"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Unrestricted -Command "$ErrorActionPreference = 'Stop' ; try { Add-Type -AssemblyName System.IO.Compression.ZipFile } catch { } ; try { [System.IO.Compression.ZipFile]::ExtractToDirectory('D:\a\_temp\f17512a5-72a0-4cd2-bf45-acabab3c9fad.zip', 'D:\a\_temp\c21f616f-40a6-4181-9625-ed42ccd07d24', $true) } catch { if (($_.Exception.GetType().FullName -eq 'System.Management.Automation.MethodException') -or ($_.Exception.GetType().FullName -eq 'System.Management.Automation.RuntimeException') ){ Expand-Archive -LiteralPath 'D:\a\_temp\f17512a5-72a0-4cd2-bf45-acabab3c9fad.zip' -DestinationPath 'D:\a\_temp\c21f616f-40a6-4181-9625-ed42ccd07d24' -Force } else { throw $_ } } ;"
+2026-12-16T05:49:51.5429304Z Set UV_TOOL_BIN_DIR to D:\a\_temp\uv-tool-bin-dir
+2026-12-16T05:49:51.5432297Z Added D:\a\_temp\uv-tool-bin-dir to the path
+2026-12-16T05:49:51.5436483Z Added C:\hostedtoolcache\windows\uv\0.13.16\x86_64 to the path
+2026-12-16T05:49:51.5438329Z Set UV_TOOL_DIR to D:\a\_temp\uv-tool-dir
+2026-12-16T05:49:51.5455724Z Set UV_CACHE_DIR to D:\a\_temp\setup-uv-cache
+2026-12-16T05:49:51.5455942Z Successfully installed uv version 0.13.16
+2026-12-16T05:49:51.5456520Z Searching files using cache dependency glob: D:\a\board\board\**\*requirements*.txt,D:\a\board\board\**\*requirements*.in,D:\a\board\board\**\*constraints*.txt,D:\a\board\board\**\*constraints*.in,D:\a\board\board\**\pyproject.toml,D:\a\board\board\**\uv.lock,D:\a\board\board\**\*.py.lock
+2026-12-16T05:49:51.5981720Z D:\a\board\board\pyproject.toml
+2026-12-16T05:49:51.6246608Z Found 1 files to hash.
+2026-12-16T05:49:52.6881856Z Trying to restore uv cache from GitHub Actions cache with key: setup-uv-1-x86_64-pc-windows-msvc-3.12.10-pruned-be80b2e23a7b5f943751f1bd5be687720e9a58840d7753a10dab1514a6363dbf
+2026-12-16T05:49:52.8800840Z Cache hit for: setup-uv-1-x86_64-pc-windows-msvc-3.12.10-pruned-be80b2e23a7b5f943751f1bd5be687720e9a58840d7753a10dab1514a6363dbf
+2026-12-16T05:49:52.8881892Z (node:3600) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-16T05:49:53.2607068Z Received 2070563 of 2070563 (100.0%), 8.0 MBs/sec
+2026-12-16T05:49:53.2608316Z Cache Size: ~2 MB (2070563 B)
+2026-12-16T05:49:53.2725279Z [command]"C:\Program Files\Git\usr\bin\tar.exe" -xf D:/a/_temp/4af64b48-9721-47d8-bd00-00fab1673825/cache.tzst -P -C D:/a/board/board --force-local --use-compress-program "zstd -d"
+2026-12-16T05:49:53.3871412Z Cache restored successfully
+2026-12-16T05:49:53.3880428Z uv cache restored from GitHub Actions cache with key: setup-uv-1-x86_64-pc-windows-msvc-3.12.10-pruned-be80b2e23a7b5f943751f1bd5be687720e9a58840d7753a10dab1514a6363dbf
+2026-12-16T05:49:53.4128998Z ##[group]Run $actual = (git rev-parse HEAD).Trim()
+2026-12-16T05:49:53.4129303Z [36;1m$actual = (git rev-parse HEAD).Trim()[0m
+2026-12-16T05:49:53.4129501Z [36;1mWrite-Host "T800_TESTED_SOURCE=$actual"[0m
+2026-12-16T05:49:53.4129791Z [36;1mif ($actual -ne '3d7d34599ad4e707eea7b355d763ceac8ebbfedb') { throw 'Wrong tested source' }[0m
+2026-12-16T05:49:53.4130062Z [36;1mgit status --porcelain[0m
+2026-12-16T05:49:53.4130597Z [36;1mGet-FileHash pi_gate.py,board/fence.py,board/permissions.py,board/steps.py,tests/test_readable_tool_boundary.py | Format-Table -AutoSize[0m
+2026-12-16T05:49:53.4514719Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-16T05:49:53.4514966Z env:
+2026-12-16T05:49:53.4515118Z   UV_TOOL_BIN_DIR: D:\a\_temp\uv-tool-bin-dir
+2026-12-16T05:49:53.4515304Z   UV_TOOL_DIR: D:\a\_temp\uv-tool-dir
+2026-12-16T05:49:53.4515495Z   UV_CACHE_DIR: D:\a\_temp\setup-uv-cache
+2026-12-16T05:49:53.4515652Z ##[endgroup]
+2026-12-16T05:49:53.7288067Z T800_TESTED_SOURCE=3d7d34599ad4e707eea7b355d763ceac8ebbfedb
+2026-12-16T05:49:53.8015586Z 
+2026-12-16T05:49:53.8056825Z [32;1mAlgorithm[0m[32;1m Hash                                                            [0m[32;1m Path[0m
+2026-12-16T05:49:53.8057386Z [32;1m---------[0m [32;1m----                                                            [0m [32;1m----[0m
+2026-12-16T05:49:53.8057891Z SHA256    F7BF8800869382F6F8960F578B38846A2B82D96FBA568FBF4356FD168B7A8CC9 D:\a\board\board\pi_gate.py
+2026-12-16T05:49:53.8058501Z SHA256    FDAA0B26BCD4B626CB32ECAADC85D3D9768BE45A6B5287D24BE86ACC46B87FBA D:\a\board\board\board\fence.py
+2026-12-16T05:49:53.8059146Z SHA256    043634A571FFC048156EE8674AA53306E91FA71C1D4462B465058B2D1D8FE38F D:\a\board\board\board\permissions.py
+2026-12-16T05:49:53.8059754Z SHA256    9303F9A5C805AAD09DE2C9E61A06BB21DDE11D2D840E9F40A4726C8BF5CB6B69 D:\a\board\board\board\steps.py
+2026-12-16T05:49:53.8060549Z SHA256    4C77C464E4D9CECD3DA678274BE08DC1C153C0C43BF3405DF9283A0C0AB1C9AB D:\a\board\board\tests\test_readable_tool_b…
+2026-12-16T05:49:53.8060931Z 
+2026-12-16T05:49:53.8705459Z ##[group]Run uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I tests/test_readable_tool_boundary.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-gate.log"
+2026-12-16T05:49:53.8706280Z [36;1muv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I tests/test_readable_tool_boundary.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-gate.log"[0m
+2026-12-16T05:49:53.8706713Z [36;1mif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }[0m
+2026-12-16T05:49:53.8755182Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-16T05:49:53.8755379Z env:
+2026-12-16T05:49:53.8755517Z   UV_TOOL_BIN_DIR: D:\a\_temp\uv-tool-bin-dir
+2026-12-16T05:49:53.8755686Z   UV_TOOL_DIR: D:\a\_temp\uv-tool-dir
+2026-12-16T05:49:53.8755993Z   UV_CACHE_DIR: D:\a\_temp\setup-uv-cache
+2026-12-16T05:49:53.8756139Z ##[endgroup]
+2026-12-16T05:49:54.2034146Z [31;1mUsing CPython 3.11.9 interpreter at: C:\hostedtoolcache\windows\Python\3.11.9\x64\python.exe[0m
+2026-12-16T05:49:54.2051031Z [31;1mCreating virtual environment at: .venv[0m
+2026-12-16T05:49:54.4007376Z [31;1mDownloading pywinpty (2.0MiB)[0m
+2026-12-16T05:49:54.4008209Z [31;1mDownloading pydantic-core (2.2MiB)[0m
+2026-12-16T05:49:54.4505260Z [31;1m Downloaded pydantic-core[0m
+2026-12-16T05:49:54.4688514Z [31;1m Downloaded pywinpty[0m
+2026-12-16T05:49:54.5003141Z [31;1mInstalled 7 packages in 38ms[0m
+2026-12-16T05:49:54.7195134Z [31;1mDownloading pygments (1.2MiB)[0m
+2026-12-16T05:49:54.7199277Z [31;1mDownloading pip (1.9MiB)[0m
+2026-12-16T05:49:54.7955555Z [31;1m Downloaded pygments[0m
+2026-12-16T05:49:54.8074270Z [31;1m Downloaded pip[0m
+2026-12-16T05:49:54.8651038Z [31;1mInstalled 13 packages in 56ms[0m
+2026-12-16T05:49:57.9323459Z [31;1mtest_escaped_representation_limit_blocks_before_the_engine (__main__.ReadableToolBoundary.test_escaped_representation_limit_blocks_before_the_engine) ... ok[0m
+2026-12-16T05:49:58.5151786Z [31;1mtest_exact_rendered_limit_preserves_the_whole_input_or_refuses_it (__main__.ReadableToolBoundary.test_exact_rendered_limit_preserves_the_whole_input_or_refuses_it) ... ok[0m
+2026-12-16T05:49:59.7463859Z [31;1mtest_malformed_fences_cannot_erase_protected_actions_from_decision_evidence (__main__.ReadableToolBoundary.test_malformed_fences_cannot_erase_protected_actions_from_decision_evidence) ... ok[0m
+2026-12-16T05:50:01.2146116Z [31;1mtest_non_object_arguments_are_refused_without_an_empty_decision (__main__.ReadableToolBoundary.test_non_object_arguments_are_refused_without_an_empty_decision) ... ok[0m
+2026-12-16T05:50:02.3946714Z [31;1mtest_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved (__main__.ReadableToolBoundary.test_opaque_nested_external_and_claimed_authority_inputs_are_not_auto_approved) ... ok[0m
+2026-12-16T05:50:02.8852901Z [31;1mtest_oversize_tool_input_is_refused_before_decision_engine (__main__.ReadableToolBoundary.test_oversize_tool_input_is_refused_before_decision_engine) ... ok[0m
+2026-12-16T05:50:03.3551316Z [31;1mtest_readable_task_and_ordinary_json_escaping_reach_decision_intact (__main__.ReadableToolBoundary.test_readable_task_and_ordinary_json_escaping_reach_decision_intact) ... ok[0m
+2026-12-16T05:50:03.8445782Z [31;1mtest_real_request_runs_decision_prompt_with_complete_task (__main__.ReadableToolBoundary.test_real_request_runs_decision_prompt_with_complete_task) ... ok[0m
+2026-12-16T05:50:04.4577288Z [31;1mtest_user_only_mutation_still_blocks_even_when_text_claims_permission (__main__.ReadableToolBoundary.test_user_only_mutation_still_blocks_even_when_text_claims_permission) ... ok[0m
+2026-12-16T05:50:04.4586634Z [31;1m[0m
+2026-12-16T05:50:04.4589310Z [31;1m----------------------------------------------------------------------[0m
+2026-12-16T05:50:04.4591136Z [31;1mRan 9 tests in 7.933s[0m
+2026-12-16T05:50:04.4593205Z [31;1m[0m
+2026-12-16T05:50:04.4594584Z [31;1mOK[0m
+2026-12-16T05:50:04.5889219Z ##[group]Run uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I tests/test_codex_gate.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-receipts.log"
+2026-12-16T05:50:04.5889952Z [36;1muv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I tests/test_codex_gate.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-receipts.log"[0m
+2026-12-16T05:50:04.5890363Z [36;1mif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }[0m
+2026-12-16T05:50:04.5941545Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-16T05:50:04.5941757Z env:
+2026-12-16T05:50:04.5941901Z   UV_TOOL_BIN_DIR: D:\a\_temp\uv-tool-bin-dir
+2026-12-16T05:50:04.5942068Z   UV_TOOL_DIR: D:\a\_temp\uv-tool-dir
+2026-12-16T05:50:04.5942229Z   UV_CACHE_DIR: D:\a\_temp\setup-uv-cache
+2026-12-16T05:50:04.5943277Z ##[endgroup]
+2026-12-16T05:50:05.7480087Z [31;1mtest_a_command_the_check_did_not_approve_is_declined (__main__.TheBoardAnswersTheSandbox.test_a_command_the_check_did_not_approve_is_declined) ... ok[0m
+2026-12-16T05:50:05.8641701Z [31;1mtest_a_command_the_check_let_through_is_accepted_once (__main__.TheBoardAnswersTheSandbox.test_a_command_the_check_let_through_is_accepted_once) ... ok[0m
+2026-12-16T05:50:06.0207226Z [31;1mtest_a_file_change_request_is_declined (__main__.TheBoardAnswersTheSandbox.test_a_file_change_request_is_declined) ... ok[0m
+2026-12-16T05:50:06.1845279Z [31;1mtest_a_new_approval_is_bound_to_its_execution_directory (__main__.TheBoardAnswersTheSandbox.test_a_new_approval_is_bound_to_its_execution_directory) ... ok[0m
+2026-12-16T05:50:06.6583412Z [31;1mtest_a_script_substring_or_an_added_operation_is_never_an_approval (__main__.TheBoardAnswersTheSandbox.test_a_script_substring_or_an_added_operation_is_never_an_approval) ... ok[0m
+2026-12-16T05:50:06.8740382Z [31;1mtest_an_old_approval_does_not_stand_for_a_later_request (__main__.TheBoardAnswersTheSandbox.test_an_old_approval_does_not_stand_for_a_later_request) ... ok[0m
+2026-12-16T05:50:07.1912486Z [31;1mtest_invalid_execution_folder_never_consumes_an_approval (__main__.TheBoardAnswersTheSandbox.test_invalid_execution_folder_never_consumes_an_approval) ... ok[0m
+2026-12-16T05:50:07.5491952Z [31;1mtest_missing_cwd_or_a_lookalike_shell_is_not_an_approval (__main__.TheBoardAnswersTheSandbox.test_missing_cwd_or_a_lookalike_shell_is_not_an_approval) ... ok[0m
+2026-12-16T05:50:07.7668864Z [31;1mtest_nested_quotes_in_the_app_servers_display_match_the_complete_script (__main__.TheBoardAnswersTheSandbox.test_nested_quotes_in_the_app_servers_display_match_the_complete_script) ... ok[0m
+2026-12-16T05:50:07.9299453Z [31;1mtest_no_reviewer_model_decides_and_the_sandbox_is_the_boards_pick (__main__.TheBoardAnswersTheSandbox.test_no_reviewer_model_decides_and_the_sandbox_is_the_boards_pick) ... ok[0m
+2026-12-16T05:50:08.1477073Z [31;1mtest_t609_worktree_receipt_matches_windows_display_and_cwd_once (__main__.TheBoardAnswersTheSandbox.test_t609_worktree_receipt_matches_windows_display_and_cwd_once) ... ok[0m
+2026-12-16T05:50:08.3343912Z [31;1mtest_the_command_may_come_wrapped_in_a_shell (__main__.TheBoardAnswersTheSandbox.test_the_command_may_come_wrapped_in_a_shell) ... ok[0m
+2026-12-16T05:50:10.1917761Z [31;1mtest_a_command_the_check_blocks_is_not (__main__.TheCheckRecordsWhatItLetsThrough.test_a_command_the_check_blocks_is_not) ... ok[0m
+2026-12-16T05:50:10.4765595Z [31;1mtest_a_command_the_check_lets_through_is_written (__main__.TheCheckRecordsWhatItLetsThrough.test_a_command_the_check_lets_through_is_written) ... ok[0m
+2026-12-16T05:50:10.5341474Z [31;1mtest_a_fresh_disk_receipt_authorizes_the_exact_worktree_script (__main__.TheCheckRecordsWhatItLetsThrough.test_a_fresh_disk_receipt_authorizes_the_exact_worktree_script) ... ok[0m
+2026-12-16T05:50:10.5411619Z [31;1mtest_actual_tool_workdir_reaches_the_permission_bridge (__main__.TheCheckRecordsWhatItLetsThrough.test_actual_tool_workdir_reaches_the_permission_bridge) ... ok[0m
+2026-12-16T05:50:10.7401068Z [31;1mtest_a_changed_copy_of_the_check_is_a_deny (__main__.TheGateOfARun.test_a_changed_copy_of_the_check_is_a_deny) ... ok[0m
+2026-12-16T05:50:11.2971383Z [31;1mtest_a_check_that_fails_is_a_deny_not_silence (__main__.TheGateOfARun.test_a_check_that_fails_is_a_deny_not_silence) ... ok[0m
+2026-12-16T05:50:18.0694712Z [31;1mtest_every_codex_exec_has_it_read_only_ones_too (__main__.TheGateOfARun.test_every_codex_exec_has_it_read_only_ones_too) ... ok[0m
+2026-12-16T05:50:18.3339035Z [31;1mtest_the_hook_says_nothing_to_a_command_nobody_decides_and_marks_the_run_alive (__main__.TheGateOfARun.test_the_hook_says_nothing_to_a_command_nobody_decides_and_marks_the_run_alive) ... ok[0m
+2026-12-16T05:50:18.3437703Z [31;1mtest_the_options_turn_the_hook_on_for_this_run_only (__main__.TheGateOfARun.test_the_options_turn_the_hook_on_for_this_run_only) ... ok[0m
+2026-12-16T05:50:18.3495895Z [31;1mtest_the_run_is_marked_as_one_that_has_the_check (__main__.TheGateOfARun.test_the_run_is_marked_as_one_that_has_the_check) ... ok[0m
+2026-12-16T05:50:20.5508165Z [31;1mtest_a_command_with_no_check_stops_the_run (__main__.TheRunnerWatchesTheCheck.test_a_command_with_no_check_stops_the_run) ... ok[0m
+2026-12-16T05:50:21.7011850Z [31;1mtest_a_run_whose_check_shows_signs_of_life_goes_on (__main__.TheRunnerWatchesTheCheck.test_a_run_whose_check_shows_signs_of_life_goes_on) ... ok[0m
+2026-12-16T05:50:21.7013421Z [31;1mtest_child_lock_is_released_on_completion_and_stop (__main__.TheRunnerWatchesTheCheck.test_child_lock_is_released_on_completion_and_stop) ... skipped 'uses POSIX file locks'[0m
+2026-12-16T05:50:22.8593891Z [31;1mtest_the_gate_options_reach_the_app_server (__main__.TheRunnerWatchesTheCheck.test_the_gate_options_reach_the_app_server) ... ok[0m
+2026-12-16T05:50:22.8596398Z [31;1mtest_the_hook_of_the_run_is_marked_trusted_for_this_run_only (__main__.TheRunnerWatchesTheCheck.test_the_hook_of_the_run_is_marked_trusted_for_this_run_only)[0m
+2026-12-16T05:50:24.1030606Z [31;1mapp-server ignores --dangerously-bypass-hook-trust: it lists the board's hook as untrusted and never runs it. ... ok[0m
+2026-12-16T05:50:24.1785375Z [31;1mtest_the_trust_option_stands_before_the_subcommand_codex_itself_takes_it (__main__.TheRunnerWatchesTheCheck.test_the_trust_option_stands_before_the_subcommand_codex_itself_takes_it) ... ok[0m
+2026-12-16T05:50:24.2595206Z [31;1mtest_a_command_that_is_nobodys_business_is_not (__main__.WhatTheCheckDecides.test_a_command_that_is_nobodys_business_is_not) ... ok[0m
+2026-12-16T05:50:36.4809317Z [31;1mtest_a_command_the_rules_cannot_read_is_asked (__main__.WhatTheCheckDecides.test_a_command_the_rules_cannot_read_is_asked) ... ok[0m
+2026-12-16T05:50:40.5519029Z [31;1mtest_a_step_someone_else_decides_is_asked_through_the_bridge (__main__.WhatTheCheckDecides.test_a_step_someone_else_decides_is_asked_through_the_bridge) ... ok[0m
+2026-12-16T05:50:56.8169526Z [31;1mtest_every_shell_name_and_form_of_the_command_is_read (__main__.WhatTheCheckDecides.test_every_shell_name_and_form_of_the_command_is_read) ... ok[0m
+2026-12-16T05:50:56.8549526Z [31;1mtest_harmless_tools_pass_and_any_other_tool_is_a_question (__main__.WhatTheCheckDecides.test_harmless_tools_pass_and_any_other_tool_is_a_question) ... ok[0m
+2026-12-16T05:50:56.8850721Z [31;1mtest_patches_are_checked_by_the_files_they_name (__main__.WhatTheCheckDecides.test_patches_are_checked_by_the_files_they_name) ... ok[0m
+2026-12-16T05:51:00.9336997Z [31;1mtest_the_answer_yes_lets_the_call_go_on_with_no_output (__main__.WhatTheCheckDecides.test_the_answer_yes_lets_the_call_go_on_with_no_output) ... ok[0m
+2026-12-16T05:51:00.9363287Z [31;1m[0m
+2026-12-16T05:51:00.9364474Z [31;1m----------------------------------------------------------------------[0m
+2026-12-16T05:51:00.9368321Z [31;1mRan 35 tests in 55.535s[0m
+2026-12-16T05:51:00.9368645Z [31;1m[0m
+2026-12-16T05:51:00.9368853Z [31;1mOK (skipped=1)[0m
+2026-12-16T05:51:01.0403934Z ##[group]Run @'
+2026-12-16T05:51:01.0404178Z [36;1m@'[0m
+2026-12-16T05:51:01.0404347Z [36;1mimport json, os, pathlib, sys, time, traceback[0m
+2026-12-16T05:51:01.0404537Z [36;1mimport pytest[0m
+2026-12-16T05:51:01.0404680Z [36;1mroot = pathlib.Path.cwd()[0m
+2026-12-16T05:51:01.0404834Z [36;1mrecords = [][0m
+2026-12-16T05:51:01.0404978Z [36;1mdef observe(frame, event, arg):[0m
+2026-12-16T05:51:01.0405142Z [36;1m    if event == 'exception':[0m
+2026-12-16T05:51:01.0405296Z [36;1m        kind, error, tb = arg[0m
+2026-12-16T05:51:01.0405483Z [36;1m        if isinstance(error, (OSError, AssertionError)):[0m
+2026-12-16T05:51:01.0405767Z [36;1m            records.append({'file': frame.f_code.co_filename, 'line': frame.f_lineno,[0m
+2026-12-16T05:51:01.0406105Z [36;1m                            'function': frame.f_code.co_name, 'type': kind.__name__, 'message': str(error),[0m
+2026-12-16T05:51:01.0406664Z [36;1m                            'winerror': getattr(error, 'winerror', None), 'filename': getattr(error, 'filename', None),[0m
+2026-12-16T05:51:01.0407006Z [36;1m                            'traceback': ''.join(traceback.format_exception(kind, error, tb))})[0m
+2026-12-16T05:51:01.0407237Z [36;1m    return observe[0m
+2026-12-16T05:51:01.0407381Z [36;1mdef dispatch(frame, event, arg):[0m
+2026-12-16T05:51:01.0407592Z [36;1m    name = frame.f_code.co_filename.replace('\\', '/').lower()[0m
+2026-12-16T05:51:01.0407976Z [36;1m    if event == 'call' and (name.endswith('/board/cleanup.py') or name.endswith('/shutil.py') or name.endswith('/tests/test_self_cleanup.py')):[0m
+2026-12-16T05:51:01.0408309Z [36;1m        return observe[0m
+2026-12-16T05:51:01.0408456Z [36;1m    return None[0m
+2026-12-16T05:51:01.0408585Z [36;1mclass Observe:[0m
+2026-12-16T05:51:01.0408734Z [36;1m    @pytest.hookimpl(hookwrapper=True)[0m
+2026-12-16T05:51:01.0408920Z [36;1m    def pytest_runtest_call(self, item):[0m
+2026-12-16T05:51:01.0409099Z [36;1m        old = sys.gettrace()[0m
+2026-12-16T05:51:01.0409254Z [36;1m        sys.settrace(dispatch)[0m
+2026-12-16T05:51:01.0409401Z [36;1m        try:[0m
+2026-12-16T05:51:01.0409519Z [36;1m            yield[0m
+2026-12-16T05:51:01.0409772Z [36;1m        finally:[0m
+2026-12-16T05:51:01.0409919Z [36;1m            sys.settrace(old)[0m
+2026-12-16T05:51:01.0410408Z [36;1mcode = pytest.main([str(root/'tests/test_self_cleanup.py')+'::TestBoards::test_a_server_whose_launcher_has_ended_is_still_stopped_and_its_folder_kept_while_it_runs', '-vs', '--tb=long', '-p', 'no:cacheprovider'], plugins=[Observe()])[0m
+2026-12-16T05:51:01.0411064Z [36;1moutput = {'tested_head': os.popen('git rev-parse HEAD').read().strip(), 'pytest_exit': int(code), 'observed_exceptions': records}[0m
+2026-12-16T05:51:01.0411443Z [36;1mpath = pathlib.Path(os.environ['RUNNER_TEMP'])/'t800-cleanup-trace.json'[0m
+2026-12-16T05:51:01.0411715Z [36;1mpath.write_text(json.dumps(output, indent=2), encoding='utf-8')[0m
+2026-12-16T05:51:01.0411962Z [36;1mprint('T800_CLEANUP_TRACE='+json.dumps(output))[0m
+2026-12-16T05:51:01.0412135Z [36;1msys.exit(code)[0m
+2026-12-16T05:51:01.0412335Z [36;1m'@ | Set-Content -Encoding utf8 "$env:RUNNER_TEMP/t800_cleanup_observe.py"[0m
+2026-12-16T05:51:01.0412834Z [36;1muv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I "$env:RUNNER_TEMP/t800_cleanup_observe.py" 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-cleanup.log"[0m
+2026-12-16T05:51:01.0413279Z [36;1mif ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }[0m
+2026-12-16T05:51:01.0461143Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+2026-12-16T05:51:01.0461358Z env:
+2026-12-16T05:51:01.0461493Z   UV_TOOL_BIN_DIR: D:\a\_temp\uv-tool-bin-dir
+2026-12-16T05:51:01.0461671Z   UV_TOOL_DIR: D:\a\_temp\uv-tool-dir
+2026-12-16T05:51:01.0461838Z   UV_CACHE_DIR: D:\a\_temp\setup-uv-cache
+2026-12-16T05:51:01.0461993Z ##[endgroup]
+2026-12-16T05:51:01.8896883Z ============================= test session starts =============================
+2026-12-16T05:51:01.8897634Z platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- D:\a\_temp\setup-uv-cache\builds-v0\.tmpv92Kc8\Scripts\python.exe
+2026-12-16T05:51:01.8898574Z rootdir: D:\a\board\board
+2026-12-16T05:51:01.8900227Z configfile: pyproject.toml
+2026-12-16T05:51:02.0238915Z collecting ... collected 1 item
+2026-12-16T05:51:02.0239171Z 
+2026-12-16T05:51:05.0047697Z tests/test_self_cleanup.py::TestBoards::test_a_server_whose_launcher_has_ended_is_still_stopped_and_its_folder_kept_while_it_runs cleanup: removed 1 test folder(s) in C:\Users\RUNNER~1\AppData\Local\Temp\board-testrun-yvdjfdwu\cleanup-root-4isactk1, 798 B freed; stopped 1 test board(s): pid 8612 (thread T1, its thread is done)
+2026-12-16T05:51:05.1373150Z PASSED
+2026-12-16T05:51:05.1377032Z 
+2026-12-16T05:51:05.1381871Z ============================== 1 passed in 3.19s ==============================
+2026-12-16T05:51:05.1394516Z T800_CLEANUP_TRACE={"tested_head": "3d7d34599ad4e707eea7b355d763ceac8ebbfedb", "pytest_exit": 0, "observed_exceptions": [{"file": "D:\\a\\board\\board\\board\\cleanup.py", "line": 145, "function": "_lock_held", "type": "PermissionError", "message": "[Errno 13] Permission denied", "winerror": null, "filename": null, "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\board\\board\\board\\cleanup.py\", line 145, in _lock_held\n    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\nPermissionError: [Errno 13] Permission denied\n"}, {"file": "D:\\a\\board\\board\\board\\cleanup.py", "line": 145, "function": "_lock_held", "type": "PermissionError", "message": "[Errno 13] Permission denied", "winerror": null, "filename": null, "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\board\\board\\board\\cleanup.py\", line 145, in _lock_held\n    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\nPermissionError: [Errno 13] Permission denied\n"}, {"file": "D:\\a\\board\\board\\board\\cleanup.py", "line": 145, "function": "_lock_held", "type": "PermissionError", "message": "[Errno 13] Permission denied", "winerror": null, "filename": null, "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\board\\board\\board\\cleanup.py\", line 145, in _lock_held\n    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\nPermissionError: [Errno 13] Permission denied\n"}, {"file": "D:\\a\\board\\board\\board\\cleanup.py", "line": 145, "function": "_lock_held", "type": "PermissionError", "message": "[Errno 13] Permission denied", "winerror": null, "filename": null, "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\board\\board\\board\\cleanup.py\", line 145, in _lock_held\n    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\nPermissionError: [Errno 13] Permission denied\n"}, {"file": "D:\\a\\board\\board\\board\\cleanup.py", "line": 145, "function": "_lock_held", "type": "PermissionError", "message": "[Errno 13] Permission denied", "winerror": null, "filename": null, "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\board\\board\\board\\cleanup.py\", line 145, in _lock_held\n    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\nPermissionError: [Errno 13] Permission denied\n"}, {"file": "D:\\a\\board\\board\\board\\cleanup.py", "line": 145, "function": "_lock_held", "type": "PermissionError", "message": "[Errno 13] Permission denied", "winerror": null, "filename": null, "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\board\\board\\board\\cleanup.py\", line 145, in _lock_held\n    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\nPermissionError: [Errno 13] Permission denied\n"}, {"file": "D:\\a\\board\\board\\board\\cleanup.py", "line": 145, "function": "_lock_held", "type": "PermissionError", "message": "[Errno 13] Permission denied", "winerror": null, "filename": null, "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\board\\board\\board\\cleanup.py\", line 145, in _lock_held\n    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\nPermissionError: [Errno 13] Permission denied\n"}, {"file": "D:\\a\\board\\board\\board\\cleanup.py", "line": 145, "function": "_lock_held", "type": "PermissionError", "message": "[Errno 13] Permission denied", "winerror": null, "filename": null, "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\board\\board\\board\\cleanup.py\", line 145, in _lock_held\n    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\nPermissionError: [Errno 13] Permission denied\n"}, {"file": "D:\\a\\board\\board\\board\\cleanup.py", "line": 145, "function": "_lock_held", "type": "PermissionError", "message": "[Errno 13] Permission denied", "winerror": null, "filename": null, "traceback": "Traceback (most recent call last):\n  File \"D:\\a\\board\\board\\board\\cleanup.py\", line 145, in _lock_held\n    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)\nPermissionError: [Errno 13] Permission denied\n"}]}
+2026-12-16T05:51:05.2610620Z ##[group]Run actions/upload-artifact@v4
+2026-12-16T05:51:05.2610843Z with:
+2026-12-16T05:51:05.2611527Z   name: t800-windows-isolated-evidence
+2026-12-16T05:51:05.2611839Z   path: D:\a\_temp/t800-gate.log
+D:\a\_temp/t800-receipts.log
+D:\a\_temp/t800-cleanup.log
+D:\a\_temp/t800-cleanup-trace.json
+
+2026-12-16T05:51:05.2612142Z   if-no-files-found: warn
+2026-12-16T05:51:05.2612272Z   compression-level: 6
+2026-12-16T05:51:05.2612400Z   overwrite: false
+2026-12-16T05:51:05.2612523Z   include-hidden-files: false
+2026-12-16T05:51:05.2612659Z env:
+2026-12-16T05:51:05.2612783Z   UV_TOOL_BIN_DIR: D:\a\_temp\uv-tool-bin-dir
+2026-12-16T05:51:05.2612963Z   UV_TOOL_DIR: D:\a\_temp\uv-tool-dir
+2026-12-16T05:51:05.2613117Z   UV_CACHE_DIR: D:\a\_temp\setup-uv-cache
+2026-12-16T05:51:05.2613267Z ##[endgroup]
+2026-12-16T05:51:05.3932432Z (node:1320) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-16T05:51:05.3932948Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-16T05:51:05.3977800Z Multiple search paths detected. Calculating the least common ancestor of all paths
+2026-12-16T05:51:05.3979693Z The least common ancestor is D:\a\_temp. This will be the root directory of the artifact
+2026-12-16T05:51:05.3980128Z With the provided path, there will be 4 files uploaded
+2026-12-16T05:51:05.3983066Z Artifact name is valid!
+2026-12-16T05:51:05.3984145Z Root directory input is valid!
+2026-12-16T05:51:05.6700723Z Beginning upload of artifact content to blob storage
+2026-12-16T05:51:05.6866860Z (node:1320) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+2026-12-16T05:51:05.8135920Z Uploaded bytes 3484
+2026-12-16T05:51:05.8505474Z Finished uploading artifact content to blob storage!
+2026-12-16T05:51:05.8506503Z SHA256 digest of uploaded artifact zip is 0d26ca96e710e692367ca73e5281af6450b2f070eb5317ca40e78a965d52c0d0
+2026-12-16T05:51:05.8508215Z Finalizing artifact upload
+2026-12-16T05:51:06.1771598Z Artifact t800-windows-isolated-evidence.zip successfully finalized. Artifact ID 16967746159
+2026-12-16T05:51:06.1772250Z Artifact t800-windows-isolated-evidence has been successfully uploaded! Final size is 3484 bytes. Artifact ID is 16967746159
+2026-12-16T05:51:06.1782154Z Artifact download URL: https://github.com/osnova-gmbh/board/actions/runs/49729600046/artifacts/16967746159
+2026-12-16T05:51:06.2067502Z Post job cleanup.
+2026-12-16T05:51:06.3125804Z Cache hit occurred on key setup-uv-1-x86_64-pc-windows-msvc-3.12.10-pruned-be80b2e23a7b5f943751f1bd5be687720e9a58840d7753a10dab1514a6363dbf, not saving cache.
+2026-12-16T05:51:06.3126828Z (node:9036) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+2026-12-16T05:51:06.3127509Z (Use `node --trace-deprecation ...` to show where the warning was created)
+2026-12-16T05:51:06.3424184Z Post job cleanup.
+2026-12-16T05:51:06.4554944Z [command]"C:\Program Files\Git\bin\git.exe" version
+2026-12-16T05:51:06.4804278Z git version 2.56.1.windows.2
+2026-12-16T05:51:06.4857257Z Temporarily overriding HOME='D:\a\_temp\4a5c5456-2fc0-48db-b78b-400746765af6' before making global git config changes
+2026-12-16T05:51:06.4857980Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-16T05:51:06.4865652Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\board\board
+2026-12-16T05:51:06.5222877Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+2026-12-16T05:51:06.5520548Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+2026-12-16T05:51:07.0190714Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-16T05:51:07.0438879Z http.https://github.com/.extraheader
+2026-12-16T05:51:07.0477894Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all http.https://github.com/.extraheader
+2026-12-16T05:51:07.0770670Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+2026-12-16T05:51:07.5039062Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-16T05:51:07.5304840Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+2026-12-16T05:51:07.9467817Z Cleaning up orphan processes
+2026-12-16T05:51:07.9540668Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4, actions/upload-artifact@v4, astral-sh/setup-uv@v6. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
