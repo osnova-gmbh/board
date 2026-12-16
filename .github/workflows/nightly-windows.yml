@@ -1,20 +1,58 @@
-name: Nightly Windows tests
+name: T645 pinned full Windows verification
 
 on:
-  schedule:
-    - cron: '0 3 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  tests:
-    name: tests (windows-latest)
+  windows:
+    name: Windows full ${{ matrix.suite }} at 408180d
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [non-browser, browser]
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 408180d88230cc69e528c767aad6480bedc1d349
+          persist-credentials: false
       - uses: astral-sh/setup-uv@v6
-      - name: tests
-        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+      - name: Assert tested revision and isolate Board data
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($actual -ne '408180d88230cc69e528c767aad6480bedc1d349') { throw "Wrong revision: $actual" }
+          $data = Join-Path $env:RUNNER_TEMP ('board-t645-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $data | Out-Null
+          '{"preset":"strict"}' | Set-Content (Join-Path $data 'policy.json')
+          "BOARD_DATA=$data" >> $env:GITHUB_ENV
+          "BOARD_SETTINGS=$data\settings.json" >> $env:GITHUB_ENV
+          "BOARD_AUTHORITY=$data\authority.md" >> $env:GITHUB_ENV
+          "BOARD_POLICY=$data\policy.json" >> $env:GITHUB_ENV
+          "BOARD_SELF_UPDATE=0" >> $env:GITHUB_ENV
+          "BOARD_CLEANUP=0" >> $env:GITHUB_ENV
+          "BOARD_NO_BROWSER=1" >> $env:GITHUB_ENV
+          "BOARD_UAT_OUT=$env:GITHUB_WORKSPACE\windows-uat-artifacts" >> $env:GITHUB_ENV
+          Write-Output "Tested commit: $actual"
+          Write-Output "Temporary BOARD_DATA: $data"
+          Write-Output "Windows runner: $([System.Environment]::OSVersion)"
+      - name: Full non-browser pytest suite
+        if: matrix.suite == 'non-browser'
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider --junitxml=windows-non-browser.xml
+      - name: Install Playwright Chromium
+        if: matrix.suite == 'browser'
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m playwright install chromium
+      - name: Full browser pytest suite
+        if: matrix.suite == 'browser'
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m pytest tests/browser/ -vs --junitxml=windows-browser.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: t645-windows-${{ matrix.suite }}-408180d
+          path: |
+            windows-*.xml
+            windows-uat-artifacts/
