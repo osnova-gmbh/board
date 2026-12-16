@@ -1,5 +1,9 @@
 # Independent review of merged PR #703
 
+This records the independent review of its stated revisions, not a new verdict on
+the later [finished-message fix](persistence-finished-messages.md). That follow-up
+has its own source/test evidence; the historical limitations below are preserved.
+
 Reviewer: separate read-only cloud agent `/root/independent_phase1_review`, using the configured repository access. Reviewed exact merge `97b02cc04b2d0c516694d2337ea9fbe1fd721dff` in detached worktree `/tmp/t640-independent-review`. Scope: original T640 Phase 1 persistence requirements, source and behavioral evidence. No prompt or UI changes were part of the review or this fix.
 
 ## Initial independent verdict

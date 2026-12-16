@@ -140,6 +140,14 @@ def test_live_markdown(tmp_path, width):
             expect(summary.locator('.md-h1')).to_have_text('Compact heading')
             assert old_summary.evaluate('el => el.isConnected') is False
             old_summary.dispose()
+            # The report can exist before the asynchronously loaded theme is ready.
+            # Keep contrast assertions strict once all three actual colors exist.
+            page.wait_for_function("""() => {
+                const el = document.querySelector('#conv .sum-body');
+                if (!el) return false;
+                const style = getComputedStyle(el);
+                return ['ink', 'muted', 'paper'].every(k => /^#[0-9a-f]{6}$/i.test(style.getPropertyValue('--' + k).trim()));
+            }""")
             assert_markdown_contrast(summary, dark)
             # Adverse controls use the real cascade and the same assertion, so
             # missing/invalid colors and low contrast cannot pass through a retry.

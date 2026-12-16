@@ -1,5 +1,6 @@
 """Prescribe interleavings at real function boundaries, without replacing Board code or using sleeps."""
 import os
+import copy
 import pathlib
 import sys
 import tempfile
@@ -193,9 +194,12 @@ def test_queued_review_is_independent_of_current_turn(turn):
 def test_late_stop_does_not_log_findings_as_sent(turn):
     t, msg = turn
     msg.update(reviewThread="R", review="quality", reviewRevision=0)
+    original = copy.deepcopy(msg)
     t["waitingProbe"] = "T2"
     with interleave(threads.enqueue, "call", lambda: runs.stop_run("T1")):
         reviews.deliver_review("T1", "R", "quality", {"verdict": "stop", "must_fix": "Fix the typo"}, "report", False)
-    assert store.state["messages"] == [msg]
+    assert store.state["messages"] == [original, msg]
+    assert msg["supersedes"] == original["id"]
+    assert not any(m["state"] == "queued" for m in store.state["messages"])
     assert "review-findings" not in [e["decision"] for e in store.recent_decisions("T1")]
     assert "findingsAt" not in t

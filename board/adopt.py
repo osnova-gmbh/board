@@ -117,6 +117,7 @@ def _message_of(tid: str) -> dict[str, Any]:
     m = next((m for m in reversed(mine) if m.get("state") == "running"), None)
     if m is None and mine and mine[-1].get("state") == "stopped" and mine[-1].get("answer") == store.CUT_OFF_ANSWER:
         m = mine[-1]
+        store.preserve_finished(m, carry_authority=True)
         for k in ("answer", "answeredAt"):
             m.pop(k, None)
         m["state"] = "running"

@@ -40,6 +40,26 @@ class IdempotencyConflict(Exception):
     code = "idempotency_conflict"
 
 
+class FinishedMessageConflict(ValueError):
+    """A snapshot tried to replace content already committed as finished history."""
+
+
+# These are updated after completion by summaries, live cleanup and retry/drop.
+# They live in a separate projection so the finished message row stays unchanged.
+MESSAGE_VIEW_FIELDS = frozenset({"title", "subtitle", "summary", "summarizing", "summaryError",
+                                 "buttons", "live", "retried", "dropped", "now", "notifyOrch",
+                                 "ownershipChecked", "mergeAsked"})
+
+
+def message_content(item: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if k not in MESSAGE_VIEW_FIELDS}
+
+
+def message_finished(item: dict[str, Any]) -> bool:
+    return item.get("state") in ("answered", "failed", "deleted") or (
+        item.get("state") == "stopped" and bool(item.get("answeredAt")))
+
+
 class BoardStore(Protocol):
     def read_state(self) -> dict[str, Any] | None: ...
     def write_state(self, state: dict[str, Any]) -> None: ...
@@ -173,12 +193,19 @@ class SqliteBoardStore:
             if marker is None:
                 return None
             keys = json.loads(marker[0])
-            state = {k.removeprefix("state:"): json.loads(v) for k, v in con.execute("SELECT key, value_json FROM kv WHERE key<>?", ("@snapshot",))}
+            state = {k.removeprefix("state:"): json.loads(v) for k, v in con.execute("SELECT key, value_json FROM kv WHERE key LIKE 'state:%'")}
             if "threads" in keys:
                 state["threads"] = {k: json.loads(v) for k, v in con.execute("SELECT id, body_json FROM threads")}
             for table in ("messages", "permissions"):
                 if table in keys:
                     state[table] = [json.loads(v) for (v,) in con.execute(f"SELECT body_json FROM {table} ORDER BY seq")]  # noqa: S608 -- fixed table names
+            view = con.execute("SELECT value_json FROM kv WHERE key=?", ("@message_views",)).fetchone()
+            if view is not None and "messages" in keys:
+                projection = json.loads(view[0])
+                bodies = {rid: json.loads(body) for rid, body in con.execute("SELECT id, body_json FROM messages")}
+                state["messages"] = [
+                    {**message_content(bodies[rid]), **projection["metadata"][rid]}
+                    for rid in projection["order"]]
             return state
 
     def write_state(self, state: dict[str, Any]) -> None:
@@ -187,6 +214,8 @@ class SqliteBoardStore:
         lists = {table: [canonical(v) for v in state.get(table, [])] for table in ("messages", "permissions")}
         values = {"state:" + k: canonical(v) for k, v in state.items() if k not in ("threads", "messages", "permissions")}
         values["@snapshot"] = canonical(list(state))
+        message_order = []
+        message_metadata = {}
         with self._transaction() as con:
             for tid, body in threads.items():
                 self._put_thread(con, tid, body)
@@ -203,6 +232,15 @@ class SqliteBoardStore:
                     rid = str(uuid.uuid5(uuid.NAMESPACE_URL, canonical([table, identity, occurrence])))
                     kept.add(rid)
                     tid = item.get("thread") if item.get("thread") in threads else None
+                    if table == "messages":
+                        message_order.append(rid)
+                        message_metadata[rid] = {k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}
+                        if rid in old and message_finished(previous := json.loads(old[rid][1])):
+                            if canonical(message_content(previous)) != canonical(message_content(item)):
+                                fields = sorted(k for k in (previous.keys() | item.keys()) - MESSAGE_VIEW_FIELDS
+                                                if k not in previous or k not in item or canonical(previous[k]) != canonical(item[k]))
+                                raise FinishedMessageConflict(f"Finished message {item.get('id', rid)} cannot be changed: {', '.join(fields)}")
+                            continue  # order and presentation never rewrite a finished row
                     if rid in old and old[rid] == (seq, body, tid):
                         continue
                     con.execute(f"INSERT INTO {table} (id, thread_id, seq, state, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?) "  # noqa: S608 -- fixed table names
@@ -216,6 +254,8 @@ class SqliteBoardStore:
                     con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (tid,))
                     con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (tid,))
                     con.execute("DELETE FROM threads WHERE id=?", (tid,))
+            if "messages" in state:
+                values["@message_views"] = canonical({"order": message_order, "metadata": message_metadata})
             for key, value in values.items():
                 con.execute("INSERT INTO kv (key, rev, updated_at, value_json) VALUES (?, 1, ?, ?) "
                             "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json "
