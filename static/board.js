@@ -85,7 +85,7 @@
   const followBlock=t=>{ const f=t&&t.followups; if(!f) return "";
     if(f.missing) return `<div class="screen need"><div class="sc-h">no list of recommended actions</div><p>This research ended without the list the board asks for; the orchestrator asks it to add one.</p></div>`;
     const acts=(f.actions||[]).map(a=>{ const st=followState(a); return `<li><b>${esc(a.title)}</b>${a.after&&a.after.length?` <span class="sc-now">(after ${esc(a.after.join(", "))})</span>`:""}<div class="sc-now">${st.thread?`<a href="#" data-goto="${esc(st.thread)}">${esc(st.txt)}</a>`:esc(st.txt)}</div></li>`; }).join("");
-    return `<div class="screen followups"><div class="sc-h">result</div>`
+    return `<div class="screen"><div class="sc-h">result</div>`
       +(f.found?`<p><b>found</b> ${esc(f.found)}</p>`:"")+(f.recommends?`<p><b>recommends</b> ${esc(f.recommends)}</p>`:"")+(f.costs?`<p><b>costs</b> ${esc(f.costs)}</p>`:"")
       +(acts?`<ol class="fu-list">${acts}</ol>`:`<p class="sc-now">no recommended actions</p>`)+`</div>`; };
   const reviewLine=t=>{ const r=t&&t.waitingReview&&S.threads[t.waitingReview];
@@ -788,7 +788,9 @@
         html.push(`<div class="message board"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}</details>${no}</div>`);
       } else if(m.by_orch){
         const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
-        html.push(`<div class="message orch"><span class="who">${m.decider==="engine"?"decision engine":"orchestrator"} ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
+        const bodyTxt=m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,"");
+        const sumHint=clip((m.orch_reason||bodyTxt).replace(/\s+/g," "),80);
+        html.push(`<div class="message orch"><details data-full="${esc(m.id)}:orch"${openFull.has(m.id+":orch")?" open":""}><summary><span class="who">${m.decider==="engine"?"decision engine":"orchestrator"} ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}</span>${sumHint?" · "+esc(sumHint):""} · ${esc(st)}</summary>${cpBtn(m.id,"q")}${inl(bodyTxt)}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span></details>${no}</div>`);
       } else if(m.text)
       html.push(`<div class="message user"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"an agent (not you)"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
       if(m.state==="steered" && m.reply){
@@ -857,7 +859,6 @@
     // 11 Dec: no "your no stands" note here, and the orchestrator's chat no longer lists the waiting threads' buttons
     // under its answer (they pushed the answer out of sight; the needs-you list shows those threads)
     const idleNow=t.run!=="running"&&!deciding(t)&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
-    if(!orchT&&t.followups) html.push(followBlock(t));
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
     const conv=$("conv");
@@ -1888,7 +1889,11 @@
     const lines=[held ? (heldByYou(t) ? "Nothing starts it until you write to it or press continue here." : "Nothing is needed from you: the orchestrator lifts the hold.") : "",
                  ...(note.length ? note : [scrLine(doing ? "Now: "+doing : t.done||t.now||t.goal),
                                            nothing(t.left)?"":scrLine("Left: "+t.left)])].filter(Boolean);
-    if(!base.orch&&t.followups&&!running){ const fs=followSum(t); if(fs) lines.push(fs.charAt(0).toUpperCase()+fs.slice(1)+"."); }
+    if(!base.orch&&t.followups&&!running){ const f=t.followups, fs=followSum(t);
+      if(f.found) lines.push(scrLine("Found: "+f.found));
+      if(f.recommends) lines.push(scrLine("Recommends: "+f.recommends));
+      if(f.costs) lines.push(scrLine("Costs: "+f.costs));
+      if(fs) lines.push(fs.charAt(0).toUpperCase()+fs.slice(1)+"."); }
     const acts=[], warn=[];
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
