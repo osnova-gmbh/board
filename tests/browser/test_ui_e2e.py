@@ -657,7 +657,7 @@ def test_orch_lost_receipt(tmp_path):
     """Drop the reply after real admission, then replay after a terminal launch failure."""
     (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
     with server(tmp_path, reset=False, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
-        browser = pw.chromium.launch()
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page()
         receipts = []
 

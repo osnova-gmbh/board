@@ -602,7 +602,7 @@ button.accept-button.accept-button{
 button.accept-button.accept-button:hover:not(:disabled){background:var(--orange-dark);transform:translateY(-1px)}
 button.accept-button.accept-button:active:not(:disabled){background:var(--orange-dark);transform:translateY(0);box-shadow:0 1px 3px rgb(44 48 36 / 0.16)}
 button.accept-button.accept-button:disabled{transform:none;box-shadow:none}
-/* The toolbar remains one row; its tabs scroll on small screens. */
+/* The toolbar tabs scroll on phones; constrained desktop widths wrap below. */
 .tabs{min-width:0}
 #accept-done{align-self:center}
 .toolbar>.tabs{padding-block:4px 7px}
@@ -690,3 +690,7 @@ html.dark .cmp input[type=date]{background:var(--field);color:var(--ink);border:
 /* Dark ink on Academy terracotta is over 7:1; white ink on this orange would fail. */
 html.dark button.accept-button.accept-button{color:var(--table);box-shadow:0 4px 12px #0005}
 html.dark button.accept-button.accept-button:active:not(:disabled){box-shadow:0 1px 3px #0005}
+
+/* Make room for the second global icon on narrow desktops, including wide fallback fonts.
+   Phones retain Board's existing scrollable filter strip; desktop/phone light palettes are unchanged. */
+@media (min-width:821px) and (max-width:1120px){.toolbar>.tabs{flex-wrap:wrap;overflow-x:visible}}
