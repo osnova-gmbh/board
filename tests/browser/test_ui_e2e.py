@@ -2189,6 +2189,7 @@ class SendTimeout(RelayBoard):
                 if not page.locator('#conv').is_visible():
                     page.locator('#panel-view').click()
                 page.locator('[data-f="working"]').click()
+                page.evaluate('document.fonts.ready')
                 transfer = page.evaluate_handle("""() => {
                     const data = new DataTransfer();
                     data.items.add(new File(['actual attachment bytes'], 'timeout.txt', {type:'text/plain'}));
@@ -2211,6 +2212,7 @@ class SendTimeout(RelayBoard):
                     OUT.mkdir(parents=True, exist_ok=True)
                     page.locator('#p-sub').scroll_into_view_if_needed()
                     capture(page, [], 'upload-timeout-390.png', 'Actual upload timeout')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
                 with page.expect_response('**/api/upload?**') as response:
                     page.dispatch_event('.panel', 'drop', {'dataTransfer': transfer})
                 self.assertEqual(response.value.status, 200)
