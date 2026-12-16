@@ -33,7 +33,10 @@ class Effective:
     why: str = ""
 
 
-def effective_state(t: Mapping[str, Any], now: float, facts: Facts = Facts()) -> Effective:
+NO_FACTS = Facts()
+
+
+def effective_state(t: Mapping[str, Any], now: float, facts: Facts = NO_FACTS) -> Effective:
     """Pure projection at an explicit epoch time; never resolves a condition or changes t.
 
     Past legacy deadlines remain visible until their existing consumer clears them.
@@ -80,12 +83,12 @@ def effective_state(t: Mapping[str, Any], now: float, facts: Facts = Facts()) ->
         snooze_at = 0.0
     if snooze_at > now:
         return result("hold", "snooze", "user", {}, until=snooze)
-    if not textrules.is_none(t.get("needs")):
-        return result("needs", "question", "user", {}, t.get("needs"))
     park = obj("parked")
     if park:
         outside = park.get("on") in ("outside", "board")
         return result("wait" if outside else "needs", "park", "board" if outside else "user", park, park.get("note"))
+    if not textrules.is_none(t.get("needs")):
+        return result("needs", "question", "user", {}, t.get("needs"))
     if t.get("waitingReview") or t.get("waitingProbe"):
         return result("wait", "review" if t.get("waitingReview") else "probe", "board", {})
     return result("needs", "idle", "user", {}, "nothing is going and nothing is asked")
