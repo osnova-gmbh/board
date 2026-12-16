@@ -1020,11 +1020,11 @@ def process_event(
                     tq["escalated"] = True
 
         from . import pr_recovery
-        if not pr_sweep.enabled() or (pr_sweep.own(repo) and (not owner or (t and t.get("adoptedPr")))):
+        if pr_sweep.enabled() and pr_sweep.own(repo) and (not owner or (t and t.get("adoptedPr"))):
             # The standing sweep verifies the current head and owns adoption, including repeat deliveries.
             store.save_and_push()
             return {"ok": True, "action": "removed", "thread": owner, "scheduled": True, "woke": False, "escalated": False}
-        if owner and pr_recovery.ejection(repo, pr, owner, head_sha):
+        if not escalate_why and owner and not (t and (t.get("hold") or t.get("held"))) and pr_recovery.ejection(repo, pr, owner, head_sha):
             store.save_and_push()
             return {"ok": True, "action": "removed", "thread": owner, "scheduled": True, "woke": False, "escalated": False}
         woke = False
@@ -1238,12 +1238,19 @@ def parse_pr_status(repo: str, info: dict[str, Any]) -> dict[str, Any]:
         return out
 
     if comment_body:
+        trunk_idx = comments.index(latest_trunk_comment) if latest_trunk_comment in comments else -1
+        requeued_after = any(
+            any(" ".join(line.split()) in ("/trunk merge", "/trunk merge --direct")
+                for line in str(c.get("body") or "").splitlines())
+            for c in comments[trunk_idx + 1:]
+        ) if trunk_idx >= 0 else False
         if _TRUNK_QUEUED_TEXT_RE.search(comment_body) and not _TRUNK_REMOVED_TEXT_RE.search(comment_body):
             out["status"] = "queued"
             return out
         if _TRUNK_REMOVED_TEXT_RE.search(comment_body):
-            out["status"] = "removed"
-            out["reason"] = _extract_comment_reason(comment_body)
+            if not requeued_after:
+                out["status"] = "removed"
+                out["reason"] = _extract_comment_reason(comment_body)
             return out
         if _TRUNK_MERGED_TEXT_RE.search(comment_body):
             out["status"] = "merged"

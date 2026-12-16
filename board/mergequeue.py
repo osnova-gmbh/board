@@ -268,6 +268,24 @@ def _item_sha(item: dict[str, Any]) -> str:
     return ""
 
 
+_TRUNK_EJECT_RE = re.compile(
+    r"(?i)(?:removed from the merge queue|failed to merge|could not be merged|could not start testing|ejected from|merge queue failure|❌)"
+)
+_TRUNK_BOT_AUTHORS = frozenset({"trunk-io", "trunk-io[bot]", "trunk[bot]"})
+
+
+def _is_trunk_ejection_comment(comment: dict[str, Any]) -> bool:
+    author = comment.get("author")
+    login = str(author.get("login") if isinstance(author, dict) else author or "").strip().lower()
+    body = str(comment.get("body") or "")
+    is_trunk = (
+        login in _TRUNK_BOT_AUTHORS
+        or "<!-- trunk merge -->" in body.lower()
+        or ("app.trunk.io" in body.lower() and "merge-queue" in body.lower())
+    )
+    return is_trunk and bool(_TRUNK_EJECT_RE.search(body))
+
+
 def _comment_corroborates_receipt(comments: list[dict[str, Any]], rec: dict[str, Any]) -> bool:
     matching = _matching_trunk_comments(comments)
     if not matching:
@@ -276,13 +294,22 @@ def _comment_corroborates_receipt(comments: list[dict[str, Any]], rec: dict[str,
     rec_url = str(rec.get("commentUrl") or "").strip()
     rec_uid = _comment_url_id(rec_url)
     if rec_id or rec_url or rec_uid:
-        for comment in matching:
+        for idx in range(len(comments) - 1, -1, -1):
+            comment = comments[idx]
+            if not any(_is_trunk_merge_line(line) for line in (comment.get("body") or "").splitlines()):
+                continue
             toks = _comment_tokens(comment)
             if (rec_id and rec_id in toks) or (rec_url and rec_url in toks) or (rec_uid and rec_uid in toks):
-                return True
+                return not any(_is_trunk_ejection_comment(later) for later in comments[idx + 1:])
         return False
     raw_min = rec.get("minCommentCount")
-    return isinstance(raw_min, int) and not isinstance(raw_min, bool) and raw_min > 0 and len(matching) >= raw_min
+    if not (isinstance(raw_min, int) and not isinstance(raw_min, bool) and raw_min > 0 and len(matching) >= raw_min):
+        return False
+    last_idx = max(
+        i for i, comment in enumerate(comments)
+        if any(_is_trunk_merge_line(line) for line in (comment.get("body") or "").splitlines())
+    )
+    return not any(_is_trunk_ejection_comment(later) for later in comments[last_idx + 1:])
 
 
 def _verified_receipts(repo: str, pr: int, comments: list[dict[str, Any]]) -> list[dict[str, Any]]:

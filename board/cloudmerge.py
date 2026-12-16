@@ -17,7 +17,9 @@ the configured merge or queue request here with this PC's gh login:
 It refuses with the reason otherwise. Either way the thread gets a message with the outcome: the merge commit and how
 to watch main's run for it through REST (the cloud can read GitHub through REST), or the reason and what to do."""
 from urllib.parse import quote
+import os
 import re
+import shutil
 import subprocess
 import threading
 from collections.abc import Callable
@@ -32,8 +34,10 @@ MAX_REQUESTS = 3                  # requests taken from one answer
 
 
 def _gh(args: list[str], cwd: str) -> tuple[int, str]:
+    found = shutil.which("gh") if os.name == "nt" else None
+    gh_bin = os.path.abspath(found) if found else "gh"
     try:
-        p = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=90,
+        p = subprocess.run([gh_bin, *args], cwd=cwd or None, capture_output=True, text=True, timeout=90,
                            encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return -1, "gh did not run"

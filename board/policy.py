@@ -822,7 +822,7 @@ def _gh_json(args: list[str], cwd: str) -> Any:
     memo, key = _GH_MEMO.get(), (tuple(args), cwd or "")
     if memo is not None and key in memo:
         return json.loads(json.dumps(memo[key]))
-    remaining = memo["deadline"] - time.monotonic() if memo is not None else 8
+    remaining = memo["deadline"] - time.monotonic() if memo is not None else 25.0
     if remaining <= 0:  # deadline expired or replay under the state lock
         return None
     out = _ghcalls().call("merge-check", args, cwd=cwd or None, timeout=remaining)
@@ -840,12 +840,12 @@ def _main_ci_state(repo: str) -> dict[str, Any]:
     unknown = {"state": "unknown", "failing_jobs": [], "head_sha": ""}
     try:
         memo = _GH_MEMO.get()
-        remaining = memo["deadline"] - time.monotonic() if memo is not None else 8
+        remaining = memo["deadline"] - time.monotonic() if memo is not None else 25.0
         if remaining <= 0:
             return unknown
         # Resolve main and its latest job attempts in one request, without fetching logs.
         data = _ghcalls().json_call("merge-check", ["api", f"repos/{repo}/commits/main/check-runs?filter=latest&per_page=100"],
-                                    timeout=min(remaining, 3), ttl=15)
+                                    timeout=min(remaining, 8), ttl=15)
         runs = data["check_runs"]
         if not runs or data.get("total_count", len(runs)) != len(runs):
             return unknown
