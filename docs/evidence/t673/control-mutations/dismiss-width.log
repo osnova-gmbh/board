@@ -1,0 +1,27 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__ AnswerControls.test_answer_buttons_wrap_whole_and_dismiss_without_sending ___
+
+self = <test_answer_controls.AnswerControls testMethod=test_answer_buttons_wrap_whole_and_dismiss_without_sending>
+
+    def test_answer_buttons_wrap_whole_and_dismiss_without_sending(self):
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 390, 'height': 850})
+                page.goto(self.origin + '/#ORCH')
+                expect(page.locator('#panel-view')).to_have_attribute('data-view', 'chat')
+                page.locator('#panel-view').click()
+                dismiss = page.locator('#quick [data-dismiss="answer-controls"]')
+                expect(dismiss).to_be_visible()
+                for width in (390, 970):
+                    page.set_viewport_size({'width': width, 'height': 850})
+                    expect(page.locator('#quick button')).to_have_count(3)
+                    expect(dismiss).to_be_visible()
+>                   self.assertGreater(dismiss.bounding_box()['width'], 40)
+E                   AssertionError: 20 not greater than 40
+
+tests/browser/test_answer_controls.py:39: AssertionError
+=========================== short test summary info ============================
+FAILED tests/browser/test_answer_controls.py::AnswerControls::test_answer_buttons_wrap_whole_and_dismiss_without_sending
+1 failed in 7.04s

@@ -1,12 +1,14 @@
 """The offline buttons go through real HTTP and Git before any agent can launch."""
+import json
 import os
 import subprocess
-import sys
+import time
 
 from playwright.sync_api import expect, sync_playwright
 from test_ui_e2e import server
 
 from board import config
+from continuity.stand_in import make_claude
 
 
 def git(cwd, *args):
@@ -24,13 +26,17 @@ def test_offline_buttons(tmp_path):
     git(repo, "remote", "add", "origin", str(tmp_path / "unreachable.git"))
     data = tmp_path / "data"
     data.mkdir()
-    with server(data, settings={"local_worktree": True}, overrides={"BOARD_CLAUDE": sys.executable}) as (url, _log):
+    calls = tmp_path / "provider"
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(calls)}), encoding="utf-8")
+    with server(data, settings={"local_worktree": True}, claude=make_claude(tmp_path / "bin"),
+                overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _log):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
             page = browser.new_page(base_url=url)
             page.goto(url)
             response = page.request.post("/api/threads/new", headers={"Origin": url}, data={
-                "cwd": str(repo), "first_message": "Implement a small change", "cloud": False, "engine": "claude"})
+                "cwd": str(repo), "first_message": "Implement a small change. FAKE-SLOW 60", "cloud": False, "engine": "claude"})
             assert response.ok, response.text()
             state = page.request.get("/api/state").json()
             tid = next(k for k in state["threads"] if k != "ORCH")
@@ -44,7 +50,16 @@ def test_offline_buttons(tmp_path):
             with page.expect_response(lambda r: r.request.method == "POST" and r.url == url + "/api/send") as sent:
                 row.get_by_role("button", name="Use local main", exact=True).click()
             assert sent.value.ok, sent.value.text()
-            # Python stands in for the CLI and exits on Claude flags without contacting a model.
+            # Keep the external provider busy: an immediately exiting CLI can finish
+            # and legitimately clean up the unchanged worktree before this observation.
+            deadline = time.monotonic() + 30
+            while True:
+                records = calls / "calls.jsonl"
+                launches = [json.loads(line) for line in records.read_text(encoding="utf-8").splitlines()] if records.exists() else []
+                if any(record.get("cwd") == str(repo / ".worktrees" / tid) for record in launches):
+                    break
+                assert time.monotonic() < deadline, "provider did not launch in the real worktree"
+                page.wait_for_timeout(50)
             current = page.request.get("/api/state").json()["threads"][tid]
             path = repo / ".worktrees" / tid
             assert current["localWorktree"]["path"] == str(path)
@@ -52,4 +67,6 @@ def test_offline_buttons(tmp_path):
             assert current.get("runId"), current
             assert git(path, "rev-parse", "HEAD") == git(repo, "rev-parse", "main")
             assert (path / "file").read_text() == "local base"
+            stopped = page.request.post("/api/stop", headers={"Origin": url}, data={"thread": tid})
+            assert stopped.ok, stopped.text()
             browser.close()

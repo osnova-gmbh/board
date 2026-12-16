@@ -1,0 +1,91 @@
+F                                                                    [100%]
+=================================== FAILURES ===================================
+_ Rename.test_registered_work_agents_are_refused_even_with_browser_cookie (tid='T5', cookie=False) _
+
+self = <test_thread_rename.Rename testMethod=test_registered_work_agents_are_refused_even_with_browser_cookie>
+
+    def test_registered_work_agents_are_refused_even_with_browser_cookie(self):
+        for tid in ("T5", "T6"):
+            proc = self.caller(tid)
+            for cookie in (False, True):
+                with self.subTest(tid=tid, cookie=cookie):
+>                   self.post_as(proc, "/api/threads/rename", {"thread": "T5", "title": "stolen"}, cookie=cookie, expected=403)
+
+tests/test_thread_rename.py:33: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/http_board.py:214: in post_as
+    self.assertEqual(code, expected, result)
+E   AssertionError: 200 != 403 : {'ok': True}
+_ Rename.test_registered_work_agents_are_refused_even_with_browser_cookie (tid='T5', cookie=True) _
+
+self = <test_thread_rename.Rename testMethod=test_registered_work_agents_are_refused_even_with_browser_cookie>
+
+    def test_registered_work_agents_are_refused_even_with_browser_cookie(self):
+        for tid in ("T5", "T6"):
+            proc = self.caller(tid)
+            for cookie in (False, True):
+                with self.subTest(tid=tid, cookie=cookie):
+>                   self.post_as(proc, "/api/threads/rename", {"thread": "T5", "title": "stolen"}, cookie=cookie, expected=403)
+
+tests/test_thread_rename.py:33: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/http_board.py:214: in post_as
+    self.assertEqual(code, expected, result)
+E   AssertionError: 200 != 403 : {'ok': True}
+_ Rename.test_registered_work_agents_are_refused_even_with_browser_cookie (tid='T6', cookie=False) _
+
+self = <test_thread_rename.Rename testMethod=test_registered_work_agents_are_refused_even_with_browser_cookie>
+
+    def test_registered_work_agents_are_refused_even_with_browser_cookie(self):
+        for tid in ("T5", "T6"):
+            proc = self.caller(tid)
+            for cookie in (False, True):
+                with self.subTest(tid=tid, cookie=cookie):
+>                   self.post_as(proc, "/api/threads/rename", {"thread": "T5", "title": "stolen"}, cookie=cookie, expected=403)
+
+tests/test_thread_rename.py:33: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/http_board.py:214: in post_as
+    self.assertEqual(code, expected, result)
+E   AssertionError: 200 != 403 : {'ok': True}
+_ Rename.test_registered_work_agents_are_refused_even_with_browser_cookie (tid='T6', cookie=True) _
+
+self = <test_thread_rename.Rename testMethod=test_registered_work_agents_are_refused_even_with_browser_cookie>
+
+    def test_registered_work_agents_are_refused_even_with_browser_cookie(self):
+        for tid in ("T5", "T6"):
+            proc = self.caller(tid)
+            for cookie in (False, True):
+                with self.subTest(tid=tid, cookie=cookie):
+>                   self.post_as(proc, "/api/threads/rename", {"thread": "T5", "title": "stolen"}, cookie=cookie, expected=403)
+
+tests/test_thread_rename.py:33: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/http_board.py:214: in post_as
+    self.assertEqual(code, expected, result)
+E   AssertionError: 200 != 403 : {'ok': True}
+___ Rename.test_registered_work_agents_are_refused_even_with_browser_cookie ____
+
+self = <test_thread_rename.Rename testMethod=test_registered_work_agents_are_refused_even_with_browser_cookie>
+
+    def test_registered_work_agents_are_refused_even_with_browser_cookie(self):
+        for tid in ("T5", "T6"):
+            proc = self.caller(tid)
+            for cookie in (False, True):
+                with self.subTest(tid=tid, cookie=cookie):
+                    self.post_as(proc, "/api/threads/rename", {"thread": "T5", "title": "stolen"}, cookie=cookie, expected=403)
+>       self.assertEqual(self.snapshot()["threads"]["T5"]["title"], "the work")
+E       AssertionError: 'stolen' != 'the work'
+E       - stolen
+E       + the work
+
+tests/test_thread_rename.py:34: AssertionError
+----------------------------- Captured stdout call -----------------------------
+uuuu
+=========================== short test summary info ============================
+SUBFAILED(tid='T5', cookie=False) tests/test_thread_rename.py::Rename::test_registered_work_agents_are_refused_even_with_browser_cookie
+SUBFAILED(tid='T5', cookie=True) tests/test_thread_rename.py::Rename::test_registered_work_agents_are_refused_even_with_browser_cookie
+SUBFAILED(tid='T6', cookie=False) tests/test_thread_rename.py::Rename::test_registered_work_agents_are_refused_even_with_browser_cookie
+SUBFAILED(tid='T6', cookie=True) tests/test_thread_rename.py::Rename::test_registered_work_agents_are_refused_even_with_browser_cookie
+FAILED tests/test_thread_rename.py::Rename::test_registered_work_agents_are_refused_even_with_browser_cookie
+5 failed in 3.07s

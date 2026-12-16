@@ -1,0 +1,17 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_________________ Rename.test_unregistered_process_is_refused __________________
+
+self = <test_thread_rename.Rename testMethod=test_unregistered_process_is_refused>
+
+    def test_unregistered_process_is_refused(self):
+>       self.post_as(self.caller(), "/api/threads/rename", {"thread": "T5", "title": "stolen"}, expected=403)
+
+tests/test_thread_rename.py:24: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/http_board.py:261: in post_as
+    self.assertEqual(code, expected, result)
+E   AssertionError: 200 != 403 : {'ok': True}
+=========================== short test summary info ============================
+FAILED tests/test_thread_rename.py::Rename::test_unregistered_process_is_refused
+1 failed in 2.45s

@@ -1,0 +1,24 @@
+{
+  "revision": "a9894e88d59b1c72ef24d149ee4bb46966e97aa4",
+  "cleanup_passed": true,
+  "screenshots": [
+    {
+      "path": "answer-controls-390.png",
+      "sha256": "52d3b5635707b64a38b93755b0f160e6302850c2ca5d1d5e7b980988120f6890",
+      "width": 390,
+      "height": 850
+    },
+    {
+      "path": "answer-controls-1440.png",
+      "sha256": "11a2060dbdc9d759c3f20e7c3290be11fdc6397369908b3a772ccc321d4b7a1c",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "path": "bottom-row-snooze-970.png",
+      "sha256": "bc7c80531c18e962cb778032a47c9856eefda7c6e1a14315929bb3607af6df57",
+      "width": 970,
+      "height": 650
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__ HandsOff.test_request_replay_is_durable_and_new_file_injection_is_refused ___
+
+self = <test_permission_policy_http.HandsOff testMethod=test_request_replay_is_durable_and_new_file_injection_is_refused>
+
+    def test_request_replay_is_durable_and_new_file_injection_is_refused(self):
+        rid = self.ask(PROD)
+        self.ask(PROD, rid=rid)
+        self.assertEqual(len(self.snapshot()['permissions']), 1)
+        self.request(f'/api/perm/answer?id={rid}&proof=wrong', auth=False, expected=403)
+        injected = self.data / 'pending' / 'abcdef123456.json'
+        injected.write_text(json.dumps({**self.requests[rid], 'id': injected.stem}), encoding='utf-8')
+        result = self.evaluate('from pathlib import Path; from board import permissions; '
+                               'print(json.dumps(permissions.take(Path(sys.argv[2]))))', injected)
+>       self.assertEqual(result, '')
+E       AssertionError: 'orchestrator' != ''
+E       - orchestrator
+
+tests/test_permission_policy_http.py:214: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_permission_policy_http.py::HandsOff::test_request_replay_is_durable_and_new_file_injection_is_refused
+1 failed in 3.90s
