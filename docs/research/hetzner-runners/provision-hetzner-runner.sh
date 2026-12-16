@@ -160,8 +160,13 @@ if [[ "${CREATED}" -ne 1 ]]; then
   exit 1
 fi
 
-echo "Next steps (via Hetzner Console once, then exclusively over private overlay SSH):"
-echo "  1. Enroll overlay: 'tailscale up --ssh --advertise-tags=tag:gha-runner' (or configure /etc/wireguard/wg0.conf)"
+echo "Next steps (one-time bootstrap via Hetzner Web Console, then exclusively over private overlay SSH):"
+echo "  0. Console bootstrap prerequisite (osnova-gha-runner-fw blocks all inbound TCP/22):"
+echo "       - Hetzner Ubuntu 24.04 servers created with --ssh-key have a locked root password (VNC console login fails until unlocked)."
+echo "       - Either trigger a one-time 'Reset Root Password' in Hetzner Console (and run 'passwd -l root' right after overlay SSH works),"
+echo "         OR temporarily add a single-IP /32 inbound SSH rule for enrollment and immediately reconcile back with --reconcile-firewall."
+echo "       - Wait for cloud-init to finish before enrolling: 'cloud-init status --wait' (if using WireGuard, set OVERLAY_MODE=wireguard in cloud-init.yaml before boot)."
+echo "  1. Enroll overlay: 'tailscale up --ssh --advertise-tags=tag:gha-runner' (or configure /etc/wireguard/wg0.conf), then verify overlay SSH and run 'passwd -l root'."
 echo "  2. Resolve and verify the multi-arch OCI index digest (per-arch child digests return 404 from attestation API):"
 echo "       DIGEST=\$(docker buildx imagetools inspect ghcr.io/actions/actions-runner:2.339.0 --format '{{json .Manifest.Digest}}' | tr -d '\"')"
 echo "       gh attestation verify --owner actions \"oci://ghcr.io/actions/actions-runner@\${DIGEST}\""
