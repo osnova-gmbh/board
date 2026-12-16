@@ -1197,7 +1197,10 @@
   }
 
   async function settingsOpen(){
-    const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000); if(!r.ok) throw new Error("Could not load Settings");
+    const [r,u,pol]=await Promise.all([fetchWithin("/api/run-settings",{cache:"no-store"},5000),
+      fetchWithin("/api/usage",{cache:"no-store"},5000),whoLoad()]);
+    if(!r.ok) throw new Error("Could not load Settings");
+    if(!u.ok) throw new Error("Could not load usage ledger");
     settingsData=await r.json();
     for(const [name,id] of Object.entries(settingsPanels)){
       if(name==="Decisions") continue;
@@ -1208,13 +1211,13 @@
     $("settings-runs").insertAdjacentHTML("afterbegin",`<p id="settings-local-count">${settingsData.local_running} active local runs on this PC</p><p class="who-note">Size routing applies across all engines. Explicit thread models take priority.</p>`);
     $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
     $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
-    const u=await fetchWithin("/api/usage",{cache:"no-store"},5000); if(!u.ok) throw new Error("Could not load usage ledger");
     $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Subscription engines have no enforced USD tracking.</p>`);
-    const pol=await whoLoad(); settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
+    settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
     $("settings-status").textContent=settingsData.problem||"Changes apply to the next run.";
     $("settings-runs").insertAdjacentHTML("beforeend",`<button class="button" type="button" id="settings-update">Update & Restart</button><p class="who-note">Manual updates also run the canary before restarting. Environment overrides for automatic updates still apply.</p>`);
     $("settings-update").onclick=async()=>{try{const d=await post("/api/update-now",{},SLOW_WAIT);$("settings-status").textContent=d.why||d.state;if(d.state==="restarting")setTimeout(()=>location.reload(),3000);}catch(e){$("settings-status").textContent=e.message;}};
     selectSettingsTab("Runs");
+    return pol;
   }
   setInterval(async()=>{if(!$("who").open)return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();$("settings-local-count").textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
   function selectSettingsTab(name){ for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
@@ -1338,8 +1341,7 @@
     if(!j||!Array.isArray(j.groups)||!j.limits) throw new Error(OLD_SERVER);   // a 404: this server knows no policy yet
     return j; }
   async function whoOpen(){ const dlg=$("who"), body=$("who-body"); if(!dlg||!body) return;
-    await settingsOpen();
-    whoPol=await whoLoad(); whoAsk=null; whoLooked=null; whoNote={again:[]};
+    whoPol=await settingsOpen(); whoAsk=null; whoLooked=null; whoNote={again:[]};
     body.innerHTML=""; whoDraw(); if(!dlg.open) dlg.showModal(); body.scrollTop=0; }
   // the line at the bottom always says whether what you see is saved: a request on its way, a change the server
   // refused, a number or a name typed and not entered yet, or everything saved (with the time of the last save)
