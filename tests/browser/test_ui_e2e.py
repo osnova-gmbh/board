@@ -803,7 +803,16 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
         assert usage == page.request.get(url + "/api/stats").json()["usage"]
         from board.db import SqliteBoardStore
 
-        disk = SqliteBoardStore(tmp_path / "board.db").read_state()
+        # Runtime saves are coalesced in the background. The HTTP response can
+        # precede the durable snapshot; still require the cap refusal on disk.
+        persisted = SqliteBoardStore(tmp_path / "board.db")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            disk = persisted.read_state()
+            saved = next((m for m in (disk or {}).get("messages", []) if m["id"] == "cap-message"), {})
+            if saved.get("state") == "failed":
+                break
+            time.sleep(0.05)
         assert disk is not None
         saved = next(m for m in disk["messages"] if m["id"] == "cap-message")
         assert saved["state"] == "failed" and cap_kind.replace("_", " ") in saved["answer"]
