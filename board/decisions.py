@@ -1082,53 +1082,89 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
                     *own]})
 
 
+_VERIF_TARGET = (
+    r"(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
+    r"npm\s+(?:run\s+)?(?:test|build|check|lint)|pnpm\s+(?:run\s+)?(?:test|build|check|lint)|node\s+--check|"
+    r"ci|checks?|tests?|suite|browser\s+tests?|e2e|end-to-end|live\s+(?:server|verification|check|checks|test|tests)|"
+    r"real\s+server|server|verification|build|lint)"
+)
 VERIFICATION_PROOF = re.compile(
     r"(?i)(?:"
-    r"\b\d+\s+(?:tests?|checks?|assertions?|specs?|items?)\s+passed\b"
-    r"|\b\d+\s*/\s*\d+\s+(?:tests?|checks?|specs?|passed|passing|green)\b"
-    r"|\b(?:0|zero)\s+failed\b"
-    r"|\ball\s+(?:\d+\s+)?(?:tests?|checks?|suites?|ci\s+checks?|jobs?)\s+(?:pass|passed|passing|green|succeeded)\b"
+    r"\b[1-9]\d*\s+(?:tests?|checks?|assertions?|specs?|items?)\s+passed\b"
+    r"|\b[1-9]\d*\s*/\s*[1-9]\d*\s+(?:tests?|checks?|specs?|passed|passing|green)\b"
+    r"|\ball\s+(?:[1-9]\d*\s+)?(?:tests?|checks?|suites?|ci\s+checks?|jobs?)\s+(?:pass|passed|passing|green|succeeded)\b"
     r"|\bno\s+issues\s+found\b"
-    r"|\b(?:http|status)\s+20[0-4]\b"
-    r"|\bexit(?:ed)?\s+(?:with\s+)?(?:code|status)?\s*0\b"
+    r"|\b(?:verified|confirmed|observed|got|received|returned|responded(?:\s+with)?|live\s+check|curl)\b"
+    r"[^\n;]{0,60}\b(?:http|status)\s+20[0-4]\b"
+    r"|\b(?:http|status)\s+20[0-4]\b[^\n;]{0,40}\b(?:on|from)\s+(?:a\s+|the\s+)?(?:real|live|local)\s+(?:server|endpoint|board)\b"
+    r"|\bexited\s+(?:with\s+)?(?:code|status)?\s*0\b"
+    r"|\bexit\s+(?:code|status)\s*[:=]\s*0\b"
     r"|\b(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
     r"npm\s+(?:run\s+)?(?:test|build|check|lint)|pnpm\s+(?:run\s+)?(?:test|build|check|lint)|node\s+--check|"
-    r"ci|checks?|tests?|suite|browser\s+tests?)\b[^.!?\n]{0,80}"
+    r"ci|checks?|tests?|suite|browser\s+tests?)\b[^\n;]{0,80}"
     r"\b(?:passed|passing|succeeded|green|ok|clean|(?:0|zero)\s+failed|(?:0|zero)\s+errors?|no\s+issues|no\s+errors)\b"
-    r"|\b(?:passed|passing|succeeded|green|verified|confirmed)\b[^.!?\n]{0,60}"
+    r"|\b(?:passed|passing|succeeded|green|verified|confirmed)\b[^\n;]{0,60}"
     r"\b(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
     r"live\s+server|real\s+server|browser|e2e|end-to-end)\b"
     r"|\b(?:ran|executed|started)\s+(?:a\s+|the\s+)?(?:real\s+|live\s+)?(?:server|browser|playwright|e2e|end-to-end)\b"
-    r"[^.!?\n]{0,80}\b(?:verified|confirmed|passed|200|ok|persisted|responded|succeeded|green)\b"
+    r"[^\n;]{0,80}\b(?:verified|confirmed|passed|200|ok|persisted|responded|succeeded|green)\b"
     r"|\b(?:verified|tested|confirmed|validated)\s+(?:live|end-to-end|e2e|in\s+(?:a\s+|the\s+)?browser|"
     r"with\s+playwright|against\s+(?:a\s+|the\s+)?(?:real|live)\s+server|on\s+(?:a\s+|the\s+)?(?:real|live)\s+server)\b"
     r"|\breproduced\s+and\s+verified\b"
-    r"|\bpr\s+#?\d+\s+(?:is\s+)?merged\s+and\s+green\b"
     r")"
 )
 VERIFICATION_NEGATED = re.compile(
     r"(?i)(?:"
     r"\b(?:did\s+not|didn't|haven't|hasn't|never|not\s+yet|not|unable\s+to|could\s+not|couldn't|"
-    r"failed\s+to|skip(?:ped)?|defer(?:red)?|without|will|should|needs?\s+to|plan(?:s|ning)?\s+to|"
+    r"failed\s+to|skip(?:ped|ping)?|defer(?:red|ring)?|without|will|should|needs?\s+to|plan(?:s|ning)?\s+to|"
     r"would|please|todo:?|tbd:?)\s+"
     r"(?:run|running|execute|executing|verify|verifying|test|testing|pass|passing|check|checking)\b"
-    r"|\b(?:not\s+(?:yet\s+)?(?:run|tested|verified|executed|checked)|untested|unverified|mock-only|only\s+mocked|source\s+grep)\b"
+    r"|\b(?:not\s+(?:yet\s+)?(?:run|tested|verified|executed|checked)|was\s+not\s+(?:run|tested|verified|executed)|"
+    r"were\s+not\s+(?:run|tested|verified|executed)|untested|unverified|mock-only|only\s+mocked|source\s+grep)\b"
+    r")"
+)
+VERIFICATION_NON_EXECUTION = re.compile(
+    r"(?i)(?:"
+    r"\b(?:if|assuming|expect(?:s|ed|ing)?|should|would|will|must|needs?\s+to|supposed\s+to|designed\s+to|to)\s+"
+    r"(?:return|exit|pass|succeed|be\s+green|verify|run)\b"
+    r"|\b(?:handler|endpoint|route|script|function|method|code|change|patch|fix|goal)\s+(?:now\s+)?(?:is\s+to\s+|returns?|exits?)\b"
+    r"|\b(?:added|wrote|updated|edited|created|changed)\s+(?:a\s+|an\s+|the\s+)?(?:test|tests|spec|specs|assertion|assertions|"
+    r"check|checks|handler|endpoint|route|script)\b"
+    r")"
+)
+VERIFICATION_NEGATED_REPORT = re.compile(
+    rf"(?i)(?:"
+    rf"(?:did\s+not|didn't|haven't|hasn't|never|unable\s+to|could\s+not|couldn't|failed\s+to|skip(?:ped|ping)?|"
+    rf"defer(?:red|ring)?|without)\s+(?:run|running|execute|executing|verify|verifying|test|testing|check|checking)\b"
+    rf"[^\n;]{{0,60}}\b{_VERIF_TARGET}\b"
+    rf"|\b{_VERIF_TARGET}\b[^\n;]{{0,40}}\b(?:was|were|is|are)?\s*(?:not\s+(?:yet\s+)?(?:run|tested|verified|executed|checked)|"
+    rf"skipped|deferred|unverified|untested)\b"
+    rf"|\b(?:skip(?:ped|ping)?|defer(?:red|ring)?)\s+(?:the\s+|live\s+|real\s+|browser\s+|e2e\s+)?{_VERIF_TARGET}\b"
+    rf"|\b(?:mock-only|only\s+mocked|source\s+grep)\b"
+    rf")"
+)
+VERIFICATION_HARD_FAILURE = re.compile(
+    r"(?i)(?:"
+    r"\b[1-9]\d*\s+(?:(?:tests?|checks?|specs?|assertions?|jobs?)\s+)?(?:failed|failing|errors?)\b"
+    r"|\bexit(?:ed)?\s+(?:with\s+)?(?:code|status)\s+[1-9]\d*\b"
+    r"|\b(?:0|zero)\s+(?:tests?|checks?|specs?|assertions?)?\s*passed\b"
+    r"|\b(?:no\s+tests\s+ran|collected\s+0\s+items)\b"
+    r"|\b(?:traceback|assertionerror)\b"
     r")"
 )
 VERIFICATION_FAILURE = re.compile(
     r"(?i)(?:"
-    r"\b[1-9]\d*\s+(?:(?:tests?|checks?|specs?|assertions?|jobs?)\s+)?(?:failed|failing|errors?)\b"
-    r"|\bexit(?:ed)?\s+(?:with\s+)?(?:code|status)\s+[1-9]\d*\b"
-    r"|\b(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
+    r"\b(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
     r"tests?|checks?|ci|build|suite)\s+(?:is\s+|are\s+|was\s+|were\s+)?"
     r"(?:failing|failed|errored|broken|timed\s+out|red)\b"
-    r"|\b(?:traceback|assertionerror)\b"
     r")"
 )
 VERIFICATION_FAILURE_RESOLVED = re.compile(
     r"(?i)\b(?:previously|earlier|formerly|before\s+the\s+fix|"
     r"(?:fixed|resolved|repaired)\s+(?:the\s+|a\s+|an\s+|earlier\s+|this\s+)?(?:failing|failed|broken|red|error|failure))\b"
 )
+VERIFICATION_FRACTION = re.compile(r"(?i)\b(\d+)\s*/\s*(\d+)\s+(?:tests?|checks?|specs?|passed|passing|green)\b")
+VERIFICATION_CLAUSE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+|;\s*|,\s+(?:but|however|though|yet|while|except)\b|\s+(?:but|however)\s+", re.I)
 UNMERGED_OR_RED_PR = re.compile(
     r"(?i)(?:"
     r"\b(?:pr|pull\s+request)\s*(?:#\d+\s+)?(?:is\s+|remains\s+|still\s+)?(?:open|unmerged|draft|failing|red|pending)\b"
@@ -1193,17 +1229,31 @@ def active_probes_of(tid: str, t: Thread | None = None) -> list[str]:
     return found
 
 
+def _has_incomplete_fraction(clause: str) -> bool:
+    for m in VERIFICATION_FRACTION.finditer(clause):
+        passed, total = int(m.group(1)), int(m.group(2))
+        if passed <= 0 or total <= 0 or passed < total:
+            return True
+    return False
+
+
 def has_live_verification_proof(answer: str, note: str = "") -> bool:
     """Hard guard 2a: True only when the report provides concrete execution/verification proof with no failure or gap."""
     if textrules.verification_gap(answer, note) or textrules.unrun_check(answer, note):
         return False
     combined = f"{answer or ''}\n{note or ''}"
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n", combined) if s.strip()]
-    for s in sentences:
-        if VERIFICATION_FAILURE.search(s) and not VERIFICATION_FAILURE_RESOLVED.search(s):
+    clauses = [c.strip() for c in VERIFICATION_CLAUSE_SPLIT.split(combined) if c.strip()]
+    for clause in clauses:
+        if VERIFICATION_HARD_FAILURE.search(clause) or _has_incomplete_fraction(clause):
             return False
-    for s in sentences:
-        if VERIFICATION_PROOF.search(s) and not VERIFICATION_NEGATED.search(s):
+        if VERIFICATION_FAILURE.search(clause) and not VERIFICATION_FAILURE_RESOLVED.search(clause):
+            return False
+        if VERIFICATION_NEGATED_REPORT.search(clause):
+            return False
+    for clause in clauses:
+        if (VERIFICATION_PROOF.search(clause)
+                and not VERIFICATION_NEGATED.search(clause)
+                and not VERIFICATION_NON_EXECUTION.search(clause)):
             return True
     return False
 
@@ -1263,7 +1313,7 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tupl
             return "pr_unmerged", f"PR {ref} was closed without merging"
         if state != "MERGED":
             return "pr_unknown", f"PR {ref} has unexpected state {state or 'unknown'}"
-    if unresolved and not refs:
+    if unresolved:
         return "pr_unknown", f"PR {unresolved[0]} repository could not be resolved to verify merge/check status"
     for sentence in re.split(r"(?<=[.!?])\s+|\n", combined):
         s = sentence.strip()
