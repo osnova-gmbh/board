@@ -1319,7 +1319,7 @@
       +`<p class="who-note">The orchestrator decides every waiting thread again under these rules. Threads that really need you stay with you.</p>`
       +(look?`<p class="who-looked${look.err?" err":""}">${esc(look.text)}</p>`:"")+`</div>`
       +`<p class="who-note">${tiers.filter(t=>WHO_ABOUT[t]).map(t=>`<b>${esc(WHO[t])}</b> ${esc(WHO_ABOUT[t])}`).join(" · ")}</p>`
-      +`<h3 class="who-h">starting point</h3><p class="who-note">a ready answer for every kind of step. pick one, then change single lines below.</p>`
+      +`<h3 class="who-h">starting point</h3><p class="who-note">Authority rules only: a ready answer for every kind of step (leaves auto-accept and delays unchanged). Pick one, then change single lines below.</p>`
       +`<div class="who-presets">${(p.presets||[]).map(x=>`<button class="who-preset" data-who-preset="${esc(x.id)}" data-k="p:${esc(x.id)}" aria-pressed="${x.id===p.preset}"><b>${esc(x.id)}</b>${x.id===p.preset?"<i>in use</i>":""}<span>${esc(x.about)}</span></button>`).join("")}</div>`
       +(ask&&ask!==p.preset?whoAskHtml(p,ask):"")
       +(p.groups||[]).map(g=>`<h3 class="who-h">${esc(g.name)}</h3>${(g.classes||[]).map(c=>whoRow(c,tiers)).join("")}`).join("")
@@ -1337,6 +1337,20 @@
     const j=r.ok ? await r.json().catch(()=>null) : null;
     if(!j||!Array.isArray(j.groups)||!j.limits) throw new Error(OLD_SERVER);   // a 404: this server knows no policy yet
     return j; }
+  async function syncDecisionPresetHighlight(){
+    if(typeof $!=="function"||typeof fetchWithin!=="function") return;
+    const box=$("decisions-presets"); if(!box) return;
+    try{
+      const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);
+      if(!r.ok) return;
+      const d=await r.json();
+      if(d&&Array.isArray(d.groups)){
+        settingsData=d;
+        const active=d.decision_preset||"";
+        box.querySelectorAll("[data-decision-preset]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.decisionPreset===active)));
+      }
+    }catch{ /* ignore transient refresh errors */ }
+  }
   async function whoOpen(){ const dlg=$("who"), body=$("who-body"); if(!dlg||!body) return;
     await settingsOpen();
     whoPol=await whoLoad(); whoAsk=null; whoLooked=null; whoNote={again:[]};
@@ -1368,7 +1382,8 @@
     whoLooked=null; whoFoot();
     whoRun(async()=>{
       try{ const j=await post(url||"/api/policy",make(whoPol)); if(j.policy&&Array.isArray(j.policy.groups)) whoPol=j.policy;
-        whoNote.at=Date.now(); (j.redeciding||[]).forEach(id=>{ if(!whoNote.again.includes(id)) whoNote.again.push(id); }); if(then) then(); }
+        whoNote.at=Date.now(); (j.redeciding||[]).forEach(id=>{ if(!whoNote.again.includes(id)) whoNote.again.push(id); }); if(then) then();
+        if(typeof syncDecisionPresetHighlight==="function") await syncDecisionPresetHighlight(); }
       catch(e){ whoNote.err=whoNote.err||whoErr(e); }
       whoSaving--; },key); }
   // "look again at everything that waits": the orchestrator decides every waiting thread again (an older server: 404)
