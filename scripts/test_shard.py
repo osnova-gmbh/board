@@ -11,6 +11,7 @@ SKIP_DIRS = frozenset({"browser", "fixtures", "__pycache__"})
 
 # Measured slow test files (seconds) so heavy files start first and split across shards.
 WEIGHTS: dict[str, int] = {
+    "tests/test_policy_hook.py": 90,
     "tests/test_restart_keeps_timers.py": 55,
     "tests/test_followups_http.py": 42,
     "tests/test_status_and_routing.py": 38,
@@ -27,6 +28,30 @@ WEIGHTS: dict[str, int] = {
     "tests/test_codex_gate.py": 5,
     "tests/test_review_conversation.py": 5,
 }
+
+# Windows-critical smoke suite for the blocking `tests (windows-latest)` check on Trunk/main.
+# Ordered heaviest-first so xdist workers start process-heavy files at t=0 (~1m on windows-latest).
+# Full 3,300+ test Windows coverage runs in `.github/workflows/nightly-windows.yml`.
+WINDOWS_SMOKE_FILES: tuple[str, ...] = (
+    "tests/test_codex_gate.py",
+    "tests/test_continuity_runner_process.py",
+    "tests/test_pi_engine.py",
+    "tests/test_antigravity_engine.py",
+    "tests/test_engine_gate.py",
+    "tests/test_self_cleanup.py",
+    "tests/test_processes_skills_wave3b.py",
+    "tests/test_save_when_state_is_held.py",
+    "tests/test_durability_wave3a.py",
+    "tests/test_cloud_transport_encoding.py",
+    "tests/test_hook_runtime_imports.py",
+    "tests/test_rights_shell_wrappers.py",
+    "tests/test_local_worktree.py",
+    "tests/test_feature_branch_and_cleanup.py",
+    "tests/test_real_http_lifecycle.py",
+    "tests/test_real_state_persistence.py",
+    "tests/test_cloud_reviews_t625.py",
+    "tests/test_trunk_mergequeue_wave6b.py",
+)
 
 
 def discover_test_files(root: Path = ROOT) -> list[str]:
@@ -56,13 +81,29 @@ def select_shard(files: list[str], shard: int, total: int) -> list[str]:
     return buckets[shard - 1]
 
 
+def select_windows_smoke(root: Path = ROOT) -> list[str]:
+    available = set(discover_test_files(root))
+    missing = [path for path in WINDOWS_SMOKE_FILES if path not in available]
+    if missing:
+        raise ValueError(f"missing Windows smoke test files: {', '.join(missing)}")
+    return list(WINDOWS_SMOKE_FILES)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shard", type=int, required=True)
-    parser.add_argument("--total", type=int, required=True)
-    parser.add_argument("--run", action="store_true", help="Invoke pytest on the selected shard files.")
+    parser.add_argument("--shard", type=int)
+    parser.add_argument("--total", type=int)
+    parser.add_argument("--windows-smoke", action="store_true", help="Select the Windows-critical smoke suite.")
+    parser.add_argument("--run", action="store_true", help="Invoke pytest on the selected files.")
     args, extra = parser.parse_known_args(argv)
-    files = select_shard(discover_test_files(), args.shard, args.total)
+    if args.windows_smoke:
+        if args.shard is not None or args.total is not None:
+            parser.error("--windows-smoke cannot be combined with --shard/--total")
+        files = select_windows_smoke()
+    else:
+        if args.shard is None or args.total is None:
+            parser.error("--shard and --total are required unless --windows-smoke is set")
+        files = select_shard(discover_test_files(), args.shard, args.total)
     if args.run:
         if extra and extra[0] == "--":
             extra = extra[1:]
