@@ -1,0 +1,7 @@
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python', '-I', 'tests/test_signals_telemetry_review_wave5b.py']
+BOARD_POLICY=strict
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 3.257s
+
+OK

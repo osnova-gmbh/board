@@ -1,0 +1,3 @@
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python', '-m', 'mypy']
+BOARD_POLICY=strict
+Success: no issues found in 116 source files

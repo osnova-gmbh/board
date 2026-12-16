@@ -1,0 +1,11 @@
+# Limitations reconciliation — decision lq4khaqn (in progress)
+
+The original task required real isolated gate and HTTP trials; those are already retained. It prohibited external model services and upstream decoding, and assigned Windows symlink/long-worktree portability to T798/T799. Those boundaries constrain claims rather than require prohibited or separately owned actions. Original PC files were expressly out of reach in the cloud continuation; source-based review and synthetic trials cannot authenticate unavailable private captures. The retained report disclaims that inference.
+
+The earlier repository instructions also explicitly required local checks before pushing. Full local mypy, telemetry, repository pytest and browser execution were not previously completed. Treating every local-suite omission as merely outside scope was too broad. This follow-up now runs the missing permitted checks, with temporary test state and no implementation edits. It cannot retroactively make earlier pushes satisfy a before-push requirement; the historical limitation stays recorded.
+
+Commands use a temporary uv environment with pydantic, tzdata, pytest, pyyaml, pip, playwright, mypy and ruff. Logs record exact argv, strict policy, outcomes and elapsed times in results.json. Static checks/mypy/telemetry completed successfully. Repository pytest is running.
+
+Playwright's browser installation attempt failed with HTTP 403 `Domain forbidden` at cdn.playwright.dev. No network policy or alternate download destination was used. The runtime already has Chromium 156.0.8078.79 at /usr/bin/chromium. User-owned Playwright executable cache entries now point to that installed browser (not the requested bundled Chromium 151); the actual browser suite will run against it. Compatibility of this installed version is an explicit test-environment distinction, not a claim that the blocked download succeeded. Original source and tests remain unchanged.
+
+Verdict remains CONCERNS at 782357ecc19343116ac610001713daec09722d39. T793 owns remediation; external model/opaque-input production and T798/T799 Windows scope are unchanged. Board-confirmed delivery remains complete. New suite results are pending and will be reported without silently skipping failures.

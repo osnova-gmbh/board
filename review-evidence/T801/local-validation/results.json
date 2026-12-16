@@ -1,0 +1,66 @@
+[
+  {
+    "name": "ruff",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python",
+      "-m",
+      "ruff",
+      "check",
+      "."
+    ],
+    "exit_code": 0,
+    "seconds": 0.06
+  },
+  {
+    "name": "node",
+    "argv": [
+      "node",
+      "--check",
+      "static/board.js"
+    ],
+    "exit_code": 0,
+    "seconds": 0.17
+  },
+  {
+    "name": "encoding",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python",
+      "-I",
+      "scripts/check_encoding.py"
+    ],
+    "exit_code": 0,
+    "seconds": 0.34
+  },
+  {
+    "name": "telemetry",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python",
+      "-I",
+      "tests/test_signals_telemetry_review_wave5b.py"
+    ],
+    "exit_code": 0,
+    "seconds": 4.64
+  },
+  {
+    "name": "chromium-install",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python",
+      "-m",
+      "playwright",
+      "install",
+      "chromium"
+    ],
+    "exit_code": 1,
+    "seconds": 7.25
+  },
+  {
+    "name": "mypy",
+    "argv": [
+      "/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python",
+      "-m",
+      "mypy"
+    ],
+    "exit_code": 0,
+    "seconds": 23.64
+  }
+]

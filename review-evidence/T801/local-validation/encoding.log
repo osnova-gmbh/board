@@ -1,0 +1,2 @@
+COMMAND: ['/home/agent/.cache/uv/builds-v0/.tmpv5FpQL/bin/python', '-I', 'scripts/check_encoding.py']
+BOARD_POLICY=strict
