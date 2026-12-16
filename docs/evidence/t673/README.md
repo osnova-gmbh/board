@@ -413,3 +413,34 @@ valid completion timestamp as real answered records. No production UI changed.
 The shell GitHub API credential expired; configured HTTPS Git access and the
 connected GitHub API still work. CI monitoring continues through the connected
 API in this turn, without requesting PC credentials or ending on a monitor task.
+
+
+## Merged mutation and rendered evidence
+
+All eleven production mutation checks were freshly repeated at a9894e88 after
+integrating main. Every mutant failed its intended assertion: real caller and
+orchestrator guards, normalization/length, rename/card persistence, actual
+decision child launch, Git ownership/head checks, durable merge-worker outcome
+and forged request-file rejection. See merged-mutations/receipts.json and all
+individual logs. The worktree was restored after every mutation, verified clean
+and removed before this evidence commit.
+
+The corrected desktop/phone and final-row-menu captures are retained in screens/,
+with source revision, dimensions, hashes and successful fixture-cleanup metadata.
+They were directly inspected; the previous invalid-date label is gone, answer
+buttons stay whole, and every snooze choice is visible.
+
+The current CI UI gate exposed a race in the new snooze test: the page closes
+its menu optimistically before its POST commits. The test now pins the original
+row identity, waits for the actual snooze HTTP response, checks its payload and
+success, then reads canonical persistence. No request interception or forced
+save is added. A fresh browser rerun is pending; this is a synchronization repair,
+not a retry of the failing assertion without a change.
+
+
+The synchronized browser-control selection passed both cases in 18.62s and
+Ruff passed. On the preceding a9894e88 CI head, Windows completed the replacement
+step and advanced to the full core suite, confirming the native-dump repair at
+that step; the full Windows job is still pending. Its ordinary Ubuntu UI gate
+failed only the optimistic-menu race described above (51 other browser cases
+passed). That failure is preserved, not reclassified as a pass.

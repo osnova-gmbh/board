@@ -72,14 +72,21 @@ class AnswerControls(HTTPBoard):
                 expect(rows).to_have_count(23)
                 row = rows.last
                 tid = row.get_attribute('data-t')
+                row = page.locator(f'#rows tr[data-t="{tid}"]')
                 row.locator('[data-snooze-open]').click()
                 choice = row.get_by_role('menuitem', name='1 month', exact=True)
                 expect(choice).to_be_visible()
                 # Trial click checks actual hit testing, including overflow clipping.
                 choice.click(trial=True)
-                choice.click()
+                with page.expect_response(lambda response: response.url.endswith('/api/snooze')
+                                          and response.request.method == 'POST') as completed:
+                    choice.click()
+                response = completed.value
+                self.assertTrue(response.ok, response.text())
+                self.assertTrue(response.json()['ok'])
+                self.assertEqual(response.request.post_data_json, {'thread': tid, 'hours': 720})
                 expect(row.locator('[data-snooze-open]')).to_have_attribute('aria-expanded', 'false')
-                self.assertTrue(self.snapshot()['threads'][tid]['snoozeUntil'])
+                self.assertTrue(self.snapshot()['threads'][tid].get('snoozeUntil'))
                 page.reload()
                 page.locator('[data-f="all"]').click()
                 expect(page.locator(f'#rows tr[data-t="{tid}"]')).to_contain_text('snoozed')
