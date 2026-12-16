@@ -23,3 +23,31 @@ the board: http://127.0.0.1:56793
 FAILED
 tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[readable] made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:60699
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[torn] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:55563
+PASSED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[empty] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:55503
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:49101
+the board: http://127.0.0.1:40289
+PASSED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:37209
+the board: http://127.0.0.1:39967
+PASSED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:53985
+the board: http://127.0.0.1:41099
+PASSED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:37851
+the board: http://127.0.0.1:52719
+PASSED
+tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_thread] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:37665
+the board: http://127.0.0.1:40867

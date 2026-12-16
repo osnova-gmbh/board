@@ -1,0 +1,10 @@
+bringing up nodes...
+bringing up nodes...
+
+...............uuuu...uuuu..uu.uu..uu..uu..uuuu..uu.uuuu..uuuuuuu...uuuu [  0%]
+uuuuu..uuuu......uuuuu.uuu...uuuuuu.......uuuuu.....uuuuuuuuuuuuuu.uuuu. [  1%]
+uuuuuuuuuuuuuu.uuuuuuuu.uuuuuuuuuuuuuuuuuu.....uuuuuuuuuuu.............. [  2%]
+................................uu..u..u....uu..u.u....u.........u....uu [  3%]
+uuuuuuuuuuuu..u....u...u.uuuuuuuuuu..u.u...u..uuuu.uuuuuuu...uuuuuuuuuuu [  4%]
+u......u.uuuuuuuu..uuuuu.u..u.uu.....................uuu...uuu.uuuuuuu.u [  5%]
+.u.uu.u

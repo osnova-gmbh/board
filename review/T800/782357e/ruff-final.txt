@@ -1,0 +1,26 @@
+S310 Audit URL open for permitted schemes. Allowing use of `file:` or custom schemes is often unexpected.
+  --> review/T800/782357e/deliver.py:41:22
+   |
+39 | print('Documented discovery target:', base)
+40 | try:
+41 |     with opener.open(urllib.request.Request(base + '/', headers=headers), timeout=10) as response:
+   |                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+42 |         response.read()
+43 | except (OSError, urllib.error.URLError) as error:
+   |
+
+S310 Audit URL open for permitted schemes. Allowing use of `file:` or custom schemes is often unexpected.
+  --> review/T800/782357e/deliver.py:50:23
+   |
+48 |       for target in ('T793', 'ORCH'):
+49 |           try:
+50 |               request = urllib.request.Request(base + '/api/send', method='POST',
+   |  _______________________^
+51 | |                                              data=json.dumps({'thread': target, 'text': findings}).encode(),
+52 | |                                              headers={**headers, 'Content-Type': 'application/json', 'Origin': base})
+   | |_____________________________________________________________________________________________________________________^
+53 |               with opener.open(request, timeout=10) as response:
+54 |                   print(target, response.status, response.read().decode())
+   |
+
+Found 2 errors.

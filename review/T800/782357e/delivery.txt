@@ -1,0 +1,3 @@
+Documented discovery target: http://127.0.0.1:7820
+T793 /api/send inaccessible before session acquisition: URLError <urlopen error [Errno 111] Connection refused>
+ORCH /api/send inaccessible at the same target. No alternative route attempted.
