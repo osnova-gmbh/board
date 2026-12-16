@@ -1,5 +1,10 @@
 # T733 independent quality-review continuation
 
+> Historical availability receipt from decision `vo3jsqnn`. Decision
+> `ilxh3fbc` subsequently obtained a substantive fresh-context cloud review;
+> see [the quality-review receipt](verification-task-scope-quality-review.md).
+> The denied CLI route was not retried or bypassed.
+
 Decision `vo3jsqnn` requires a substantive independent review. The reported
 quota-ending T750 outcome is not a pass. No substantive T750 report, original
 review request, chosen provider/runner, quota wording or reset timestamp is

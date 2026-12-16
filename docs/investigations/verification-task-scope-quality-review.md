@@ -83,3 +83,25 @@ The original merged-source and main-CI receipts remain unchanged. This test
 strengthening is a follow-up working change; it has not been claimed merged or
 covered by the old main-CI result. Required validation for the changed test is
 recorded separately when complete.
+
+## Completed follow-up validation
+
+The existing branch incorporated exact delivered merge `f8a8755c` before the
+required suites. Relative to that source, authored changes remain only this
+review receipt, the prior availability receipt and the 20-line persistence-test
+strengthening. Production code and prompts have no new authored diff.
+
+- Full non-browser suite: **3819 passed, 2 skipped, 6 xfailed, 4736 subtests
+  passed in 231.98s** (`/tmp/t733-review-followup-nonbrowser.log`).
+- Full browser suite: **20 passed in 132.47s**
+  (`/tmp/t733-review-followup-browser.log`), using the existing installed
+  Chromium/FFmpeg and new temporary artifacts. Prior receipts were not overwritten.
+- Ruff, mypy (114 source files), JS syntax, encoding, whitespace and strict
+  telemetry (9 tests) passed.
+- The independent re-review has no remaining must-fix or should-fix findings.
+  This is a quality verdict on the bounded investigation and test improvement,
+  not semantic proof for arbitrary scope claims or historical host decisions.
+
+These are local follow-up results, not a claim that the follow-up is merged or
+covered by the original exact-merge main CI. PR #694 remains the original merged
+investigation. Its source/main-CI receipts are preserved unchanged.
