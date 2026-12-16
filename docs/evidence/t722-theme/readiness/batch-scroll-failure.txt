@@ -1,0 +1,28 @@
+=================================== FAILURES ===================================
+_________________ test_theme_surfaces_and_persistence[390-844] _________________
+[gw0] linux -- Python 3.12.14 /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python
+tests/browser/test_ui_e2e.py:1243: in test_theme_surfaces_and_persistence
+    page.locator(".batch-topic").scroll_into_view_if_needed()
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/sync_api/_generated.py:19985: in scroll_into_view_if_needed
+    self._sync(
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/_impl/_locator.py:617: in scroll_into_view_if_needed
+    return await self._with_element(
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/_impl/_locator.py:118: in _with_element
+    return await task(
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/_impl/_element_handle.py:112: in scroll_into_view_if_needed
+    await self._channel.send(
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/_impl/_connection.py:76: in send
+    return await self._connection.wrap_api_call(
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/_impl/_connection.py:632: in wrap_api_call
+    raise rewrite_error(error, f"{parsed_st['apiName']}: {error}") from None
+E   playwright._impl._errors.Error: Locator.scroll_into_view_if_needed: Element is not attached to the DOM
+E   Call log:
+E     - attempting scroll into view action
+E       - waiting for element to be stable
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:57759
+
+=========================== short test summary info ============================
+FAILED tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844]
+============== 1 failed, 5 passed, 5 warnings in 85.69s (0:01:25) ==============
