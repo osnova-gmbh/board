@@ -65,6 +65,22 @@
       "view": "row accept"
     },
     {
+      "path": "decisions-presets-1440-approve.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Decisions presets: Approve for me"
+    },
+    {
+      "path": "decisions-presets-1440-yolo.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Decisions presets: YOLO / Turbo"
+    },
+    {
       "path": "settings-1440-decisions.png",
       "viewport": {
         "width": 1440,
