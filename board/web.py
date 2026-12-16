@@ -805,21 +805,29 @@ class H(BaseHTTPRequestHandler):
     def _set_status(self, tid: str, to: Any, by: Any, *, acceptance: str = "") -> None:
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
         the request."""
+        manual_done = to == "done" and (by == "you" or bool(acceptance))
+        stop_active = False
         with store.lock:
             t = store.state["threads"].get(tid)
             if not t or to not in ("done", "need"):
                 return self._json(400, {"error": "unknown thread or status"})
-            if t.get("run") == "running":
-                return self._json(409, {"error": "it's still running"})
+            if t.get("run") == "running" or tid in store.procs:
+                if not manual_done or tid == "ORCH":
+                    return self._json(409, {"error": "it's still running"})
+                stop_active = True
             if startwhen.waiting(t):
                 if to == "need":
                     return self._json(409, {"error": "it waits to start: start it now or discard it"})
+        if stop_active:
+            runs.stop_run(tid)
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
         with store.lock:
             if to == "done":
                 from . import delivery
-                if delivery.pending(tid):
+                if manual_done:
+                    delivery.dismiss(tid)
+                elif delivery.pending(tid):
                     return self._json(409, {"error": "user message pending"})
                 cycle.close(tid, t, acceptance or "manual", bool(acceptance))
             elif t.get("status") == "done":
