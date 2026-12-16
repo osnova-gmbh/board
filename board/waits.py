@@ -13,10 +13,11 @@ The wake goes through threads.enqueue as the orchestrator's instruction, so a st
 the policy keeps for them) is not sent but held for the user as one question, at the moment it can be done. A wait
 ends without a wake when the user or the orchestrator writes to the thread, a new decision is made for it, or it is
 cancelled. A thread on hold is not woken while held."""
+from functools import partial
 import re
 import time
 from typing import Any
-from . import events, grants, holds, startwhen, status, store, textrules, threads
+from . import cloudturns, events, grants, holds, policy, startwhen, status, store, textrules, threads
 
 WAKE_KIND = "continue"
 PHRASE = re.compile(
@@ -146,16 +147,56 @@ def _fact(c: dict[str, Any]) -> str:
 _waking: set[str] = set()  # protected by store.lock while enqueue starts the run outside it
 
 
+def _available(tid, t):
+    return not (tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or t.get("held")
+                or t.get("deciding") or t.get("limit") or holds.hold_of(t) or status.asks_user(tid, t)
+                or cloudturns.reason(tid, t))
+
+
+def _parked_prs(now_s):
+    """Use the throttled PR checker for explicit external parks. Never turn
+    a user deferral or an unrelated PR in history into a wake condition."""
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            park = t.get("parked")
+            if (not isinstance(park, dict) or park.get("on") not in (None, "outside") or wait_of(t)
+                    or t.get("trunkQueue") or t.get("handoff") or not _available(tid, t)):
+                continue
+            if not park.get("conds"):
+                note = f"{park.get('note', '')} {park.get('why', '')}"
+                ref = pr_ref(str(park.get("pr") or note))
+                if not ref and PR_IN_TEXT.search(note) and t.get("cwd"):
+                    ref = pr_ref(note, policy.repo_identity(t["cwd"]))
+                if not ref and re.search(r"(?i)\b(?:PR|pull request)\b.*\bmerg", note):
+                    from . import rounds
+                    refs = rounds.prs_of(tid, t)
+                    if len(refs) == 1:
+                        ref = refs[0]
+                if ref:
+                    park["conds"] = [{"pr": ref}]
+    startwhen.mark("parked", now_s)
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            park = t.get("parked")
+            if (not isinstance(park, dict) or park.get("on") not in (None, "outside") or wait_of(t)
+                    or t.get("trunkQueue") or t.get("handoff") or not _available(tid, t)):
+                continue
+            conds = park.get("conds") or []
+            if len(conds) == 1 and conds[0].get("pr") and conds[0].get("prState") == "MERGED":
+                put(tid, t, conds, "Verify the merge and continue any remaining original work.", "board")
+
+
 def due(now_s: float | None = None) -> list[str]:
     """Called every round of the board's loop: wakes every waiting thread whose conditions all hold, or one of
     whose conditions can no longer happen. Returns the threads it woke."""
     now_s = time.time() if now_s is None else now_s
-    startwhen.mark("waitFor", now_s)
+    _parked_prs(now_s)
+    changed = startwhen.mark("waitFor", now_s)
     wakes: list[tuple[str, str, str, dict[str, Any], str]] = []
     with store.lock:
         for tid, t in store.state["threads"].items():
             w = wait_of(t)
-            if not w or tid in store.procs or t.get("run") == "running" or holds.hold_of(t) or status.asks_user(tid, t):
+            if not w or not _available(tid, t):
                 continue                             # (a question that is the user's stays open until they answer)
             conds = w.get("conds") or []
             gone = "; ".join(x for x in (startwhen.impossible(c) for c in conds) if x)
@@ -186,7 +227,8 @@ def due(now_s: float | None = None) -> list[str]:
                 if not ask_user(tid, facts, then, w):
                     continue
             elif threads.enqueue(tid, text, read_as=then, by_orch=True, orch_kind=WAKE_KIND,
-                                 orch_reason="the board woke it: " + why, wake=True, expected_wait=w) is None:
+                                 orch_reason="the board woke it: " + why, wake=True, expected_wait=w,
+                                 eligible=partial(_available, tid, t)) is None:
                 continue
             with store.lock:
                 if wait_of(t) is w:
@@ -197,7 +239,7 @@ def due(now_s: float | None = None) -> list[str]:
         store.log_decision({"thread": tid, "decision": "wait-woke", "source": "rule", "reason": why,
                             "conditions": w.get("conds"), "message": textrules.short(text, 400), "asked_user": users})
         woke.append(tid)
-    if woke:
+    if woke or changed:
         store.save_and_push()
     return woke
 

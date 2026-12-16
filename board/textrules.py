@@ -73,6 +73,10 @@ def split_closing(text: str | None) -> str:
 
 def parse_summary(text):
     out: dict[str, Any] = {"options": []}
+    # A paired claim feeds the same verification gates as the usual closing
+    # lines. Preserve explicit contradictions, requests and outstanding work.
+    claims = re.findall(r"(?im)^[ \t*-]*STATUS[ *]*:[ *]*([^\n]+)$", text or "")
+    remaining = re.findall(r"(?im)^[ \t*-]*REMAINING ORIGINAL WORK[ *]*:[ *]*([^\n]+)$", text or "")
     listing = ""        # a LEFT or NEEDS YOU line with nothing after it: the bullet lines under it are its value
     for line in split_closing(text).splitlines():
         s = line.strip().lstrip("*-").strip()
@@ -116,6 +120,11 @@ def parse_summary(text):
                 out[field] = s[len(key):].strip(" *")
                 # "LEFT:" and then "- tests not run" / "- PR not merged" lists what is left (13 Dec review finding)
                 listing = field if field in ("left", "needs") and not out[field] else ""
+    if (len(claims) == len(remaining) == 1 and claims[0].strip(" *.\r").upper() == "COMPLETE"
+            and remaining[0].strip(" *.\r").upper() == "NONE" and is_none(out.get("needs"))
+            and is_none(out.get("left"))):
+        out.setdefault("goal_reached", "yes")
+        out.setdefault("left", "nothing")
     return out
 
 

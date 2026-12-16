@@ -1,4 +1,4 @@
-"""The shared state: state.json loaded once at import (with its start-up clean-ups), the lock around it, saving it
+"""The shared state: SQLite loaded once at import (with its start-up clean-ups), the lock around it, saving it
 and pushing it to the page (server-sent events), and the decisions log. Every module changes store.state in place."""
 import atexit
 import copy
@@ -352,7 +352,7 @@ _save_generation = 0
 _live_only = ContextVar("live_only", default=False)
 
 
-@quiet.doing("save", "state.json")
+@quiet.doing("save", "board.db")
 def save_and_push():
     if CANARY:
         return
@@ -383,21 +383,60 @@ def persist():
     if background:
         _dirty.set()
     else:
-        flush()
+        flush(cache=False)
 
 
-def flush():
+CACHE_INTERVAL = 60.0
+_cache_at = 0.0
+_committed: dict[str, Any] = {}
+_database: pathlib.Path | None = None
+
+
+def _same(value, old):
+    # JSON distinguishes true, 1 and 1.0, unlike Python container equality.
+    if value is old:
+        return True
+    if type(value) is not type(old):
+        return False
+    if isinstance(value, dict):
+        return len(value) == len(old) and all(k in old and (v is old[k] or _same(v, old[k])) for k, v in value.items())
+    if isinstance(value, list):
+        return len(value) == len(old) and all(_same(a, b) for a, b in zip(value, old, strict=True))
+    return value == old
+
+
+def _snapshot(current, previous):
+    """Callers mutate plain nested dicts through retained aliases. Compare in
+    memory under lock, copying only dirty rows. Published snapshots are immutable."""
+    def freeze(row, old):
+        return old if _same(row, old) else copy.deepcopy(row)
+
+    snap: dict[str, Any] = {}
+    for key, value in current.items():
+        if key == "threads":
+            prior = previous.get(key, {})
+            snap[key] = {tid: freeze(t, prior.get(tid)) for tid, t in value.items()}
+        elif key in ("messages", "permissions"):
+            rows = previous.get(key, [])
+            updated = [freeze(m, rows[i] if i < len(rows) else None) for i, m in enumerate(value)]
+            snap[key] = rows if len(rows) == len(updated) and all(a is b for a, b in zip(rows, updated, strict=True)) else updated
+        else:
+            snap[key] = freeze(value, previous.get(key))
+    return snap
+
+
+def flush(*, cache=True):
     global _save_generation, _checkpoint_threads
     with lock:
         _dirty.clear()
-        snap = copy.deepcopy(state)
+        snap = _snapshot(state, _committed)
         entries = list(_journal().glob("*.json"))
         _save_generation += 1
         generation = _save_generation
     with _disk:
         if generation < _save_generation:
             return
-        placed = _write_snapshot(snap)
+        placed = _write_snapshot(snap, cache)
         if placed:
             _checkpoint_threads = set(snap["threads"])
             for path in entries:
@@ -405,7 +444,8 @@ def flush():
     _after_place(placed, generation)
 
 
-def _write_snapshot(snap):
+def _write_snapshot(snap, cache=True):
+    global _committed, _database, _cache_at
     repository = board_store()
     backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
     if not backup.exists() and repository.read_state() is None:
@@ -416,9 +456,18 @@ def _write_snapshot(snap):
             f.flush()
             os.fsync(f.fileno())
         backup_tmp.replace(backup)
-    repository.write_state(snap)
+    # Compare against the actual commit under _disk, even when another
+    # generation finished while this snapshot was being taken.
+    path = repository.path if isinstance(repository, SqliteBoardStore) else None
+    if isinstance(repository, SqliteBoardStore) and path == _database and _committed:
+        repository.write_changes(snap, _committed)
+    else:
+        repository.write_state(snap)
+    _committed, _database = snap, path
     if os.environ.get("BOARD_STORE_SHADOW") == "1":
         verify_parity(repository, snap)
+    if not cache and not save_trouble and config.STATE_FILE.exists() and time.monotonic() - _cache_at < CACHE_INTERVAL:
+        return True
     # The database commits first and is authoritative on restart, including when
     # replacing the compatibility cache fails or the process dies before placement.
     snap = {k: v for k, v in snap.items() if k != "messages"}
@@ -428,13 +477,16 @@ def _write_snapshot(snap):
         f.write(json.dumps(snap))
         f.flush()
         os.fsync(f.fileno())
-    return _place(tmp)
+    placed = _place(tmp)
+    if placed:
+        _cache_at = time.monotonic()
+    return placed
 
 
 def _writer():
     while _dirty.wait():
         try:
-            flush()
+            flush(cache=False)
         except Exception as exc:
             print("snapshot failed:", exc, flush=True)
             _dirty.set()

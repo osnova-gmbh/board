@@ -158,6 +158,8 @@ left.
   GOAL REACHED: yes, NEEDS YOU: nothing (or only "close it") and LEFT: nothing, and neither its text nor the note
   written from it names anything open (`textrules.not_finished`). An optional extra, an item the user put off, and
   anything untested, unproven or uncommitted is something left. Nothing the engine writes waives this.
+- Treat paired `STATUS: COMPLETE` and `REMAINING ORIGINAL WORK: NONE` as a claim of goal reached with nothing
+  left. Verify it against the original request, evidence and open items as usual. Never continue for phrasing alone.
 - **The engine is told first.** Its prompt carries the result of that check. When the answer is not finished,
   `complete` is not among the choices, and the engine picks by who can move what is left: `continue` (the agent),
   `ask-user` (only the user, not asked yet) or `park`. No second engine call is needed.
