@@ -1323,7 +1323,7 @@
     if(flushing||!outbox.length||!connected) return; flushing=true;
     try{ while(outbox.length&&connected){ const o=outbox[0];
         if(!o.request_id){ o.request_id=crypto.getRandomValues(new Uint32Array(4)).join("-"); saveOut(); }
-        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you",request_id:o.request_id}); }
+        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you",via:"typed",request_id:o.request_id}); }
         catch(e){ if(e instanceof TypeError||e.timeout||e.status>=500){ setTimeout(flushOutbox,15000); break; }
           status(o.tid+": "+e.message,true); }   // refused: drop it, say why
         outbox.shift(); saveOut(); }
@@ -1382,7 +1382,7 @@
   async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
     optOnWay.set(k,Date.now()); render();
-    try{ const j=await post("/api/send",{thread:tid,text,by:"you"});
+    try{ const j=await post("/api/send",{thread:tid,text,by:"you",via:"button"});
       status(j.queued?tid+": queued. it starts when the current run ends.":j.held?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
     catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
     finally{ optOnWay.delete(k); render(); } }
@@ -1403,7 +1403,7 @@
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
     try{
       let j;
-      try{ j=await post("/api/send",{thread:tid,text,by:"you",request_id}); }
+      try{ j=await post("/api/send",{thread:tid,text,by:"you",via:"typed",request_id}); }
       catch(e){ if(e instanceof TypeError||e.timeout){ queueOffline(tid,text,atts,request_id,typed); return; } throw e; }   // network failure, not a refusal
       // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
       // way stay (11 Dec: they were wiped)
@@ -1744,7 +1744,7 @@
       // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
+        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
       if(!acts.length&&onBoard&&!base.orch) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
     const out=acts.length ? acts.slice(0,4) : [chat];
@@ -1897,7 +1897,7 @@
   function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text,true); }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
-    const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you"}}; if(!a||a.off) return false;
+    const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
     if(a.local==="chat"){ scrOpen(s.tid); return true; }
     if(s.state!=="open") return false;
     scrMark(s,k,text);
@@ -2080,8 +2080,58 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
 </div>
 <div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
   function usageHtml(d){ return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span>${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":"Tokens unknown"} · ${r.spend_runs?"$"+Number(r.estimated_spend).toFixed(2)+" estimated":"Spend unknown"}</span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured</small></div>`).join("")}</article>`; }
+  function quietScorecard(d,q,per,filt){
+    const c=d.scorecard, now=c.current, metrics=now.metrics, ref=c.reference?.metrics||{};
+    const date=t=>new Date(t*1000).toISOString().slice(0,16).replace("T"," ");
+    const num=x=>x==null?"—":Number(x).toLocaleString("en",{maximumFractionDigits:2});
+    const fmt=(v,u)=>v==null?"—":u==="fraction"?num(100*v)+"%":u==="USD"?"$"+v.toFixed(2):u==="ms"&&v>=60000?num(v/60000)+" min":num(v)+" "+u;
+    const duration=v=>v==null?"—":num(v/60)+" min";
+    const labels={costPerCleanMergedPR:"Cost per clean merged PR",firstPassGreenRate:"First-pass green",decisionsPerThread:"Decisions per thread",reworkShare:"Rework share",
+      mutationKillRate:"Mutation kill rate",realVsMockTestRatio:"Real-boundary tests",reviewMustFixCatchRate:"Reviews finding must-fix issues",uiScopeCreepRejectionRate:"UI scope rejections",visualRegressionFailRate:"Visual regressions",coldLoadMs:"Cold load · p50",ssePayloadKB:"SSE payload · mean",statsLatencyMs:"Warm Stats · p50",
+      ciRedMinutes:"CI red time",revertOrHotfix24hRate:"Revert or hotfix · 24h",escapedDefectRate:"Escaped defects · 7 days",dispatchWaitMs:"Dispatch wait",creationToFirstPRMs:"Creation → first PR",prToMergeMs:"First PR → merge",creationToAcceptedDoneMs:"Creation → accepted done",acceptanceLagMs:"Ready → acceptance",mergeToAcceptanceMs:"Merge → acceptance",firstGreenMs:"First PR → green",reviewTurnaroundMs:"Board review turnaround",reviewExecutionMs:"Board review execution",githubReviewMs:"GitHub review turnaround",githubReviewExecutionMs:"GitHub review execution",reworkTimeShare:"Active rework time",activeShare:"Active time",mergedPerDay:"PRs merged",acceptedPerDay:"Threads accepted",mergeGap:"Time between merges",completionShare:"Creation cohort completed"};
+    const definitions=["All allocated API-equivalent work, review and helper costs through merge, including impacted PRs, divided by clean merges after 24 hours.",
+      "First reviewable heads passing every required check on the first completed attempt. Reruns do not replace failures.",
+      "User-facing decisions on active work threads divided by distinct active work threads.",
+      "Active work threads with a must-fix verdict or reopened findings divided by all active work threads."];
+    const keys=Object.keys(labels);
+    const delta=k=>{const a=metrics[k],b=ref[k]; if(!c.comparable) return "Not comparable";
+      if(a?.value==null||b?.value==null||a.status!=="measured"||b.status!=="measured") return a?.value==null?"Not measured":"No comparable observation";
+      const v=a.value-b.value;
+      return (v>0?"+":"")+(a.unit==="fraction"?num(v*100)+" pp":fmt(v,a.unit))+" vs "+(q.baseline?"baseline":"previous");};
+    const extras={p90:"p90",p95:"p95",pending:"pending",censored:"censored",closed:"closed",verifiedFixed:"verified fixes",knownUSD:"known USD",unassignedWeight:"unassigned weight"};
+    const detail=m=>m?`<p>${esc(m.sourceVersion)} · ${esc(m.status)} · n = ${num(m.samples)}${m.denominator!=null?` · ${num(m.numerator)} / ${num(m.denominator)}`:""} · missing ${num(m.coverage.missing)}
+      ${Object.keys(extras).filter(x=>m[x]!=null).map(x=>` · ${extras[x]} ${x.startsWith("p9")?fmt(m[x],m.unit):num(m[x])}` ).join("")}
+      ${Object.entries(m.excluded||{}).map(([k,v])=>` · excluded ${esc(k)} ${num(v)}`).join("")}
+      ${m.observedAt?" · observed "+date(m.observedAt)+" UTC":""}
+      ${m.daily?"<br>Daily UTC counts · "+Object.values(m.daily).map(num).join(" / "):""}
+      <br>${date(m.from)} – ${date(m.to)} UTC · ${esc(m.generationScope.map(x=>x.slice(0,8)).join(", ")||"generation unknown")}</p>`:"";
+    const section=(id,title,html)=>`<details data-evidence="${id}"${q.open?.[id]?" open":""}><summary>${title}</summary>${html}</details>`;
+    const table=(headers,rows)=>`<div class="sc-scroll"><table><thead><tr>${headers.map(x=>`<th>${x}</th>` ).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>`<td>${x}</td>` ).join("")}</tr>` ).join("")}</tbody></table></div>`;
+    const group=(list,source=metrics,base=ref)=>table(["Measure","Current","Reference","Change"],list.map(k=>{
+      const a=source[k], b=base[k]; return [section((source===metrics?"row":"reopen")+k,labels[k],detail(a)+detail(b)),fmt(a.value,a.unit),fmt(b?.value,a.unit),source===metrics?delta(k):"—"]; }));
+    const cards=keys.slice(0,4).map((k,i)=>section(k,`<span>${labels[k]}</span><strong>${fmt(metrics[k].value,metrics[k].unit)}</strong><small>${delta(k)}</small>`,`<p>${definitions[i]}</p>${detail(metrics[k])}${detail(ref[k])}`)).join("");
+    const tokens=c.tokens.map(t=>`<h4>${t.label} · ${num(t.totals.tokens)} tokens</h4>
+        <p>${t.runsWithoutFigures} runs without figures · ${t.helpersWithoutFigures} helpers without matched figures</p>`
+        +table(["Engine / model","Input","Writes","Output","Reads","API USD"],[...t.rows,...t.helpers,{...t.totals,engine:"Total"}].map(r=>[esc([r.kind,r.engine,r.model].filter(Boolean).join(" · ")),num(r.new),num(r.cacheWrite),num(r.output),num(r.cacheRead),fmt(r.spend,"USD")]))).join("");
+    const eta=e=>`<span>${esc(e.status)} · ${duration(e.p50)} / ${duration(e.p90)}</span><br>${esc((e.dimensions||[]).join(" · "))} ${esc(e.tier||"")} · n ${num(e.samples)} · ${num(e.censored)} censored`;
+    const cycle=group(keys.slice(15))+section("states","Time in state",table(["Primary state","Current","Reference"],Object.keys({...c.reference?.seconds,...now.seconds}).map(k=>[esc(k),duration(now.seconds[k]),duration(c.reference?.seconds[k])]))+"<p>Elapsed time summed across threads. Paused, human, upstream, review and CI waits take precedence over running and idle.</p>")
+      +section("reopened","Reopened episodes",group(keys.slice(15,20),now.reopened.metrics,c.reference?.reopened.metrics||{}))
+      +section("wip","Work in progress & estimates",`<p>All open work at ${date(c.asOf)} UTC · experimental remaining p50 / p90, based on the last 60 days. Human acceptance depends on the user.</p>`+table(["Thread","Age","Last progress","To first PR","To accepted done"],c.wip.map(w=>[esc(w.thread)+" · "+esc(w.phase),duration(w.age)+" · "+esc(w.bucket),duration(w.stalledAge)+(w.stalledAge>=3600?" · stalled":""),eta(w.eta.pr),eta(w.eta.done)])))
+      +section("calibration","ETA backtests",c.calibration.length?table(["Cohort","Endpoint","Quantile","Observed","Coverage","Mean absolute error"],c.calibration.map(r=>[esc(r.dimensions.join(" · ")),esc(r.endpoint),esc(r.quantile),num(r.n),fmt(r.coverage,"fraction"),duration(r.maeSeconds)])):"<p>No eligible historical predictions at the five-minute landmark.</p>")
+      +section("quota","Subscription quota pacing",Object.entries(c.quota).map(([name,pools])=>`<p>${esc(name)} · ${pools.map(p=>` ${esc(p.pool)} · ${fmt(p.used,"fraction")} used · observed ${date(p.observedAt)} UTC · ${num(p.pace)}% expected · ${num(p.burn)} pp/day · target ${num(p.target)} · projected exhaustion ${p.exhaustion?date(p.exhaustion):"—"} · reset ${date(p.reset)} UTC`).join(" / ")||"Unavailable"}</p>` ).join(""));
+    return `<div class="sc"><div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>
+      <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>
+      <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
+      <div class="sc-grid">${cards}</div>
+      ${section("leading","Leading quality · 9 measures",group([keys[1],...keys.slice(4,12)]))}
+      ${section("delivery","Delivery · 6 measures",group([...keys.slice(12,15),keys[2],keys[3],keys[0]]))}
+      ${section("cycle","Time-based cycle & velocity",cycle)}
+      ${section("tokens","Tokens & generation","<p>All runs · filters do not apply. Cache reads are separate. Spend is API equivalent.</p>"+tokens+now.generations.map(g=>section("gen"+esc(g.gen),esc(g.gen.slice(0,8))+" · "+g.runs+" runs",`<p>${esc(g.gen)} · ${esc(JSON.stringify(g.details)||"Unknown generation")}</p>`)).join(""))}
+      ${section("method","How the numbers are counted",`<p>UTC windows include the start and exclude the end. Rates use counts. Changes in rates are percentage points. Missing observations are shown as —. Duration rows report p50, with p90 in the evidence. Runtime generations can change with policy or prompts.</p><p>Replies · ${now.via.button||0} button · ${now.via.typed||0} typed. Older messages without provenance are excluded.</p>`)}
+      ${section("filters","Filter work",`<div class="dash-filters">${filt}</div>`)}</div>`; }
+
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
-    const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
+    const per=[["day","24 hours"],["week","7 days"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;
     const filt=DASH_DIMS.map(([k,l])=>{ const opts=(d.options||{})[k]||[], cur=(q.f||{})[k]||"";
       if(cur&&!opts.includes(cur)) opts.push(cur);
@@ -2090,14 +2140,15 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const rows=(d.breakdown||[]), maxr=Math.max(1,...rows.map(r=>r.runs));
     const table=rows.length?`<table class="dash-tab"><thead><tr><th>${esc(label(d.by))}</th><th>runs</th><th>threads</th><th>runs per thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-dash-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*r.runs/maxr).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${r.runs}</td><td>${r.threads}</td><td>${r.threads?(r.runs/r.threads).toFixed(1):"0"}</td></tr>`).join("")}</tbody></table>`:"";
     const note=t.backfilled?`<p class="dash-note">${t.backfilled} of these runs are from before the board kept a run ledger: their times come from the log files, and their model, effort or folder may be the thread's current one.</p>`:"";
-    return usageHtml(d.usage||{engines:[]})+`<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
+    const heading=d.scorecard?quietScorecard(d,q,per,filt)+`<details class="sc-runs" data-evidence="runs"${q.open?.runs?" open":""}><summary>Run breakdown & custom comparisons</summary>`:`<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
 <p class="dash-note st-how">each number is its average over the 7 days up to now; the period above sets how far back its curve and the runs chart go</p>
-<div class="dash-filters">${filt}</div>
+<div class="dash-filters">${filt}</div>`;
+    return heading+usageHtml(d.usage||{engines:[]})+`
 ${statsHtml(d.metrics)}
 <div id="cmp-body" class="cmp"></div>
 <div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
 ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
-${note}`; }
+${note}${d.scorecard?"</details>":""}`; }
   // ---- compare periods (board/periods.py): any span of days, by model and effort, against a recorded baseline
   // (data/baselines). GET /api/stats/period, /api/stats/compare, /api/stats/baselines; POST /api/stats/baseline
   const CMP_ROWS=[["spendPerDay","spend per day","$"],["spendPerThread","spend per work thread","$"],["spendPerFinished","spend per finished thread","$"],
@@ -2154,7 +2205,7 @@ ${note}`; }
     catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
     cmpLoad(); }
   let dashOn=false, dashSeq=0;
-  const dashQ={period:"week",by:"engine",f:{}};
+  const dashQ={period:"week",by:"engine",f:{},open:{},baseline:""};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
   // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
   const DASH_KEY="board-stats";
@@ -2163,10 +2214,17 @@ ${note}`; }
   async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
     if(!box.firstChild) box.innerHTML=`<div class="empty"><strong>counting the runs</strong><p>the first time, the board reads its older run logs once; that takes a few seconds.</p></div>`;
     box.setAttribute("aria-busy","true");
-    try{ const r=await fetch(dashUrl(dashQ),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
+    try{ const r=await fetch(dashUrl(dashQ)+"&scorecard=1&baseline="+encodeURIComponent(dashQ.baseline),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
       if(seq!==dashSeq) return;
       if(!r.ok) throw new Error(r.status===404?"this board doesn't count runs yet: restart it from the menu":(j.error||"no answer"));
-      box.innerHTML=dashHtml(j,dashQ); cmpLoad(); }
+      if(j.building){
+        if(j.progress?.error) throw new Error(j.progress.error);
+        setTimeout(()=>{if(seq===dashSeq&&dashOn) dashLoad();},700); return;
+      }
+      const focus=document.activeElement, key=["data-dash-period","data-dash-f","data-sc-baseline"].find(k=>focus.hasAttribute(k));
+      box.innerHTML=dashHtml(j,dashQ);
+      if(key) Array.from(box.querySelectorAll("["+key+"]")).find(x=>x.getAttribute(key)===focus.getAttribute(key))?.focus({preventScroll:true});
+      if(dashQ.open.runs||!j.scorecard) cmpLoad(); }
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
@@ -2179,14 +2237,20 @@ ${note}`; }
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
     const kept=dashKept();
     if(kept&&kept.on){ const q=kept.q||{};
-      if(["day","week","month"].includes(q.period)) dashQ.period=q.period;
+      dashQ.open=q.open||{}; dashQ.baseline=q.baseline||"";
+      if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
       dashShow(true); }
     const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
-    if(s){ s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
+    if(s){ s.addEventListener("toggle",e=>{
+        const id=e.target.dataset.evidence; if(!id||!e.target.isConnected) return;
+        dashQ.open[id]=e.target.open; dashKeep(); if(id==="runs"&&e.target.open) cmpLoad();
+      },true);
+      s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
         const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
       s.addEventListener("change",e=>{ const c=e.target.closest("[data-cmp]"); if(c){ if(c.dataset.cmp==="baseline"||c.value) cmpQ[c.dataset.cmp]=c.value; cmpLoad(); return; }
+        if(e.target.matches("[data-sc-baseline]")){ dashQ.baseline=e.target.value; dashLoad(); return; }
         const by=e.target.closest("[data-dash-by]"); if(by){ dashQ.by=by.value; dashLoad(); return; }
         const f=e.target.closest("[data-dash-f]"); if(f){ dashQ.f[f.dataset.dashF]=f.value; dashLoad(); } }); } }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.
