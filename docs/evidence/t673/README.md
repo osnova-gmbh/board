@@ -477,3 +477,23 @@ The seven button-grant cases now use the actual policy file and on-disk decision
 log instead of `policy.FORCED` and a replaced `store.log_decision`. Canonical
 SQLite persistence is checked after every case. All seven passed in 3.31 seconds.
 The broader inventory remains incomplete; this draft is not a completion claim.
+
+### Security HTTP replacement
+
+Replaced the five synthetic `LiveHTTP` scenarios in `test_security_wave2b.py`
+with seven real-server cases in `test_security_http.py`. These cover malformed
+requests with unchanged canonical DB state, actual browser cookies, actual
+registered T5/T6/ORCH callers refused browser cookies, registered caller route
+restrictions and durable provenance, user-held delivery refusal, spelled network
+path rejection, and unique uploads with actual disk content, response headers,
+traversal refusal and an oversized sparse file. No handler/peer/launch/save/log
+function is replaced. A normal unregistered local program is treated as a user
+program by production identity logic; it is not misrepresented as a marked
+unknown agent. The historical injected lookup exception is not claimed as a
+new live OS-failure execution. The remaining `Security` class still needs its
+mixed flow replacements.
+
+The new security file plus caller checks passed: 14 tests and 5 subtests in
+33.87 seconds. Combined remaining wave2b and new HTTP cases passed: 19 tests in
+10.14 seconds. Ruff passed. The subprocess protocol now supports actual GETs
+with response headers, and the HTTP client supports raw upload bytes.

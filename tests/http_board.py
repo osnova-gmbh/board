@@ -105,9 +105,13 @@ for line in sys.stdin:
         continue
     client = http.client.HTTPConnection("127.0.0.1", request["port"], timeout=60)
     try:
-        client.request("POST", request["path"], json.dumps(request["body"]), request["headers"])
+        client.request(request.get("method", "POST"), request["path"], None if request.get("method") == "GET" else json.dumps(request["body"]), request["headers"])
         response = client.getresponse()
-        print(json.dumps([response.status, json.loads(response.read())]), flush=True)
+        raw = response.read()
+        result = raw.decode("utf-8") if request.get("method") == "GET" else json.loads(raw)
+        if request.get("include_headers"):
+            result = {"body": result, "headers": dict(response.headers)}
+        print(json.dumps([response.status, result]), flush=True)
     finally:
         client.close()
 '''
@@ -251,11 +255,11 @@ class HTTPBoard(unittest.TestCase):
             self.command(op="register", thread=tid, pid=proc.pid, intake=intake, run=run)
         return proc
 
-    def post_as(self, proc, path, body, *, cookie=False, expected=200, descendant=False):
+    def post_as(self, proc, path, body, *, cookie=False, expected=200, descendant=False, method="POST", include_headers=False):
         headers = {"Origin": self.origin, "Content-Type": "application/json"}
         if cookie:
             headers["Cookie"] = self.cookie
-        proc.stdin.write(json.dumps({"port": self.port, "path": path, "body": body, "headers": headers, "descendant": descendant}) + "\n")
+        proc.stdin.write(json.dumps({"port": self.port, "path": path, "body": body, "headers": headers, "descendant": descendant, "method": method, "include_headers": include_headers}) + "\n")
         proc.stdin.flush()
         code, result = json.loads(self.line(proc))
         self.assertEqual(code, expected, result)
@@ -267,7 +271,7 @@ class HTTPBoard(unittest.TestCase):
         if auth:
             headers["Cookie"] = self.cookie
         try:
-            client.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body), headers)
+            client.request("GET" if body is None else "POST", path, body if isinstance(body, bytes) else None if body is None else json.dumps(body), headers)
             response = client.getresponse()
             raw = response.read()
             self.assertEqual(response.status, expected, raw)
