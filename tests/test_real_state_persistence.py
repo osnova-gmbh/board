@@ -21,6 +21,16 @@ class Persistence(BoardCase):
         from board.db import SqliteBoardStore
         return SqliteBoardStore(self.data / "board.db").read_state()
 
+    def test_shadow_parity_checks_each_snapshot(self):
+        from board.db import SqliteBoardStore
+        with patch.dict(os.environ, BOARD_STORE_SHADOW="1"):
+            self.store.flush()
+            self.assertEqual(self.disk_state(), self.store.state)
+            # A divergent adapter read must fail the configured parity gate.
+            with patch.object(SqliteBoardStore, "read_state", return_value={"divergent": True}):
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    self.store.flush()
+
     def test_round_trip(self):
         self.store.state.update(permissions=[dict(id="p", thread="T", state="allowed")],
                                 orchEvents=[dict(thread="T", text="✓")], alwaysAllowed={"Read": True})

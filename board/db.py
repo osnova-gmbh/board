@@ -5,7 +5,7 @@ Connections live for one operation so Windows never needs to replace an open dat
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -54,6 +54,8 @@ def verify_parity(store: BoardStore, state: dict[str, Any]) -> None:
 
 def import_json(store: BoardStore, source: Path) -> None:
     state = json.loads(source.read_text(encoding="utf-8"))
+    if isinstance(state, dict) and state.get("boardStore") == "sqlite-v1":
+        raise ValueError("Cannot import compact sqlite-v1 cache; use a full BoardStore export")
     store.write_state(state)
     verify_parity(store, state)
 
@@ -126,7 +128,7 @@ class SqliteBoardStore:
                 ''')
 
     @contextmanager
-    def _connection(self):
+    def _connection(self) -> Iterator[sqlite3.Connection]:
         con = sqlite3.connect(self.path, timeout=5)
         try:
             con.execute("PRAGMA journal_mode=WAL")
@@ -138,7 +140,7 @@ class SqliteBoardStore:
             con.close()
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
         with self._connection() as con:
             con.execute("BEGIN IMMEDIATE")
             try:
@@ -206,7 +208,7 @@ class SqliteBoardStore:
                 if key not in values:
                     con.execute("DELETE FROM kv WHERE key=?", (key,))
 
-    def _put_thread(self, con, tid: str, body: str) -> None:
+    def _put_thread(self, con: sqlite3.Connection, tid: str, body: str) -> None:
         item = json.loads(body)
         con.execute("INSERT INTO threads (id, rev, status, updated_at, body_json) VALUES (?, 1, ?, ?, ?) "
                     "ON CONFLICT(id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
