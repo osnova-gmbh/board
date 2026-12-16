@@ -130,3 +130,8 @@ findings-message.txt quotes every MUST FIX/SHOULD FIX as independent, tied to th
 ## Final evidence reconciliation
 
 See [final-assessment.md](final-assessment.md) for the self-contained assessment and required-case matrix. Two additional isolated gate/HTTP checks now verify full nested JSON/type preservation in both production prompt renderers and refusal after Unicode escape expansion exceeds the context limit. Findings and confidence limits are unchanged; no delivery was retried.
+
+
+## Closure update — ORCH order dpufczpl
+
+The direct connection-refused attempt above is historical. ORCH has verified accepted normal Board routing of both findings to T793 via message 3fa2dca6f0, queued decision mbpmogup, with no go-ahead. Routing confirmation does not establish recipient processing/acknowledgement or remediation; no duplicate was sent. See final-assessment.md and routing-confirmation.json. The independent assessment is complete with CONCERNS at 782357ecc19343116ac610001713daec09722d39; neither broad run is clean and its exact original timing failures remain identified. T793's active implementation work is not unfinished T800 work.

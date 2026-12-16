@@ -47,11 +47,32 @@ All Windows behavior, including temporary SQLite/file-lock deletion, remains **u
 
 The seven native T764/T791/T792 calls already contain opaque collaboration.spawn_agent message arguments; Board received their first 500 characters faithfully. The separately readable 1937-byte assignment has no authenticated mapping to those effective arguments. External Codex 0.177.4 invocation/PreToolUse representation remains the capability boundary. Captures cannot identify its encoder or distinguish model/client/provider/native-record transformations. **Generic JSON preservation does not restore missing upstream plaintext.** Private PC evidence, live-model judgment and effective opaque contents were not certified, decoded or retried.
 
-## Existing owners and delivery fallback
+## Existing owners and delivery history
 
 - **T793:** address/reconcile F1 and F2 in its existing implementation, preserve readable context or refuse lossy assessment, and validate Windows cleanup before claiming it verified. Retain the timing failures; do not describe the full local validation as clean.
-- **ORCH:** use the retained findings and recorded delivery failure; any subsequent approval must account for these concerns and evidence limits. No replacement implementation or duplicate diagnosis task was created.
+- **ORCH:** accepted routing is now verified as recorded below; any subsequent approval must account for these concerns and evidence limits. No replacement implementation or duplicate diagnosis task was created.
 - **T619:** retains cross-engine receipt matching. **T798/T799:** retain their separate Windows symlink / long-worktree portability scopes; no duplicate fixes or unsupported baseline dismissal.
 - **External Codex/tool-argument producer:** retains the unresolved effective-input representation boundary; no specific encoder attribution or new retry route is proposed.
 
-The documented fallback is preserved **without another delivery attempt or route**: session acquisition at `http://127.0.0.1:7820/` failed with **URLError `<urlopen error [Errno 111] Connection refused>`**. Consequently T793 `/api/send` delivery and same-API ORCH reporting were inaccessible before a session could be obtained (delivery.txt). Findings remain retained; none was successfully delivered. No implementation changes, PR merge/publication or live Board reload.
+The historical direct-delivery fallback is preserved **without another attempt or route by T800**: session acquisition at `http://127.0.0.1:7820/` failed with **URLError `<urlopen error [Errno 111] Connection refused>`**. Consequently T793 `/api/send` delivery and same-API ORCH reporting were inaccessible before a session could be obtained (delivery.txt). That records the direct attempt only; subsequent normal Board routing is now confirmed below. No implementation changes, PR merge/publication or live Board reload.
+
+
+## Accepted routing and assessment closure
+
+ORCH order **dpufczpl** verifies normal Board message **3fa2dca6f0**, addressed to **T793** and queued as decision **mbpmogup**. Its actual text quotes CONCERNS at 782357ecc19343116ac610001713daec09722d39, F1/MUST FIX, F2/SHOULD FIX, the original direct-delivery failure and retained review commit 6e38502d, with **no go-ahead**. This is ORCH-provided proof of **accepted routing**, recorded in routing-confirmation.json. Recipient processing/acknowledgement and implementation remediation are separate and are not inferred either present or absent. ORCH reports T793 already has active/queued repair instructions; T800 sent no duplicate and made no new localhost/config discovery or Board request.
+
+Assessment e841dddd supersedes the earlier 6e38502d report; this closure records the accepted routing while preserving its historical evidence and the superseded original e56047e head. CONCERNS remains tied only to reviewed head **782357ecc19343116ac610001713daec09722d39**. All independent assessment requirements are met; T793's implementation remediation is not unfinished T800 work. This completes the assessment without authorizing landing or claiming remediation.
+
+### Exact original timing failures on the reviewed head
+
+| Original full-run failure | Exact observation | Retained evidence | Subsequent isolated outcome |
+| --- | --- | --- | --- |
+| `tests/test_guard_reads_prohibitions.py::Speed::test_a_long_instruction_reads_fast` | At `tests/test_guard_reads_prohibitions.py:321`, first timing assertion for the 30000-character input reported **1.4172628849999s**, exceeding the unchanged **1.0s** threshold. | unit.txt: 1 failed, 3856 passed, 2 skipped, 6 xfailed, 4742 subtests passed; 421.71s total. | timing-recheck.txt: same case/threshold passed, 0.67s call, 0.81s total. |
+| `tests/browser/test_ui_e2e.py::test_board` | At `tests/browser/test_ui_e2e.py:458`, exception-handler `page.screenshot(..., full_page=True)` raised **Page.screenshot: Timeout 6000ms exceeded**; log says taking screenshot / waiting for fonts / fonts loaded. Short traceback does not preserve the initiating exception. | browser.txt: 1 failed, 35 passed, 622.55s total. | browser-recheck.txt: same case/thresholds passed, 30.06s total; cold median 1840.5ms, warm stats 31.9ms. |
+
+These are the two original 782357e timing failures to reconcile before landing, not T798/T799 baselines. **Neither full run is clean.** Isolated passes do not erase either failure or prove concurrent load caused it. Windows uncertainty, controlled-allow versus live-model limits, and upstream opaque-input limits above remain unchanged. Review source/runtime logs remain retained; no further trial is needed to truthfully complete this independent assessment with those explicit limits.
+
+DONE: Independent assessment complete; CONCERNS at 782357ecc19343116ac610001713daec09722d39, evidence and accepted routing recorded.
+LEFT: nothing
+NEEDS YOU: nothing
+GOAL REACHED: yes

@@ -1,0 +1,15 @@
+{
+  "provenance": "ORCH order dpufczpl in this session; no new Board discovery or query",
+  "message_id": "3fa2dca6f0",
+  "recipient": "T793",
+  "queued_decision": "mbpmogup",
+  "accepted_routing": "verified by ORCH for independent F1/F2 at 782357ecc19343116ac610001713daec09722d39, no go-ahead",
+  "referenced_review_commit": "6e38502d",
+  "superseding_assessment_commit": "e841dddd",
+  "recipient_processing": "not established by routing evidence",
+  "recipient_acknowledgement": "not established by routing evidence",
+  "implementation_remediation": "separate; ORCH reports active/queued T793 repair instructions",
+  "duplicate_sent": false,
+  "historical_direct_delivery_failure": "URLError <urlopen error [Errno 111] Connection refused> at http://127.0.0.1:7820/",
+  "review_scope_status": "complete independent assessment; implementation remediation is not T800 unfinished work"
+}
