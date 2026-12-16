@@ -110,10 +110,13 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""
-    from . import pr_recovery
+    from . import pr_recovery, winverify
     pr_recovery.track(repo, pr, tid, branch, default)
     if pr_recovery.review_required(repo, pr, tid, sha):
         return "the repaired head needs an independent quality review before landing", ""
+    win_why = winverify.merge_gate_reason(tid, repo, pr, sha, info)
+    if win_why:
+        return win_why, ""
     return landing_gate(repo, pr, sha, cwd, default, rules, info, mergequeue.mode_for(repo, pr_info=info), pr_info)
 
 

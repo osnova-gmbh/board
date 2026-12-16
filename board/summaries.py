@@ -19,7 +19,8 @@ def summary_landed(msg: Message) -> None:
             return
         t.pop("needAfterSummary", None)
         if (t.get("status") == "working" and not t.get("deciding") and t.get("run") != "running"
-                and not t.get("waitingProbe") and not t.get("waitingReview") and status.is_latest(tid, msg)):
+                and not t.get("waitingProbe") and not t.get("waitingReview") and not t.get("waitingWinVerify")
+                and status.is_latest(tid, msg)):
             t["status"] = "need"
     store.save_and_push()
 

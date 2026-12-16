@@ -175,7 +175,8 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
             from . import measurements
             t["episodeId"] = uuid.uuid4().hex
             measurements.emit("created", thread=tid, episodeId=t["episodeId"])
-        waiting = bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe"
+        waiting = ((bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe")
+                   or (bool(t.get("waitingWinVerify")) and flags.get("by_orch") and flags.get("orch_kind") != "win-verify"))
         busy = (tid in store.procs or waiting) and not msg.get("review")   # a review runs in its own thread: it never waits
     store.save_and_push()
     if not busy:

@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any
 
-from . import cloud, cloudmerge, cloudturns, config, delivery, store, textrules
+from . import cloud, cloudmerge, cloudturns, config, delivery, store, textrules, winverify
 from .engines import codex_cloud
 
 _busy = threading.Lock()
@@ -293,7 +293,8 @@ def _apply_history(tid, info, record, data, ready=None):
         if cloudturns.has_guard(path):
             cloudturns.completed(path)
         if msg is not None:
-            cloudmerge.handle(tid, msg)
+            if not winverify.handle(tid, msg):
+                cloudmerge.handle(tid, msg)
         extra = {"pre_receipt": True, "turn": pre_turn_id} if pre_turn_id else {}
         store.log_decision({"thread": tid, "decision": "cloud-turn-collected", "run": info["run"], **extra})
         store.save_and_push()
@@ -381,7 +382,8 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
             if record and record.get("session") and not t.get("cloudSid"):
                 t.update(cloudSid=record["session"], cloudModel=record.get("model"),
                          cloudSessionEnv=record.get("environment"))
-            cloudmerge.handle(tid, msg)
+            if not winverify.handle(tid, msg):
+                cloudmerge.handle(tid, msg)
         elif record and record.get("status") == "abandoned":
             msg.update(state="stopped", remoteAbandoned=True)
             if str(t.get("needs") or "").startswith(blocked_prefixes):

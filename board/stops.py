@@ -85,6 +85,12 @@ def effective_state(t: Mapping[str, Any], now: float, facts: Facts = NO_FACTS) -
         kind = "review" if t.get("waitingReview") else "probe"
         child = t.get("waitingReview") or t.get("waitingProbe")
         return result("wait", kind, "board", {}, f"waiting for {kind} {child}")
+    if obj("waitingWinVerify"):
+        wv = obj("waitingWinVerify")
+        branch = str(wv.get("branch") or "")
+        sha = str(wv.get("sha") or "")[:10]
+        label = f"waiting for Windows staging verification ({branch}@{sha})" if branch and sha else "waiting for Windows staging verification"
+        return result("wait", "win-verify", "board", wv, label)
     if t.get("complete"):
         return result("needs", "accept", "user", {})
     snooze = str(t.get("snoozeUntil") or "")

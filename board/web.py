@@ -761,6 +761,12 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 result = cloudturns.request_info(tid)
             self._json(200, result)
+        elif url.path == "/api/threads/win-verify":
+            from . import winverify
+            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            with store.lock:
+                result = winverify.status_view(tid)
+            self._json(404 if result.get("error") else 200, result)
         elif url.path == "/api/messages":
             # all of one thread's messages: the page asks when the user opens its earlier messages
             tid = (parse_qs(url.query).get("thread") or [""])[0]
@@ -1381,6 +1387,23 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": why})
             store.save_and_push()
             return self._json(200, {"ok": True})
+        if self.path == "/api/threads/win-verify":
+            if not self._may_orchestrate("run Windows staging verification at"):
+                return self._json(403, {"error": "only the user or the orchestrator triggers Windows staging verification"})
+            from . import winverify
+            raw_tests = body.get("tests")
+            if raw_tests is not None and not (isinstance(raw_tests, list) and all(isinstance(x, str) for x in raw_tests)):
+                return self._json(400, {"error": "tests must be a list of relative test paths under tests/"})
+            code, payload_out = winverify.trigger_api(
+                str(body.get("thread") or ""),
+                str(body.get("repo") or ""),
+                str(body.get("branch") or ""),
+                str(body.get("sha") or ""),
+                tests=raw_tests,
+                mode=str(body.get("mode") or "targeted"),
+                notify=body.get("notify", True) is not False,
+            )
+            return self._json(code, payload_out)
         if self.path == "/api/threads/engine":
             # the user's "run on …" for an idle thread: its next run starts a fresh conversation on that engine
             tid = str(body.get("thread") or "")

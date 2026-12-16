@@ -224,7 +224,7 @@ def surface_stagnant_at_start() -> list[str]:
             if not t.get("options"):
                 t["options"] = [{"label": holds.RELEASE_LABEL, "text": holds.RELEASE_TEXT, "rec": False}]
                 changed = True
-        elif not any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe")) and not (
+        elif not any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")) and not (
                 isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued"):
             lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
             parked = t.get("parked") if isinstance(t.get("parked"), dict) else None
@@ -326,7 +326,7 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
         return "need"
     if (t.get("startWhen") or {}).get("blocked"):
         return "need"
-    if (any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe"))
+    if (any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify"))
             or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
         return "waiting"
     if isinstance(t.get("limit"), dict) and not is_continue_brake(t) and not is_outside_limit(t):
