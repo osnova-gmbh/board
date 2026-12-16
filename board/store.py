@@ -15,7 +15,7 @@ import threading
 import time
 import uuid
 from typing import Any
-from . import config, orders, payload as page_payload, peers, quiet
+from . import config, orders, payload as page_payload, peers, quiet, senders
 from .db import BoardStore, SqliteBoardStore, message_finished, verify_parity
 
 lock = threading.RLock()
@@ -77,6 +77,9 @@ def _recover(got):
             thread.pop(key, None)
         got["messages"].append(msg)
         seen.add(msg["id"])
+    for message in got["messages"]:
+        if not message.get("principal"):
+            message["principal"] = senders.legacy(message)
     return got
 
 
@@ -100,6 +103,7 @@ def preserve_finished(msg, *, carry_authority=False):
         previous = copy.deepcopy(msg)
         msg["id"] = uuid.uuid4().hex
         msg["supersedes"] = previous["id"]
+        msg["principal"] = "board"
         msg["auto"] = True  # a continuation is not another message or approval from the user
         if carry_authority:
             previous["retried"] = msg["id"]  # old failures must not offer a second automatic retry
@@ -113,7 +117,10 @@ def load() -> dict[str, Any]:
     """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
     open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
     A copy that doesn't parse (cut off mid-write) is passed over."""
-    saved = board_store().read_state()
+    repository = board_store()
+    if isinstance(repository, SqliteBoardStore):
+        repository.backfill_principals()
+    saved = repository.read_state()
     if saved is not None:
         return _recover(saved)
     found = []
@@ -707,7 +714,7 @@ def invalidate_decision(t: dict[str, Any]) -> None:
 def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, Any]:
     """When timestamps tie, the last appended user message begins the current turn."""
     return max((m for m in reversed(msgs) if m.get("thread") == tid and m.get("state") != "deleted"
-                and not (m.get("by_orch") or m.get("auto") or m.get("from_agent"))),
+                and m.get("principal") == "user"),
                key=lambda m: m.get("at") or "", default={})
 
 

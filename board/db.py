@@ -186,6 +186,15 @@ class SqliteBoardStore:
                 con.rollback()
                 raise
 
+    def backfill_principals(self) -> None:
+        """One-way metadata migration, including otherwise immutable finished rows."""
+        from .senders import legacy
+        with self._transaction() as con:
+            for rid, body in con.execute("SELECT id, body_json FROM messages WHERE json_extract(body_json, '$.principal') IS NULL").fetchall():
+                item = json.loads(body)
+                item["principal"] = legacy(item)
+                con.execute("UPDATE messages SET body_json=? WHERE id=?", (canonical(item), rid))
+
     def read_state(self) -> dict[str, Any] | None:
         with self._connection() as con:
             con.execute("BEGIN")

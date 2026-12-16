@@ -150,7 +150,7 @@ def superseded_by_user(tid: str, msg: Message, req_at: str) -> bool:
         for index, m in enumerate(mine):
             if m is msg or (msg.get("id") and msg["id"] == m.get("id")):
                 return any(not later.get("review") for later in mine[index + 1:])
-        return any(m["at"] >= req_at and not m.get("by_orch") and not m.get("review") for m in mine)
+        return any(m["at"] >= req_at and m.get("principal") == "user" and not m.get("review") for m in mine)
 
 
 def wait_unless_superseded(tid: str, msg: Message, req_at: str, secs: float) -> bool:

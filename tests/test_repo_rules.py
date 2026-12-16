@@ -449,7 +449,7 @@ class Api(File):
     ASKED = "you may merge green pull requests in osnova-gmbh/board with the admin bypass"
 
     def user_says(self, text, **kw):
-        store.state["messages"].append({"id": f"m{len(store.state['messages'])}", "thread": "ORCH", "text": text,
+        store.state["messages"].append({"principal": "user", "id": f"m{len(store.state['messages'])}", "thread": "ORCH", "text": text,
                                         "state": "sent", **kw})
 
     def own(self):

@@ -36,7 +36,7 @@ class WaitingRoundHTTP(unittest.TestCase):
             "S": {**base, "id": "S", "startWhen": {"text": "later"}},
             "N": {**base, "id": "N"},
             "D": {**base, "id": "D", "status": "done"},
-        }, "messages": [{"id": "closed-answer", "thread": "D", "state": "answered", "at": now,
+        }, "messages": [{"principal": "user", "id": "closed-answer", "thread": "D", "state": "answered", "at": now,
                           "answeredAt": now, "answer": "closed just now"}], "permissions": []})
         store.procs.clear()
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), web.H)

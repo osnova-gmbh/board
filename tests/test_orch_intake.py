@@ -28,8 +28,14 @@ assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
+    def _agent(self):
+        return "" if self.headers.get("Cookie") else None
+
     def __init__(self, path, body, user=True):
-        raw = json.dumps(body).encode()
+        raw = json.dumps({"via": "typed", **body}).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
                         "Host": f"127.0.0.1:{config.PORT}"}
@@ -112,7 +118,7 @@ class Base(unittest.TestCase):
         return [r for r in rows if r.get("decision") == name]
 
     def queue(self, text, age=30, **flags):
-        m = {"id": f"m{len(store.state['messages'])}", "thread": "ORCH", "text": text, "at": ago(age), "state": "queued", **flags}
+        m = {"principal": "agent:unknown" if flags.get("from_agent") else "user", "id": f"m{len(store.state['messages'])}", "thread": "ORCH", "text": text, "at": ago(age), "state": "queued", **flags}
         with store.lock:
             store.state["messages"].append(m)
         return m

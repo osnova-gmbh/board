@@ -50,7 +50,7 @@ def test_only_same_item_is_merged(prefix):
 
 def test_streak_resets_on_same_second_user_turn():
     msgs = store.state["messages"]
-    first = {"thread": "T1", "id": "u1", "at": store.now()}
+    first = {"principal": "user", "thread": "T1", "id": "u1", "at": store.now()}
     msgs.append(first)
     before = {"thread": "T1", "decision": "continue"}
     store.log_decision(before)

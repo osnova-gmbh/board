@@ -122,7 +122,7 @@ def _message_of(tid: str) -> dict[str, Any]:
             m.pop(k, None)
         m["state"] = "running"
     if m is None:
-        m = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": ADOPTED_TEXT, "at": store.now(), "state": "running",
+        m = {"id": uuid.uuid4().hex[:10], "thread": tid, "principal": "board", "text": ADOPTED_TEXT, "at": store.now(), "state": "running",
              "startedAt": store.now(), "auto": True, "adopted": True}
         store.state["messages"].append(m)
     m.setdefault("live", "")

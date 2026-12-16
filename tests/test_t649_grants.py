@@ -24,7 +24,7 @@ SEND = "Email the customer"
 @pytest.mark.parametrize("text", [QUOTE, QUOTE + " and email the customer.", QUOTE + ". Email the customer."])
 def test_unrelated_span_does_not_authorize_email_even_when_message_names_email(text):
     thread = {"id": "T1"}
-    messages = [{"id": "m1", "thread": "T1", "text": text}]
+    messages = [{"principal": "user", "id": "m1", "thread": "T1", "text": text}]
     assert grants.user_said(thread, ["real-people"], QUOTE, messages) == []
     assert thread == {"id": "T1"}
     thread["goAheads"] = {"user": {"real-people": {"why": grants.SAID + QUOTE}}}
@@ -35,7 +35,7 @@ def test_unrelated_span_does_not_authorize_email_even_when_message_names_email(t
 def test_preview_isolated_and_commit_rechecks_refusal():
     thread = {"id": "T1"}
     grants.card_allowed(thread, ["merge-pr"], "r1")
-    messages = [{"id": "m1", "thread": "T1", "text": SEND}]
+    messages = [{"principal": "user", "id": "m1", "thread": "T1", "text": SEND}]
     preview, classes = grants.preview_said(thread, ["real-people", "production"], SEND, messages)
     assert classes == ["real-people"]
     assert grants.for_next(preview)["real-people"] == "user"

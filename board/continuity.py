@@ -456,7 +456,7 @@ def record_turn(tid: str, msg: Message, engine: str, run: str) -> None:
     answered, on which engine), so any engine can continue the thread from it."""
     if msg.get("state") not in ("answered", "failed") or msg.get("review"):
         return
-    who = "board" if msg.get("by_orch") or msg.get("auto") else "agent" if msg.get("from_agent") else "user"
+    who = msg.get("principal") or "unknown"
     row = {"at": store.now(), "run": run, "engine": engine, "who": who, "message": str(msg.get("text") or "")[:4000],
            "answer": str(msg.get("answer") or "")[-6000:], "state": msg.get("state"),
            **({"account": msg.get("account") or "limit"} if msg.get("account") or msg.get("limit") else {})}
@@ -489,7 +489,7 @@ def transcript(tid: str, n: int = TURNS) -> list[dict[str, Any]]:
 def history(tid: str) -> str:
     """The condensed history the next engine gets: the user's own messages in full (the newest 12), then the last
     turns of the transcript, whatever engine ran them."""
-    mine = [m for m in store.state.get("messages") or [] if m.get("thread") == tid and not m.get("by_orch")
+    mine = [m for m in store.state.get("messages") or [] if m.get("thread") == tid and m.get("principal") == "user"
             and not m.get("from_agent") and not m.get("auto") and not m.get("review") and m.get("state") != "deleted"]
     parts = []
     if mine:

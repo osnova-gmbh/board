@@ -20,11 +20,13 @@ def test_rejected_then_recovered(tmp_path):
 
 
 def post(server, path, **body):
-    from board import config, web
+    from board import config
     host = f"127.0.0.1:{config.PORT}"
     connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+    if path == "/api/send":
+        body["via"] = "typed"
     connection.request("POST", path, json.dumps({"thread": "T886", **body}),
-                       {"Host": host, "Origin": "http://" + host, "Cookie": f"{web.COOKIE}={config.SESSION}",
+                       {"Host": host, "Authorization": "Bearer " + os.environ["BOARD_MOBILE_BEARER_TOKEN"],
                         "Content-Type": "application/json"})
     response = connection.getresponse()
     result = response.status, json.loads(response.read())
@@ -35,6 +37,7 @@ def post(server, path, **body):
 def exercise(phase):
     sys.path.insert(0, str(ROOT))
     from board import cloudturns, config, decisions, delivery, runs, store, web
+    os.environ["BOARD_MOBILE_BEARER_TOKEN"] = os.urandom(24).hex()
     tid = "T886"
     if phase == "historical":
         historical()
@@ -54,7 +57,7 @@ def exercise(phase):
             status, body = post(server, "/api/send", text=TEXT, request_id="first")
             assert status == 200, body
             msg = store.state["messages"][-1]
-            assert msg["id"] == body["id"]
+            assert msg["id"] == body["id"] and msg["principal"] == "user"
             cloudturns.receipt(path, message=msg["id"], status="refused-active")
             t.update(run="running", log=str(config.LOGS / "T886-r1.jsonl"))
             msg["state"] = "running"
@@ -64,6 +67,7 @@ def exercise(phase):
             assert msg["state"] == "queued" and "answer" not in msg, msg
             assert t["needs"] == delivery.WAIT
             assert post(server, "/api/continue")[0] == 200
+            assert store.state["messages"][-1]["principal"] == "board"
             assert post(server, "/api/send", text="second", request_id="second")[0] == 200
             store.flush()
         else:
@@ -104,8 +108,9 @@ def historical():
     for tid, status in (("T623", "done"), ("T640", "working"), ("T722", "done")):
         store.state["threads"][tid] = dict(id=tid, status=status, complete=True)
         store.state["messages"].extend([
-            dict(thread=tid, id=tid + "-5580", state="failed", text=TEXT, answer="thread/resume failed"),
-            dict(thread=tid, id=tid + "-5633", state="answered", text=TEXT if tid == "T722" else "continue", answer="done")])
+            dict(thread=tid, id=tid + "-5580", state="failed", principal="user", text=TEXT, answer="thread/resume failed"),
+            dict(thread=tid, id=tid + "-5633", state="answered", principal="user" if tid == "T722" else "board",
+                 text=TEXT if tid == "T722" else "continue", answer="done")])
     store.save_and_push()
     delivery.backfill()
     delivery.backfill()
@@ -154,7 +159,7 @@ def historical():
     tid = "T723"
     t = store.state["threads"][tid] = dict(id=tid, cloud=True, cloudProvider="codex", engine="codex",
                                            cloudSid="native", runId="r3", cwd=str(config.DATA), status="working")
-    msg = dict(thread=tid, id="third", text=TEXT, state="queued", remoteWait=1, deliveryId="third")
+    msg = dict(thread=tid, id="third", principal="user", text=TEXT, state="queued", remoteWait=1, deliveryId="third")
     store.state["messages"].append(msg)
     path = cloudturns.guard(tid)
     cloudturns.claim(dict(thread=tid, run="r3", message="third", request_guard=str(path), session="native"))

@@ -25,6 +25,12 @@ from test_index_ui import NODE, PAGE, func, const, HTML       # the page's real 
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
+    def _agent(self):
+        return ""
+
     def __init__(self, path, body, user=True):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
@@ -381,8 +387,8 @@ setTimeout(()=>{ f.onsubmit(ev); console.log(JSON.stringify({during,after:posts.
         def body(fields):
             return node(func("newThreadBody") + f"console.log(JSON.stringify(newThreadBody({json.dumps(fields)})));")
         self.assertEqual(body({"cwd": " C:/work/app ", "first_message": " Do it. "}),
-                         {"cwd": "C:/work/app", "first_message": "Do it."})
-        self.assertEqual(body({"cwd": "  ", "first_message": "Do it."}), {"first_message": "Do it."},
+                         {"via": "typed", "cwd": "C:/work/app", "first_message": "Do it."})
+        self.assertEqual(body({"cwd": "  ", "first_message": "Do it."}), {"via": "typed", "first_message": "Do it."},
                          "no folder: the board picks the most recent one")
 
     def test_the_folder_list(self):
