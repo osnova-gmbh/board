@@ -285,13 +285,16 @@ def _apply_history(tid, info, record, data, ready=None):
         if cloudturns.guard_version(path) != info["version"] or t.get("hold") or tid in store.procs or t.get("run") == "running":
             return
         if reconcile_only:
-            if cloudturns.has_guard(path) and not cloudturns.reconcile_pre_receipt(tid, info["run"], turn_id=pre_turn_id):
+            if cloudturns.has_guard(path) and not cloudturns.reconcile_pre_receipt(
+                tid, info["run"], turn_id=pre_turn_id, expected_version=str(info.get("version") or "")
+            ):
                 return
             store.log_decision({"thread": tid, "decision": "cloud-pre-receipt-reconciled", "run": info["run"], "turn": pre_turn_id})
             store.save_and_push()
             return
         if cloudturns.has_guard(path):
-            cloudturns.completed(path)
+            cloudturns.completed(
+                path, expected_run=info["run"], expected_version=str(info.get("version") or "") or None)
         if msg is not None:
             cloudmerge.handle(tid, msg)
         extra = {"pre_receipt": True, "turn": pre_turn_id} if pre_turn_id else {}

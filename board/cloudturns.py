@@ -13,7 +13,6 @@ import re
 import sys
 import time
 from typing import Any, TypeGuard
-import uuid
 
 from . import config, db as board_db
 
@@ -209,26 +208,55 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
             released_file = archive / "released.json"
             archive_rec: dict[str, Any] = {}
             rel: dict[str, Any] = {}
-            try:
-                if audit_file.is_file() and not _linked(audit_file):
-                    parsed = json.loads(audit_file.read_text(encoding="utf-8"))
+            audit_malformed = False
+            audit_raw = ""
+            audit_linked = False
+            released_exists = False
+            released_malformed = False
+            released_linked = False
+            if audit_file.is_symlink() or (audit_file.exists() and _linked(audit_file)):
+                audit_linked = True
+            elif audit_file.is_file():
+                try:
+                    audit_raw = audit_file.read_text(encoding="utf-8", errors="replace")
+                    parsed = json.loads(audit_raw)
                     if isinstance(parsed, dict):
                         archive_rec = parsed
-                if released_file.is_file() and not _linked(released_file):
+                    else:
+                        audit_malformed = True
+                except (OSError, ValueError):
+                    audit_malformed = True
+            if released_file.is_symlink() or (released_file.exists() and _linked(released_file)):
+                released_linked = True
+            elif released_file.is_file():
+                released_exists = True
+                try:
                     parsed_rel = json.loads(released_file.read_text(encoding="utf-8"))
                     if isinstance(parsed_rel, dict):
                         rel = parsed_rel
-            except (OSError, ValueError):
-                continue
-            if not archive_rec and not rel:
+                    else:
+                        released_malformed = True
+                except (OSError, ValueError):
+                    released_malformed = True
+            if not archive_rec and not rel and not released_exists:
                 continue
             th = archive.name.split("-", 1)[0]
-            stamp = _mtime_iso(released_file if released_file.is_file() else audit_file)
-            released_at = str(rel.get("at") or stamp) if rel else None
+            stamp = _mtime_iso(released_file if released_exists else audit_file)
+            released_at = str(rel.get("at") or stamp) if released_exists else None
             state = str(archive_rec.get("status") or ("abandoned" if released_at else "abandoning"))
             if released_at and state == "abandoning":
                 state = "abandoned"
-            merged = {**rel, **archive_rec} if archive_rec else dict(rel)
+            merged: dict[str, Any] = {**rel, **archive_rec} if archive_rec else dict(rel)
+            if audit_malformed:
+                merged.setdefault("status", state)
+                merged["audit_malformed"] = True
+                if audit_raw:
+                    merged["damaged_audit"] = audit_raw
+            if released_malformed:
+                merged.setdefault("status", state)
+                merged["released_malformed"] = True
+            if released_at:
+                merged.setdefault("at", released_at)
             run_id = str(merged.get("run") or "")
             tid = str(merged.get("thread") or "")
             rows_to_add: list[dict[str, Any]] = [{
@@ -252,29 +280,30 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
             safe = repository.import_legacy_cloud_runs(rows_to_add)
             if not safe or not safe[0]:
                 continue
-            migrated += 1
             payloads: list[pathlib.Path] = []
-            can_clean = True
-            for entry in archive.iterdir():
-                if _linked(entry):
-                    can_clean = False
-                    break
-                if entry.is_dir():
-                    if entry.name != "guard":
+            can_clean = not (audit_malformed or released_malformed or audit_linked or released_linked)
+            if can_clean:
+                for entry in archive.iterdir():
+                    if _linked(entry):
                         can_clean = False
                         break
-                    for child in entry.iterdir():
-                        if _linked(child) or not child.is_file() or child.name not in ("request.json", "request.tmp"):
+                    if entry.is_dir():
+                        if entry.name != "guard":
                             can_clean = False
                             break
-                        payloads.append(child)
-                elif entry.is_file() and (entry.name in ("request.json", "released.json")
-                                          or re.fullmatch(r"damaged-[0-9]+\.json", entry.name)):
-                    payloads.append(entry)
-                else:
-                    can_clean = False
-                    break
+                        for child in entry.iterdir():
+                            if _linked(child) or not child.is_file() or child.name not in ("request.json", "request.tmp"):
+                                can_clean = False
+                                break
+                            payloads.append(child)
+                    elif entry.is_file() and (entry.name in ("request.json", "released.json")
+                                              or re.fullmatch(r"damaged-[0-9]+\.json", entry.name)):
+                        payloads.append(entry)
+                    else:
+                        can_clean = False
+                        break
             if can_clean:
+                migrated += 1
                 for p in payloads:
                     p.unlink(missing_ok=True)
                 try:
@@ -292,11 +321,13 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
         if any(_linked(c) or c.is_dir() for c in children):
             continue  # unsafe guard contents: leave in place so guard_version fails closed
         req_file = entry / "request.json"
+        rel_file = entry / "released.json"
         stamp = _mtime_iso(req_file if req_file.is_file() else entry)
         tid = ""
         run_id = ""
         message_id = ""
         provider = "codex"
+        parsed_req: dict[str, Any] | None = None
         if req_file.is_file():
             try:
                 raw = req_file.read_text(encoding="utf-8", errors="replace")
@@ -307,6 +338,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
             except ValueError:
                 parsed = None
             if isinstance(parsed, dict) and parsed:
+                parsed_req = parsed
                 tid = str(parsed.get("thread") or "")
                 run_id = str(parsed.get("run") or "")
                 message_id = str(parsed.get("message") or "")
@@ -316,16 +348,55 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                 payload_json = raw
         else:
             payload_json = ""
+        # Legacy delivery.dismiss/resolve wrote released.json inside the guard dir right before rename.
+        if rel_file.is_file() and not _linked(rel_file):
+            rel_rec: dict[str, Any] | None = None
+            try:
+                parsed_rel = json.loads(rel_file.read_text(encoding="utf-8"))
+                if isinstance(parsed_rel, dict):
+                    rel_rec = parsed_rel
+            except (OSError, ValueError):
+                rel_rec = None
+            if rel_rec and isinstance(rel_rec.get("at"), str) and rel_rec["at"].strip():
+                rel_run = str(rel_rec.get("run") or "")
+                rel_reason = str(rel_rec.get("reason") or "")
+                matches_release = (
+                    rel_reason == "user-done"
+                    or (bool(rel_run) and (not run_id or rel_run == run_id))
+                )
+                if matches_release:
+                    eff_run = run_id or rel_run or "done"
+                    rel_state = "dismissed" if rel_reason == "user-done" else "released"
+                    rel_at = str(rel_rec["at"])
+                    merged_rel = {**(parsed_req or {}), **rel_rec, "run": eff_run, "status": rel_state}
+                    rel_row = {
+                        "id": f"run:{entry.name}-{_hash(eff_run)}", "thread_id": tid, "thread_hash": entry.name,
+                        "run_id": eff_run, "message_id": message_id, "kind": "run", "state": rel_state,
+                        "provider": provider, "created_at": stamp, "updated_at": rel_at, "released_at": rel_at,
+                        "payload_json": board_db.canonical(merged_rel),
+                    }
+                    safe_rel = repository.import_legacy_cloud_runs([rel_row])
+                    if safe_rel and safe_rel[0] and all(
+                        c.is_file() and c.name in ("request.json", "request.tmp", "released.json") for c in children
+                    ):
+                        migrated += 1
+                        for c in children:
+                            c.unlink(missing_ok=True)
+                        try:
+                            entry.rmdir()
+                        except OSError:
+                            pass
+                    continue
         row = {
-            "id": f"guard:{entry.name}:{uuid.uuid4().hex}", "thread_id": tid, "thread_hash": entry.name,
+            "id": f"guard-legacy:{entry.name}:{_hash(payload_json)[:16]}", "thread_id": tid, "thread_hash": entry.name,
             "run_id": run_id, "message_id": message_id, "kind": "guard", "state": "active",
             "provider": provider, "created_at": stamp, "updated_at": stamp, "released_at": None,
             "payload_json": payload_json,
         }
         safe = repository.import_legacy_cloud_runs([row])
         if safe and safe[0]:
-            migrated += 1
             if all(c.is_file() and c.name in ("request.json", "request.tmp") for c in children):
+                migrated += 1
                 for c in children:
                     c.unlink(missing_ok=True)
                 try:
@@ -635,15 +706,19 @@ def release_guard(
     state: str,
     reason: str,
     audit_extra: dict[str, Any] | None = None,
+    expected_run: str | None = None,
+    expected_version: str | None = None,
 ) -> bool:
     """Atomically release an active cloud guard in board.db and record its retired run receipt."""
     path = guard(tid)
     _ensure_migrated(path)
     return _store_for(path).release_cloud_guard(
-        tid, path.name, run_id, _hash(run_id), state=state, reason=reason, audit_extra=audit_extra)
+        tid, path.name, run_id, _hash(run_id),
+        state=state, reason=reason, audit_extra=audit_extra,
+        expected_run=expected_run, expected_version=expected_version)
 
 
-def reconcile_pre_receipt(tid: str, expected_run: str, turn_id: str = "") -> bool:
+def reconcile_pre_receipt(tid: str, expected_run: str, turn_id: str = "", expected_version: str = "") -> bool:
     """Retire a pre-receipt guard after --board-observe confirmed every remote turn is completed (not inProgress),
     without forcing the thread into hold."""
     path = guard(tid)
@@ -655,7 +730,8 @@ def reconcile_pre_receipt(tid: str, expected_run: str, turn_id: str = "") -> boo
         return _store_for(path).release_cloud_guard(
             tid, path.name, expected_run, _hash(expected_run),
             state="reconciled", reason="pre-receipt-completed",
-            audit_extra=audit_extra, require_pre_receipt=True, expected_run=expected_run)
+            audit_extra=audit_extra, require_pre_receipt=True,
+            expected_run=expected_run, expected_version=expected_version or None)
     except (OSError, ValueError):
         return False
 
@@ -673,7 +749,11 @@ def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
     message_id = str(cfg.get("message") or "")
     if path.exists():
         raise FileExistsError("unsafe legacy guard blocks submission")
-    if _legacy_index_broken(data_dir) or collected(path, message_id).exists():
+    if (
+        _legacy_index_broken(data_dir)
+        or (message_id and collected(path, message_id).exists())
+        or (run_id and retired(path, run_id))
+    ):
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     record: dict[str, Any] = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
     watcher_started = peers.started(os.getpid())
@@ -691,12 +771,18 @@ def receipt(path: pathlib.Path | None, **facts: Any) -> None:
     _store_for(path).update_cloud_guard(path.name, facts)
 
 
-def completed(path: pathlib.Path | None) -> None:
+def completed(
+    path: pathlib.Path | None,
+    *,
+    expected_run: str | None = None,
+    expected_version: str | None = None,
+) -> None:
     if path is None:
         return
     # Called only by the owning relay after its matching native exec completed and exited.
     _ensure_migrated(path)
-    _store_for(path).complete_cloud_guard(path.name)
+    _store_for(path).complete_cloud_guard(
+        path.name, expected_run=expected_run, expected_version=expected_version)
 
 
 def seen(path: pathlib.Path, message: str) -> bool:
@@ -709,11 +795,19 @@ def seen(path: pathlib.Path, message: str) -> bool:
 
 
 def retired(path: pathlib.Path, run: str) -> bool:
+    if not run:
+        return False
     _ensure_migrated(path)
     if _store_for(path).cloud_run_retired(path.name, _hash(run)):
         return True
     archive = abandoned_run(path, run)
-    return (archive / "released.json").exists()
+    rel = archive / "released.json"
+    return (
+        archive.is_symlink()
+        or (archive.exists() and _linked(archive))
+        or rel.is_symlink()
+        or rel.exists()
+    )
 
 
 def compact(now: float | None = None) -> int:
