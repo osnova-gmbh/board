@@ -70,13 +70,13 @@ def test_unchanged_snapshot_does_not_rewrite_finished_rows(tmp_path):
 
 
 @pytest.mark.parametrize("field,value", [("text", "replacement request"), ("answer", "replacement report"),
-                                        ("state", "queued"), ("thread", "U"), ("unknown", {"changed": True})])
+                                        ("state", "queued"), ("thread", "U"), ("unknown", {"changed": True}), ("unknown", 1)])
 @pytest.mark.parametrize("finished", ["answered", "failed", "stopped", "deleted"])
 def test_finished_content_rejected_atomically_across_process_restart(tmp_path, field, value, finished):
     path = tmp_path / "board.db"
     original = {"threads": {"T": {"title": "before"}, "U": {}},
                 "messages": [{"id": "m", "thread": "T", "state": finished,
-                              "answeredAt": "2026-01-01T00:00:00Z", "text": "request", "answer": "report", "unknown": None}],
+                              "answeredAt": "2026-01-01T00:00:00Z", "text": "request", "answer": "report", "unknown": True}],
                 "permissions": [], "ciWatch": {"before": True}}
     store = SqliteBoardStore(path)
     store.write_state(original)

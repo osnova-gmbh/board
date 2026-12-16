@@ -235,7 +235,7 @@ class SqliteBoardStore:
                         message_order.append(rid)
                         message_metadata[rid] = {k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}
                         if rid in old and message_finished(previous := json.loads(old[rid][1])):
-                            if message_content(previous) != message_content(item):
+                            if canonical(message_content(previous)) != canonical(message_content(item)):
                                 raise FinishedMessageConflict(f"Finished message {item.get('id', rid)} cannot be changed")
                             continue  # order and presentation never rewrite a finished row
                     if rid in old and old[rid] == (seq, body, tid):
