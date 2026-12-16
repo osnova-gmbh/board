@@ -21,8 +21,12 @@ ENV_SHAPE = re.compile(r"env_[A-Za-z0-9]{8,64}")  # a cloud environment id; a th
 # Skill plugins a cloud thread may ask for ("skills": ["core"]). Claude Code loads plugins only when a session starts,
 # so they must come with the cloud environment: a plugin installed inside the session stays an "Unknown skill"
 # (Dec 2026: every run of the skills experiment). A thread that asks for one is checked before its task is sent.
-SKILLS = ("core",)
+SKILLS = ("core", "board")
 SKILL_CHECK = "core:review-work"
+SKILL_PLUGINS: dict[str, dict[str, str]] = {
+    "core": {"marketplace": "core-skillplane", "check": SKILL_CHECK, "env": "BOARD_CORE_PLUGIN"},
+    "board": {"marketplace": "board-skills", "check": "board:audit-board", "env": "BOARD_BOARD_PLUGIN"},
+}
 # the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
 KEYS = ("cloud", "cloudProvider", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
         "cloudSessionEnv", "cloudToolEvents", "cloudSessionSkills", "cloudEffort")
@@ -119,15 +123,13 @@ def _inside(path: str, base: pathlib.Path) -> bool:
 
 def needs_this_pc(cwd: str, engine: str) -> str:
     """Why a new thread must stay on this PC, or '' when its native subscription cloud can do it: an unsupported
-    remote interface, the board's own live folder or its data, or a folder with no GitHub remote the
+    remote interface, the board's own data, or a folder with no GitHub remote the
     cloud can clone (the cloud session gets only that repository, never the PC's files)."""
     actual = engine_of({"engine": engine})
     if actual not in (CLAUDE, CODEX, ANTIGRAVITY):
         return f"the board has no subscription cloud runner for {engine}"
     if _inside(cwd, config.DATA):
         return "its folder is the board's data on this PC"
-    if _inside(cwd, config.HERE):
-        return "its folder is the board's live folder on this PC"
     if not github_url(_git(cwd, "remote", "get-url", "origin")):
         return (f"its folder {pathlib.Path(cwd).name or cwd} is no git repository with a GitHub remote the cloud can "
                 "clone")
@@ -357,23 +359,38 @@ def session(t: dict[str, Any]) -> str:
     return str(t.get("cloudSid") or "") if same else ""
 
 
+def plugin_env(name: str = "core") -> str:
+    """Environment variable that pins the local copy of skill plugin `name`."""
+    return (SKILL_PLUGINS.get(name) or SKILL_PLUGINS["core"])["env"]
+
+
 def plugin_dirs(name: str = "core") -> list[pathlib.Path]:
-    """Local copies of the skill plugin a cloud environment has preinstalled, the one to trust first: BOARD_CORE_PLUGIN
-    alone when set (the plugin's own folder, holding skills/: pin it to the environment's version), else every version
-    Claude Code installed on this PC from the core-skillplane marketplace, newest first. The environment may hold an
-    older or newer version than this PC's newest, so the check accepts the sentence of any of them."""
-    own = os.environ.get("BOARD_CORE_PLUGIN", "").strip()
+    """Local copies of the skill plugin a cloud environment has preinstalled, the one to trust first: its env override
+    (BOARD_CORE_PLUGIN / BOARD_BOARD_PLUGIN) alone when set, else every version Claude Code installed on this PC from
+    the plugin's marketplace (core-skillplane / board-skills), newest first (plus the bundled repo plugin for board).
+    The environment may hold an older or newer version than this PC's newest, so the check accepts the sentence of any."""
+    meta = SKILL_PLUGINS.get(name)
+    if not meta:
+        return []
+    own = os.environ.get(meta["env"], "").strip()
     if own:
         return [pathlib.Path(own).expanduser()]
-    base = pathlib.Path(os.getenv("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude") / "plugins" / "cache" / "core-skillplane" / name
+    base = (pathlib.Path(os.getenv("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude")
+            / "plugins" / "cache" / meta["marketplace"] / name)
     try:
         versions = [p for p in base.iterdir() if (p / "skills").is_dir()]
     except OSError:
-        return []
+        versions = []
 
     def order(p: pathlib.Path) -> tuple[int, ...]:
         return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.-]", p.name))
-    return sorted(versions, key=order, reverse=True)
+
+    out = sorted(versions, key=order, reverse=True)
+    if name == "board":
+        bundled = config.HERE / "board-skills" / "plugins" / "board"
+        if (bundled / "skills").is_dir() and bundled not in out:
+            out.append(bundled)
+    return out
 
 
 def first_sentence(skill_md: str) -> str:
@@ -390,17 +407,21 @@ def skill_check(t: dict[str, Any]) -> dict[str, Any] | None:
     must hold ("expect", from the copy trusted first; "also": the other sentences the local versions have, any of which
     passes). None for a thread that asks for no skills; an empty "expect" when the plugin isn't found here (the runner
     then fails at once: an unchecked session would only follow the SKILL.md files by hand)."""
-    if not t.get("cloudSkills"):
+    requested = [s for s in (t.get("cloudSkills") or []) if s in SKILL_PLUGINS]
+    if not requested:
         return None
+    plugin = requested[0]
+    check_skill = SKILL_PLUGINS[plugin]["check"]
+    skill_dir = check_skill.split(":", 1)[1]
     sentences: list[str] = []
-    for folder in plugin_dirs():
+    for folder in plugin_dirs(plugin):
         try:
-            s = first_sentence((folder / "skills" / SKILL_CHECK.split(":", 1)[1] / "SKILL.md").read_text(encoding="utf-8"))
+            s = first_sentence((folder / "skills" / skill_dir / "SKILL.md").read_text(encoding="utf-8"))
         except (OSError, UnicodeError):
             continue
         if s and s not in sentences:
             sentences.append(s)
-    return {"skill": SKILL_CHECK, "expect": sentences[0] if sentences else "", "also": sentences[1:]}
+    return {"skill": check_skill, "expect": sentences[0] if sentences else "", "also": sentences[1:]}
 
 
 # A cloud turn that ends on a background wait (Monitor, a background command) reads to the board as a finished

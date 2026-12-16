@@ -68,7 +68,7 @@
           <button role="menuitem" data-menu="update" id="menu-update" hidden>update now</button>
           <button role="menuitem" data-menu="stop-all">stop all agents</button>
           <div class="menu-note" id="menu-note" hidden></div>
-          <div class="menu-ver" id="menu-ver"></div>
+          <div class="menu-ver" id="menu-ver" hidden></div>
         </div>
       </div>
     </div>
@@ -89,11 +89,11 @@
 
 <dialog class="who marked" id="who" aria-labelledby="who-h">
   <div class="who-head"><strong id="who-h">Settings</strong><button class="qb" id="who-x" aria-label="close" title="close">✕</button></div>
-  <div class="settings-tabs" role="tablist" aria-label="Settings">
-    <button role="tab" id="tab-runs" aria-controls="settings-runs" aria-selected="true" data-settings-tab="Runs">Runs</button>
-    <button role="tab" id="tab-reviews" aria-controls="settings-reviews" aria-selected="false" data-settings-tab="Reviews">Reviews</button>
-    <button role="tab" id="tab-limits" aria-controls="settings-limits" aria-selected="false" data-settings-tab="Limits &amp; Safety">Limits &amp; Safety</button>
-    <button role="tab" id="tab-decisions" aria-controls="settings-decisions" aria-selected="false" data-settings-tab="Decisions">Decisions</button>
+  <div class="tabs settings-tabs" role="tablist" aria-label="Settings">
+    <button class="tab" role="tab" id="tab-runs" aria-controls="settings-runs" aria-selected="true" data-settings-tab="Runs">Runs</button>
+    <button class="tab" role="tab" id="tab-reviews" aria-controls="settings-reviews" aria-selected="false" data-settings-tab="Reviews">Reviews</button>
+    <button class="tab" role="tab" id="tab-limits" aria-controls="settings-limits" aria-selected="false" data-settings-tab="Limits &amp; Safety">Limits &amp; Safety</button>
+    <button class="tab" role="tab" id="tab-decisions" aria-controls="settings-decisions" aria-selected="false" data-settings-tab="Decisions">Decisions</button>
   </div>
   <div class="settings-content">
     <section id="settings-runs" role="tabpanel" aria-labelledby="tab-runs"></section>

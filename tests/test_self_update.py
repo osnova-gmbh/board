@@ -412,12 +412,15 @@ class MenuLine(unittest.TestCase):
         return subprocess.run([shutil.which("node"), "-e", js], capture_output=True, check=True).stdout.decode("utf-8").strip()
 
     def test_lines(self):
-        self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "current"}), "running abc1234")
-        self.assertEqual(self.line({"running": "abc1234", "folder": "def5678", "state": "current"}),
-                         "running abc1234 · page def5678")
+        self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "current"}), "")
+        self.assertEqual(self.line({"running": "abc1234", "folder": "def5678", "state": "current"}), "")
         self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "ready", "target": "fff0000",
                                     "why": "you are using the page"}),
-                         "running abc1234 · update fff0000 ready: you are using the page")
+                         "update ready: you are using the page")
+        self.assertEqual(self.line({"running": "abc1234", "state": "held", "why": "active threads"}),
+                         "update held: active threads")
+        self.assertEqual(self.line({"running": "abc1234", "state": "off", "why": "disabled"}),
+                         "no self-update: disabled")
 
 
 class OnlyThePage(unittest.TestCase):

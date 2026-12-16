@@ -89,10 +89,7 @@ def spawn(args, cwd, log_path, env, prompt=None, *, codex_config=None):
 
 
 def agent_env(**extra):
-    env = dict(os.environ, **extra)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION", "BOARD_SESSION_FILE"):
-        env.pop(k, None)   # never inherit "I am a child session" markers: they can switch transcript saving off
-    return env
+    return config.clean_env(strip_session=True, **extra)
 
 
 def fail_start(tid, msg, why):
@@ -100,6 +97,8 @@ def fail_start(tid, msg, why):
     with store.lock:
         t = store.state["threads"][tid]
         msg.update(state="failed", answer=f"the run couldn't start: {why}", answeredAt=store.now())
+        if tid == "ORCH":
+            intake.settle_merged(msg)
         t["run"], t["status"], t["needs"], t["updated"] = "idle", "need", f"the run couldn't start: {why}"[:300], store.now()
         if not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]) and \
                 limits.retry_run(tid, t, msg, f"the run couldn't start: {textrules.short(why, 140)}"):
@@ -563,7 +562,7 @@ def usage_limit(log):
     return textrules.usage_limit_at(tail)
 
 
-def pid_alive(pid, started=None):
+def pid_alive(pid: int, started: int | None = None) -> bool:
     """True while process `pid` is still running. When `started` (from peers.started) is given, a PID now held by a
     different process (different start timestamp, e.g. Windows PID reuse) counts as gone."""
     alive = False
@@ -613,7 +612,7 @@ def pid_alive(pid, started=None):
     return True
 
 
-def _pid_alive(pid, started=None):
+def _pid_alive(pid: int, started: int | None = None) -> bool:
     """Call pid_alive with started when available, staying compatible with 1-arg test stubs."""
     if started is not None:
         try:
@@ -1075,6 +1074,12 @@ SANDBOX_HELP = ("Codex cannot start commands because the Windows app runtime pro
                 "Restart or repair the local Codex app and its sandbox service, then continue, or switch to cloud after pushing your changes.")
 
 
+SANDBOX_PHRASES = (
+    "app runtime provisioning service is unavailable",
+    "registered core launch requires an installed app",
+)
+
+
 def sandbox_failure(ev):
     kind = ev.get("type")
     error = ev.get("error")
@@ -1085,7 +1090,8 @@ def sandbox_failure(ev):
         error = item.get("aggregated_output") or item.get("aggregatedOutput")
     elif kind not in ("error", "turn.failed", "turn.completed"):
         return False
-    return "app runtime provisioning service is unavailable" in str(error or ev.get("message")).lower()
+    text = str(error or ev.get("message")).lower()
+    return any(phrase in text for phrase in SANDBOX_PHRASES)
 
 
 def _read_run(
@@ -1209,7 +1215,10 @@ def _read_run(
                 if e.kind == "say":
                     live.append(e.text)
                     if e.data["final"]:
-                        final = e.text                           # Codex: the last message is the answer
+                        if final and e.text and SUMMARY_LINE.search(final) and not SUMMARY_LINE.search(e.text):
+                            final = e.text + "\n\n" + final
+                        else:
+                            final = e.text                   # Codex/Pi/Antigravity: the last message is the answer
                         watch.spoke()
                     if e.data["main"]:
                         replies += watch.text(e.text)
@@ -1928,13 +1937,13 @@ def restart_blockers() -> list[str]:
 _restart_lock = threading.Lock()
 
 
-def restart_board():
+def restart_board(wait_s: float = 10.0):
     with _restart_lock:
         quiet.RESTARTING.set()
         try:
-            if quiet.wait_quiet(10):
-                logging.warning("Restart deferred while board work is in progress")
-                return
+            left = quiet.wait_quiet(wait_s)
+            if left:
+                logging.warning("Restarting after wait timeout (%s)", "; ".join(left))
             _restart_board()  # RESTARTING keeps new work out; never hold store.lock across subprocess I/O
         finally:
             quiet.RESTARTING.clear()
@@ -1949,6 +1958,7 @@ def _restart_board():
         store.flush(isolate_conflicts=True)
     runtime = config.DATA / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
+    config.LOGS.mkdir(parents=True, exist_ok=True)
     # Keep the hidden console policy: DETACHED_PROCESS can make later children flash windows.
     # Request job breakaway below, independently of console/process-group creation.
     flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0
@@ -1956,16 +1966,15 @@ def _restart_board():
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handoff:
             handoff.write(config.SESSION)
-        env = dict(os.environ, BOARD_SESSION_FILE=path)
-        env.pop("BOARD_SESSION", None)
+        env = config.clean_env(strip_session=True)
+        env["BOARD_SESSION_FILE"] = path
         from . import selfupdate
         command = [sys.executable, "-I", str(config.HERE / "server.py")]
         env.pop("BOARD_ROLLBACK_SHA", None)
         if selfupdate.ROLLBACK_SHA:
             env["BOARD_ROLLBACK_SHA"] = selfupdate.ROLLBACK_SHA
             command = selfupdate.supervisor_command()
-        with open(config.DATA / "logs" / "board-server.log", "a", encoding="utf-8") as log:
-            peers.detach_for_restart()
+        with open(config.LOGS / "board-server.log", "a", encoding="utf-8") as log:
             try:
                 subprocess.Popen(command, cwd=str(config.HERE),
                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -1978,6 +1987,11 @@ def _restart_board():
                 subprocess.Popen(command, cwd=str(config.HERE),
                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                  creationflags=flags, close_fds=True, env=env)
+        peers.detach_for_restart()
+        if store.background:
+            store.stop_writer()
+        from . import app
+        app.release_for_restart()
     except Exception:
         pathlib.Path(path).unlink(missing_ok=True)
         raise
@@ -2088,6 +2102,17 @@ def stop_held(t) -> bool:
 def stranded(now_s=None) -> list[tuple[str, dict]]:
     """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
     now_s = time.time() if now_s is None else now_s
+    # Recover any ORCH messages left in "merged" when their lead failed or stopped without settling them.
+    by_id = {m.get("id"): m for m in store.state["messages"]}
+    intake_cur = intake.running() or {}
+    intake_ids = set(intake_cur.get("msgs") or ())
+    for m in store.state["messages"]:
+        if m.get("thread") == "ORCH" and m.get("state") == "merged" and m.get("id") not in intake_ids:
+            lead = by_id.get(m.get("mergedInto"))
+            if not lead or lead.get("state") in ("failed", "stopped", "deleted"):
+                m.update(state="queued")
+                m.pop("mergedInto", None)
+                m.pop("lane", None)
     out = []
     for tid, t in store.state["threads"].items():
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending")                 or t.get("driver") not in ("board", None) or stop_held(t):

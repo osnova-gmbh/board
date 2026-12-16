@@ -400,7 +400,8 @@ body.in-dash .tab[aria-selected="true"]::after{display:none}
 body.in-screens .conversation,body.in-screens .dock{display:none}
 /* the deck gets the panel: the status line goes while the cards show (each card says its own); the keys stay and act
    on the thread of the card in view */
-body.in-screens #p-sub{display:none}
+body.in-screens #p-sub:not(.error){display:none}
+body.in-screens #p-sub.error{overflow-wrap:anywhere;max-height:25%;overflow:auto}
 body.in-screens .brand{margin-bottom:8px}
 .screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px}
 .screens[hidden]{display:none}
@@ -576,36 +577,37 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .screen .fu-list{margin:4px 0 2px;padding-left:20px}.screen .fu-list li{margin:5px 0}
 .grants{font-size:.85em;opacity:.7}
 
-/* Option A settings sheet: warm editorial surfaces, four stable tabs. */
-#who {width:min(900px, calc(100vw - 32px)); max-height:90dvh; padding:24px; background:#faf9f5; color:#181a18;}
-.settings-tabs {display:flex; gap:4px; border-bottom:1px solid #d8d8cd; margin:16px 0;}
-.settings-tabs button {flex:1; padding:12px 6px; border:0; background:transparent; color:#181a18; font:inherit; cursor:pointer;}
-.settings-tabs [aria-selected="true"] {color:#2f4f3e; box-shadow:inset 0 -3px #2f4f3e; font-weight:600;}
+/* Option A settings sheet: reuses toolbar .tabs/.tab component and Board CSS theme variables. */
+#who {width:min(900px, calc(100vw - 32px)); max-height:90dvh; padding:24px; background:var(--paper); color:var(--ink);}
+.settings-tabs {flex:none; border-bottom:1px solid var(--rule); margin:14px 0 12px; padding-bottom:3px;}
 .settings-content {overflow:auto; min-height:0; padding:0 4px;}
 #who .who-body {overflow:visible;}
-.settings-field {display:grid; grid-template-columns:1fr 1.1fr; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid #e6e3d9;}
-.settings-field input,.settings-field select,.settings-field textarea,#settings-paths input {box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid #d4d1c6; border-radius:4px; background:#fffefa; color:#181a18; font:inherit;}
-.settings-field input[type="checkbox"] {width:18px; height:18px; padding:0; justify-self:start; accent-color:#2f4f3e; cursor:pointer;}
+.settings-field {display:grid; grid-template-columns:1fr 1.1fr; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid var(--row);}
+.settings-field input,.settings-field select,.settings-field textarea,#settings-paths input {box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid var(--btn-line); border-radius:4px; background:var(--field); color:var(--ink); font:inherit;}
+.settings-field input[type="checkbox"] {width:18px; height:18px; padding:0; justify-self:start; accent-color:var(--green); cursor:pointer;}
 .decisions-presets {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:4px 0 16px;}
-.decisions-preset {text-align:left; background:#f3f1ea; color:#181a18; border:1px solid #d4d1c6; border-radius:6px; padding:12px 14px; font:inherit; font-size:12px; line-height:1.45; cursor:pointer; min-width:0;}
-.decisions-preset:hover {background:#eae6dc;}
+.decisions-preset {text-align:left; background:var(--btn); color:var(--ink); border:1px solid var(--btn-line); border-radius:6px; padding:12px 14px; font:inherit; font-size:12px; line-height:1.45; cursor:pointer; min-width:0;}
+.decisions-preset:hover {background:var(--btn-hover);}
 .decisions-preset b {display:block; font-size:14px; font-weight:600; margin-bottom:4px;}
 .decisions-preset span {display:block; opacity:.85;}
-.decisions-preset[aria-pressed="true"] {background:#2f4f3e; border-color:#2f4f3e; color:#faf9f5;}
+.decisions-preset[aria-pressed="true"] {background:var(--green); border-color:var(--green); color:var(--paper);}
 .decisions-preset[aria-pressed="true"] span {opacity:.92;}
-.settings-card {background:#f3f1ea; padding:18px; border-radius:6px; margin:16px 0;}
+.settings-card {background:var(--field); border:1px solid var(--line); padding:18px; border-radius:6px; margin:16px 0;}
 .settings-card h3 {margin-top:0; font-family:Newsreader,serif; font-size:23px; font-weight:500;}
 .settings-card p,.settings-reviews p {line-height:1.55;}
-.usage-engine {display:grid; gap:4px; padding:10px 0; border-bottom:1px solid #dedacf;}
-.usage-engine small {color:#64675e;}
-.settings-footer {display:flex; justify-content:space-between; gap:12px; align-items:center; padding-top:16px;}
-.settings-footer .button {background:#2f4f3e;color:#faf9f5;}
+.usage-engine {display:grid; gap:4px; padding:10px 0; border-bottom:1px solid var(--line);}
+.usage-engine small {color:var(--muted);}
+.settings-footer {display:flex; justify-content:space-between; gap:12px; align-items:center; padding-top:16px; border-top:1px solid var(--line); margin-top:8px;}
+.settings-footer .button {flex:none; white-space:nowrap; background:var(--green); border-color:var(--green-dark); color:var(--paper);}
+.settings-footer .button:hover {background:var(--green-dark);}
 .settings-route {display:flex; align-items:center; gap:8px; margin:6px 0;}
 .settings-route select {width:40%;}
 .rule-chips {display:flex; flex-wrap:wrap; gap:8px; margin:12px 0;}
-.settings-inline {display:flex;gap:8px;}
+.settings-inline {display:flex;gap:8px;align-items:center;margin-top:12px;}
+.settings-inline input {flex:1;width:auto;}
+.settings-inline .button {flex:none;white-space:nowrap;}
 #settings-paths label {display:block;margin:20px 0 8px;}
-@media(max-width:600px) {#who {width:calc(100vw - 16px);padding:16px;max-height:94dvh;} .settings-tabs {gap:0;} .settings-tabs button {font-size:12px;padding:12px 3px;} .settings-field {grid-template-columns:1fr;gap:6px;} .decisions-presets {grid-template-columns:1fr;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
+@media(max-width:600px) {#who {width:calc(100vw - 16px);padding:16px;max-height:94dvh;} .settings-field {grid-template-columns:1fr;gap:6px;} .decisions-presets {grid-template-columns:1fr;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
 /* Only the toolbar's bulk accept is orange (Academy terracotta). It has exactly the size, shape and hover of its
    siblings (stats, new thread): no lift, no shadow. Every per-row, chat and Screens accept stays the standard green
    primary button; .accept-button there is only a marker. */
@@ -771,15 +773,6 @@ html.dark .snooze-menu{border-color:var(--btn-line)}
 html.dark .snooze-menu button:hover,html.dark .snooze-menu button:focus-visible{background:var(--btn-hover)}
 html.dark tr.pinned td:first-child{box-shadow:inset 3px 0 0 var(--btn-line)}
 html.dark dialog.who::backdrop{background:#0009}
-html.dark #who{background:var(--paper);color:var(--ink)}
-html.dark .settings-tabs,html.dark .settings-field,html.dark .usage-engine{border-color:var(--line)}
-html.dark .settings-tabs button{color:var(--ink)}
-html.dark .settings-tabs [aria-selected="true"]{color:var(--green);box-shadow:inset 0 -3px var(--green)}
-html.dark .settings-field input,html.dark .settings-field select,html.dark .settings-field textarea,html.dark #settings-paths input{background:var(--field);color:var(--ink);border-color:var(--btn-line)}
-html.dark .settings-card{background:var(--field)}
-html.dark .usage-engine small{color:var(--muted)}
-html.dark .settings-footer .button{background:var(--green);color:var(--paper)}
-html.dark .settings-footer .button:hover{background:var(--green-dark)}
 html.dark .cmp input[type=date]{background:var(--field);color:var(--ink);border:1px solid var(--btn-line)}
 /* Dark ink on Academy terracotta is over 7:1; white ink on this orange would fail. */
 html.dark #accept-done.accept-button{color:var(--table)}
@@ -788,10 +781,6 @@ html.dark #accept-done.accept-button{color:var(--table)}
    Phones retain Board's existing scrollable filter strip; desktop/phone light palettes are unchanged. */
 @media (min-width:821px) and (max-width:1120px){.toolbar>.tabs{flex-wrap:wrap;overflow-x:visible}}
 
-/* Settings presets and file reader introduced on main while this theme was in review. */
-html.dark .decisions-preset{background:var(--field);color:var(--ink);border-color:var(--btn-line)}
-html.dark .decisions-preset:hover{background:var(--btn-hover)}
-html.dark .decisions-preset[aria-pressed="true"]{background:var(--green);color:var(--paper);border-color:var(--green)}
 html.dark dialog.fv::backdrop{background:#0009}
 
 /* Keep dense Stats comparison tables readable in the evening palette on phones. */
@@ -807,4 +796,3 @@ html.dark .dash-tab th,html.dark .dash-tab td{overflow-wrap:normal}
 html.dark .sc-grid>details{background:var(--paper);color:var(--ink);border-color:var(--line)}
 html.dark .sc-grid strong{color:var(--green)}
 html.dark .sc-grid small{color:var(--muted)}
-html.dark .settings-field input[type="checkbox"]{accent-color:var(--green)}

@@ -100,12 +100,38 @@ def trusted_hooks_option(config=None, environ=None) -> str | None:
     return option
 
 
+SANDBOX_PHRASES = (
+    "app runtime provisioning service is unavailable",
+    "registered core launch requires an installed app",
+)
+STRIPPED_ENV = (
+    "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT",
+    "BOARD_SESSION", "BOARD_SESSION_FILE",
+    "CODEX_WINDOWS_REGISTERED_CORE", "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY",
+    "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID",
+    "CODEX_SESSION_ID", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_WORK_DESKTOP",
+)
+
+
+def _clean_env(base=None) -> dict[str, str]:
+    env = dict(os.environ if base is None else base)
+    for key in STRIPPED_ENV:
+        env.pop(key, None)
+    return env
+
+
+def _sandbox_error_text(text: Any) -> str:
+    low = str(text or "").lower()
+    return next((phrase for phrase in SANDBOX_PHRASES if phrase in low), "")
+
+
 def _probe_hooks(flags, executable, cwd, environment, stop) -> str | None:
     """`codex app-server` ignores --dangerously-bypass-hook-trust: it loads the board's hook (given with -c) as
     "untrusted" and never runs it, so no command of the run would be checked. A short first app-server, started with the
     same hook, lists it with the hash Codex computes; that hash, for the hook of this run only, goes back as
     `-c hooks.state=...` (the same setting Codex saves for a trusted hook, here never saved). None when the list can't
     be read: the run then starts as before and stops at its first command (gate_watch)."""
+    environment = _clean_env(environment)
     probe = subprocess.Popen([executable, "app-server", *[a for a in flags if a != BYPASS]], cwd=cwd, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environment, text=True, encoding="utf-8",
                              errors="replace", bufsize=1, start_new_session=os.name != "nt", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -151,6 +177,7 @@ id_lock = threading.Lock()
 send_lock = threading.Lock()
 closed = threading.Event()
 done = threading.Event()        # the turn (or the compaction) is over, or the app-server went away
+turn_ready = threading.Event()
 state: dict[str, Any] = {"turn": None, "thread": None, "status": None, "error": None}
 
 
@@ -389,8 +416,8 @@ def read_messages():
             key = (p.get("threadId"), p.get("turnId"), p.get("itemId"))
             state.setdefault("patches", {})[key] = p.get("changes")
             continue
-        if m == "error" and "app runtime provisioning service is unavailable" in str(p.get("error")).lower():
-            state["error"] = p["error"]
+        if m == "error" and _sandbox_error_text(p.get("error") or p.get("message")):
+            state["error"] = p.get("error") or p.get("message")
             state["status"] = "failed"
             done.set()
             return
@@ -411,15 +438,15 @@ def read_messages():
                     patches[key] = item.get("changes")
                 else:
                     patches.pop(key, None)
+            it = to_exec_item(item)
+            if it:
+                emit({"type": "item.started" if m == "item/started" else "item.completed", "item": it})
             if item.get("type") == "commandExecution" and item.get("status") == "failed":
-                if "app runtime provisioning service is unavailable" in str(item.get("aggregatedOutput")).lower():
+                if _sandbox_error_text(item.get("aggregatedOutput") or item.get("aggregated_output")):
                     state["error"] = "Windows app runtime provisioning service is unavailable"
                     state["status"] = "failed"
                     done.set()
                     return
-            it = to_exec_item(item)
-            if it:
-                emit({"type": "item.started" if m == "item/started" else "item.completed", "item": it})
         elif m == "thread/tokenUsage/updated":
             # the thread's token usage after a model call: "last" is that call's, "total" the thread's running total
             # (it starts from the earlier turns of a resumed thread). The run's own share is what each update adds.
@@ -440,10 +467,12 @@ def read_messages():
             t = (p.get("turn") or {}).get("id")
             if t:
                 state["turn"] = t
+                turn_ready.set()
         elif m == "turn/completed":
             turn = p.get("turn") or {}
             if not state["turn"] or turn.get("id") == state["turn"]:
                 state["status"], state["error"] = turn.get("status"), turn.get("error")
+                turn_ready.set()
                 done.set()
         elif m == "error":
             emit({"type": "board.note", "text": "codex error: " + json.dumps(p)[:300]})
@@ -456,21 +485,31 @@ def skill_inputs(refs):
 
 def steer_loop():
     while not done.is_set():
+        if not state["turn"]:
+            turn_ready.wait(0.25)
         for f in sorted(steer_dir.glob("*.json")):
+            if not state["turn"] and not done.is_set():
+                break
             try:
                 req = json.loads(f.read_text(encoding="utf-8"))
+                inflight = f.with_suffix(".inflight")
+                f.rename(inflight)
             except Exception as error:
                 logging.getLogger(__name__).warning("steer_loop failed (%s)", type(error).__name__)
                 continue
-            f.rename(f.with_suffix(".taken"))
             try:
-                if not state["turn"]:
+                if done.is_set() or not state["turn"]:
                     raise RuntimeError("no turn is running")
                 request("turn/steer", {"threadId": state["thread"], "expectedTurnId": state["turn"],
                                        "input": [{"type": "text", "text": req["text"]}, *skill_inputs(req.get("skills"))]},
                         timeout=60)
+                inflight.rename(inflight.with_suffix(".taken"))
                 emit({"type": "board.steered", "id": req.get("id"), "ok": True})
             except Exception as e:
+                try:
+                    inflight.rename(inflight.with_suffix(".rejected"))
+                except OSError:
+                    pass
                 emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": str(e)[:200]})
         if stop_file.exists() and state["turn"]:
             try:
@@ -504,9 +543,7 @@ if __name__ == "__main__":
     if cfg.get("args_file"):                        # a test only asks how the app-server would be started
         pathlib.Path(cfg["args_file"]).write_text(json.dumps(args), encoding="utf-8")
         raise SystemExit(0)
-    env = dict(os.environ)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
-        env.pop(k, None)
+    env = _clean_env()
     if any(a.startswith("hooks.") for a in gate):
         _trust = cfg["hook_trust"] if "hook_trust" in cfg else trusted_hooks_option()
         if _trust:
@@ -551,6 +588,7 @@ if __name__ == "__main__":
                                    "input": [{"type": "text", "text": cfg["text"]}, *skill_inputs(cfg.get("skills"))],
                                    "effort": cfg.get("effort", "high")})
         state["turn"] = state["turn"] or (r.get("turn") or {}).get("id")
+        turn_ready.set()
         done.wait()
         if state.get("gate_failed"):
             emit({"type": "turn.failed", "error": state["gate_failed"]})
@@ -561,13 +599,15 @@ if __name__ == "__main__":
         emit({"type": "board.note", "text": f"runner failed: {type(e).__name__}: {str(e)[:300]}"})
         emit({"type": "turn.failed", "error": str(e)[:300]})
     finally:
+        turn_ready.set()
         server_finished.set()
         kill_tree(srv)
         # messages that arrived too late to steer: the board queues them as normal messages
-        for f in steer_dir.glob("*.json"):
-            try:
-                req = json.loads(f.read_text(encoding="utf-8"))
-                f.rename(f.with_suffix(".taken"))
-                emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
-            except Exception as error:
-                logging.getLogger(__name__).warning("codex_runner failed (%s)", type(error).__name__)
+        for pattern in ("*.json", "*.inflight"):
+            for f in steer_dir.glob(pattern):
+                try:
+                    req = json.loads(f.read_text(encoding="utf-8"))
+                    f.rename(f.with_suffix(".rejected"))
+                    emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
+                except Exception as error:
+                    logging.getLogger(__name__).warning("codex_runner failed (%s)", type(error).__name__)

@@ -1,5 +1,5 @@
 """Zero-mock SQLite runs migration, guard versioning, DB portability, cloud observation, and zero state.json writes."""
-from contextlib import closing
+import contextlib
 import hashlib
 import json
 import os
@@ -73,7 +73,7 @@ def test_legacy_cloud_requests_files_and_index_migrate_atomically_on_load(tmp_pa
     # 6. Legacy history.sqlite3 + fence file.
     idx_db = cr / "history.sqlite3"
     fence = idx_db.with_suffix(".required")
-    with closing(sqlite3.connect(idx_db)) as con, con:
+    with contextlib.closing(sqlite3.connect(idx_db)) as con, con:
         con.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)")
         con.execute("INSERT INTO metadata VALUES ('identity', 'legacy-fence-id')")
         con.execute("CREATE TABLE receipts (kind TEXT, key TEXT, payload TEXT, PRIMARY KEY(kind,key))")

@@ -1,9 +1,18 @@
 """Settings behavior through real persistence, ledger files and routing calls."""
 import json
+import os
+import pathlib
 import subprocess
 import sys
+import tempfile
 
+_TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-settings-sheet-test-"))
+os.environ["BOARD_DATA"] = str(_TMP)
+os.environ.setdefault("BOARD_POLICY", "strict")
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]
 from board import agents, config, policy, reviewgate, reviews, runs, runsettings, store, usage
+assert config.DATA == _TMP, "tests must never touch the real data folder"
 
 
 def test_settings_persist_validate_and_preserve(tmp_path, monkeypatch):
@@ -271,3 +280,42 @@ def test_usage_summary_cache_incremental_and_reset(tmp_path, monkeypatch):
     assert fourth["claude"]["runs"] == 0
     assert fourth["codex"]["runs"] == 0
     assert fourth["antigravity"]["runs"] == 1
+
+
+def test_primary_engine_syncs_continuity_order_and_exposes_default_where(tmp_path, monkeypatch):
+    from board import continuity
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({
+        "agents": "codex",
+        "continuity": {
+            "enabled": True,
+            "order": {
+                "work": ["claude", "codex", "antigravity", "pi"],
+                "orch": ["claude", "codex"],
+                "decider": ["codex", "claude", "pi"],
+                "review": ["claude", "codex", "antigravity"],
+                "probe": ["claude", "codex"],
+            },
+        },
+    }), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+
+    # Switching Primary engine to antigravity puts antigravity first in work failover order.
+    assert runsettings.save("agents", "antigravity") == ""
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["agents"] == "antigravity"
+    assert saved["continuity"]["order"]["work"] == ["antigravity", "claude", "codex", "pi"]
+    assert continuity.order("work")[0] == "antigravity"
+
+    # Switching Primary engine to claude also promotes claude in own-runs orders.
+    assert runsettings.save("agents", "claude") == ""
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["continuity"]["order"]["work"][0] == "claude"
+    assert saved["continuity"]["order"]["decider"][0] == "claude"
+
+    # Direct edit of continuity.order.work is exposed in describe() and persists.
+    assert runsettings.save("continuity.order.work", ["antigravity", "codex", "claude", "pi"]) == ""
+    desc = runsettings.describe()
+    by_key = {it["key"]: it for g in desc["groups"] for it in g["items"]}
+    assert by_key["continuity.order.work"]["value"] == ["antigravity", "codex", "claude", "pi"]
+    assert by_key["default_where"]["value"] == "cloud"

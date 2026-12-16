@@ -166,7 +166,7 @@ def check_waiting_tabs(page, screenshots, data):
     expect(resume).to_be_visible()
     expect(page.locator(".toolbar #resume-held")).to_have_count(0)
     assert expected["waiting"]
-    assert page.locator(".tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
+    assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
     for key, tids in expected.items():
         page.locator(f'[data-f="{key}"]').click()
         rows = page.locator("#rows tr[data-t]")
@@ -671,13 +671,16 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
-            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=20000)
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
             page.remove_listener("request", read_policy)
             assert len(policy_reads) == 1
 
         page.goto(url)
         open_settings()
         expect(page.locator("#settings-local-count")).to_have_text("0 active local runs on this PC")
+        expect(page.locator("#settings-runs-note")).to_contain_text("subscription cloud")
+        page.get_by_label("Primary engine", exact=True).select_option("antigravity")
+        expect(page.get_by_label("Work failover order", exact=True)).to_have_value("antigravity → codex → claude → pi")
         page.get_by_label("Local concurrency cap", exact=True).fill("7")
         page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
         page.get_by_role("tab", name="Reviews", exact=True).click()
@@ -732,6 +735,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.locator("#settings-save").click()
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
         saved = json.loads((tmp_path / "settings.json").read_text())
+        assert saved["agents"] == "antigravity"
+        assert saved["continuity"]["order"]["work"][0] == "antigravity"
         assert saved["local_runs_max"] == 7
         assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
         assert saved["review_routing"]["matrix"]["claude"] == "codex"
@@ -1283,7 +1288,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             for tab in ("working", "waiting", "done", "all", "need"):
                 page.locator(f'[data-f="{tab}"]').click()
                 expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
-            page.locator(".tabs").evaluate("el=>el.scrollLeft=0")
+            page.locator(".toolbar .tabs").evaluate("el=>el.scrollLeft=0")
             shot("main")
             for control in (button, page.locator("#menu-btn")):
                 rect = control.bounding_box()
@@ -1340,10 +1345,17 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             contrast(".scr-name,.scr-sub,.scr-body p,.scr-note,.scr-b:not(:disabled)")
             page.locator("#panel-view").click()
             page.locator("#menu-btn").click()
+            expect(page.locator("#menu-ver")).to_be_hidden()
             shot("menu")
             page.get_by_role("menuitem", name="Settings", exact=True).click()
+            # Settings tabs reuse the toolbar .tabs/.tab component and exact theme tokens in light and dark modes.
+            assert page.locator("#who .settings-tabs").evaluate("el => el.classList.contains('tabs')")
             for tab, suffix in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
-                page.get_by_role("tab", name=tab, exact=True).click()
+                tab_btn = page.locator("#who").get_by_role("tab", name=tab, exact=True)
+                tab_btn.click()
+                assert tab_btn.evaluate("el => el.classList.contains('tab')")
+                assert tab_btn.evaluate("el => getComputedStyle(el).backgroundColor") == page.locator('.toolbar .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).backgroundColor")
+                assert tab_btn.evaluate("el => getComputedStyle(el).color") == page.locator('.toolbar .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).color")
                 shot("settings-" + suffix)
                 contrast(".settings-tabs button,.settings-card h3,.settings-field input,.settings-field select,.usage-engine small,.settings-footer .button,.decisions-preset,.decisions-preset span")
                 for control in page.locator(".settings-tabs button,#who-x,#settings-save").all():
@@ -2158,3 +2170,80 @@ class SendTimeout(RelayBoard):
                 self.assertEqual(len([m for m in saved['messages'] if m.get('text') == initial]), 1)
             finally:
                 browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_screens_table_order_actions_and_errors(tmp_path, width):
+    threads = {"ORCH": dict(id="ORCH", title="Orchestrator", kind="orch", status="need", driver="board", run="idle")}
+    messages = []
+    for i in range(1, 6):
+        tid = f"T{i}"
+        threads[tid] = dict(id=tid, title=f"Review export {i}", complete=True, status="need", driver="board",
+                            run="idle", updated=f"2026-01-02T10:0{i}:00Z")
+        messages.append(dict(id=f"m{i}", thread=tid, state="answered", at=f"2026-01-01T10:0{6-i}:00Z",
+                             title=f"Export {i} ready", summary="Totals verified", answer="All rows matched.\nDONE: Verified\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"))
+    threads["T2"]["pinned"] = "2026-01-01T12:00:00Z"
+    (tmp_path / "state.json").write_text(json.dumps(dict(threads=threads, messages=messages, permissions=[],
+                                                        orchRounds={"on": False})), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 900})
+        page.goto("/#T2")
+        rows = page.locator("#rows tr[data-t]")
+        feed = page.locator("#scr-feed")
+        dock = page.locator("#scr-actions")
+        accept = dock.get_by_role("button", name="accept", exact=True)
+
+        def order():
+            page.wait_for_function("""() => {
+                const rows = [...document.querySelectorAll('#rows tr[data-t]')].map(e => e.dataset.t);
+                const cards = [...document.querySelectorAll('#scr-feed [data-scr-open]')].map(e => e.dataset.scrOpen);
+                return rows.length && JSON.stringify(cards) === JSON.stringify(rows);
+            }""")
+            return rows.evaluate_all("els => els.map(el => el.dataset.t)")
+
+        def active(tid):
+            expect(dock).to_have_attribute("data-key", re.compile(rf"^{tid}\|"))
+            expect(feed.locator(f'[data-scr-open="{tid}"]')).to_be_in_viewport()
+            expect(page.locator(f'#rows [data-t="{tid}"]')).to_have_attribute("aria-selected", "true")
+
+        expect(rows).to_have_count(6)
+        assert order() == ["ORCH", "T2", "T5", "T4", "T3", "T1"]
+        active("T2")
+        feed.press("ArrowRight")
+        active("T5")
+        # A real SSE update inserts a pinned row before the selected card.
+        assert page.request.post("/api/pin", headers={"Origin": url}, data={"thread": "T1", "on": True}).ok
+        expect(rows.nth(2)).to_have_attribute("data-t", "T1")
+        assert order()[3:5] == ["T5", "T4"]
+        active("T5")
+        # Only the rejected requests are intercepted. Manual completion normally
+        # dismisses pending delivery, so force this specific HTTP conflict.
+        for button, reason in [(page.locator('[data-t="T5"] .done-ico[data-act-status]'), "user message pending"),
+                               (accept, "pending review")]:
+            page.route("**/api/status", lambda route, *, reason=reason: route.fulfill(status=409, json={"error": reason}), times=1)
+            button.click()
+            expect(page.locator("#p-sub")).to_contain_text(reason)
+            expect(page.locator("#p-sub")).to_be_in_viewport()
+            active("T5")
+            expect(button).to_be_enabled()
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"screens-error-{width}.png", "Screens action error")
+        for current, following in [("T5", "T4"), ("T4", "T3")]:
+            active(current)
+            with page.expect_response("**/api/status") as response:
+                accept.click()
+            assert response.value.ok
+            expect(page.locator(f'#rows [data-t="{current}"]')).to_have_count(0)
+            order()
+            active(following)
+        # Reorder after both acknowledgments and cross the old delayed advance.
+        assert page.request.post("/api/pin", headers={"Origin": url}, data={"thread": "T2", "on": False}).ok
+        expect(rows.nth(1)).to_have_attribute("data-t", "T1")
+        order()
+        page.wait_for_timeout(650)
+        active("T3")
+        page.locator('[data-f="done"]').click()
+        expect(rows).to_have_count(3)
+        assert set(order()) == {"ORCH", "T4", "T5"}
+        browser.close()

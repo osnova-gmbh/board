@@ -593,13 +593,20 @@ class Fork(Base):
         self.assertFalse(intake.tick())
         self.assertFalse(self.spawned)
 
-    def test_cloud_main_run_keeps_main_queue(self):
+    def test_cloud_main_run_runs_local_intake_without_fork(self):
         self.busy()
         with store.lock:
             store.state["threads"]["ORCH"]["cloud"] = True
         self.queue("another request")
+        self.assertTrue(intake.tick())
+        self.assertEqual(len(self.spawned), 1)
+        self.assertNotIn("--fork-session", self.argv[0])
+        # When no local engine is available (and cwd missing), cloud main run falls back to main queue.
+        intake.finish(intake.run_id(), [store.state["messages"][-1]], "DONE: ok", 0.01, "s", False)
+        with store.lock:
+            store.state["threads"]["ORCH"]["cwd"] = str(TMP / "no-such-dir")
+        self.queue("queued when cwd missing")
         self.assertFalse(intake.tick())
-        self.assertFalse(self.spawned)
 
     def test_setting_switches_forking_off(self):
         saved = config.setting

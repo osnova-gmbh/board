@@ -103,9 +103,9 @@ def warm_stats() -> None:
 # from the run it names: see /api/perm/ask, and the command hook's look at what is approved: /api/perm/peek).
 UNNAMED = "-"         # a message to a thread whose sender the board can't name (no agent run, or no lookup)
 # The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
-# only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them; and
-# the board's own GitHub call counts and limits (board/ghcalls.py).
-AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github"}
+# only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them;
+# the board's own GitHub call counts and limits (board/ghcalls.py); and non-sensitive server health (/api/health).
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
@@ -502,7 +502,7 @@ class H(BaseHTTPRequestHandler):
         self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
             return self._json(503, {"error": "restarting"})
-        if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", *STATIC}:
+        if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", "/api/health", *STATIC}:
             return self._json(403, {"error": "read-only canary"})
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
         native = remote or mobile_auth.presented(self.headers)
@@ -731,6 +731,8 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/update":
             # the settings menu: the commit the board runs, and what the next update of its folder waits for
             self._json(200, selfupdate.view())
+        elif url.path == "/api/health":
+            self._json(200, selfupdate.health_info())
         elif self.path == "/api/state":
             # what the page shows (board/payload.py), not the whole state.json
             with store.lock:
@@ -764,10 +766,9 @@ class H(BaseHTTPRequestHandler):
                 q = payload.feed.subscribe(store.state)
             try:
                 while True:
-                    with store.lock:
-                        if q not in payload.feed.listeners:
-                            self.close_connection = True
-                            break
+                    if not payload.feed.has(q):
+                        self.close_connection = True
+                        break
                     try:
                         data = q.get(timeout=15)
                         frame = f"data: {data}\n\n".encode()
@@ -1688,7 +1689,10 @@ class H(BaseHTTPRequestHandler):
                 if key:
                     previous = next((m for m in reversed(store.state["messages"]) if m.get("sendKey") == key), None)
                     if previous:
-                        return (200, {"ok": True, "queued": True, "id": previous["id"]})
+                        return (200, {"ok": True, "queued": True, "id": previous["id"],
+                                      "message": copy.deepcopy(previous),
+                                      "thread": {"id": tid, "status": t.get("status"), "needs": t.get("needs", ""),
+                                                 "updated": t.get("updated", ""), "options": copy.deepcopy(t.get("options") or [])}})
                 before = copy.deepcopy(t)
                 if compact:
                     msg = runs.compact_message(tid, text, **self._flags())
@@ -1806,15 +1810,19 @@ class H(BaseHTTPRequestHandler):
                 store.state["messages"].append(msg)
                 payload.feed.publish_thread(store.state, tid)
                 store.persist()
-                return msg
+                snap_msg = copy.deepcopy(msg)
+                snap_thread = {"id": tid, "status": t.get("status"), "needs": t.get("needs", ""),
+                               "updated": t.get("updated", ""), "options": copy.deepcopy(t.get("options") or [])}
+                return msg, snap_msg, snap_thread
 
             with store.lock:
                 result = admit(text)
-            if isinstance(result, tuple):
+            if isinstance(result, tuple) and len(result) == 2:
                 return result
-            msg = result
+            msg, snap_msg, snap_thread = result
             extra = _after_send(tid, msg)
-            return 200, {"ok": True, "queued": True, "id": msg["id"], **({"compact": True} if compact else {}), **extra}
+            return 200, {"ok": True, "queued": True, "id": msg["id"], "message": snap_msg, "thread": snap_thread,
+                         **({"compact": True} if compact else {}), **extra}
 
         if self.path == "/api/threads/from-text":
             # right-click "new thread from this": made straight away, next to whatever else is running.
@@ -2193,10 +2201,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": "not now: " + "; ".join(blockers)})
             state = selfupdate.run_once(force=True)
             return self._json(200, {**selfupdate.view(), "state": state})
-        if self.path == "/api/restart":            # the settings menu: restart the board process itself
-            blockers = runs.restart_blockers()
-            if blockers:
-                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
+        if self.path == "/api/restart":            # the settings menu: restart the board process itself (decisions and starts are recovered on restart)
             threading.Timer(0.5, runs.restart_board).start()
             return self._json(200, {"ok": True})
         if self.path == "/api/permission":

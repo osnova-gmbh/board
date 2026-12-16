@@ -12,7 +12,7 @@ import pathlib
 import re
 import sys
 import time
-from typing import Any
+from typing import Any, TypeGuard
 import uuid
 
 from . import config, db as board_db
@@ -372,6 +372,26 @@ def get_guard(tid_or_path: str | pathlib.Path) -> dict[str, Any] | None:
     return record if isinstance(record, dict) and record else None
 
 
+def collected_receipt(tid: str, message: str) -> dict[str, Any] | None:
+    """Safely read a collected message receipt matching tid and message from board.db or legacy files."""
+    if not message:
+        return None
+    path = guard(tid)
+    _ensure_migrated(path)
+    record = _store_for(path).get_cloud_message_receipt(path.name, _hash(message))
+    if not isinstance(record, dict):
+        marker = collected(path, message)
+        if not marker.is_file() or _linked(marker) or _linked(marker.parent):
+            return None
+        try:
+            record = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+    if not isinstance(record, dict) or record.get("thread") != tid or str(record.get("message") or "") != message:
+        return None
+    return record
+
+
 def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
     """Under store.lock in Board; no subprocess or network I/O. Include pre-upgrade failures."""
     from . import cloud
@@ -450,36 +470,41 @@ def guard_version(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def _is_int(value: Any) -> TypeGuard[int]:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _watcher_identity(record: dict[str, Any], t: dict[str, Any], expected_run: str) -> tuple[Any, int | None]:
     raw_pid = record.get("watcher_pid")
-    if raw_pid:
+    if _is_int(raw_pid) and raw_pid > 0:
         raw_started = record.get("watcher_started")
-        if not isinstance(raw_started, int) and t.get("runId") == expected_run and t.get("pid") == raw_pid:
+        if not _is_int(raw_started) and t.get("runId") == expected_run and _is_int(t.get("pid")) and t.get("pid") == raw_pid:
             raw_started = t.get("pidStarted")
-        return raw_pid, raw_started if isinstance(raw_started, int) else None
-    if t.get("runId") == expected_run:
+        return raw_pid, raw_started if _is_int(raw_started) else None
+    if raw_pid is None and t.get("runId") == expected_run:
         raw_started = t.get("pidStarted")
-        return t.get("pid"), raw_started if isinstance(raw_started, int) else None
-    return None, None
+        return t.get("pid"), raw_started if _is_int(raw_started) else None
+    return raw_pid, None
 
 
 def _watcher_alive(pid: Any, started: int | None) -> bool:
     """True unless the recorded watcher process is verifiably gone (including PID reuse via start timestamp)."""
     from . import peers, runs
-    if not isinstance(pid, int) or pid <= 0:
+    if not _is_int(pid) or pid <= 0:
         return True
+    started_ts = started if _is_int(started) else None
     if pid == os.getpid():
-        if started is not None:
+        if started_ts is not None:
             actual = peers.started(pid)
-            if actual is not None and actual != started:
+            if actual is not None and actual != started_ts:
                 return False
         return True
-    if started is not None:
+    if started_ts is not None:
         try:
-            return bool(runs.pid_alive(pid, started=started))
+            return bool(runs.pid_alive(pid, started=started_ts))
         except TypeError:
             actual = peers.started(pid)
-            if actual is not None and actual != started:
+            if actual is not None and actual != started_ts:
                 return False
     return bool(runs.pid_alive(pid))
 
