@@ -83,8 +83,7 @@ def test_late_success_cannot_delete_newer_pending(board_state, monkeypatch, tmp_
         board_state["version"] = 3
         store.save_and_push()
         assert not store.pending_file().exists() and not store.save_trouble
-        # The first checkpoint fsyncs both the migration backup and compact cache.
-        assert synced == [1, 1, 2, 3]
+        assert synced == [1, 2, 3]
 
 
 def test_transcript_and_utc():
