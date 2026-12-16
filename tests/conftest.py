@@ -33,15 +33,22 @@ def _board_modules() -> dict:
 
 _SLOW_FILE_RANK = {
     name: idx for idx, name in enumerate((
+        "test_followups_http.py",
         "test_policy_hook.py",
         "test_restart_keeps_timers.py",
-        "test_followups_http.py",
         "test_status_and_routing.py",
         "test_decision_engine.py",
         "test_reattach_offset.py",
         "test_selfupdate_canary_wave4a.py",
         "test_idle_working_rows.py",
         "test_screen_card_fits.py",
+        "test_continuity_runner_process.py",
+        "test_review_gate.py",
+        "test_queue_delivery.py",
+        "test_codex_gate.py",
+        "test_live_saves_coalesce.py",
+        "test_review_conversation.py",
+        "test_signals_telemetry_review_wave5b.py",
     ))
 }
 
