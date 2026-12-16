@@ -1,0 +1,1 @@
+Error: http error: list_tasks failed: GET https://chatgpt.com/backend-api/wham/tasks/list?limit=20&task_filter=current failed: 403 Forbidden; content-type=text/plain; body=Domain forbidden

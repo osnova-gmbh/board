@@ -1,0 +1,54 @@
+{
+  "source": "52a4f796",
+  "sandbox": "/tmp/t625-runtime",
+  "readiness": {
+    "claude": "claude was not found on this PC: set BOARD_CLAUDE to the claude program",
+    "codex": "",
+    "pi": "pi was not found on this PC: install it, or set BOARD_PI to the pi program or its cli.js",
+    "antigravity": "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
+  },
+  "placement": {
+    "claude": [
+      true,
+      ""
+    ],
+    "codex": [
+      false,
+      "the installed Codex CLI has no non-interactive subscription cloud support (exec --cloud --json)"
+    ],
+    "pi": [
+      false,
+      "the board has no subscription cloud runner for pi"
+    ],
+    "antigravity": [
+      false,
+      "install Antigravity CLI 1.5.30 or newer to use subscription Remote Agents"
+    ]
+  },
+  "native_client": "/opt/codex/bin/codex",
+  "native_missing": "the installed Codex CLI has no non-interactive subscription cloud support (exec --cloud --json)",
+  "selected_reviewer": "codex",
+  "gemini_capability": true,
+  "health": {
+    "status": 200,
+    "body": "{\"ok\":true,\"port\":60305,\"dataDir\":\"data\",\"running\":\"\",\"folder\":\"52a4f79\",\"branch\":\"HEAD\",\"dirty\":false,\"selfUpdateMode\":\"manual\",\"selfUpdateState\":\"current\",\"saveProblem\":false,\"pageFromDisk\":false,\"canary\":false}"
+  },
+  "runtime": {
+    "engine": "codex",
+    "cloud": null,
+    "cloudProvider": null,
+    "run": "idle",
+    "runId": "c90b5c1c",
+    "pid": 1482,
+    "log": "/tmp/t625-runtime/data/logs/R1-c90b5c1c.jsonl",
+    "mode": "plan",
+    "localReason": "Review the local changes in the original worktree."
+  },
+  "message": {
+    "state": "failed",
+    "answer": "the run ended without an answer. press play to continue it.",
+    "brokeOff": true
+  },
+  "source_unchanged": true,
+  "elapsed_seconds": 16.01
+}

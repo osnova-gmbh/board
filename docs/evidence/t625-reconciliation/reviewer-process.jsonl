@@ -1,0 +1,30 @@
+{"type": "board.run", "engine": "codex", "model": "gpt-6.1-sol", "effort": "high", "from": "command line"}
+2026-12-16T17:21:32.229765Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0
+2026-12-16T17:21:32.230559Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0
+{"type":"thread.started","thread_id":"01a27fdf-a209-7052-a1b4-c0c83ace819b"}
+2026-12-16T17:21:32.302945Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when UnexpectedServerResponse("HTTP 403: Domain forbidden")
+2026-12-16T17:21:32.303448Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown
+2026-12-16T17:21:32.305842Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when UnexpectedServerResponse("HTTP 403: Domain forbidden")
+2026-12-16T17:21:32.318870Z ERROR codex_models_manager::manager: failed to refresh available models: unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/models?client_version=0.172.0
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation."}}
+{"type":"item.completed","item":{"id":"item_1","type":"error","message":"`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation."}}
+{"type":"item.completed","item":{"id":"item_2","type":"error","message":"Configured service tier `ultrafast` is not advertised as supported for model `gpt-6.1-sol` and will be omitted from requests."}}
+{"type":"turn.started"}
+2026-12-16T17:21:32.434107Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown
+2026-12-16T17:21:32.647708Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown
+{"type":"error","message":"Reconnecting... 2/5 (unexpected status 403 Forbidden: Domain forbidden, url: wss://chatgpt.com/backend-api/codex/responses)"}
+2026-12-16T17:21:33.050566Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown
+{"type":"error","message":"Reconnecting... 3/5 (unexpected status 403 Forbidden: Domain forbidden, url: wss://chatgpt.com/backend-api/codex/responses)"}
+2026-12-16T17:21:33.828420Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown
+{"type":"error","message":"Reconnecting... 4/5 (unexpected status 403 Forbidden: Domain forbidden, url: wss://chatgpt.com/backend-api/codex/responses)"}
+2026-12-16T17:21:35.527748Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown
+{"type":"error","message":"Reconnecting... 5/5 (unexpected status 403 Forbidden: Domain forbidden, url: wss://chatgpt.com/backend-api/codex/responses)"}
+2026-12-16T17:21:38.639329Z ERROR codex_api::endpoint::responses_websocket: failed to connect to Responses WebSocket stage=Unknown
+{"type":"item.completed","item":{"id":"item_3","type":"error","message":"Falling back from WebSockets to HTTPS transport. unexpected status 403 Forbidden: Domain forbidden, url: wss://chatgpt.com/backend-api/codex/responses"}}
+{"type":"error","message":"Reconnecting... 1/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type":"error","message":"Reconnecting... 2/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type":"error","message":"Reconnecting... 3/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type":"error","message":"Reconnecting... 4/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type":"error","message":"Reconnecting... 5/5 (unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses)"}
+{"type":"error","message":"unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses"}
+{"type":"turn.failed","error":{"message":"unexpected status 403 Forbidden: Domain forbidden, url: https://chatgpt.com/backend-api/codex/responses"}}

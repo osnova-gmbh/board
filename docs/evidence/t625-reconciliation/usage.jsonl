@@ -1,0 +1,3 @@
+{"ev": "start", "run": "c90b5c1c", "thread": "R1", "at": 1797441692.0426688, "engine": "codex", "model": "gpt-6.1-sol", "effort": "high", "where": "local", "cwd": "/tmp/t625-runtime/repo", "repo": "osnova-gmbh/board", "kind": "review", "budget_thread": "P1", "episodeId": "R1", "size": null, "sizeSource": "estimate", "runPurpose": null, "msg": "trial-review", "gen": "07a7c2489569687eccffa610daac0d22c6797c7ff17b425e4b7fdd269e53a282"}
+{"ev": "update", "run": "c90b5c1c", "model": "gpt-6.1-sol", "effort": "high", "reported": ["model", "effort"]}
+{"ev": "end", "run": "c90b5c1c", "end": 1797441707.8709686, "outcome": "failed", "cost": null}

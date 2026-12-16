@@ -1,0 +1,58 @@
+import json, os, pathlib, socket, subprocess, sys, threading, time, urllib.request
+root = pathlib.Path('/tmp/t625-runtime')
+data = root / 'data'
+data.mkdir(exist_ok=True)
+settings = root / 'settings.json'
+settings.write_text(json.dumps({'default_where': 'cloud', 'continuity': False, 'review_gate': False}))
+with socket.socket() as sock:
+    sock.bind(('127.0.0.1', 0))
+    port = sock.getsockname()[1]
+os.environ.update(BOARD_DATA=str(data), BOARD_SETTINGS=str(settings), BOARD_PORT=str(port), BOARD_POLICY='strict',
+                  BOARD_NO_BROWSER='1', BOARD_CLEANUP='0', BOARD_AUTO_PROVISION_CODEX_CLOUD='0')
+sys.path.insert(0, '/tmp/t625-reconcile')
+from board import agents, cloud, config, engines, reviews, runs, store, web
+from board.app import Server
+from board.engines import codex_cloud
+repo = root / 'repo'
+repo.mkdir(exist_ok=True)
+subprocess.run(['git', *config.GIT_SAFE, 'init', str(repo)], check=True, capture_output=True)
+subprocess.run(['git', *config.GIT_SAFE, '-C', str(repo), 'remote', 'add', 'origin', 'https://github.com/osnova-gmbh/board.git'], check=True)
+(repo / 'sample.py').write_text('def add(a, b):\n    return a + b\n')
+store.state = store.load()
+parent = dict(id='P1', cwd=str(repo), title='Isolated read-only launcher trial', engine='codex', driver='board',
+              status='done', run='idle', held=True, ccid='', options=[], goal='Inspect sample.py without editing it')
+rt = dict(id='R1', cwd=str(repo), title='Isolated reviewer', engine='codex', kind='review', reviewOf='P1',
+          reviewKind='quality', reviewLocal=True, mode='plan', driver='board', status='working', run='idle',
+          options=[], ccid='', model=config.codex_model({}), effort='high')
+msg = dict(id='trial-review', thread='R1', text='Inspect sample.py and report whether add(2, 3) is 5. Report your actual cwd and uname; do not edit source.',
+           state='queued', at=store.now(), review='quality', principal='agent:P1')
+store.state.update(threads={'P1': parent, 'R1': rt}, messages=[dict(id='original', thread='P1', state='answered',
+    text=msg['text'], answer='Review the isolated sample', at=store.now()), msg], permissions=[])
+readiness = {name: agents.engine_missing(name) for name in engines.names(review=True)}
+placement = {name: cloud.place(None, str(repo), name) for name in engines.names(review=True)}
+receipt = dict(source='52a4f796', sandbox=str(root), readiness=readiness, placement=placement,
+               native_client=codex_cloud.executable(), native_missing=codex_cloud.missing(),
+               selected_reviewer=reviews.reviewer_engine(parent, visual=True),
+               gemini_capability=engines.caps('antigravity').review)
+server = Server(('127.0.0.1', port), web.H)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+try:
+    with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health', timeout=5) as response:
+        receipt['health'] = dict(status=response.status, body=response.read().decode()[:2000])
+    before = (repo / 'sample.py').read_bytes()
+    runs.start_run('R1', msg)
+    started = time.monotonic()
+    while time.monotonic() - started < 35 and (rt.get('run') == 'running' or msg.get('state') == 'running'):
+        time.sleep(.25)
+    receipt['runtime'] = {key: rt.get(key) for key in ['engine', 'cloud', 'cloudProvider', 'run', 'runId', 'pid', 'log', 'mode', 'localReason']}
+    receipt['message'] = {key: msg.get(key) for key in ['state', 'answer', 'brokeOff']}
+    receipt['source_unchanged'] = before == (repo / 'sample.py').read_bytes()
+    receipt['elapsed_seconds'] = round(time.monotonic() - started, 2)
+    if rt.get('run') == 'running':
+        receipt['bounded_local_stop'] = True
+        runs.stop_run('R1')
+finally:
+    server.shutdown()
+    server.server_close()
+    (root / 'receipt.json').write_text(json.dumps(receipt, indent=2, default=str))
+    print(json.dumps(receipt, indent=2, default=str))
