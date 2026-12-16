@@ -79,7 +79,7 @@ def fork_source(o: dict[str, Any]) -> tuple[str, str]:
     return ccid, ""
 
 
-RELAYED = "the user's own words, relayed by their assistant session"
+RELAYED = "supervisor"
 
 
 def source_of(m: dict[str, Any]) -> str:
@@ -90,7 +90,7 @@ def source_of(m: dict[str, Any]) -> str:
         return "an agent's message, not the user's words"
     if m.get("relay"):
         return f"{RELAYED} ({m['relay']})"
-    return "the user's own words"
+    return "the user's own words" if m.get("principal") == "user" else str(m.get("principal") or "unknown")
 
 
 def eligible(m: dict[str, Any]) -> bool:
@@ -126,13 +126,13 @@ def run_text(m: dict[str, Any]) -> str:
     if m.get("merged"):
         return joined_text(members(m))
     if m.get("relay"):         # one message, but not typed on the page: said so, as in a merged run
-        return (f"The user's own words, relayed by their assistant session ({m['relay']}), which the board checked:"
+        return (f"Supervisor ({m['relay']}), no user consent:"
                 f"\n\n{m.get('text') or ''}")
     return str(m.get("text") or "")
 
 def plan_from_user(m: dict[str, Any]) -> bool:
     """Only when every message of a merged run is the user's own is its plan the user's request."""
-    return all(source_of(x).startswith(("the user's own words", RELAYED)) for x in members(m))
+    return all(x.get("principal") == "user" for x in members(m))
 
 
 def merge_queued(lead: dict[str, Any]) -> list[str]:
@@ -587,7 +587,7 @@ def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, s
         if hand and not textrules.is_none(hand.group(1)):
             words = "\n\n".join(f"({source_of(m)}): {m.get('text') or ''}" for m in members(lead))
             relay = {"id": uuid.uuid4().hex[:10], "thread": "ORCH", "at": store.now(), "state": "queued", "now": True,
-                     "by_orch": True, "orch_kind": "intake-relay",
+                     "principal": "orchestrator", "by_orch": True, "orch_kind": "intake-relay",
                      "text": ("Your intake run (your parallel lane, which took these messages while you worked) hands "
                               f"this to you: {hand.group(1).strip()}\n\nThe messages, word for word:\n\n{words}")}
             store.state["messages"].append(relay)

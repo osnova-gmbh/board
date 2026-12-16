@@ -72,7 +72,7 @@ def plan_source(m: dict[str, Any]) -> str:
         return "a board event"
     if m.get("by_orch") or m.get("orch_kind"):
         return "a message the board made"
-    return "user"
+    return "user" if m.get("principal") == "user" else str(m.get("principal") or "unknown")
 
 
 def original_batch(m: dict[str, Any]) -> str:

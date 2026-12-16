@@ -8,7 +8,7 @@ import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, engines, events, grants, holds, orders, runs, startwhen, status, store, textrules
+from . import agents, config, engines, events, grants, holds, orders, runs, senders, startwhen, status, store, textrules
 from .shapes import Message, Thread
 
 SETTING_MODES = config.SETTING_MODES
@@ -152,6 +152,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
                 held = None
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
+                msg["principal"] = senders.internal(msg)
                 if on_admit:
                     on_admit()
                 if expected_wait is not None and current:
@@ -467,7 +468,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             th.pop("size", None)
             th["sizeEstimate"] = estimate_size(first)
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(), "state": "queued",
-               **(msg_flags or {})}
+               "principal": "board", **(msg_flags or {})}
         if start_when:
             msg["state"] = "pending"
             startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)

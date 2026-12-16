@@ -92,7 +92,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     streak = len(brakes.streak_decisions(tid, msgs, decs))
     must = (summ.get("must_fix") or "").strip()
     said = "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in
-                     [m for m in msgs if m["thread"] == tid and not m.get("by_orch") and not m.get("auto")
+                     [m for m in msgs if m["thread"] == tid and m.get("principal") == "user" and not m.get("auto")
                       and not m.get("from_agent") and not m.get("review") and m.get("state") != "deleted"][-8:])
     # what holds for the run the engine's instruction would start, and what the user's yes no longer covers
     have = "; ".join(f"{g['class']} (by {'the user' if g['by'] == 'user' else 'the orchestrator'}"
@@ -292,7 +292,7 @@ def from_others_lines(tid: str, msgs: list[Message], now: float, mk: str = "") -
     """What other threads and scripts wrote to this thread through the board in the last day. They are not the
     user's words and give no go-ahead, but the engine has to see them: on 6 Dec the orchestrator's own thread had
     told an agent to stop, the decision step could not see that message, and it sent the agent on three times."""
-    seen = [m for m in msgs if m.get("thread") == tid and m.get("from_agent") and not m.get("by_orch") and not m.get("auto")
+    seen = [m for m in msgs if m.get("thread") == tid and (m.get("from_agent") or m.get("relay")) and not m.get("by_orch") and not m.get("auto")
             and not m.get("review") and m.get("state") != "deleted" and store.ts(m.get("at")) >= now - 86400][-OTHERS_SHOWN:]
     if not seen:
         return []
