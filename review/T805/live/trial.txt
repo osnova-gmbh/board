@@ -1,0 +1,3 @@
+{"home": "/tmp/b-3je67z96", "argc": 25, "estimate": 9344, "utf16_nul": 9784, "prompt_chars": 70579, "hooks": 6, "runtime_files": 6, "child": "POSIX argv round-trip only"}
+{"home": "/tmp/b-3je67z96/long checkout xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "argc": 25, "estimate": 13229, "utf16_nul": 13671, "prompt_chars": 70789, "hooks": 6, "runtime_files": 6, "child": "POSIX argv round-trip only"}
+NEGATIVE CONTROL: inline prompt rejected by original assertion
