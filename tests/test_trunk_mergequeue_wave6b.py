@@ -193,10 +193,10 @@ class Queue(unittest.TestCase):
             and (p.name.startswith("test_") or p.name.endswith("_test.py"))
         )
         for total, expected_heads in (
-            (2, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py"]),
-            (3, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py", "tests/test_followups_http.py"]),
-            (4, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py",
-                 "tests/test_followups_http.py", "tests/test_status_and_routing.py"]),
+            (2, ["tests/test_followups_http.py", "tests/test_policy_hook.py"]),
+            (3, ["tests/test_followups_http.py", "tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py"]),
+            (4, ["tests/test_followups_http.py", "tests/test_policy_hook.py",
+                 "tests/test_restart_keeps_timers.py", "tests/test_status_and_routing.py"]),
         ):
             shards = []
             for idx in range(1, total + 1):

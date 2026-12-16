@@ -11,10 +11,10 @@ SKIP_DIRS = frozenset({"browser", "fixtures", "__pycache__"})
 
 # Measured slow test files (seconds) so heavy files start first and split across shards.
 WEIGHTS: dict[str, int] = {
-    "tests/test_policy_hook.py": 90,
+    "tests/test_followups_http.py": 65,
+    "tests/test_policy_hook.py": 56,
     "tests/test_restart_keeps_timers.py": 55,
-    "tests/test_followups_http.py": 42,
-    "tests/test_status_and_routing.py": 38,
+    "tests/test_status_and_routing.py": 45,
     "tests/test_decision_engine.py": 35,
     "tests/test_reattach_offset.py": 18,
     "tests/test_selfupdate_canary_wave4a.py": 11,
