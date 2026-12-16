@@ -257,11 +257,11 @@ def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
         return None  # older run configs and standalone relay callers
     path = pathlib.Path(cfg["request_guard"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    if seen(path, str(cfg.get("message") or "")):
+    if retired(path, str(cfg.get("run") or "")) or seen(path, str(cfg.get("message") or "")):
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     path.mkdir()  # FileExistsError: another run owns this thread, even if its watcher died
     # Completion can race the first archive check and release the guard just before mkdir.
-    if seen(path, str(cfg.get("message") or "")):
+    if retired(path, str(cfg.get("run") or "")) or seen(path, str(cfg.get("message") or "")):
         path.rmdir()
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     record = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}

@@ -158,6 +158,10 @@ def main() -> None:
     if threads.ensure_orch():                     # a fresh board: the orchestrator's row, where the first task goes
         print("made the orchestrator's row", flush=True)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
+        from . import delivery
+        delivery.backfill()
+        from .engines import codex_cloud
+        codex_cloud.check_login()
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
         pending_summaries = []

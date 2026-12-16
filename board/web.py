@@ -786,6 +786,9 @@ class H(BaseHTTPRequestHandler):
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
                         or status.waiting_review(t) or status.asks_user(tid, t)):
                     continue
+                from . import delivery
+                if delivery.pending(tid):
+                    continue
                 cycle.close(tid, t, "bulk", True)
                 store.invalidate_decision(t)
                 t.update(status="done", complete=False, updated=store.now())
@@ -815,6 +818,9 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": startwhen.discard(tid, "user")})
         with store.lock:
             if to == "done":
+                from . import delivery
+                if delivery.pending(tid):
+                    return self._json(409, {"error": "user message pending"})
                 cycle.close(tid, t, acceptance or "manual", bool(acceptance))
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
@@ -1451,7 +1457,7 @@ class H(BaseHTTPRequestHandler):
                 if tid in store.procs:
                     return self._json(409, {"error": "it's already running"})
                 self._lift_hold(tid, t)
-                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", "at": store.now(), "state": "queued"}
+                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", "auto": True, "at": store.now(), "state": "queued"}
                 store.state["messages"].append(msg)
             runs.start_run(tid, msg)
             return self._json(200, {"ok": True})

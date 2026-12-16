@@ -233,6 +233,8 @@ class SqliteBoardStore:
                     kept.add(rid)
                     tid = item.get("thread") if item.get("thread") in threads else None
                     if table == "messages":
+                        if item.get("deliveryId"):
+                            self._delivery(con, item)
                         message_order.append(rid)
                         message_metadata[rid] = {k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}
                         if rid in old and message_finished(previous := json.loads(old[rid][1])):
@@ -289,6 +291,23 @@ class SqliteBoardStore:
             else:
                 self._put_thread(con, thread_id, encoded)
             return con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()[0]
+
+    @staticmethod
+    def _delivery(con, item):
+        # The normal messages projection remains the only dispatcher. Record its state atomically.
+        key = item["deliveryId"]
+        envelope = canonical({k: item[k] for k in ("thread", "text", "attachments", "sendKey") if k in item})
+        digest = hashlib.sha256(envelope.encode()).hexdigest()
+        state = "waiting for remote turn" if item.get("remoteWait") else item["state"]
+        con.execute("""INSERT INTO inbox(seq,scope,principal_id,op,idempotency_key,request_hash,state,envelope_json,receipt_json,created_at)
+                       VALUES ((SELECT COALESCE(MAX(seq),0)+1 FROM inbox),'native',?,'deliver',?,?,?,?,?,?)
+                       ON CONFLICT(scope,principal_id,op,idempotency_key) DO UPDATE SET state=excluded.state""",
+                    (item["thread"], key, digest, state, envelope, canonical({"id": key}), utc_stamp(item.get("at"))))
+        con.execute("""INSERT INTO outbox(delivery_id,target_board,thread_id,request_id,intent_sha256,envelope_json,outcome,updated_at)
+                       VALUES (?,'subscription-cloud',?,?,?,?,?,?)
+                       ON CONFLICT(delivery_id) DO UPDATE SET outcome=excluded.outcome,updated_at=excluded.updated_at
+                       WHERE outbox.outcome != excluded.outcome""",
+                    ("native:" + key, item["thread"], key, digest, envelope, state, utc_stamp()))
 
     def accept(self, scope: str, principal_id: str, op: str, key: str,
                envelope: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:

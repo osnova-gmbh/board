@@ -1338,6 +1338,9 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
                                 summ: Summary | None = None) -> tuple[str, str]:
     """Check all non-negotiable hard guards before guarded auto-accept. Returns ('', '') when safe to accept."""
     with store.lock:
+        from . import delivery
+        if delivery.pending(tid):
+            return "user_pending", "user message pending"
         open_p = active_probes_of(tid, t)
     if open_p:
         return "active_probe", f"active probe(s) still open: {', '.join(open_p)}"
@@ -1775,6 +1778,11 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         with store.lock:
             if not fresh():
                 return superseded()
+            from . import delivery
+            if kind == "complete" and delivery.pending(tid):
+                t.update(complete=False, claimsDone=False)
+                store.log_decision({"thread": tid, "decision": "park", "reason": "user message pending", "brake": True})
+                return "park"
             commit()
             opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:3] if o.get("label") and o.get("text")]
             if kind == "pause":
@@ -2140,7 +2148,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         note = textrules.note_of(last_msg) if last_msg else ""
         summ = textrules.parse_summary(answer)
         guard_code, guard_why = auto_accept_guard_violation(tid, t_snap, answer, note, summ)
-        if guard_code == "active_probe":
+        if guard_code in ("active_probe", "user_pending"):
             continue
         if guard_code:
             with store.lock:
@@ -2168,6 +2176,9 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                     or str(cur.get("updated") or "") != expected_updated
                     or tid in store.procs or cur.get("run") == "running"
                     or status.waiting_review(cur) or active_probes_of(tid, cur)):
+                continue
+            from . import delivery
+            if delivery.pending(tid):
                 continue
             closed_at = store.now()
             cur.update(status="done", complete=False, needs="", updated=closed_at)

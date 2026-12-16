@@ -17,7 +17,7 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # started with -I
 from board.engines.base import json_line, kill_child_tree
-from board import cloudturns
+from board import cloudturns, delivery
 
 PROVIDER = "codex"
 
@@ -101,6 +101,8 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
             return ended, reported_error
         event = event_of(raw, stream_cfg)
         if event:
+            cfg["native_event"] = True
+        if event:
             path = pathlib.Path(cfg["request_guard"]) if cfg.get("request_guard") else None
             if event.get("type") == "board.cloud":
                 stream_cfg["session"] = event["session"]
@@ -168,6 +170,8 @@ def run(cfg: dict[str, Any]) -> int:
         return result or 1               # preserve the actual structured failure instead of replacing it with EOF
     if result or not ended:
         reason = error_file.read_text(encoding="utf-8", errors="replace")[-1500:].strip()
+        if result and not ended and cfg.get("session") and not cfg.get("native_event") and reason == delivery.REFUSAL:
+            cloudturns.receipt(request, status="refused-active")
         match = cloudturns.CHECK.search(reason)
         if match:
             cloudturns.receipt(request, session=match[1], client_message=match[2])
