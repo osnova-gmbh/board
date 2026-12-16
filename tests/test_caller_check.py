@@ -72,6 +72,52 @@ class CallerIdentity(HTTPBoard):
                 self.assertEqual(self.snapshot()['permissions'], before)
 
 
+    def test_permission_retry_is_bound_to_real_execution_folder_and_command(self):
+        caller = self.caller('T5')
+        folder = self.data / 'worktree'
+        folder.mkdir()
+        original = self.body(cwd=str(folder))
+        for body, expected in ((original, 200), (original, 200),
+                               ({**original, 'cwd': str(self.data)}, 400),
+                               ({**original, 'input': {'command': 'another command'}}, 400)):
+            self.post_as(caller, '/api/perm/ask', body, expected=expected, descendant=True)
+        [card] = self.snapshot()['permissions']
+        self.assertEqual((card['cwd'], card['state']), (str(folder), 'waiting'))
+
+    def test_invalid_execution_metadata_is_not_persisted(self):
+        caller = self.caller('T5')
+        for n, cwd in enumerate(({}, '', 'bad\x00folder', '//host/share')):
+            self.post_as(caller, '/api/perm/ask', self.body(id=f'{n + 1:012x}', cwd=cwd), descendant=True)
+        cards = self.snapshot()['permissions']
+        self.assertEqual(len(cards), 4)
+        self.assertTrue(all('cwd' not in card for card in cards))
+
+    def test_forged_decision_fields_do_not_allow_a_permission(self):
+        caller = self.caller('T5')
+        self.post_as(caller, '/api/perm/ask', self.body(state='allowed', auto=True, by='policy', message='fine'),
+                     descendant=True)
+        [card] = self.snapshot()['permissions']
+        self.assertEqual(card['state'], 'waiting')
+        self.assertNotIn('by', card)
+        self.assertNotIn('message', card)
+
+    def test_missing_proof_cannot_create_a_card(self):
+        caller = self.caller('T5')
+        before = self.snapshot()
+        self.post_as(caller, '/api/perm/ask', self.body(proof_sha256=''), expected=400, descendant=True)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_unknown_other_stale_and_idle_callers_cannot_create_permission_cards(self):
+        owner = self.caller('T5')
+        other = self.caller('T6')
+        unknown = self.caller()
+        for caller, body in ((unknown, self.body()), (other, self.body()),
+                             (owner, self.body(run='old')), (owner, self.body(thread='ORCH', run='main1'))):
+            with self.subTest(body=body, pid=caller.pid):
+                self.post_as(caller, '/api/perm/ask', body, expected=403, descendant=True)
+                self.assertFalse(self.snapshot()['permissions'])
+
+
 class IntakeStartup(HTTPBoard):
     def prepare_environment(self, env):
         self.receipt = self.data / 'early-permissions.jsonl'

@@ -76,3 +76,28 @@ class SecurityHTTP(HTTPBoard):
             stream.truncate(25 * 1024 * 1024 + 1)
         self.request(url, expected=413)
         self.request('/uploads/../settings.json', expected=404)
+
+
+    def test_agent_cookie_cannot_read_private_routes_or_act_as_browser(self):
+        agent = self.caller('T5')
+        before = self.snapshot()
+        for path in ('/api/state', '/api/policy', '/api/events', '/api/history?thread=T5', '/uploads/x.png'):
+            self.post_as(agent, path, None, method='GET', cookie=True, expected=403, descendant=True)
+        page = self.post_as(agent, '/', None, method='GET', cookie=True, expected=403, descendant=True)
+        self.assertIn('The board answers this program as an agent', page)
+        for path, body in (('/api/pin', {'thread': 'T6', 'on': True}),
+                           *((p, {}) for p in ('/api/policy', '/api/permission', '/api/status',
+                                              '/api/settings', '/api/restart'))):
+            self.post_as(agent, path, body, cookie=True, expected=403, descendant=True)
+        self.assertEqual(self.snapshot(), before)
+        self.assertTrue(any(e.get('decision') == 'agent-refused' and e.get('thread') == 'T5'
+                            for e in self.decisions()))
+        # A separate real browser caller keeps its authority while the agent is busy.
+        self.request('/api/pin', {'thread': 'T6', 'on': True})
+        self.assertIn('pinned', self.snapshot()['threads']['T6'])
+        self.request('/api/state')
+
+    def test_unregistered_user_process_can_obtain_cookie_while_agent_is_busy(self):
+        self.caller('T5')
+        headers, _ = self.request('/', expected=303, auth=False)
+        self.assertIn('Set-Cookie', headers)
