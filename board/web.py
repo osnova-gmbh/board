@@ -249,12 +249,10 @@ def _after_send(tid, msg):
         with guard:
             try:
                 with store.lock:
-                    answers = [m for m in store.state["messages"] if m.get("principal") == "user" and m.get("notifyOrch") and m["thread"] == tid]
-                for answer in answers:
-                    with store.lock:
-                        orch.user_answered(tid, answer["text"])
-                        answer.pop("notifyOrch", None)
-                        store.persist()
+                    answers = [(m, m["text"]) for m in store.state["messages"]
+                               if m.get("principal") == "user" and m.get("notifyOrch") and m["thread"] == tid]
+                for answer, text in answers:
+                    orch.user_answered(tid, text, queued=answer)
                 fast_later = _orch_fast_route(tid, msg)
                 if fast_later is not None:
                     return fast_later

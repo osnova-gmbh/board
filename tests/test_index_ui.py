@@ -1972,6 +1972,17 @@ class ReplyFromNeedsYou(unittest.TestCase):
         ])
         return run(body)
 
+    def test_probe_id_is_not_a_thread_snapshot(self):
+        body = "\n".join([
+            func("applySent"),
+            "S.threads={T1:{id:'T1',status:'need'}};",
+            "applySent('T1',{thread:'T92'});",
+            "const probe={...S.threads.T1};",
+            "applySent('T1',{thread:{id:'T1',status:'working'}});",
+            "console.log(JSON.stringify([probe,S.threads.T1]));",
+        ])
+        self.assertEqual(run(body), [{"id": "T1", "status": "need"}, {"id": "T1", "status": "working"}])
+
     def test_needs_you_goes_back_to_the_orchestrator(self):
         self.assertEqual(self.after_send("need"), "ORCH")
 

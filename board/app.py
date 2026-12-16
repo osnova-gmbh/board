@@ -217,10 +217,10 @@ def release_for_restart() -> None:
 
 def _run_startup_deferred() -> None:
     """Run post-bind startup recovery asynchronously so HTTP serving accepts connections immediately."""
-    from . import cloudobserve
+    from . import cloudobserve, watchdog
     from .engines import codex_cloud
     for fn in (continue_cut_off, runs.free_slots, redecide_cut_off, trunk_webhooks.reconcile_startup,
-               cloudobserve.tick, codex_cloud.auto_provision):
+               cloudobserve.tick, watchdog.startup, codex_cloud.auto_provision):
         try:
             fn()
         except Exception as exc:
@@ -330,9 +330,10 @@ def main() -> None:
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
     orch.WATCHES.append(trunk_webhooks.reconcile_tick)  # offline safety net for tracked open Trunk-queued PRs
-    from . import cloudobserve, pr_recovery
+    from . import cloudobserve, pr_recovery, watchdog
     orch.WATCHES.append(pr_recovery.tick)
     orch.WATCHES.append(cloudobserve.tick)
+    orch.WATCHES.append(watchdog.tick)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()

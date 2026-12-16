@@ -36,7 +36,8 @@ def test_file_reader(tmp_path, monkeypatch):
     monkeypatch.setattr(ghcalls, "RUNNER", github)
     store.state["threads"]["T624"] = {"id":"T624", "title":"Reader", "driver":"board", "status":"need",
                                      "cwd":str(tmp_path), "cloudRepos":["o/r"]}
-    answer = "See docs/local.md:100 and `docs/remote.md`. Missing docs/missing.md. [docs/local.md](https://example.org)\n```\ndocs/local.md\n```"
+    answer = (r"See docs\local.md:100 and `docs\remote.md`. Missing docs\missing.md. "
+              "[docs/local.md](https://example.org)\n```\ndocs\\local.md\n```")
     store.state["messages"].append({"thread":"T624", "id":"a", "text":"read", "state":"answered", "answer":answer,
                                     "summaryError":"offline", "at":store.now()})
     with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server, sync_playwright() as pw:
@@ -55,9 +56,11 @@ def test_file_reader(tmp_path, monkeypatch):
                 page.locator('[data-scr-open="T624"]').first.click()
                 page.locator("#panel-view").click()
                 chat = page.locator("#conv")
-                local = chat.locator('[data-fpath="docs/local.md:100"].flink')
+                local = chat.get_by_role("link", name=r"docs\local.md:100", exact=True)
                 expect(local).to_be_visible()
-                expect(chat.locator("pre [data-fpath],a [data-fpath],.flink[data-fpath='docs/missing.md']")).to_have_count(0)
+                expect(chat.locator("pre [data-fpath],a [data-fpath]")).to_have_count(0)
+                expect(chat.locator(".flink")).to_have_count(2)
+                expect(chat).to_contain_text(r"docs\missing.md")
                 expect(chat.locator('a[href="https://example.org"]')).to_have_count(1)
                 before = chat.evaluate("e=>e.scrollTop")
                 local.tap() if width < 500 else local.click()

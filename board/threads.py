@@ -1,6 +1,7 @@
 """Threads: new threads, queued messages (with the user-only backstop), thread settings and the earlier conversation."""
 import itertools
 import json
+import logging
 import os
 import pathlib
 import re
@@ -236,20 +237,36 @@ def history_page(t, before="", limit=40):
         live = copy.deepcopy([m for m in store.state["messages"] if m.get("thread") == t["id"]])
         permissions = copy.deepcopy([p for p in store.state["permissions"] if p.get("thread") == t["id"]])
     records = {}
-    starts = {}
+    starts: dict[str, str] = {}
     ccids = list(dict.fromkeys([*(t.get("oldCcids") or []), t.get("ccid")]))
     for folder in (config.DATA / "archive", config.STATE_FILE.with_name("archive-messages")):
         if not folder.exists():
             continue
         for path in sorted(folder.glob("*.json")):
-            data = json.loads(path.read_text(encoding="utf-8"))
-            msgs = data if isinstance(data, list) else data.get("messages", [])
-            relevant = [m for m in msgs if isinstance(m, dict) and m.get("thread") == t["id"]]
-            if isinstance(data, dict) and data.get("thread") == t["id"] and data.get("ccid"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as ex:
+                logging.getLogger(__name__).warning("Cannot read history archive %s: %s", path, ex)
+                continue
+            msgs = data if isinstance(data, list) else data.get("messages", []) if isinstance(data, dict) else None
+            if not isinstance(msgs, list):
+                logging.getLogger(__name__).warning("Invalid message list in history archive %s", path)
+                continue
+            relevant = []
+            for m in msgs:
+                if not isinstance(m, dict) or m.get("thread") != t["id"]:
+                    continue
+                if not isinstance(m.get("id"), str) or not m["id"]:
+                    logging.getLogger(__name__).warning("Missing or invalid message id in history archive %s", path)
+                    continue
+                relevant.append(m)
+            if (isinstance(data, dict) and data.get("thread") == t["id"]
+                    and isinstance(data.get("ccid"), str) and data["ccid"]):
                 cid = data["ccid"]
                 ccids.append(cid)
                 if relevant:
-                    starts[cid] = min(m.get("at", "") for m in relevant)
+                    start = min(m.get("at", "") for m in relevant)
+                    starts[cid] = min(starts.get(cid, start), start)
             for m in relevant:
                 if not m.get("principal"):
                     m["principal"] = senders.legacy(m)
@@ -259,7 +276,8 @@ def history_page(t, before="", limit=40):
             records[str(m["id"])] = m
     current = [m.get("at", "") for m in live if m.get("thread") == t["id"]]
     if current and t.get("ccid"):
-        starts[t["ccid"]] = min(current)
+        start = min(current)
+        starts[t["ccid"]] = min(starts.get(t["ccid"], start), start)
     board_start = min((m.get("at", "") for m in records.values()), default=None)
     for cid in dict.fromkeys(ccids):
         path = conversation_file(cid)

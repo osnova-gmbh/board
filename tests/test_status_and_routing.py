@@ -400,7 +400,6 @@ class ProbeChanges(Base):
         super().setUp()
         self.p = self.thread("T2", kind="probe", probeDone=True, spawned_by="T1", mode="plan", run="idle", status="need")
         self.msg("T2", answer="RESULT: the fallback is missing\nEVIDENCE: runner.py:40\nCONFIDENCE: high")
-        orch.user_answered = lambda tid, text: None
 
     def test_change_request_is_held_with_work_thread_button(self):
         code, out = post("/api/send", {"thread": "T2", "text": "Implement the fallback in runner.py", "by": "you"})

@@ -112,6 +112,30 @@ def import_json(store: BoardStore, source: Path) -> None:
     verify_parity(store, state)
 
 
+def _is_linked(path: Path) -> bool:
+    try:
+        return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)()) or bool(
+            getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return True
+
+
+def _write_atomic_text(target: Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
+                                         prefix=target.name + ".", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def export_json(store: BoardStore, target: Path) -> None:
     state = store.read_state()
     if state is None:
@@ -119,18 +143,104 @@ def export_json(store: BoardStore, target: Path) -> None:
     # Escape all code units, including legacy lone surrogates accepted by JSON.
     encoded = json.dumps(state, ensure_ascii=True)
     # Publish only a complete export; a failed write must preserve its predecessor.
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
-                                         prefix=target.name + ".", suffix=".tmp", delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
-        temporary.replace(target)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    _write_atomic_text(target, encoded)
+
+
+def export_cloud_requests(store: SqliteBoardStore, data_dir: Path) -> int:
+    """Materialize runs table rows back into legacy data/cloud-requests/ for JSON rollback.
+
+    Preserves active guards (including empty/damaged guards), collected message receipts,
+    abandoned/unreleased run archives, and the durable history.sqlite3 replay index + fence.
+    """
+    rows = store.read_all_cloud_runs()
+    if not rows:
+        return 0
+    root = data_dir / "cloud-requests"
+    if os.path.lexists(root) and _is_linked(root):
+        raise OSError("refusing to export cloud-requests through a symlink")
+    root.mkdir(parents=True, exist_ok=True)
+    history_rows: list[tuple[str, str, str]] = []
+    exported = 0
+    for row in rows:
+        kind = str(row["kind"])
+        state = str(row["state"])
+        payload = str(row["payload_json"])
+        compacted = bool(row["compacted"])
+        released_at = row["released_at"]
+        row_id = str(row["id"])
+        if kind == "guard":
+            if state != "active":
+                continue
+            guard_dir = root / str(row["thread_hash"])
+            if os.path.lexists(guard_dir) and _is_linked(guard_dir):
+                raise OSError(f"refusing to export active guard through a symlink: {guard_dir}")
+            guard_dir.mkdir(parents=True, exist_ok=True)
+            if payload != "":
+                _write_atomic_text(guard_dir / "request.json", payload)
+            exported += 1
+        elif kind == "message":
+            key = row_id[4:] if row_id.startswith("msg:") else (
+                f"{row['thread_hash']}-{hashlib.sha256(str(row['message_id']).encode()).hexdigest()}")
+            wrote_collected = False
+            if not compacted:
+                try:
+                    parsed = json.loads(payload)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict) and parsed.get("thread") and parsed.get("message"):
+                    collected_dir = root / "collected"
+                    if os.path.lexists(collected_dir) and _is_linked(collected_dir):
+                        raise OSError(f"refusing to export collected receipts through a symlink: {collected_dir}")
+                    collected_dir.mkdir(parents=True, exist_ok=True)
+                    _write_atomic_text(collected_dir / f"{key}.json", payload)
+                    wrote_collected = True
+            if not wrote_collected:
+                history_rows.append(("message", key, payload))
+            exported += 1
+        elif kind == "run":
+            key = row_id[4:] if row_id.startswith("run:") else (
+                f"{row['thread_hash']}-{hashlib.sha256(str(row['run_id']).encode()).hexdigest()}")
+            if compacted and released_at:
+                history_rows.append(("run", key, payload))
+            else:
+                abandoned_dir = root / "abandoned"
+                if os.path.lexists(abandoned_dir) and _is_linked(abandoned_dir):
+                    raise OSError(f"refusing to export abandoned archives through a symlink: {abandoned_dir}")
+                archive_dir = abandoned_dir / key
+                if os.path.lexists(archive_dir) and _is_linked(archive_dir):
+                    raise OSError(f"refusing to export abandoned archive through a symlink: {archive_dir}")
+                archive_dir.mkdir(parents=True, exist_ok=True)
+                _write_atomic_text(archive_dir / "request.json", payload)
+                if released_at:
+                    released_meta: dict[str, Any] = {"run": str(row["run_id"]), "at": str(released_at)}
+                    try:
+                        parsed = json.loads(payload)
+                    except ValueError:
+                        parsed = None
+                    if isinstance(parsed, dict):
+                        for field in ("reason", "by"):
+                            if field in parsed:
+                                released_meta[field] = parsed[field]
+                    _write_atomic_text(archive_dir / "released.json", canonical(released_meta))
+            exported += 1
+    if history_rows:
+        index_db = root / "history.sqlite3"
+        fence = index_db.with_suffix(".required")
+        if (os.path.lexists(index_db) and _is_linked(index_db)) or (os.path.lexists(fence) and _is_linked(fence)):
+            raise OSError("refusing to export replay index through a symlink")
+        with closing(SqliteBoardStore.open_cloud_receipt_index(
+            index_db, fence, lambda path, rec: _write_atomic_text(path, canonical(rec))
+        )) as con:
+            SqliteBoardStore.put_cloud_receipts(con, history_rows)
+    return exported
+
+
+def rollback_json(store: SqliteBoardStore, data_dir: Path) -> int:
+    """Export state.json and legacy cloud-requests/ guards/receipts together for JSON rollback."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    export_json(store, data_dir / "state.json")
+    return export_cloud_requests(store, data_dir)
+
 
 
 
@@ -199,12 +309,14 @@ class SqliteBoardStore:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             released_at TEXT,
-            payload_json TEXT NOT NULL)""",
+            payload_json TEXT NOT NULL,
+            compacted INTEGER NOT NULL DEFAULT 0)""",
         "CREATE UNIQUE INDEX IF NOT EXISTS runs_active_thread ON runs(thread_hash) WHERE kind = 'guard' AND state = 'active'",
         "CREATE INDEX IF NOT EXISTS runs_thread_kind_state ON runs(thread_id, kind, state)",
         "CREATE INDEX IF NOT EXISTS runs_thread_hash_kind ON runs(thread_hash, kind, state)",
         "CREATE INDEX IF NOT EXISTS runs_thread_run ON runs(thread_hash, run_id)",
         "CREATE INDEX IF NOT EXISTS runs_thread_message ON runs(thread_hash, message_id)",
+        "CREATE INDEX IF NOT EXISTS runs_compact_due ON runs(compacted, updated_at, id) WHERE compacted = 0 AND released_at IS NOT NULL",
     )
 
     def __init__(self, path: Path):
@@ -289,6 +401,23 @@ class SqliteBoardStore:
                 except BaseException:
                     con.rollback()
                     raise
+            else:
+                cols = {row[1] for row in con.execute("PRAGMA table_info(runs)").fetchall()}
+                if "compacted" not in cols:
+                    con.execute("BEGIN IMMEDIATE")
+                    try:
+                        cols = {row[1] for row in con.execute("PRAGMA table_info(runs)").fetchall()}
+                        if "compacted" not in cols:
+                            con.execute("ALTER TABLE runs ADD COLUMN compacted INTEGER NOT NULL DEFAULT 0")
+                            con.execute("UPDATE runs SET compacted=1 WHERE payload_json LIKE '%\"_compact\":true%'")
+                            con.execute(
+                                "CREATE INDEX IF NOT EXISTS runs_compact_due "
+                                "ON runs(compacted, updated_at, id) WHERE compacted = 0 AND released_at IS NOT NULL"
+                            )
+                        con.commit()
+                    except BaseException:
+                        con.rollback()
+                        raise
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -589,6 +718,24 @@ class SqliteBoardStore:
             return [json.loads(r[0]) for r in con.execute(
                 "SELECT recovery_json FROM inbox WHERE state IN ('receiving','pending') AND recovery_json IS NOT NULL ORDER BY seq")]
 
+    def pending_recovery_entries(self, limit: int = 32) -> list[dict[str, Any]]:
+        """Read bounded settled-admission pending inbox recovery rows without touching in-flight 'receiving' rows."""
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT seq, message_id, recovery_json FROM inbox "
+                "WHERE state='pending' AND recovery_json IS NOT NULL ORDER BY seq LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for seq, message_id, raw in rows:
+                try:
+                    entry = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    out.append({"seq": int(seq), "message_id": str(message_id or ""), "entry": entry})
+            return out
+
     def event(self, thread: str, principal: str, kind: str, correlation: str, cause: str,
               ext: dict[str, Any], effective: str | None = None) -> dict[str, Any]:
         event = dict(event_id=str(uuid.uuid4()), actor_principal_id=principal, effective_principal_id=effective or principal,
@@ -734,6 +881,23 @@ class SqliteBoardStore:
                 (thread_hash,),
             ).fetchone() is not None
 
+    def list_active_cloud_guards(self, limit: int = 32) -> list[dict[str, Any]]:
+        """Return bounded active cloud guards ordered oldest-updated first for watchdog inspection."""
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT id, thread_id, thread_hash, run_id, message_id, state, rev, created_at, updated_at, payload_json "
+                "FROM runs WHERE kind='guard' AND state='active' ORDER BY updated_at ASC LIMIT ?",
+                (max(1, int(limit)),),
+            ).fetchall()
+            return [
+                {
+                    "id": row[0], "thread_id": row[1], "thread_hash": row[2], "run_id": row[3],
+                    "message_id": row[4], "state": row[5], "rev": row[6], "created_at": row[7],
+                    "updated_at": row[8], "payload_json": row[9],
+                }
+                for row in rows
+            ]
+
     def cloud_message_seen(self, thread_hash: str, msg_hash: str) -> bool:
         with self._connection() as con:
             return con.execute(
@@ -794,7 +958,7 @@ class SqliteBoardStore:
         guard_id = f"guard:{thread_hash}:{uuid.uuid4().hex}"
         with self._transaction() as con:
             if con.execute(
-                "SELECT 1 FROM runs WHERE id=? AND kind='run' AND released_at IS NOT NULL",
+                "SELECT 1 FROM runs WHERE id=? AND kind='run'",
                 (f"run:{thread_hash}-{run_hash}",),
             ).fetchone() is not None:
                 raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
@@ -1017,6 +1181,24 @@ class SqliteBoardStore:
             )
             return True
 
+    def read_all_cloud_runs(self) -> list[dict[str, Any]]:
+        """Read all rows from runs in one consistent read transaction (used for rollback export)."""
+        with self._connection() as con:
+            rows = con.execute(
+                "SELECT id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
+                "rev, created_at, updated_at, released_at, payload_json, compacted "
+                "FROM runs ORDER BY created_at, id"
+            ).fetchall()
+            return [
+                {
+                    "id": row[0], "thread_id": row[1], "thread_hash": row[2], "run_id": row[3],
+                    "message_id": row[4], "kind": row[5], "state": row[6], "provider": row[7],
+                    "rev": row[8], "created_at": row[9], "updated_at": row[10],
+                    "released_at": row[11], "payload_json": row[12], "compacted": int(row[13]),
+                }
+                for row in rows
+            ]
+
     def import_legacy_cloud_runs(self, rows: list[dict[str, Any]]) -> list[bool]:
         """Atomically migrate legacy cloud-requests files/index rows into the runs table.
 
@@ -1035,6 +1217,14 @@ class SqliteBoardStore:
                 stamp = utc_stamp(item.get("updated_at") or item.get("created_at"))
                 created = utc_stamp(item.get("created_at") or stamp)
                 released = utc_stamp(item["released_at"]) if item.get("released_at") else None
+                compacted = 1 if item.get("compacted") else 0
+                if not compacted:
+                    try:
+                        parsed = json.loads(payload_json)
+                        if isinstance(parsed, dict) and parsed.get("_compact"):
+                            compacted = 1
+                    except ValueError:
+                        pass
                 if kind == "guard" and state == "active":
                     existing = con.execute(
                         "SELECT payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
@@ -1046,19 +1236,19 @@ class SqliteBoardStore:
                 row_id = str(item["id"])
                 cur = con.execute(
                     "INSERT OR IGNORE INTO runs (id, thread_id, thread_hash, run_id, message_id, kind, state, provider, "
-                    "rev, created_at, updated_at, released_at, payload_json) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)",
+                    "rev, created_at, updated_at, released_at, payload_json, compacted) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
                     (row_id, str(item.get("thread_id") or ""), thread_hash, str(item.get("run_id") or ""),
                      str(item.get("message_id") or ""), kind, state, str(item.get("provider") or "codex"),
-                     created, stamp, released, payload_json),
+                     created, stamp, released, payload_json, compacted),
                 )
                 if cur.rowcount == 1:
                     safe.append(True)
                 elif kind == "run" and released is not None:
                     con.execute(
-                        "UPDATE runs SET state=?, released_at=COALESCE(released_at, ?), updated_at=? "
-                        "WHERE id=? AND released_at IS NULL",
-                        (state, released, stamp, row_id),
+                        "UPDATE runs SET state=?, released_at=COALESCE(released_at, ?), updated_at=?, "
+                        "compacted=MAX(compacted, ?) WHERE id=? AND released_at IS NULL",
+                        (state, released, stamp, compacted, row_id),
                     )
                     safe.append(True)
                 else:
@@ -1071,16 +1261,20 @@ class SqliteBoardStore:
         with self._transaction() as con:
             rows = con.execute(
                 "SELECT id, kind, payload_json FROM runs "
-                "WHERE state IN ('completed', 'abandoned', 'released', 'dismissed', 'reconciled') "
-                "AND released_at IS NOT NULL AND updated_at <= ? LIMIT ?",
+                "WHERE compacted = 0 "
+                "AND state IN ('completed', 'abandoned', 'released', 'dismissed', 'reconciled') "
+                "AND released_at IS NOT NULL AND updated_at <= ? "
+                "ORDER BY updated_at, id LIMIT ?",
                 (cutoff_iso, batch),
             ).fetchall()
             for row_id, kind, payload_json in rows:
                 try:
                     record = json.loads(payload_json)
                 except ValueError:
+                    con.execute("UPDATE runs SET compacted=1 WHERE id=?", (row_id,))
                     continue
                 if not isinstance(record, dict) or record.get("_compact"):
+                    con.execute("UPDATE runs SET compacted=1 WHERE id=?", (row_id,))
                     continue
                 keep: tuple[str, ...] = (
                     ("thread", "message", "run", "status", "at") if kind == "message"
@@ -1091,10 +1285,12 @@ class SqliteBoardStore:
                 encoded = canonical(minimal)
                 if encoded != payload_json:
                     con.execute(
-                        "UPDATE runs SET payload_json=?, rev=rev+1 WHERE id=?",
+                        "UPDATE runs SET payload_json=?, compacted=1, rev=rev+1 WHERE id=?",
                         (encoded, row_id),
                     )
                     count += 1
+                else:
+                    con.execute("UPDATE runs SET compacted=1 WHERE id=?", (row_id,))
         return count
 
     @staticmethod
@@ -1126,25 +1322,32 @@ class SqliteBoardStore:
     def put_cloud_receipts(con: Any, rows: list[tuple[str, str, str]]) -> None:
         with con:
             for row in rows:
-                con.execute("INSERT OR IGNORE INTO receipts VALUES (?,?,?)", row)
+                con.execute("INSERT OR REPLACE INTO receipts VALUES (?,?,?)", row)
 
 
 def main() -> None:
     """Offline migration tool: stop Board before importing; export is a consistent read."""
     import argparse
 
-    parser = argparse.ArgumentParser(description="Import, export or verify a lossless Board snapshot")
-    parser.add_argument("operation", choices=("import", "export", "verify"))
+    parser = argparse.ArgumentParser(description="Import, export, verify or roll back a lossless Board snapshot")
+    parser.add_argument("operation", choices=("import", "export", "verify", "export-cloud-requests", "rollback"))
     parser.add_argument("database", type=Path)
-    parser.add_argument("json_file", type=Path)
+    parser.add_argument("target", type=Path)
     args = parser.parse_args()
-    repository: BoardStore = SqliteBoardStore(args.database)
+    repository = SqliteBoardStore(args.database)
     if args.operation == "import":
-        import_json(repository, args.json_file)
+        import_json(repository, args.target)
     elif args.operation == "export":
-        export_json(repository, args.json_file)
+        export_json(repository, args.target)
+        if args.target.name == "state.json":
+            export_cloud_requests(repository, args.target.parent)
+    elif args.operation == "export-cloud-requests":
+        export_cloud_requests(repository, args.target)
+    elif args.operation == "rollback":
+        data_dir = args.target.parent if args.target.name == "state.json" else args.target
+        rollback_json(repository, data_dir)
     else:
-        verify_parity(repository, json.loads(args.json_file.read_text(encoding="utf-8")))
+        verify_parity(repository, json.loads(args.target.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":
