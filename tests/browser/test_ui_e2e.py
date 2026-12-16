@@ -759,6 +759,27 @@ def test_theme_before_app_script(tmp_path, saved, query, blocked, want):
         browser.close()
 
 
+@contextmanager
+def theme_permission_run(data, state):
+    """Keep the seeded permission live with a harmless real process; never contact an agent provider."""
+    log = data / "theme-run.jsonl"
+    log.write_text("", encoding="utf-8")
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as proc:
+        stamp = state["threads"]["T503"]["updated"]
+        state["threads"]["T503"].update(run="running", runId="theme-run", pid=proc.pid, log=str(log))
+        state["messages"].append({"id": "theme-running", "thread": "T503", "state": "running",
+                                  "at": stamp, "startedAt": stamp, "text": "Waiting for permission to inspect the export"})
+        for permission in state["permissions"]:
+            if permission["thread"] == "T503":
+                permission["run"] = "theme-run"
+        (data / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        try:
+            yield
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
 @pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
 def test_theme_surfaces_and_persistence(tmp_path, width, height):
     OUT.mkdir(parents=True, exist_ok=True)
@@ -773,7 +794,7 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
                               "text": "Inspect the export", "answer": "Export verified.\n\n```python\nprint('ready for review')\n```"})
     path.write_text(json.dumps(state), encoding="utf-8")
     screenshots, contrasts, errors = [], [], []
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
+    with theme_permission_run(tmp_path, state), server(tmp_path) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         context = browser.new_context(base_url=url, viewport={"width": width, "height": height},
                                       record_video_dir=OUT / "theme-videos")
@@ -792,12 +813,14 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
             expect(button).to_have_attribute("title", label)
             expect(button.locator(".theme-moon" if theme == "light" else ".theme-sun")).to_be_visible()
             expect(button.locator(".theme-sun" if theme == "light" else ".theme-moon")).to_be_hidden()
-            for pseudo in (None, "hover"):
-                if pseudo:
-                    button.hover()
-                for prop in ("height", "backgroundColor"):
-                    if not pseudo:
-                        assert button.evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop) == page.locator("#menu-btn").evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop)
+            page.mouse.move(0, 0)
+            for prop in ("height", "backgroundColor"):
+                assert button.evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop) == page.locator("#menu-btn").evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop)
+            button.hover()
+            hover = button.evaluate("el=>getComputedStyle(el).backgroundColor")
+            page.locator("#menu-btn").hover()
+            assert hover == page.locator("#menu-btn").evaluate("el=>getComputedStyle(el).backgroundColor")
+            page.mouse.move(0, 0)
             prefix = f"theme-{theme}-{width}"
 
             def shot(view, prefix=prefix):
@@ -808,12 +831,19 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
                 if theme == "dark":
                     contrasts.extend(theme_contrast(page, selector, minimum))
 
-            page.locator('[data-f="all"]').click()
+            for tab in ("working", "waiting", "done", "all", "need"):
+                page.locator(f'[data-f="{tab}"]').click()
+                expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
+            page.locator(".tabs").evaluate("el=>el.scrollLeft=0")
             shot("main")
+            for control in (button, page.locator("#menu-btn")):
+                rect = control.bounding_box()
+                assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width and rect["y"] >= 0 and rect["y"] + rect["height"] <= height, rect
             contrast(".row-name,.row-now,.row-goal,.row-miss,.row-wait,.row-why,.row-dim,.row-id,.row-snooze,.pill,.tab,.number")
             contrast("#accept-done", 7)
             page.locator("#accept-done").hover()
             contrast("#accept-done", 7)
+            page.locator('[data-f="all"]').click()
             page.locator("#group-batches").click()
             expect(page.locator(".batch-topic")).to_contain_text("Evening review")
             shot("batches")
@@ -830,6 +860,7 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
             page.locator("#panel-view").click()
             expect(page.locator("#screens")).to_be_visible()
             page.locator("#scr-feed").press("Home")
+            page.locator("#scr-feed").press("ArrowRight")
             shot("screens")
             contrast(".scr-name,.scr-sub,.scr-body p,.scr-note,.scr-b:not(:disabled)")
             page.locator("#panel-view").click()
