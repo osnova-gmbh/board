@@ -1222,6 +1222,7 @@ def test_snoozed_screens(tmp_path, width):
         page = ctx.new_page()
 
         def screens():
+            page.bring_to_front()
             toggle = page.locator("#panel-view")
             expect(toggle).to_be_visible()
             if toggle.get_attribute("data-view") == "screens":
