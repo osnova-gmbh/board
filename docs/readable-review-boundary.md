@@ -145,7 +145,16 @@ This serializes full generic arguments as JSON and preserves nested structure,
 quotes, backslashes, newlines and Unicode through normal JSON escapes. Existing
 short display/refusal text remains separate.
 
-Independent review T801-1 exposed a second loss after serialization: passing JSON
+Quality review T800-F2 confirmed a pre-existing malformed-envelope problem:
+non-object `tool_input` values became `{}` before routing, losing their scope.
+`pi_gate.codex_call` now refuses a non-object before any harmless-tool pass,
+permission request, decision prompt or receipt. This includes arrays, scalars,
+null and strings containing JSON syntax; none is decoded or coerced into an
+apparently complete object. An actual empty object remains supported and still
+uses the normal approval rules for its tool. The runtime refusal is explicit:
+"Codex tool arguments must be a JSON object; this call was not run."
+
+Independent reviews T801-1 and T800-F1 exposed a second loss after serialization: passing JSON
 through the prose sanitizer could remove a protected action. A malformed
 `<<END` marker, an overlong marker name and an action after an escaped newline
 fit on one physical serialized line, so `fence.clean` consumed the action along
@@ -190,6 +199,9 @@ routing, card state, answer retrieval and the hook response are exercised.
 
 - Long readable tasks, ordinary escaping, nested data and fields after twelve
   arrive intact; only an explicit synthetic card approval releases the hook.
+- Non-object generic and harmless-tool arguments are denied by the real gate
+  before any approval request or engine call; the valid empty-object control
+  reaches the normal decision path. This prevents inventing empty evidence.
 - Opaque blobs, hidden command text, claimed authorization, nested mutations and
   forged external instruction text reach a pending card and remain blocked when
   that synthetic card is denied. These are enforcement tests, not claims about a
