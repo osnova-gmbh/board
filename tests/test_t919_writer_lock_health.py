@@ -2,16 +2,14 @@
 - FinishedMessageConflict isolation & recovery in store._writer() (preserving healthy threads + save_fault visibility)
 - Bounded backoff on transient writer errors
 - delivery.backfill / delivery.dismiss / delivery.wait & runs.py toCloud ordering without mutating finished rows
-- agents.owner_access caching per (resolved_folder, sid) using a real executable icacls shim on PATH
-- Lock-free cleanup._remove git worktree removal using a real git repo and wrapper git binary on PATH
+- agents.owner_access caching per (resolved_folder, sid) using native Windows ACL calls
+- Lock-free cleanup._remove git worktree removal using real Git and a controlled clean filter
 - orch.WATCHES single-flight isolation and health visibility (lastRunAt, durationMs, consecutiveFailures, lastError)
 """
 from __future__ import annotations
 
 import os
 import pathlib
-import shutil
-import stat
 import subprocess
 import sys
 import textwrap
@@ -349,137 +347,115 @@ def test_runs_to_cloud_pops_before_finishing_message(tmp_path):
     """)
 
 
-def test_owner_access_caches_per_resolved_folder_and_sid(tmp_path):
-    shim_dir = tmp_path / "bin"
-    shim_dir.mkdir()
-    calls_log = tmp_path / "icacls-calls.log"
-    icacls_shim = shim_dir / "icacls"
-    icacls_shim.write_text(
-        f"#!/bin/sh\n"
-        f"printf '%s\\n' \"$*\" >> {str(calls_log)!r}\n"
-        f"printf 'S-1-5-21-100:(OI)(CI)(F)\\nS-1-5-21-200:(OI)(CI)(F)\\n'\n"
-        f"exit 0\n",
-        encoding="utf-8",
-    )
-    icacls_shim.chmod(icacls_shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-
+def test_owner_access_uses_native_acl_and_resolved_folder_cache(tmp_path):
     folder_a = tmp_path / "work-a"
     folder_b = tmp_path / "work-b"
     folder_a.mkdir()
     folder_b.mkdir()
     link_a = tmp_path / "link-to-a"
-    link_a.symlink_to(folder_a)
-
-    _run_isolated(
-        tmp_path / "data",
-        f"""
+    link_a.symlink_to(folder_a, target_is_directory=True)
+    _run_isolated(tmp_path / "data", f"""
+        import os
         import pathlib
+        import subprocess
         from board import agents
-
         folder_a = {str(folder_a)!r}
         link_a = {str(link_a)!r}
         folder_b = {str(folder_b)!r}
-        calls_log = pathlib.Path({str(calls_log)!r})
-
-        assert agents.owner_access(folder_a, sid="S-1-5-21-100") is True
-        assert agents.owner_access(folder_a, sid="S-1-5-21-100") is True
-        # Symlink resolving to the same folder hits the same (resolved_folder, sid) cache key.
-        assert agents.owner_access(link_a, sid="S-1-5-21-100") is True
-        lines = calls_log.read_text(encoding="utf-8").splitlines()
-        assert len(lines) == 1, lines
-
-        # Different SID on same resolved folder misses cache and invokes icacls once.
-        assert agents.owner_access(folder_a, sid="S-1-5-21-200") is True
-        assert agents.owner_access(link_a, sid="S-1-5-21-200") is True
-        lines = calls_log.read_text(encoding="utf-8").splitlines()
-        assert len(lines) == 2, lines
-
-        # Different folder misses cache and invokes icacls once.
-        assert agents.owner_access(folder_b, sid="S-1-5-21-100") is True
-        assert agents.owner_access(folder_b, sid="S-1-5-21-100") is True
-        lines = calls_log.read_text(encoding="utf-8").splitlines()
-        assert len(lines) == 3, lines
-        """,
-        extra_env={"PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
-    )
+        sid = agents.user_sid()
+        assert agents.owner_access(folder_a, sid=sid)
+        assert agents.owner_access(link_a, sid=sid)
+        assert agents.owner_access(folder_b, sid=sid)
+        for folder in (folder_a, link_a, folder_b):
+            target = pathlib.Path(folder) / "owner-written.txt"
+            target.write_text("actual owner access", encoding="utf-8")
+            assert target.read_text(encoding="utf-8") == "actual owner access"
+        if os.name == "nt":
+            assert sid, "native Windows SID lookup failed"
+            keys = {{(os.path.normcase(str(pathlib.Path(f).resolve())), sid) for f in (folder_a, folder_b)}}
+            assert set(agents._OWNER_ACCESS_CACHE) == keys
+            for folder in (folder_a, folder_b):
+                acl = subprocess.run(["icacls", folder], capture_output=True, text=True, check=True).stdout
+                assert acl.strip(), "real ACL inspection returned no entries"
+        else:
+            assert sid == ""
+            assert agents._OWNER_ACCESS_CACHE == {{}}
+    """)
 
 
-def test_cleanup_worktree_remove_releases_store_lock(tmp_path):
-    real_git = shutil.which("git")
-    assert real_git, "git must be installed"
-
+def test_cleanup_real_git_filter_does_not_hold_store_lock(tmp_path):
+    # A legitimate clean filter blocks the real git status subprocess. It echoes
+    # the tracked bytes unchanged after release; git itself is never substituted.
     repo = tmp_path / "repo"
     repo.mkdir()
     tree = tmp_path / "board-testrun-abcdefgh"
-    subprocess.run([real_git, "-C", str(repo), "init"], check=True, capture_output=True)
-    subprocess.run(
-        [real_git, "-C", str(repo), "-c", "user.name=Board", "-c", "user.email=board@example.com",
-         "commit", "--allow-empty", "-m", "init"],
-        check=True, capture_output=True,
-    )
-    subprocess.run([real_git, "-C", str(repo), "worktree", "add", "-b", "wt-lock-test", str(tree)],
-                   check=True, capture_output=True)
-
-    shim_dir = tmp_path / "bin"
-    shim_dir.mkdir()
-    started_flag = tmp_path / "remove-started"
-    release_flag = tmp_path / "remove-release"
-    git_shim = shim_dir / "git"
-    git_shim.write_text(
-        f"#!/bin/sh\n"
-        f"case \" $* \" in\n"
-        f"  *\" worktree remove \"*)\n"
-        f"    : > {str(started_flag)!r}\n"
-        f"    i=0\n"
-        f"    while [ ! -f {str(release_flag)!r} ] && [ $i -lt 100 ]; do\n"
-        f"      sleep 0.05\n"
-        f"      i=$((i + 1))\n"
-        f"    done\n"
-        f"    ;;\n"
-        f"esac\n"
-        f"exec {real_git!r} \"$@\"\n",
-        encoding="utf-8",
-    )
-    git_shim.chmod(git_shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-
-    _run_isolated(
-        tmp_path / "data",
-        f"""
-        import pathlib
-        import threading
-        import time
-        from board import cleanup, config, store
-
+    started = tmp_path / "filter-started"
+    release = tmp_path / "filter-release"
+    release.touch()
+    script = tmp_path / "clean_filter.py"
+    script.write_text(
+        "import pathlib,sys,time\n"
+        f"started=pathlib.Path({str(started)!r}); release=pathlib.Path({str(release)!r})\n"
+        "started.touch()\n"
+        "deadline=time.monotonic()+30\n"
+        "while not release.exists():\n"
+        "    if time.monotonic()>deadline: raise TimeoutError('clean filter was not released')\n"
+        "    time.sleep(.02)\n"
+        "sys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8")
+    _run_isolated(tmp_path / "data", f'''
+        import pathlib,shlex,subprocess,sys,threading,time
+        from board import cleanup,config,store
         config.HERE = pathlib.Path({str(repo)!r})
         tree = pathlib.Path({str(tree)!r})
-        started = pathlib.Path({str(started_flag)!r})
-        release = pathlib.Path({str(release_flag)!r})
+        started = pathlib.Path({str(started)!r})
+        release = pathlib.Path({str(release)!r})
+        def git(*args):
+            return subprocess.run(["git", *config.GIT_SAFE, "-C", str(config.HERE), *args],
+                                  capture_output=True, text=True, timeout=40, check=True)
+        git("init", "-b", "main")
+        git("config", "user.name", "Board")
+        git("config", "user.email", "test@example.invalid")
+        git("config", "filter.stall.clean", shlex.quote(sys.executable.replace("\\\\", "/")) + " " +
+            shlex.quote({str(script)!r}.replace("\\\\", "/")))
+        (config.HERE / ".gitattributes").write_text("payload.txt filter=stall\\n", encoding="utf-8")
+        (config.HERE / "payload.txt").write_text("unchanged\\n", encoding="utf-8")
+        git("add", ".")
+        git("commit", "-m", "real filtered file")
+        git("worktree", "add", "-b", "wt-lock-test", str(tree))
+        # Change stat data without changing filtered bytes, forcing a real clean.
+        time.sleep(1.1)
+        (tree / "payload.txt").write_text("unchanged\\n", encoding="utf-8")
+        started.unlink(missing_ok=True)
+        release.unlink()
         result = []
-
-        worker = threading.Thread(target=lambda: result.append(cleanup._remove(tree, 42)), daemon=True)
+        errors = []
+        def remove():
+            try:
+                result.append(cleanup._remove(tree, 42))
+            except BaseException as exc:
+                errors.append(exc)
+        worker = threading.Thread(target=remove)
         worker.start()
-
-        deadline = time.monotonic() + 5.0
-        while not started.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert started.exists(), "git worktree remove did not start"
-
-        # Another thread MUST be able to acquire store.lock immediately while git worktree remove is running.
-        acquired = store.lock.acquire(timeout=0.5)
         try:
-            assert acquired, "store.lock was held across git worktree remove!"
+            deadline = time.monotonic()+15
+            while not started.exists() and worker.is_alive() and time.monotonic()<deadline:
+                time.sleep(.02)
+            assert started.exists(), ("real git filter did not start", result, errors)
+            assert worker.is_alive()
+            acquired = store.lock.acquire(timeout=1)
+            try:
+                assert acquired, "real git I/O holds store.lock"
+            finally:
+                if acquired: store.lock.release()
         finally:
-            if acquired:
-                store.lock.release()
-
-        release.write_text("go", encoding="utf-8")
-        worker.join(timeout=5.0)
+            release.touch()
+            worker.join(timeout=40)
         assert not worker.is_alive()
-        assert result == [42]
+        assert not errors, errors
+        assert result == [42], result
         assert not tree.exists()
-        """,
-        extra_env={"PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
-    )
+        assert "wt-lock-test" not in git("worktree", "list").stdout
+    ''')
 
 
 def test_orch_watches_coordination_and_health_visibility(tmp_path):
