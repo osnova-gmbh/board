@@ -1,0 +1,15 @@
+{
+  "video": "theme-videos/page@55c3d67920cc04479bdb098f75ed4ea9.webm",
+  "local_output": "/tmp/t722-uat",
+  "duration_seconds": 26.2,
+  "review_timestamps_seconds": [
+    0.5,
+    4.1,
+    7.7,
+    11.3,
+    14.9,
+    18.5,
+    22.1,
+    25.7
+  ]
+}

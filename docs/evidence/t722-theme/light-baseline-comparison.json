@@ -1,0 +1,56 @@
+[
+  {
+    "viewport": [
+      1440,
+      900
+    ],
+    "view": "main",
+    "changed_pixels": 0,
+    "bbox": null
+  },
+  {
+    "viewport": [
+      1440,
+      900
+    ],
+    "view": "screens",
+    "changed_pixels": 0,
+    "bbox": null
+  },
+  {
+    "viewport": [
+      1440,
+      900
+    ],
+    "view": "settings",
+    "changed_pixels": 0,
+    "bbox": null
+  },
+  {
+    "viewport": [
+      390,
+      844
+    ],
+    "view": "main",
+    "changed_pixels": 0,
+    "bbox": null
+  },
+  {
+    "viewport": [
+      390,
+      844
+    ],
+    "view": "screens",
+    "changed_pixels": 0,
+    "bbox": null
+  },
+  {
+    "viewport": [
+      390,
+      844
+    ],
+    "view": "settings",
+    "changed_pixels": 0,
+    "bbox": null
+  }
+]
