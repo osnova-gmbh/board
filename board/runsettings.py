@@ -79,6 +79,8 @@ def catalog() -> list[dict[str, Any]]:
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
+        _s("state:rounds.on", "Runs", "Orchestrator review round", "bool", True),
+        _s("state:rounds.every_min", "Runs", "Review round interval (minutes)", "int", 15, min=5, max=1440),
         _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
         _s("merge_queue.repos", "Runs", "Per-repository merge queue overrides", "mapping", {}),
     ]
@@ -137,8 +139,7 @@ def _get(d: Any, path: list[str]) -> Any:
 
 
 def _state_value(key: str) -> Any:
-    with store.lock:
-        v = rounds.page_view()
+    v = rounds.fast_view()
     return v["on"] if key == "state:rounds.on" else v["every_min"]
 
 

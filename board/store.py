@@ -427,6 +427,14 @@ def persist():
         flush(cache=False)
 
 
+def dirty_pending() -> bool:
+    return bool(background and _dirty.is_set())
+
+
+def db_synced(repository: Any) -> bool:
+    return bool(isinstance(repository, SqliteBoardStore) and _database == repository.path and not dirty_pending())
+
+
 CACHE_INTERVAL = 60.0
 _cache_at = 0.0
 _writer_id = uuid.uuid4().hex

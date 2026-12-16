@@ -162,43 +162,44 @@ def check_waiting_tabs(page, screenshots, data):
     assert "T512" in expected["need"]
     assert "T513" in expected["need"]
     assert "T514" in expected["waiting"]
-    resume = page.get_by_role("button", name="resume held", exact=True)
-    expect(resume).to_be_visible()
-    expect(page.locator(".toolbar #resume-held")).to_have_count(0)
+    expect(page.locator("table #resume-held")).to_have_count(0)
+    expect(page.locator("#waiting-actions")).to_have_count(0)
     assert expected["waiting"]
     assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
     for key, tids in expected.items():
-        page.locator(f'[data-f="{key}"]').click()
+        if key in ("done",):
+            with page.expect_response("**/api/threads?tab=done"):
+                page.locator(f'[data-f="{key}"]').click()
+        else:
+            page.locator(f'[data-f="{key}"]').click()
         rows = page.locator("#rows tr[data-t]")
         assert rows.first.get_attribute("data-t") == "ORCH"
         assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
         expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
         if key == "waiting":
-            expect(resume).to_be_hidden()
             capture(page, screenshots, "11_desktop_1440_waiting.png", "waiting")
             desktop_viewport = page.viewport_size
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.locator('[data-f="waiting"]')).to_have_attribute("aria-selected", "true")
             assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
-            expect(resume).to_be_hidden()
             capture(page, screenshots, "12_mobile_390_waiting.png", "waiting mobile")
             page.set_viewport_size(desktop_viewport)
-        elif key == "need":
-            expect(resume).to_be_visible()
-        else:
-            expect(resume).to_be_hidden()
     total = sum(len(tids) for tids in expected.values())
     expect(page.locator("#n-all")).to_have_text(str(total))
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
     page.locator('[data-f="need"]').click()
-    with page.expect_response(lambda response: response.url.endswith("/api/send") and response.request.method == "POST") as sent:
+    page.locator("#menu-btn").click()
+    page.get_by_role("menuitem", name="Settings", exact=True).click()
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+    resume = page.get_by_role("button", name="Resume all held", exact=True)
+    expect(resume).to_be_visible()
+    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST") as sent:
         resume.click()
     response = sent.value
     assert response.ok, response.text()
-    assert response.request.post_data_json == {"thread": "T512", "text": "The hold is lifted: continue where you stopped."}
-    admitted = response.json()["id"]
-    expect(resume).to_be_hidden()
+    assert response.json()["resumed"] == ["T512"]
+    page.locator("#who-x").click()
     state = page.request.get("/api/state").json()
     assert "hold" not in state["threads"]["T512"]
     assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
@@ -209,7 +210,7 @@ def check_waiting_tabs(page, screenshots, data):
         saved = SqliteBoardStore(data / "board.db").read_state()
         calls = data / "provider/calls.jsonl"
         runs = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
-        if (saved["threads"]["T512"].get("runId") and any(m["id"] == admitted for m in saved["messages"])
+        if (saved["threads"]["T512"].get("runId")
                 and any(call["kind"] == "run" and "The hold is lifted" in call["text"] for call in runs)):
             break
         time.sleep(0.05)
@@ -668,7 +669,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             page.on("request", read_policy)
             page.locator("#menu-btn").click()
             expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
-            expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
+            expect(page.get_by_role("menuitem", name="restart board (same code)", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
             expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
@@ -757,14 +758,27 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         for width in (viewport_width,):
             page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
+            boxes = []
             for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
                 page.get_by_role("tab", name=tab, exact=True).click()
                 page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
                 assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+                box = page.locator("#who").bounding_box()
+                assert box is not None
+                boxes.append((tab, box["y"], box["x"], box["x"] + box["width"]))
+                assert page.locator(f"#who [data-settings-tab='{tab}']").evaluate("el => getComputedStyle(el).fontFamily").startswith('"DM Sans"')
+                if slug == "limits":
+                    for h3_font in page.locator("#who .settings-card h3").evaluate_all("els => els.map(e => getComputedStyle(e).fontFamily)"):
+                        assert "Newsreader" not in h3_font and h3_font.startswith('"DM Sans"')
                 capture(page, screenshots, f"settings-{width}-{slug}.png", f"Settings: {tab}")
                 if slug == "limits":
                     page.locator("#settings-paths").scroll_into_view_if_needed()
                     capture(page, screenshots, f"settings-{width}-paths.png", "Settings: Never Touch Paths")
+            base_y, base_x, base_r = boxes[0][1], boxes[0][2], boxes[0][3]
+            for tab_name, ty, tx, tr in boxes[1:]:
+                assert abs(ty - base_y) <= 1.5, f"{tab_name} top shifted: {ty} vs {base_y}"
+                assert abs(tx - base_x) <= 1.5, f"{tab_name} left shifted: {tx} vs {base_x}"
+                assert abs(tr - base_r) <= 1.5, f"{tab_name} right shifted: {tr} vs {base_r}"
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")

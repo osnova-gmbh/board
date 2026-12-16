@@ -62,6 +62,14 @@ def page_view() -> dict[str, Any]:
     return {"on": b["on"], "every_min": b["every_min"], "last": b.get("last") if isinstance(b.get("last"), dict) else None}
 
 
+def fast_view() -> dict[str, Any]:
+    """Lock-free read of round configuration for /api/run-settings so Settings never blocks on store.lock."""
+    raw = store.state.get("orchRounds")
+    b = dict(raw) if isinstance(raw, dict) else {}
+    on = b.get("on") if isinstance(b.get("on"), bool) else True
+    return {"on": on, "every_min": every(b.get("every_min"))}
+
+
 def set_rounds(on: Any = None, every_min: Any = None) -> dict[str, Any]:
     """The page's settings: on/off and the interval in minutes (MIN_EVERY..MAX_EVERY). Under the lock."""
     b = box()
