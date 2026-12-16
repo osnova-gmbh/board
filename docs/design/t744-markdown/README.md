@@ -1,6 +1,6 @@
 # T744 Markdown design selection
 
-Awaiting owner selection before production UI edits, per design-board.
+Selected: Option A, Continuous flow (decision kuugum5i).
 
 A: Continuous flow preserves the current message/card structure; compact on phones. Recommended.
 
