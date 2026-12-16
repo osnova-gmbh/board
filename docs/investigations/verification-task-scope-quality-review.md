@@ -169,3 +169,19 @@ with a 48-character home path (`/tmp/t733-t828-gpg-path-evidence.log`). This
 supports a temporary-path-dependent fixture limitation; it does not establish
 an application defect. The next full run uses pytest's supported short
 `--basetemp` option, with no test or provisioning-code changes or added skips.
+
+The full short-root run completed green: **3868 passed, 9 skipped, 6 xfailed,
+4751 subtests passed in 255.41s** (exit 0;
+`/tmp/t733-t828-nonbrowser-short.log`). Command:
+
+```sh
+uv run --python 3.11 --with pytest --with pytest-xdist --with pyyaml --with pip --with tzdata python -m pytest tests --ignore=tests/browser -n 4 --dist loadfile --basetemp=/tmp/t733-pytest-short -q -p no:cacheprovider
+```
+
+Full Ruff, mypy (116 application source files), explicit mypy checking of the
+changed test, JavaScript syntax, encoding, whitespace and strict telemetry
+(9 tests) also passed. Together with 36 browser tests and the focused isolated
+HTTP/SQLite test, the required local checks are complete. No additional skip,
+GPG/provisioning modification or production classifier/prompt change was made.
+The two earlier failures remain recorded above. These are local receipts for
+the T828 follow-up, not a claim that the follow-up has landed or passed main CI.
