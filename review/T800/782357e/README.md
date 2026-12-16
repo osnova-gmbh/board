@@ -135,3 +135,8 @@ See [final-assessment.md](final-assessment.md) for the self-contained assessment
 ## Closure update — ORCH order dpufczpl
 
 The direct connection-refused attempt above is historical. ORCH has verified accepted normal Board routing of both findings to T793 via message 3fa2dca6f0, queued decision mbpmogup, with no go-ahead. Routing confirmation does not establish recipient processing/acknowledgement or remediation; no duplicate was sent. See final-assessment.md and routing-confirmation.json. The independent assessment is complete with CONCERNS at 782357ecc19343116ac610001713daec09722d39; neither broad run is clean and its exact original timing failures remain identified. T793's active implementation work is not unfinished T800 work.
+
+
+## Decision gv2xlumx clarification
+
+VL1/VL2 are verification limitations, not established additional implementation findings. Isolated passes do not resolve original broad-run failures; neither run is clean. T793 and the authorized landing owner account for readiness; T800 has no implementation, root-cause or landing task. ORCH's proof covers F1/F2 accepted routing only, not timing-caveat receipt. The newly authorized caveat-only /api/send attempt failed before session acquisition (connection refused, errno 111); timing-caveats-delivery.txt and timing-caveats-message.txt retain the fallback. No alternate route or duplicate fix instruction. See final-assessment.md for the exact classification and completed T800 scope.

@@ -11,5 +11,16 @@
   "implementation_remediation": "separate; ORCH reports active/queued T793 repair instructions",
   "duplicate_sent": false,
   "historical_direct_delivery_failure": "URLError <urlopen error [Errno 111] Connection refused> at http://127.0.0.1:7820/",
-  "review_scope_status": "complete independent assessment; implementation remediation is not T800 unfinished work"
+  "review_scope_status": "complete independent assessment; implementation remediation is not T800 unfinished work",
+  "timing_caveats": {
+    "receipt_verification": "not established: retained findings-message.txt omits the two full-suite failures and ORCH routing confirmation proves F1/F2 only",
+    "classification": "VL1 and VL2 are verification limitations, not established additional implementation findings",
+    "new_authorization": "decision gv2xlumx: attempt missing assessment only through documented /api/send; retain refusal without alternate route",
+    "payload": "timing-caveats-message.txt; caveat-only addendum, no duplicate F1/F2 repair instructions",
+    "attempt_result": "session acquisition failed: URLError <urlopen error [Errno 111] Connection refused> at http://127.0.0.1:7820/",
+    "delivered": false,
+    "receipt_or_processing_claim": "none; accepted F1/F2 routing remains separately proved",
+    "evidence": "timing-caveats-delivery.txt",
+    "fallback": "retained and reported to ORCH, no alternate route"
+  }
 }
