@@ -60,6 +60,26 @@ def _git(cwd: str, *args: str) -> str:
     return ""
 
 
+def ensure_hooks(cwd: str) -> bool:
+    """Configure local `core.hooksPath = .githooks` when `cwd` is in a git repo with `.githooks/`. Non-fatal."""
+    if not cwd:
+        return False
+    root = _git(cwd, "rev-parse", "--show-toplevel")
+    if not root or not (pathlib.Path(root) / ".githooks").is_dir():
+        return False
+    if _git(root, "config", "--local", "--get", "core.hooksPath") == ".githooks":
+        return True
+    try:
+        p = subprocess.run(
+            ["git", *config.GIT_SAFE, "-C", root, "config", "--local", "core.hooksPath", ".githooks"],
+            capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
 def repos(t: dict[str, Any]) -> list[str]:
     """Every repository the thread's cloud session gets: its folder's own first, then the user's extra ones."""
     own = github_url(_git(str(t.get("cwd") or ""), "remote", "get-url", "origin")) if t.get("cwd") else ""
@@ -70,6 +90,8 @@ def repos(t: dict[str, Any]) -> list[str]:
 def handover(tid: str, t: dict[str, Any]) -> str:
     """The first cloud run's start: what the thread is and where it stands (the PC's files are out of its reach)."""
     cwd = str(t.get("cwd") or "")
+    if cwd:
+        ensure_hooks(cwd)
     # the folder's checked-out branch only when the thread made it: a thread working in a worktree of that folder
     # leaves the folder on some other branch, which must never be named as its own (11 Dec: T118 was told one)
     current = _git(cwd, "branch", "--show-current") if cwd else ""
