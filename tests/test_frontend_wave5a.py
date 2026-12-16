@@ -114,7 +114,10 @@ class Frontend(unittest.TestCase):
 
 class Contrast(unittest.TestCase):
     def test_small_text(self):
-        colors = dict(re.findall(r"--([a-z-]+):#([0-9a-f]{6})", ui.CSS))
+        # This legacy static contract checks the light palette. Live browser tests
+        # check both themes using computed styles, including foreground/background order.
+        root = re.search(r":root\{([^}]+)\}", ui.CSS).group(1)
+        colors = dict(re.findall(r"--([a-z-]+):#([0-9a-f]{6})", root))
 
         def luminance(name):
             channels = [v / 255 for v in bytes.fromhex(colors[name])]
