@@ -1,11 +1,5 @@
-"""The user's own relay: how a message from the user's assistant session (a Claude desktop session, a terminal the user
-started) reaches the board as the user's words, without opening the door to the agents the board started.
-
-Why it is needed. The board names a caller by the process behind the connection (board/peers.py): a thread's agent,
-the orchestrator, or "" for a process no agent run started. Since the caller guard that "" is a sender the board can't
-name, and it gets no authority: a message the user relays through their own assistant session came in labelled as
-a stranger's, and was not obeyed. The guard must stay: a thread's agent, or text an agent read, may never become the
-user's or the orchestrator's go-ahead.
+"""Signed supervisor requests. Each assistant uses its own driver identity.
+The signature authenticates the driver. Its messages never count as user consent.
 
 How it works. The board keeps a relay key in its data folder (runtime/relay-key, made on first use); each driver (who relays: "via")
 has a key of its own derived from it. scripts/relay.py, which the user's assistant session runs, signs each request with
@@ -18,13 +12,8 @@ So the key alone is not enough: an agent that read the key file is still named a
 command hook cards the data folder's runtime part for agent commands. A process no agent run started and that has no
 key (a stray one, a script an agent started through the shell's own services) stays a sender the board can't name.
 
-What it carries. The user's authority on the routes open to callers without the page's session (board/web.py
-AGENT_PATHS): their words to a thread or the orchestrator (the steps they name are their go-ahead), new threads, and
-the routes of the user or the orchestrator (hold, wait, start-when, cloud, stop orders, rename, batch, ...). What the
-page's click alone does stays the page's: thread settings, standing approvals, the buttons of a held or waiting thread,
-"accept as done" in words, permission cards. Every relayed message is marked (message["relay"] = via), shown as "you,
-through your assistant session (via)" on the page, told to the agent as "The user, relayed by their assistant session",
-and logged ("relayed").
+A verified supervisor may use delegated program routes (see web.AGENT_PATHS).
+Its messages carry principal supervisor:<via> and the original relay metadata.
 
 What it does not protect against. The board asks before a direct read of the runtime key. Attribution remains necessary.
 Where the board can't name callers at all (neither Windows

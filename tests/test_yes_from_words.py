@@ -77,7 +77,7 @@ class Base(unittest.TestCase):
         return (self.replies.pop(0) if self.replies else self.reply), {"secs": 0.1, "cost_usd": 0.01}
 
     def said(self, text, **kw):
-        m = {"id": f"u{len(store.state['messages'])}", "thread": "T1", "text": text, "at": stamp(30), "state": "answered", **kw}
+        m = {"principal": "user", "id": f"u{len(store.state['messages'])}", "thread": "T1", "text": text, "at": stamp(30), "state": "answered", **kw}
         store.state["messages"].append(m)
         return m
 

@@ -79,7 +79,7 @@ def spend_last_hour(tid: str, msgs: list[Message], now_s: float, decs: list[dict
 
 
 def user_spoke_at(tid: str, msgs: list[Message]) -> str:
-    """When the user last wrote to the thread. Buttons count; the engine's, the board's and other agents' messages
+    """When the user last wrote to the thread. Only typed messages count. The engine's, the board's and other agents' messages
     (sent without the page's token, marked from_agent) don't: an agent can't reset the user's brakes."""
     return store.last_user_message(tid, msgs).get("at", "")
 

@@ -94,7 +94,7 @@ class CloudIdentity(unittest.TestCase):
         self.assertEqual(usage.effort_of({**t, "cloud": False}), "low")
 
     def planned(self, thread, task):
-        msg = {"id": "m1", "thread": "T1", "text": task}
+        msg = {"principal": "user", "id": "m1", "thread": "T1", "text": task}
         store.state["messages"].append(msg)
         ctx = RunContext("T1", thread, msg, "title", runs.opening("T1", msg))
         with mock.patch.object(codex_cloud, "missing", return_value=""):
@@ -258,10 +258,10 @@ class CloudForm(unittest.TestCase):
         result = subprocess.run([shutil.which("node"), "-"], input=script, capture_output=True, text=True,
                                 encoding="utf-8", check=True, timeout=15)
         generic, claude, local, default = json.loads(result.stdout)
-        self.assertEqual(generic, {"first_message": "task", "cloud": True, "repos": []})
+        self.assertEqual(generic, {"via": "typed", "first_message": "task", "cloud": True, "repos": []})
         self.assertEqual((claude["engine"], claude["cloud_model"]), ("claude", "sonnet"))
         self.assertFalse(local["cloud"])
-        self.assertEqual(default, {"first_message": "task"})
+        self.assertEqual(default, {"via": "typed", "first_message": "task"})
 
 
 if __name__ == "__main__":

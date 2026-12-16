@@ -284,7 +284,7 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
     # 1) Codex ORCH auto-steer + concurrent Antigravity & Pi work threads
     with live_board(tmp_path / "codex-multi", {"agents": "codex", "orch_intake": True}) as (url, _data, _log):
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = p.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
             ctx = browser.new_context(viewport={"width": 1440, "height": 900})
             page = ctx.new_page()
             console_errors: list[str] = []
@@ -358,7 +358,7 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
     # 2) Claude ORCH parallel intake: main finishes BEFORE intake finishes -> intake stays "taken now", NOT "stopped"
     with live_board(tmp_path / "claude-intake", {"agents": "claude", "orch_intake": True}) as (url, _data, _log):
         with sync_playwright() as p:
-            browser = p.chromium.launch()
+            browser = p.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.goto(url, wait_until="domcontentloaded")
             page.locator("#rows [data-t='ORCH'] .row-name").click()

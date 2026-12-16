@@ -78,12 +78,12 @@ class Superseding(unittest.TestCase):
 
     def test_clicking_one_of_its_buttons_answers_it(self):             # rule (c)
         a = ans("a1", "2026-12-05T19:50:00Z", [T03])
-        click = msg("u1", "2026-12-05T19:51:00Z", T03[1])
+        click = msg("u1", "2026-12-05T19:51:00Z", T03[1], principal="board", via="button")
         self.assertEqual(self.fate([a, click], a, a["options"], newer=True), "answered")
 
     def test_writing_to_the_row_after_it_answers_the_latest(self):     # rule (b), in that row
         a = ans("a1", "2026-12-05T19:45:00Z", [WSL])
-        typed = msg("u1", "2026-12-05T19:47:00Z", "Yeah, stop WSL. You can start it and start Docker again.")
+        typed = msg("u1", "2026-12-05T19:47:00Z", "Yeah, stop WSL. You can start it and start Docker again.", principal="user")
         self.assertEqual(self.fate([a, typed], a, a["options"]), "answered")
 
     def test_events_and_check_ins_answer_nothing(self):
@@ -126,7 +126,7 @@ class NearIdentical(unittest.TestCase):
 
     def test_orch_row_shows_no_buttons_once_its_latest_answer_is_answered(self):
         a = ans("a1", "2026-12-05T19:45:00Z", [WSL])
-        typed = msg("u1", "2026-12-05T19:47:00Z", "Yeah, stop WSL.")
+        typed = msg("u1", "2026-12-05T19:47:00Z", "Yeah, stop WSL.", principal="user")
         t = {"id": "ORCH", "options": a["options"]}
         self.assertEqual(run(f"S.messages={json.dumps([a])}; console.log(JSON.stringify([...rowHide({json.dumps(t)})]))"), [])
         self.assertEqual(run(f"S.messages={json.dumps([a, typed])}; console.log(JSON.stringify([...rowHide({json.dumps(t)})]))"), [0])
