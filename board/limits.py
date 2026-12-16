@@ -109,6 +109,8 @@ def hold(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str
     deciding msg's answer). also: what else went wrong, for the record. Under the lock."""
     when = when or str(msg.get("limit") or "") or "unknown time"
     t["limit"] = {"until": until(when), "when": when, "msg": msg.get("id"), "what": what, "at": store.now()}
+    if what == "decision":
+        t["limit"]["decisionRevision"] = t.get("decisionRevision", 0)
     status.park(tid, t, msg, "the usage limit to reset" + ("" if when == "unknown time" else f" ({when})"),
                 check_latest=False, ground={"on": "outside", "why": why(when)}, ask=False)   # the board goes on by itself
     t["lastDecision"] = {"kind": "park", "words": "waits", "short": "the usage limit has to reset",
@@ -186,6 +188,8 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
     again = (t.get("lastDecision") or {}).get("rest") == kind and not urgent
     t["limit"] = {"until": _stamp(until_s), "when": "", "msg": msg.get("id"), "what": what, "at": store.now(),
                   "rest": kind, "why": textrules.short(why_text, 240)}
+    if what == "decision":
+        t["limit"]["decisionRevision"] = t.get("decisionRevision", 0)
     at = time.strftime("%H:%M", time.localtime(until_s))
     status.park(tid, t, msg, f"{REST_WORDS.get(kind, kind)}: the board goes on by itself at {at}", check_latest=False,
                 ground={"on": "board", "why": textrules.short(why_text, 200) + ". Nothing for you to do"}, ask=False)
@@ -279,6 +283,8 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         # what is queued behind the message waits its turn; anything else after it means somebody went on
         moved_on = (at < 0 or any(m.get("state") != "queued" for m in mine[at + 1:]) or t.get("status") == "done"
                     or t.get("held") or mine[at].get("state") != ("answered" if lim.get("what") == "decision" else "failed"))
+        if lim.get("what") == "decision" and lim.get("decisionRevision", 0) != t.get("decisionRevision", 0):
+            moved_on = True
         if at >= 0 and mine[at].get("review") and mine[at].get("reviewRevision", 0) != t.get("decisionRevision", 0):
             moved_on = True
         if moved_on:
@@ -300,7 +306,7 @@ def resume_due(now: str | None = None) -> list[str]:
             msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg")), None)
             if not t or not msg or t.get("limit") != lim or tid in store.procs:
                 continue
-            if t.get("hold"):                        # on hold: nothing starts it by itself
+            if t.get("hold") or (lim.get("what") == "decision" and lim.get("decisionRevision", 0) != t.get("decisionRevision", 0)):
                 t.pop("limit", None)
                 continue
             t.pop("limit", None)
@@ -326,8 +332,7 @@ def resume_due(now: str | None = None) -> list[str]:
         else:
             reason = "the rest is over" if lim.get("rest") else "the usage limit has reset"
             review_id = msg["id"] if msg.get("review") else None
-            picked = (decisions.redecide_waiting(reason, only=[tid], review_msg_id=review_id)
-                      if review_id else decisions.redecide_waiting(reason, only=[tid]))
+            picked = decisions.redecide_waiting(reason, only=[tid], review_msg_id=review_id, expected_revision=revision)
             if picked:
                 moved.append(tid)
                 continue
@@ -337,7 +342,7 @@ def resume_due(now: str | None = None) -> list[str]:
                                if m["thread"] == tid and m.get("state") != "deleted"), None)
                 if (store.state["threads"].get(tid) is not t or t.get("limit") or t.get("hold") or t.get("held")
                         or t.get("status") == "done" or t.get("waitFor") or status.asks_user(tid, t)
-                        or (review_id and (latest is not msg or t.get("decisionRevision", 0) != revision))):
+                        or t.get("decisionRevision", 0) != revision or (review_id and latest is not msg)):
                     continue
                 attempts = int(lim.get("attempts", 0)) + 1
                 if review_id and attempts >= BRAKE_RESTS_MAX:
