@@ -151,14 +151,20 @@ class Persistence(BoardCase):
                 "messages": [{"id": "finished", "thread": "T05", "state": "answered", "text": "request",
                               "answer": "retained report é🙂"}], "permissions": []}
         self.path.write_text(json.dumps(seed), encoding="utf-8")
+        (self.data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
         with running(self.data) as (url, _):
             repository = SqliteBoardStore(self.data / "board.db")
             before = repository.read_state()
             changed = json.loads(json.dumps(before))
             changed["messages"][0]["answer"] = "replacement"
+            changed["threads"]["T05"]["title"] = "must roll back"
             with self.assertRaises(FinishedMessageConflict):
                 repository.write_state(changed)
-            self.assertEqual(repository.read_state(), before)
+            after = repository.read_state()
+            # The real event loop can legitimately update unrelated roll-ups.
+            # Neither field changed by the rejected snapshot may be committed.
+            self.assertEqual(after["messages"], before["messages"])
+            self.assertEqual(after["threads"]["T05"]["title"], before["threads"]["T05"]["title"])
             self.assertIn("T05", request(url, "/api/state")["threads"])
         with running(self.data) as (url, log):
             self.assertEqual(self.disk_state()["messages"], seed["messages"])
