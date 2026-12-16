@@ -145,3 +145,23 @@ def test_retained_reports_and_conservative_guards_over_real_board_http(tmp_path)
             proc.terminate()
             proc.wait(timeout=10)
     assert "Traceback" not in log.read_text(encoding="utf-8")
+    # Independently reopen persisted state after the HTTP server has stopped.
+    # A fresh process avoids the in-memory store and other suites' module patches.
+    readback = subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import json, pathlib, sys; sys.path.insert(0, sys.argv[1]); "
+         "from board.db import SqliteBoardStore; "
+         "print(json.dumps(SqliteBoardStore(pathlib.Path(sys.argv[2])).read_state()))",
+         str(ROOT), str(tmp_path / "board.db")],
+        cwd=ROOT, env=env, check=True, capture_output=True, text=True,
+    )
+    persisted = json.loads(readback.stdout)
+    assert isinstance(persisted, dict)
+    for tid, (answer, _note, expected) in cases.items():
+        thread = persisted["threads"][tid]
+        assert bool(thread.get("complete")) is expected, (tid, thread)
+        assert thread["status"] != "done", tid
+        assert not thread.get("autoAccepted"), tid
+        report = next(m for m in persisted["messages"] if m["id"] == "report-" + tid)
+        assert report["answer"] == answer, tid
+        assert report["text"] == tasks.get(tid, "Implement a runtime change and run live verification."), tid
