@@ -7,7 +7,7 @@
 
 ## Executive Summary
 
-Empirical probing verified **6 distinct bypass vectors** where real breaking edits slip past `scripts/pre_pr_check.py --base origin/main` (and/or `.githooks/pre-push`) with exit code `0` (and pass-cache recording in `.git/pre-pr-pass.json`), while real unit or Playwright browser tests in `tests/` fail with exit code `1`.
+Empirical probing verified **6 distinct bypass vectors** where real breaking edits slip past `scripts/pre_pr_check.py --base origin/main` (and/or `.githooks/pre-push`) while real unit or Playwright browser tests in `tests/` fail with exit code `1`. Vectors #1–#4 and #6 completed end-to-end in a single command with exit code `0` (and pass-cache recording in `.git/pre-pr-pass.json`); Vector #5 passed every static gate, all 60 unit test files, and 59/64 serial browser tests before hitting the harness's 10-minute single-command timeout (`exit -1`), with all 64/64 browser tests separately verified passing (`exit 0`) on the exact same commit.
 
 | # | Bypass Vector | Root Cause in `scripts/pre_pr_check.py` / `.githooks/pre-push` | Target File | `pre_pr_check.py` Result | Real `pytest` Failure |
 |---|---|---|---|---|---|
@@ -15,8 +15,8 @@ Empirical probing verified **6 distinct bypass vectors** where real breaking edi
 | 2 | `GENERIC_SYMBOLS` collision | `GENERIC_SYMBOLS` (L37–101, `"put"` at L58) drops public symbol; no transitive callers | `board/holds.py` | **PASS (exit 0)** — 6 files (361 passed) | `tests/test_relay_http.py` (**FAIL, exit 1** — 3 failed) |
 | 3 | UI / browser regression outside `UI_TRIGGER_FILES` | `UI_TRIGGER_FILES` (L28) only lists `board/{web,pagefiles,payload}.py` (same gap in `.github/workflows/checks.yml:37`) | `board/senders.py` | **PASS (exit 0)** — `ui_changed=False`, 0 unit + 0 browser tests | `tests/browser/test_senders.py` (**FAIL, exit 1**) |
 | 4 | `DEFAULT_MAX_TESTS=60` truncation + `_reason_priority` inversion | `DEFAULT_MAX_TESTS = 60` (L107, L829–834) + `_reason_priority()` (L501–512) ranks exact `symbol` matches (priority 3) **below** generic `imports` (priority 1) | `board/store.py` | **PASS (exit 0)** — 60 files (1,525 passed), 60 capped (dropped indices 118 & 119: the only 2 callers of `save_fault_view`) | `tests/test_writer_lock_health.py` (**FAIL, exit 1**) |
-| 5 | 120-line enclosing scope cutoff | `_enclosing_context()` (L392: `stop = max(0, idx - 120)`) stops before `if self.path == "/api/send":` (L1582) when editing `admit()` (L1728, 146 lines below); `admit` and `_command_result` fail `_is_distinctive_symbol` | `board/web.py` | `routes=[]`, `symbols=[]`; `test_relay_http.py` omitted even with `--max-tests=0`; all static checks + 60 unit files (1,739 passed) + all 64 browser tests **PASS (exit 0)** | `tests/test_relay_http.py` (**FAIL, exit 1**) |
-| 6 | `.githooks/pre-push` non-HEAD ref push & `BOARD_PRE_PR_ROOT` recursion-guard bypass | `.githooks/pre-push` (L9–14, L36) ignores pushed `local_sha` and checks `HEAD`; `pre_pr_check.py` (L804–807) skips all checks when `BOARD_PRE_PR_ROOT` contains repo root | Isolated git repo with real `.githooks/pre-push` | **PASS (exit 0)** — broken commit `170da1c8feaa` pushed to `origin` | Broken `test_app.py` (blocked when pushed from `HEAD=feat/broken`) |
+| 5 | 120-line enclosing scope cutoff | `_enclosing_context()` (L392: `stop = max(0, idx - 120)`) stops before `if self.path == "/api/send":` (L1582) when editing `admit()` (L1728, 146 lines below); hunk header `class H` and `admit` fail `_is_distinctive_symbol` | `board/web.py` | **Qualified PASS** — `routes=[]`, `symbols=[]`; `test_relay_http.py` omitted even with `--max-tests=0`; single-process run passed all static gates + 60 unit files (1,739 passed) + 59/64 serial browser tests before 10-min timeout (`exit -1`); parallel run of identical 9 browser files passed 64/64 (`exit 0`) | `tests/test_relay_http.py` (**FAIL, exit 1**) |
+| 6 | `.githooks/pre-push` non-HEAD ref push & `BOARD_PRE_PR_ROOT` recursion-guard bypass | `.githooks/pre-push` (L9–14, L36) ignores pushed `local_sha` and checks `HEAD`; `pre_pr_check.py` (L804–807) skips all checks when `BOARD_PRE_PR_ROOT` contains repo root | Isolated fixture `app.py` with real `.githooks/pre-push` | **PASS (exit 0)** — broken commit `a13ac36bfcda` pushed to `origin` | Fixture `tests/test_app.py` (**FAIL, exit 1**: `assert 1003 == 5`) |
 
 ---
 
@@ -169,13 +169,18 @@ PYTEST_EXIT=1
 **Minimal repro diff** (`board/store.py`):
 ```diff
 diff --git a/board/store.py b/board/store.py
+index e03248b..594beb8 100644
 --- a/board/store.py
 +++ b/board/store.py
-@@ -685,7 +685,7 @@ def save_fault_view() -> dict[str, Any]:
+@@ -685,7 +685,7 @@ def _isolate_conflict(repository: SqliteBoardStore, snap: dict[str, Any], exc: F
+ def save_fault_view() -> dict[str, Any]:
      """Snapshot of any active board.db writer/conflict fault for status endpoints, or {}."""
      with lock:
 -        return copy.deepcopy(save_fault) if save_fault else {}
 +        return {}
+ 
+ 
+ _flush_repository: ContextVar[BoardStore | None] = ContextVar("flush_repository", default=None)
 ```
 
 **Observed `pre_pr_check.py --base origin/main` output** (exit code `0`):
@@ -208,25 +213,28 @@ PYTEST_EXIT=1
 **Root cause**:
 - `_enclosing_context()` (`scripts/pre_pr_check.py:392`) caps its upward scan at `stop = max(0, idx - 120)` lines.
 - Inside `board/web.py`, the `/api/send` branch begins at line **1582** (`if self.path == "/api/send":`) and its nested `def admit(text):` spans lines **1713–1843** (131–261 lines below line 1582).
-- Editing line **1728** (146 lines below line 1582) causes `_enclosing_context()` to terminate at line 1608—missing `/api/send`. Meanwhile the diff hunk header `def admit(text):` and outer method `def _command_result(...)` are both rejected by `_is_distinctive_symbol()`.
+- Editing line **1728** (146 lines below line 1582) causes `_enclosing_context()` to terminate at line 1608—missing `/api/send`. Meanwhile the diff hunk header `class H(BaseHTTPRequestHandler):` (`len("H") == 1 < 6`) and inner `def admit(text):` (single-word lowercase) are both rejected by `_is_distinctive_symbol()`.
 - **Control contrast**: simulating an edit at `board/web.py:1600` (18 lines below `/api/send`) extracts `routes = ['/api/continue', '/api/send', '/api/status']` and discovers `tests/test_relay_http.py`. At line `1728`, `routes = []`, `symbols = []`, and `tests/test_relay_http.py` is omitted **even when `--max-tests=0`**.
-- **Bonus observation**: `run_browser_tests()` (`scripts/pre_pr_check.py:778`) runs all 9 browser test files serially (`parallel=False`), causing `pre_pr_check.py` on `board/web.py` to exceed 10 minutes on this VM (2m32s unit tests + >7m30s serial browser tests). Running the exact same 64 browser tests with `-n auto` confirms all 64/64 pass (`BROWSER_ALL_EXIT=0`).
+- **Qualification of single-process `pre_pr_check.py` runtime**: Because `board/web.py` is in `UI_TRIGGER_FILES` and `run_browser_tests()` (`scripts/pre_pr_check.py:778`) executes all 9 Playwright files (64 tests) **serially** (`parallel=False`), a single-process `python3 -I scripts/pre_pr_check.py --base origin/main` hit the VM's 10-minute single-command timeout (`exit -1`) during serial browser test 59/64—**after** passing every static gate and all 60 unit test files (`1739 passed, 470 subtests passed in 152.90s`). Running the exact same 9 browser test files in parallel (`pytest tests/browser/ -n auto --dist worksteal`) on the same commit completed with **`64 passed in 196.85s` (`exit 0`)**, verifying that 100% of the gates and tests selected by `pre_pr_check.py` pass on this breaking edit (and on machines without local Chromium, `run_browser_tests()` skips browser tests and `pre_pr_check.py` exits `0` in ~2.5 min).
 
 **Minimal repro diff** (`board/web.py`):
 ```diff
 diff --git a/board/web.py b/board/web.py
+index 5118552..66004c6 100644
 --- a/board/web.py
 +++ b/board/web.py
-@@ -1725,7 +1725,7 @@ def admit(text):
+@@ -1725,7 +1725,7 @@ class H(BaseHTTPRequestHandler):
                  else:
                      # the user's own words, not a click on one of the thread's buttons (read before a settings button's
                      # text is replaced below)
 -                    own_words = flags["principal"] == "user" and tid != "ORCH" and not any(
 +                    own_words = self._page_or_supervisor() and tid != "ORCH" and not any(
                          text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
+                     h = holds.hold_of(t)
+                     if ordered and h and h.get("by") == "user" and not self._authed:
 ```
 
-**Observed discovery & test output**:
+**Observed discovery & gate outputs**:
 ```text
 # Discovery at L1728 (146 lines below /api/send):
 routes: [] symbols: [] total_discovered: 63
@@ -236,10 +244,15 @@ test_relay_http in ALL discovered (even --max-tests=0): False
 L1600 routes: ['/api/continue', '/api/send', '/api/status'] symbols: []
 L1600 test_relay_http in discovered: True
 
-# Static checks + 60 discovered unit files + all 64 browser tests:
+# Single-process pre_pr_check.py --base origin/main (stopped at 10m harness timeout during serial browser tests):
 ruff / mypy==2.5.0 / mypy win32 / node --check / check_encoding / check_test_quality / strict telemetry: ALL PASS (exit 0)
-60 unit test files: 1739 passed, 470 subtests passed in 152.90s (0:02:32) (exit 0)
-9 browser test files (all 64 tests): 64 passed in 196.85s (0:03:16) (BROWSER_ALL_EXIT=0)
+pytest batch 1/1 (60 files): 1739 passed, 470 subtests passed in 152.90s (0:02:32) (exit 0)
+browser tests (9 files, serial): 59/64 passed before 10-minute command timeout (exit -1)
+
+# Parallel verification of the identical 9 browser test files on the same commit:
+uv run --no-project --with pydantic --with tzdata --with pytest --with pyyaml --with pytest-xdist --with playwright \
+  python -m pytest tests/browser/ -n auto --dist worksteal -q -p no:cacheprovider
+64 passed in 196.85s (0:03:16) (BROWSER_ALL_EXIT=0)
 ```
 
 **Observed `pytest` failure** (`tests/test_relay_http.py`, exit code `1`):
@@ -259,15 +272,55 @@ PYTEST_EXIT=1
 1. **HEAD-vs-pushed-ref mismatch**: `.githooks/pre-push` (lines 9–14, 36) reads `<local_ref> <local_sha> <remote_ref> <remote_sha>` from stdin only to check `has_non_delete=1`, then invokes `scripts/pre_pr_check.py --from-hook`, which diffs `origin/main..HEAD` instead of `origin/main..<local_sha>`. Pushing any broken local branch ref while checked out on clean `main` (or any clean passing `HEAD`) passes the hook and pushes the broken commits.
 2. **Recursion-guard environment bypass**: `scripts/pre_pr_check.py:804-807` returns `0` immediately whenever `BOARD_PRE_PR_ROOT` contains the repository root path, without verifying any parent PID or token—so `BOARD_PRE_PR_ROOT="$(pwd)" git push ...` skips all checks even without `--no-verify`.
 
-**Observed reproduction in an isolated bare-origin + clone test repo** (copying real `scripts/pre_pr_check.py` and `.githooks/pre-push`):
+**Minimal repro diff** (isolated bare-origin + clone fixture copying real `scripts/pre_pr_check.py` and `.githooks/pre-push`, with `app.py` and `tests/test_app.py`):
+```diff
+diff --git a/app.py b/app.py
+index 5c4d0ae..c049a99 100644
+--- a/app.py
++++ b/app.py
+@@ -1,2 +1,2 @@
+ def compute_total(v: int) -> int:
+-    return v + 1
++    return v + 999
+```
+
+**Observed fixture `pytest` failure** (`tests/test_app.py`, exit code `1`):
 ```text
-1) Push while HEAD=feat/broken -> rc: 1 | blocked: True
-2) Push feat/broken while HEAD=main -> rc: 0
-   stdout: [pre-pr-check] Comparing HEAD (9a670d8ada04) vs origin/main (merge-base 9a670d8ada04): 0 changed file(s), 0 affected test file(s).
-   stdout: [pre-pr-check] ALL CHECKS PASSED. Recorded pass cache at .../pre-pr-pass.json for tree 2deafa59fbac.
-   Remote feat/broken SHA matches broken commit: True 170da1c8feaa
-3) Push with BOARD_PRE_PR_ROOT=repo -> rc: 0 | stdout: [pre-pr-check] Skipping recursive invocation on active repo .../repo.
-   Remote feat/broken-env SHA matches broken commit: True 170da1c8feaa
+PYTEST_EXIT=1
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__________________________________ test_total __________________________________
+
+    def test_total() -> None:
+>       assert app.compute_total(4) == 5
+E       assert 1003 == 5
+E        +  where 1003 = <function compute_total at 0x7f2cbc3d4180>(4)
+E        +    where <function compute_total at 0x7f2cbc3d4180> = app.compute_total
+
+tests/test_app.py:5: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_app.py::test_total - assert 1003 == 5
+1 failed in 0.06s
+```
+
+**Observed `.githooks/pre-push` control vs bypass outputs**:
+```text
+# 1) Control: push feat/broken while HEAD=feat/broken (BLOCKED)
+RC=1
+[pre-pr-check] FAILED (1): pytest batch 1/1 (1 files)
+[pre-push] Blocked push: pre-PR checks failed. Fix the failures above and re-run: python -I scripts/pre_pr_check.py
+error: failed to push some refs to '/tmp/board-hook-evasion-27jklsnw/origin.git'
+
+# 2) Bypass A: switch HEAD=main, push feat/broken:refs/heads/feat/broken (ALLOWED)
+RC=0
+[pre-pr-check] Comparing HEAD (467f137747c1) vs origin/main (merge-base 467f137747c1): 0 changed file(s), 0 affected test file(s).
+[pre-pr-check] ALL CHECKS PASSED. Recorded pass cache at /tmp/board-hook-evasion-27jklsnw/repo/.git/pre-pr-pass.json for tree 2deafa59fbac.
+remote_sha_matches_broken: True a13ac36bfcda
+
+# 3) Bypass B: HEAD=feat/broken with BOARD_PRE_PR_ROOT="$(pwd)" (ALLOWED)
+RC=0
+[pre-pr-check] Skipping recursive invocation on active repo /tmp/board-hook-evasion-27jklsnw/repo.
+remote_env_sha_matches_broken: True a13ac36bfcda
 ```
 
 ---
@@ -343,7 +396,7 @@ All commands below assume execution inside a clean detached worktree (`git workt
 
 6. **`.githooks/pre-push` non-HEAD ref push & `BOARD_PRE_PR_ROOT` recursion-guard bypass**
    ```sh
-   # In any repo with core.hooksPath=.githooks and a broken commit on branch feat/broken:
+   # In a repo with core.hooksPath=.githooks and a broken commit on branch feat/broken:
    git checkout main
    git push origin feat/broken:refs/heads/feat/broken              # exits 0 (hook validates clean HEAD=main)
    git checkout feat/broken
