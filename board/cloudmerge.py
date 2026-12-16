@@ -128,6 +128,17 @@ def request(tid: str, repo: str, pr: int, sha: str) -> dict[str, Any]:
         store.log_decision({"thread": tid, "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
                             "queue": res["queue"], "source": "rule", "repo": repo, "pr": pr,
                             "head": sha, "commit": res["commit"]})
+        if res["queued"] and mergequeue.is_trunk_mode(res["queue"]):
+            from . import trunk_webhooks
+            trunk_webhooks.record_queued(
+                repo, pr,
+                head_sha=sha,
+                branch=str(info.get("headRefName") or ""),
+                tid=tid,
+                source="cloudmerge",
+                park=False,
+                log=False,
+            )
     if res["queue"] == "direct":
         return {key: res[key] for key in ("ok", "reason", "commit")}
     return res
