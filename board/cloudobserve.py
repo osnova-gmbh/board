@@ -302,12 +302,10 @@ def _apply_history(tid, info, record, data, ready=None):
 def _reconcile_collected(tid: str, exe: str) -> bool:
     """Recover or retire queued cloud messages that already have a completed/abandoned tombstone on disk."""
     path = cloudturns.guard(tid)
-    if cloudturns.has_guard(path):
-        return False
     blocked_prefixes = ("Cloud request already collected/retired", cloudturns.WAIT)
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running":
+        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
             return False
         blocked_msg = next(
             (m for m in store.state["messages"]
@@ -367,7 +365,7 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         return False
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or path.exists():
+        if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
             return False
         msg = next((m for m in store.state["messages"] if m.get("id") == mid and m.get("thread") == tid and m.get("state") == "queued"), None)
         if msg is None:
@@ -381,7 +379,6 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
             if record and record.get("session") and not t.get("cloudSid"):
                 t.update(cloudSid=record["session"], cloudModel=record.get("model"),
                          cloudSessionEnv=record.get("environment"))
-            cloudmerge.handle(tid, msg)
         elif record and record.get("status") == "abandoned":
             msg.update(state="stopped", remoteAbandoned=True)
             if str(t.get("needs") or "").startswith(blocked_prefixes):
@@ -395,6 +392,18 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         t.pop("observingCloud", None)
         store.log_decision({"thread": tid, "decision": "cloud-collected-reconciled", "message": mid, "recovered": bool(answer)})
         store.save_and_push()
+    if answer:
+        # Persist the recovered answer before allowing any merge side effects.
+        store.flush(isolate_conflicts=True)
+        with store.lock:
+            current = store.state["threads"].get(tid)
+            if (current is t and not t.get("hold") and tid not in store.procs and t.get("run") != "running"
+                    and msg.get("state") == "answered" and msg.get("answer") == answer
+                    and any(item is msg for item in store.state["messages"]) and not cloudturns.has_guard(path)):
+                # Reference attribution can set ownershipChecked without requesting a merge.
+                checked = msg.get("ownershipChecked")
+                if cloudmerge.handle(tid, msg) or msg.get("ownershipChecked") != checked:
+                    store.save_and_push()
     return True
 
 
