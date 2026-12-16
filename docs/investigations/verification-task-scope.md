@@ -6,6 +6,10 @@ code from origin/main `3010dac`. T667's full report remains blocked. No producti
 code, prompt, permission, policy or live-data changes are proposed. A research
 label, future-thread reference or the agent's own scope claim grants no exemption.
 
+These are results of the two text checks, not all completion/acceptance guards.
+In particular, the retained T670 report does **not** satisfy guarded auto-accept's
+separate execution-proof requirement; see the T828 clarification below.
+
 This supersedes the earlier missing-original-task prerequisite. The retained
 packet supplies original assignments; it does **not** supply the actual summaries
 or decision snapshots which allegedly parked T670/T584. The earlier discovery
@@ -132,6 +136,45 @@ explained, is the **same report message's actual `summary`, `complete`/`parked`/
 Those fields would distinguish a late-summary blocker, an older report, a model
 scope judgement, review/guard requirements, or a stale parked mark. Neither a
 missing original assignment nor unavailable pytest remains a prerequisite.
+
+## T828 clarification: guarded auto-accept still rejects the T670 report
+
+Rechecked against main `857eaddbfd132b2d84d689d594cd420c754b7edb` using the
+unchanged full `T670-report.md`, empty summary and temporary BOARD_DATA:
+
+```text
+verification_gap: ''
+not_finished: ''
+has_live_verification_proof: False
+auto_accept_guard_violation:
+  ('unverified', 'report does not prove live execution or verification')
+```
+
+`decisions.has_live_verification_proof` is settings-independent: the retained
+report supplies no recognized positive execution-proof statement. Thus it
+returns False even though the two text checks return no unfinished reason.
+When guarded auto-accept is enabled, `apply_decision` invokes the separate guard
+before accepting, and `auto_accept_guard_violation` returns the result above.
+The delayed auto-accept path invokes the same guard. Source quotations:
+
+> `if not has_live_verification_proof(answer, note):`
+>
+> `return "unverified", "report does not prove live execution or verification"`
+
+See `board/decisions.py` at this revision, lines 1240, 1350, 1563 and 2133.
+This distinguishes an ordinary text-check/completion proposal from eligibility
+for automatic acceptance. Neither a read-only audit assignment nor clean closing
+fields exempts the report from that configured guard. The original source-audit
+assignment does not thereby acquire a new provider/billing-trial requirement.
+
+The check called the real functions directly in isolated data. It did **not**
+enable auto-accept; the isolated default returned `auto_accept_delay_seconds:
+None`. No live/user settings, guard, proof requirement or prompt was changed.
+The HTTP regression seeds completion proposals and tests startup withdrawal and
+persistence; it does not prove guarded auto-accept eligibility. Consequently,
+the earlier passing T670 text-check result must not be read as a claim that it
+would auto-accept under that policy. Source/prompt distinctions above remain
+unchanged; this is a documentation qualification, not a production-code waiver.
 
 ## Real isolated-server and disposable-repository evidence
 
