@@ -193,7 +193,7 @@ def _apply_history(tid, info, record, data, ready=None):
             if not t.get("cloudSid"):
                 t.update(cloudSid=record["session"], cloudModel=record.get("model"), cloudSessionEnv=record.get("environment"))
             store.save_and_push()
-    store.flush()
+    store.flush(isolate_conflicts=True)
     with store.lock:
         if cloudturns.guard_version(path) != info["version"] or t.get("hold") or t.get("runId") != info["run"]:
             return
