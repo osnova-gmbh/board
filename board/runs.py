@@ -563,7 +563,7 @@ def usage_limit(log):
     return textrules.usage_limit_at(tail)
 
 
-def pid_alive(pid, started=None):
+def pid_alive(pid: int, started: int | None = None) -> bool:
     """True while process `pid` is still running. When `started` (from peers.started) is given, a PID now held by a
     different process (different start timestamp, e.g. Windows PID reuse) counts as gone."""
     alive = False
@@ -613,7 +613,7 @@ def pid_alive(pid, started=None):
     return True
 
 
-def _pid_alive(pid, started=None):
+def _pid_alive(pid: int, started: int | None = None) -> bool:
     """Call pid_alive with started when available, staying compatible with 1-arg test stubs."""
     if started is not None:
         try:

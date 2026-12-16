@@ -174,7 +174,8 @@ def test_acl_grants_access_recognizes_modify_equivalent_rights(tmp_path: pathlib
         assert agents._acl_grants_access(r"C:\\repo NT AUTHORITY\\Authenticated Users:(OI)(CI)(GA)", sid, "alice")
         assert agents._acl_grants_access(r"C:\\repo NT AUTHORITY\\Authenticated Users:(OI)(CI)(R,W)", sid, "alice")
         assert agents._acl_grants_access(r"C:\\repo PC\\alice:(OI)(CI)(RD,WD)", sid, "alice")
-        assert agents._acl_grants_access(r"C:\\repo BUILTIN\\Administrators:(OI)(CI)(GR,GW)", sid, "alice")
+        assert agents._acl_grants_access(r"C:\\repo BUILTIN\\Administrators:(OI)(CI)(GR,GW)", sid, "alice", admin_enabled=True)
+        assert not agents._acl_grants_access(r"C:\\repo BUILTIN\\Administrators:(OI)(CI)(GR,GW)", sid, "alice", admin_enabled=False)
         assert not agents._acl_grants_access(r"C:\\repo NT AUTHORITY\\Authenticated Users:(OI)(CI)(RX)", sid, "alice")
         assert not agents._acl_grants_access(r"C:\\repo OWNER RIGHTS:(OI)(CI)(GA)", sid, "alice")
         assert not agents._acl_grants_access(
