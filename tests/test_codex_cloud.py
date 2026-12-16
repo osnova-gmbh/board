@@ -149,7 +149,7 @@ class CloudIdentity(unittest.TestCase):
             self.assertIn("board's live folder", cloud.needs_this_pc(str(config.HERE), "codex"))
             self.assertIn("board's data", cloud.needs_this_pc(str(config.DATA), "codex"))
 
-    def test_native_cloud_quota_and_model_errors_cannot_trigger_a_local_or_paid_fallback(self):
+    def test_native_cloud_quota_and_model_errors_cannot_trigger_a_local_or_paid_fallback(self) -> None:
         for provider in ("codex", "antigravity"):
             t = self.thread(engine=provider, cloud=True, cloudProvider=provider, cloudSid=SID)
             msg = {"state": "failed", "answer": "provider unavailable"}

@@ -322,6 +322,11 @@ def available(provider_name: str) -> bool:
     return provider_name in PROVIDERS and not missing(provider_name)
 
 
+def available_providers() -> frozenset[str]:
+    """Probe subscription cloud providers (may run CLI subprocess checks). Call outside store.lock."""
+    return frozenset(p for p in PROVIDERS if available(p))
+
+
 def env_id(t: dict[str, Any]) -> str:
     """The cloud environment of the thread's session: the one its settings name, else the account's default."""
     if provider(t) == CODEX:
