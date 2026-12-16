@@ -1,0 +1,16 @@
+diff --git a/board/web.py b/board/web.py
+index eccd05d1..aa9ce3a0 100644
+--- a/board/web.py
++++ b/board/web.py
+@@ -744,10 +744,11 @@ class H(BaseHTTPRequestHandler):
+             self._json(200, ghcalls.stats())
+         elif self.path == "/api/update":
+             # the settings menu: the commit the board runs, and what the next update of its folder waits for
+             self._json(200, selfupdate.view())
+         elif url.path == "/api/health":
++            # Explain the health response.
+             self._json(200, selfupdate.health_info())
+         elif self.path == "/api/state":
+             # what the page shows (board/payload.py), not the whole state.json
+             with store.lock:
+                 store.clear_expired_snoozes()

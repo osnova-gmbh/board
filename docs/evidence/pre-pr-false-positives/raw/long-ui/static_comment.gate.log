@@ -1,0 +1,58 @@
+[pre-pr-check] Comparing HEAD (768541c5c294) vs origin/main (merge-base 768541c5c294): 1 changed file(s), 23 affected test file(s).
+[pre-pr-check]   * tests/test_board_menu.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_cards_say_something.py (file board.js)
+[pre-pr-check]   * tests/test_clear_questions.py (file board.js)
+[pre-pr-check]   * tests/test_cloud_reviews_t625.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_codex_cloud.py (file board.js)
+[pre-pr-check]   * tests/test_continuity.py (file board.js)
+[pre-pr-check]   * tests/test_decision_buttons.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_file_links.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_followups_page.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_idle_working_rows.py (file board.js)
+[pre-pr-check]   * tests/test_index_ui.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_merge_guards_wave4b.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_open_questions.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_orch_waiting_buttons.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_page_from_commit.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_queue_delivery.py (file board.js)
+[pre-pr-check]   * tests/test_queued_compact.py (file board.js)
+[pre-pr-check]   * tests/test_screen_switch.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_security.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_self_update.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_steering.py (file board.js)
+[pre-pr-check]   * tests/test_visual_review_wave6a.py (path static/board.js; file board.js)
+[pre-pr-check]   * tests/test_waiting_cards_and_always.py (file board.js)
+[pre-pr-check] ==> ruff: ruff check .
+All checks passed!
+[pre-pr-check] ==> mypy==2.5.0: uvx --with pydantic mypy==2.5.0
+Success: no issues found in 123 source files
+[pre-pr-check] ==> mypy==2.5.0 --platform win32: uvx --with pydantic mypy==2.5.0 --platform win32
+Success: no issues found in 123 source files
+[pre-pr-check] ==> node --check static/board.js: node --check static/board.js
+[pre-pr-check] ==> check_encoding.py: /workspace/osnova-gmbh/board/.venv/bin/python -I scripts/check_encoding.py
+[pre-pr-check] ==> check_test_quality.py: /workspace/osnova-gmbh/board/.venv/bin/python -I scripts/check_test_quality.py origin/main HEAD
+Tests: total=0, pure source-grep=0, FakeRequest=0, real HTTP/subprocess/browser=0
+Production lines changed: 0. Added assertions: 0 (0 source greps).
+[pre-pr-check] ==> strict telemetry (wave5b): /workspace/osnova-gmbh/board/.venv/bin/python -I tests/test_signals_telemetry_review_wave5b.py
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 1.466s
+
+OK
+[pre-pr-check] ==> pytest batch 1/1 (23 files): /workspace/osnova-gmbh/board/.venv/bin/python -m pytest tests/test_board_menu.py tests/test_cards_say_something.py tests/test_clear_questions.py tests/test_cloud_reviews_t625.py tests/test_codex_cloud.py tests/test_continuity.py tests/test_decision_buttons.py tests/test_file_links.py tests/test_followups_page.py tests/test_idle_working_rows.py tests/test_index_ui.py tests/test_merge_guards_wave4b.py tests/test_open_questions.py tests/test_orch_waiting_buttons.py tests/test_page_from_commit.py tests/test_queue_delivery.py tests/test_queued_compact.py tests/test_screen_switch.py tests/test_security.py tests/test_self_update.py tests/test_steering.py tests/test_visual_review_wave6a.py tests/test_waiting_cards_and_always.py -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [ 11%]
+........................................................................ [ 22%]
+.......uuuuuuuuuuuuuuuuuuuu...........uu............uu..uu......uuuuuu.. [ 28%]
+..uuuuuuuuuu..uuu.........s............................................. [ 38%]
+...............uuuuuuuuuuuuuuuu......................................... [ 46%]
+........................................................................ [ 58%]
+........................................................................ [ 69%]
+........................................................................ [ 80%]
+....................................................uuuuuuu............. [ 90%]
+...........................................................              [100%]
+638 passed, 1 skipped, 68 subtests passed in 38.91s
+[pre-pr-check] ==> browser tests (9 files): /workspace/osnova-gmbh/board/.venv/bin/python -m pytest tests/browser/test_answer_controls.py tests/browser/test_concurrency_steering_ui.py tests/browser/test_file_reader.py tests/browser/test_local_worktree.py tests/browser/test_markdown.py tests/browser/test_relay_provenance.py tests/browser/test_rename.py tests/browser/test_senders.py tests/browser/test_ui_e2e.py -q -p no:cacheprovider
+......FF...FF...
