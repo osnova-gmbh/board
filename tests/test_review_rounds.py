@@ -194,6 +194,7 @@ class TabClassification(Base):
             ({"startWhen": {"text": "CI", "blocked": "closed"}}, [], [], "need"),
             ({"waitFor": {"text": "CI"}}, [], [], "waiting"),
             ({"waitFor": {"text": "CI"}, "parked": {"on": "outside", "note": "CI"}}, [], [], "waiting"),
+            ({"trunkQueue": {"state": "queued"}, "parked": {"on": "outside", "note": "Trunk merge queue"}}, [], [], "waiting"),
             ({"handoff": {"item": "deploy"}}, [], [], "waiting"),
             ({"parked": {"note": "vendor"}}, [], [], "need"),
             ({"parked": {"on": "outside", "note": "Azure outage"}}, [], [], "need"),

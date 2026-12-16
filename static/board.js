@@ -629,7 +629,7 @@
     if(snoozed(t)) return "waiting";
     if(onHold(t)) return "need";
     if(t.startWhen&&t.startWhen.blocked) return "need";
-    if(t.held||t.startWhen||t.waitFor||t.handoff||t.waitingReview||t.waitingProbe) return "waiting";
+    if(t.held||t.startWhen||t.waitFor||t.handoff||t.waitingReview||t.waitingProbe||(t.trunkQueue&&t.trunkQueue.state==="queued")) return "waiting";
     const lim=t.limit&&typeof t.limit==="object"?t.limit:null;
     if(lim&&lim.rest){
       const w=String(lim.why||"").toLowerCase();

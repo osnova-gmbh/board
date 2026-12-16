@@ -224,7 +224,8 @@ def surface_stagnant_at_start() -> list[str]:
             if not t.get("options"):
                 t["options"] = [{"label": holds.RELEASE_LABEL, "text": holds.RELEASE_TEXT, "rec": False}]
                 changed = True
-        elif not any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe")):
+        elif not any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe")) and not (
+                isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued"):
             lim = t.get("limit") if isinstance(t.get("limit"), dict) else None
             parked = t.get("parked") if isinstance(t.get("parked"), dict) else None
             continue_brake = is_continue_brake(t)
@@ -291,11 +292,12 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
     """Exclusive page category, mirrored by tabOf in board.js for live clock changes.
 
     Genuinely running or runnable work stays in working. Legitimate active waits
-    (active snooze, unblocked startWhen, waitFor, active handoff within ORCH retry
-    budget, waitingReview, waitingProbe, legacy held proposals, and non-continue /
-    non-outage board rests) stay in waiting. Stagnant/blocked limbo threads
-    (non-done hold, outside outages/quota limits, continue-streak brakes, and
-    unwaited parked threads) surface in need unless actively snoozed.
+    (active snooze, unblocked startWhen, waitFor, active Trunk merge queue wait,
+    active handoff within ORCH retry budget, waitingReview, waitingProbe, legacy
+    held proposals, and non-continue / non-outage board rests) stay in waiting.
+    Stagnant/blocked limbo threads (non-done hold, outside outages/quota limits,
+    continue-streak brakes, and unwaited parked threads) surface in need unless
+    actively snoozed.
     Stored status=working alone is not evidence that any work is running.
     """
     now_s = time.time() if now_s is None else now_s
@@ -324,7 +326,8 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
         return "need"
     if (t.get("startWhen") or {}).get("blocked"):
         return "need"
-    if any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe")):
+    if (any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe"))
+            or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
         return "waiting"
     if isinstance(t.get("limit"), dict) and not is_continue_brake(t) and not is_outside_limit(t):
         return "waiting"
