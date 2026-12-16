@@ -1113,6 +1113,10 @@ def test_snoozed_screens(tmp_path, width):
                 feed.press("End")
                 expect(page.locator("#scr-pos")).to_have_text(re.compile(r"^(\d+) / \1\b"))
                 expect(card).to_have_count(0)
+                page.wait_for_function("""() => {
+                    const feed = document.getElementById("scr-feed");
+                    return Math.abs(feed.scrollLeft - feed.children[feed.children.length - 2].offsetLeft) < 2;
+                }""")
                 capture(page, [], f"snooze-{width}.png", "screens")
             with server(tmp_path, reset=False) as (url, _):
                 page.goto(url + "/#ORCH")
