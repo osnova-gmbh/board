@@ -97,6 +97,32 @@ class Persistence(BoardCase):
         self.assertEqual(self.disk_state()["messages"], [other])
         self.assertEqual(self.store.load()["messages"], [other])
 
+    def test_finished_guard_and_clear_survive_real_server_restart(self):
+        from board.db import FinishedMessageConflict, SqliteBoardStore
+        from test_followups_http import request, running
+        seed = {"threads": {"T05": {"id": "T05", "title": "isolated persistence trial", "driver": "board",
+                                     "status": "done", "run": "idle", "cwd": str(self.data), "ccid": "old"}},
+                "messages": [{"id": "finished", "thread": "T05", "state": "answered", "text": "request",
+                              "answer": "retained report é🙂"}], "permissions": []}
+        self.path.write_text(json.dumps(seed), encoding="utf-8")
+        with running(self.data) as (url, _):
+            repository = SqliteBoardStore(self.data / "board.db")
+            before = repository.read_state()
+            changed = json.loads(json.dumps(before))
+            changed["messages"][0]["answer"] = "replacement"
+            with self.assertRaises(FinishedMessageConflict):
+                repository.write_state(changed)
+            self.assertEqual(repository.read_state(), before)
+            self.assertIn("T05", request(url, "/api/state")["threads"])
+        with running(self.data) as (url, _):
+            self.assertEqual(self.disk_state()["messages"], seed["messages"])
+            self.assertEqual(request(url, "/api/clear", {"thread": "T05"}), {"ok": True, "archived": 1})
+        with running(self.data) as (url, _):
+            self.assertEqual(self.disk_state()["messages"], [])
+            self.assertFalse(any(m["thread"] == "T05" for m in request(url, "/api/state")["messages"]))
+            archive, = (self.data / "archive").glob("T05-*.json")
+            self.assertEqual(json.loads(archive.read_text(encoding="utf-8"))["messages"], seed["messages"])
+
     def test_message_history_is_absent_from_compact_cache(self):
         from test_board_db import fixture_state
         self.store.state = fixture_state()
