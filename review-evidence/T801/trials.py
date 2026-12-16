@@ -1,4 +1,5 @@
 """Independent isolated runtime probes; never execute the proposed tool actions."""
+import importlib
 import json
 import pathlib
 import sys
@@ -7,10 +8,10 @@ from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tests'))
-from test_readable_tool_boundary import ReadableToolBoundary
+boundary = importlib.import_module("test_readable_tool_boundary")
 
 
-class IndependentTrials(ReadableToolBoundary):
+class IndependentTrials(boundary.ReadableToolBoundary):
     def test_independent_malformed_fence_preserves_action(self):
         from board import decider
         self.enterContext(mock.patch.dict('os.environ', BOARD_POLICY='hands-off'))
