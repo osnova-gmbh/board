@@ -90,7 +90,7 @@ location.reload=()=>{{ reloaded++; }};
 
 @unittest.skipUnless(NODE, "node is not installed")
 class TheCardAndWhatWaits(unittest.TestCase):
-    HELP = "\n".join([const("scrLast"), const("scrMineSt"), const("scrMine"), const("scrMineHtml")])
+    HELP = "\n".join(["const fetched={};", func("threadMsgs"), const("scrLast"), const("scrMineSt"), const("scrMine"), const("scrMineHtml")])
 
     def test_the_card_shows_the_newest_answer_by_when_it_was_answered(self):
         # the earlier message (listed first) is answered last: its answer is the newest, not the later-listed one
