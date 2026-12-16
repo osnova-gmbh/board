@@ -226,24 +226,41 @@ def wait_instead(sig: dict[str, Any], now: float | None = None) -> bool:
     return at - (time.time() if now is None else now) <= mins * 60
 
 
+_account_gen = 0
+
+
 def account(engine: str) -> str:
     return ACCOUNT.get(engine, engine)
+
+
+def account_generation(engine: str) -> int:
+    """Monotonic outage generation for an engine's account; 0 when no outage is recorded."""
+    a = (store.state.get("accounts") or {}).get(account(engine))
+    if not isinstance(a, dict):
+        return 0
+    gen = a.get("gen")
+    return int(gen) if isinstance(gen, int) else 0
 
 
 def mark_out(sig: dict[str, Any], tid: str = "") -> bool:
     """The engine's account is out for every thread until its reset (or OUT_SECS when the notice names none). The
     orchestrator's row hears about it once per engine going out, not once per thread (limits.flush_rest_events).
     True when it was in until now. Under the lock."""
+    global _account_gen
     eng = account(str(sig.get("engine") or ""))
     if not eng:
         return False
     new = not is_out(eng)
     # a notice that names no reset (the decision engine's "usage limit" with no time) never pushes out a reset an earlier
     # notice named: the engine was marked out until that time, and a guess of 30 minutes from now could be later
-    held = str(((store.state.get("accounts") or {}).get(eng) or {}).get("until") or "") if not new else ""
+    prev = (store.state.get("accounts") or {}).get(eng)
+    held = str((prev or {}).get("until") or "") if not new and isinstance(prev, dict) else ""
+    raw_gen = prev.get("gen") if isinstance(prev, dict) else None
+    prev_gen = raw_gen if isinstance(raw_gen, int) else 0
+    _account_gen = max(_account_gen, prev_gen) + 1
     until = sig.get("until") or held or _stamp(time.time() + OUT_SECS.get(str(sig.get("kind")), 1800))
     store.state.setdefault("accounts", {})[eng] = {"kind": sig.get("kind"), "until": until, "at": store.now(),
-                                                   "when": sig.get("when", "")}
+                                                   "when": sig.get("when", ""), "gen": _account_gen}
     if new and tid and tid != "ORCH":
         at = time.strftime("%H:%M", time.localtime(_secs(until))) if _secs(until) else "its reset"
         store.state.setdefault("restEvents", []).append(
@@ -259,11 +276,24 @@ def is_out(engine: str, now: str | None = None) -> bool:
     return isinstance(a, dict) and str(a.get("until") or "") > (now or store.now())
 
 
-def clear(engine: str) -> None:
-    """A run on the engine worked: its account is in again. Under the lock."""
+def clear(engine: str, *, started_gen: int | None = None, started_at: str | None = None) -> bool:
+    """A run on the engine worked: its account is in again, unless a newer outage was recorded after the run started. Under the lock."""
     acc = store.state.get("accounts") or {}
-    if account(engine) in acc:
-        acc.pop(account(engine), None)
+    key = account(engine)
+    entry = acc.get(key)
+    if not isinstance(entry, dict):
+        if key in acc:
+            acc.pop(key, None)
+            return True
+        return False
+    entry_gen = entry.get("gen")
+    if started_gen is not None and isinstance(entry_gen, int) and entry_gen > started_gen:
+        return False
+    entry_at = str(entry.get("at") or "")
+    if started_at and entry_at and started_at < entry_at:
+        return False
+    acc.pop(key, None)
+    return True
 
 
 PAID = engines.names(paid=True)        # billed per token: they get the user's cost caps

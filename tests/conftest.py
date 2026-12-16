@@ -81,6 +81,9 @@ def _restore_gate_environment():
                 os.environ.pop(key, None)
             elif os.environ.get(key) != value:
                 os.environ[key] = value
+        for leaked in (_NONE / "board-settings.json", _NONE / "authority.md"):
+            if leaked.exists():
+                leaked.unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True, scope="module")
