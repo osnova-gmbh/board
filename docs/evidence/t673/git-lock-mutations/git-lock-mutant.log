@@ -1,0 +1,167 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________ test_cleanup_real_git_filter_does_not_hold_store_lock _____________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-23/test_cleanup_real_git_filter_d0')
+
+    def test_cleanup_real_git_filter_does_not_hold_store_lock(tmp_path):
+        # A legitimate clean filter blocks the real git status subprocess. It echoes
+        # the tracked bytes unchanged after release; git itself is never substituted.
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        tree = tmp_path / "board-testrun-abcdefgh"
+        started = tmp_path / "filter-started"
+        release = tmp_path / "filter-release"
+        release.touch()
+        script = tmp_path / "clean_filter.py"
+        script.write_text(
+            "import pathlib,sys,time\n"
+            f"started=pathlib.Path({str(started)!r}); release=pathlib.Path({str(release)!r})\n"
+            "started.touch()\n"
+            "deadline=time.monotonic()+30\n"
+            "while not release.exists():\n"
+            "    if time.monotonic()>deadline: raise TimeoutError('clean filter was not released')\n"
+            "    time.sleep(.02)\n"
+            "sys.stdout.buffer.write(sys.stdin.buffer.read())\n", encoding="utf-8")
+>       _run_isolated(tmp_path / "data", f'''
+            import pathlib,shlex,subprocess,sys,threading,time
+            from board import cleanup,config,store
+            config.HERE = pathlib.Path({str(repo)!r})
+            tree = pathlib.Path({str(tree)!r})
+            started = pathlib.Path({str(started)!r})
+            release = pathlib.Path({str(release)!r})
+            def git(*args):
+                return subprocess.run(["git", *config.GIT_SAFE, "-C", str(config.HERE), *args],
+                                      capture_output=True, text=True, timeout=40, check=True)
+            git("init", "-b", "main")
+            git("config", "user.name", "Board")
+            git("config", "user.email", "test@example.invalid")
+            git("config", "filter.stall.clean", shlex.quote(sys.executable.replace("\\\\", "/")) + " " +
+                shlex.quote({str(script)!r}.replace("\\\\", "/")))
+            (config.HERE / ".gitattributes").write_text("payload.txt filter=stall\\n", encoding="utf-8")
+            (config.HERE / "payload.txt").write_text("unchanged\\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "real filtered file")
+            git("worktree", "add", "-b", "wt-lock-test", str(tree))
+            # Change stat data without changing filtered bytes, forcing a real clean.
+            time.sleep(1.1)
+            (tree / "payload.txt").write_text("unchanged\\n", encoding="utf-8")
+            started.unlink(missing_ok=True)
+            release.unlink()
+            result = []
+            errors = []
+            def remove():
+                try:
+                    result.append(cleanup._remove(tree, 42))
+                except BaseException as exc:
+                    errors.append(exc)
+            worker = threading.Thread(target=remove)
+            worker.start()
+            try:
+                deadline = time.monotonic()+15
+                while not started.exists() and worker.is_alive() and time.monotonic()<deadline:
+                    time.sleep(.02)
+                assert started.exists(), ("real git filter did not start", result, errors)
+                assert worker.is_alive()
+                acquired = store.lock.acquire(timeout=1)
+                try:
+                    assert acquired, "real git I/O holds store.lock"
+                finally:
+                    if acquired: store.lock.release()
+            finally:
+                release.touch()
+                worker.join(timeout=40)
+            assert not worker.is_alive()
+            assert not errors, errors
+            assert result == [42], result
+            assert not tree.exists()
+            assert "wt-lock-test" not in git("worktree", "list").stdout
+        ''')
+
+.scratch/t673/git-lock-mutation/tests/test_t919_writer_lock_health.py:405: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.scratch/t673/git-lock-mutation/tests/test_t919_writer_lock_health.py:28: in _run_isolated
+    subprocess.run([sys.executable, "-I", "-c", script], cwd=ROOT, env=env, check=True, timeout=timeout)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+input = None, capture_output = False, timeout = 45, check = True
+popenargs = (['/workspace/osnova-gmbh/board/.venv/bin/python', '-I', '-c', 'import sys; sys.path.insert(0, \'/workspace/osnova-gmb...ert result == [42], result\nassert not tree.exists()\nassert "wt-lock-test" not in git("worktree", "list").stdout\n'],)
+kwargs = {'cwd': PosixPath('/workspace/osnova-gmbh/board/.scratch/t673/git-lock-mutation'), 'env': {'SHELL': '/bin/bash', 'COLO...ocalhost,127.0.0.1,::1', 'CODEX_EXEC_SERVER_REMOTE_BASE_URL': 'https://codex-cloud-environments.chatgpt.com/api', ...}}
+
+    def run(*popenargs,
+            input=None, capture_output=False, timeout=None, check=False, **kwargs):
+        """Run command with arguments and return a CompletedProcess instance.
+    
+        The returned instance will have attributes args, returncode, stdout and
+        stderr. By default, stdout and stderr are not captured, and those attributes
+        will be None. Pass stdout=PIPE and/or stderr=PIPE in order to capture them,
+        or pass capture_output=True to capture both.
+    
+        If check is True and the exit code was non-zero, it raises a
+        CalledProcessError. The CalledProcessError object will have the return code
+        in the returncode attribute, and output & stderr attributes if those streams
+        were captured.
+    
+        If timeout (seconds) is given and the process takes too long,
+         a TimeoutExpired exception will be raised.
+    
+        There is an optional argument "input", allowing you to
+        pass bytes or a string to the subprocess's stdin.  If you use this argument
+        you may not also use the Popen constructor's "stdin" argument, as
+        it will be used internally.
+    
+        By default, all communication is in bytes, and therefore any "input" should
+        be bytes, and the stdout and stderr will be bytes. If in text mode, any
+        "input" should be a string, and stdout and stderr will be strings decoded
+        according to locale encoding, or by "encoding" if set. Text mode is
+        triggered by setting any of text, encoding, errors or universal_newlines.
+    
+        The other arguments are the same as for the Popen constructor.
+        """
+        if input is not None:
+            if kwargs.get('stdin') is not None:
+                raise ValueError('stdin and input arguments may not both be used.')
+            kwargs['stdin'] = PIPE
+    
+        if capture_output:
+            if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
+                raise ValueError('stdout and stderr arguments may not be used '
+                                 'with capture_output.')
+            kwargs['stdout'] = PIPE
+            kwargs['stderr'] = PIPE
+    
+        with Popen(*popenargs, **kwargs) as process:
+            try:
+                stdout, stderr = process.communicate(input, timeout=timeout)
+            except TimeoutExpired as exc:
+                process.kill()
+                if _mswindows:
+                    # Windows accumulates the output in a single blocking
+                    # read() call run on child threads, with the timeout
+                    # being done in a join() on those threads.  communicate()
+                    # _after_ kill() is required to collect that and add it
+                    # to the exception.
+                    exc.stdout, exc.stderr = process.communicate()
+                else:
+                    # POSIX _communicate already populated the output so
+                    # far into the TimeoutExpired exception.
+                    process.wait()
+                raise
+            except:  # Including KeyboardInterrupt, communicate handled that.
+                process.kill()
+                # We don't call process.wait() as .__exit__ does that for us.
+                raise
+            retcode = process.poll()
+            if check and retcode:
+>               raise CalledProcessError(retcode, process.args,
+                                         output=stdout, stderr=stderr)
+E               subprocess.CalledProcessError: Command '['/workspace/osnova-gmbh/board/.venv/bin/python', '-I', '-c', 'import sys; sys.path.insert(0, \'/workspace/osnova-gmbh/board/.scratch/t673/git-lock-mutation\')\n\nimport pathlib,shlex,subprocess,sys,threading,time\nfrom board import cleanup,config,store\nconfig.HERE = pathlib.Path(\'/tmp/pytest-of-agent/pytest-23/test_cleanup_real_git_filter_d0/repo\')\ntree = pathlib.Path(\'/tmp/pytest-of-agent/pytest-23/test_cleanup_real_git_filter_d0/board-testrun-abcdefgh\')\nstarted = pathlib.Path(\'/tmp/pytest-of-agent/pytest-23/test_cleanup_real_git_filter_d0/filter-started\')\nrelease = pathlib.Path(\'/tmp/pytest-of-agent/pytest-23/test_cleanup_real_git_filter_d0/filter-release\')\ndef git(*args):\n    return subprocess.run(["git", *config.GIT_SAFE, "-C", str(config.HERE), *args],\n                          capture_output=True, text=True, timeout=40, check=True)\ngit("init", "-b", "main")\ngit("config", "user.name", "Board")\ngit("config", "user.email", "test@example.invalid")\ngit("config", "filter.stall.clean", shlex.quote(sys.executable.replace("\\\\", "/")) + " " +\n    shlex.quote(\'/tmp/pytest-of-agent/pytest-23/test_cleanup_real_git_filter_d0/clean_filter.py\'.replace("\\\\", "/")))\n(config.HERE / ".gitattributes").write_text("payload.txt filter=stall\\n", encoding="utf-8")\n(config.HERE / "payload.txt").write_text("unchanged\\n", encoding="utf-8")\ngit("add", ".")\ngit("commit", "-m", "real filtered file")\ngit("worktree", "add", "-b", "wt-lock-test", str(tree))\n# Change stat data without changing filtered bytes, forcing a real clean.\ntime.sleep(1.1)\n(tree / "payload.txt").write_text("unchanged\\n", encoding="utf-8")\nstarted.unlink(missing_ok=True)\nrelease.unlink()\nresult = []\nerrors = []\ndef remove():\n    try:\n        result.append(cleanup._remove(tree, 42))\n    except BaseException as exc:\n        errors.append(exc)\nworker = threading.Thread(target=remove)\nworker.start()\ntry:\n    deadline = time.monotonic()+15\n    while not started.exists() and worker.is_alive() and time.monotonic()<deadline:\n        time.sleep(.02)\n    assert started.exists(), ("real git filter did not start", result, errors)\n    assert worker.is_alive()\n    acquired = store.lock.acquire(timeout=1)\n    try:\n        assert acquired, "real git I/O holds store.lock"\n    finally:\n        if acquired: store.lock.release()\nfinally:\n    release.touch()\n    worker.join(timeout=40)\nassert not worker.is_alive()\nassert not errors, errors\nassert result == [42], result\nassert not tree.exists()\nassert "wt-lock-test" not in git("worktree", "list").stdout\n']' returned non-zero exit status 1.
+
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/subprocess.py:571: CalledProcessError
+----------------------------- Captured stderr call -----------------------------
+Traceback (most recent call last):
+  File "<string>", line 44, in <module>
+AssertionError: real git I/O holds store.lock
+=========================== short test summary info ============================
+FAILED .scratch/t673/git-lock-mutation/tests/test_t919_writer_lock_health.py::test_cleanup_real_git_filter_does_not_hold_store_lock
+1 failed in 4.75s

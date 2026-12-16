@@ -172,6 +172,7 @@ def usage_events():
     ev = {"type": "turn.completed", "usage": {"input_tokens": tin, "cached_input_tokens": cached, "output_tokens": out},
           "source": "board-usage"}
     extra = {"board_usage": {"turn": turn, "session": usage_seen.get("all") or {}, "model_cost_usd": round(cost, 6),
+                             "cost_by_model": {m: round(model_cost({m: n}), 6) for m, n in turn.items() if m in PRICES},
                              "relay_cost_usd": round(spent, 6),
                              "unpriced": sorted(m for m in turn if m not in PRICES)}}
     return ev, extra
@@ -213,6 +214,8 @@ def remote(claude, inp, timeout=240):
             continue
         if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
             spent += ev["total_cost_usd"]
+            if isinstance(ev.get("modelUsage"), dict):       # the helper's own tokens, for the board's run ledger
+                emit({"type": "board.usage", "kind": "cloud-helper", "modelUsage": ev["modelUsage"]})
         if ev.get("type") == "result" and isinstance(ev.get("result"), str):
             said = ev["result"]
         msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
@@ -362,7 +365,9 @@ def skills_loaded(check, lines):
     not."""
     expect = " ".join(str(check.get("expect") or "").split())
     if not expect:
-        return "the first sentence of " + str(check.get("skill")) + " was not found on this PC (BOARD_CORE_PLUGIN)"
+        skill_name = str(check.get("skill") or "")
+        env_hint = "BOARD_BOARD_PLUGIN" if skill_name.startswith("board:") else "BOARD_CORE_PLUGIN"
+        return f"the first sentence of {skill_name} was not found on this PC ({env_hint})"
     tools, reply, ended = first_turn(lines)
     if not ended:
         return "the session's first turn never ended"
@@ -394,7 +399,7 @@ def start(cfg):
                                    "events": [{"data": {"message": {"content": opener, "role": "user"},
                                                         "parent_tool_use_id": None, "session_id": "", "type": "user",
                                                         "uuid": str(uuid.uuid4())}}],
-                                   "session_context": {"model": cfg["model"], "allowed_tools": tools,
+                                   "session_context": {"model": cfg["model"], "effort": cfg.get("effort", "medium"), "allowed_tools": tools,
                                                        "sources": [{"git_repository": {"url": u}} for u in cfg["repos"]]}}}}
     made = create(cfg, body)
     trig = (made.get("trigger") or {}).get("id")
@@ -480,6 +485,8 @@ def watch(cfg, sid, since):
     # call ids, and a turn's results come back in the order its calls were made, so each result belongs to the oldest
     # call still waiting, never simply to the line above it
     waiting: collections.deque[bool] = collections.deque()
+    tool_ids: collections.deque[str] = collections.deque()
+    tool_seq = 0
     while True:
         poll = cfg.get("poll", 45)
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
@@ -510,16 +517,26 @@ def watch(cfg, sid, since):
                 # only when it was the one call waiting (with calls in parallel, which result is whose is not certain)
                 alone = len(waiting) == 1
                 ours = waiting.popleft() if waiting else False
+                call_id = tool_ids.popleft() if tool_ids else ""
+                if call_id:
+                    is_err = "error" in kind.lower() or "is_error=true" in text.lower()
+                    emit({"type": "user", "message": {"content": [{
+                        "type": "tool_result", "tool_use_id": call_id,
+                        **({"is_error": True} if is_err else {}),
+                    }]}})
                 if ours and alone and USAGE_MARK in text:
                     usage_seen = read_usage(text) or usage_seen
             elif kind.startswith("tool_use"):
                 waiting.append(usage_command(text, since))
+                tool_seq += 1
+                call_id = f"cloud-{tool_seq}"
+                tool_ids.append(call_id)
                 try:                            # one unreadable line never ends the run
                     shown = tool_input(text)
                 except Exception:
                     shown = {"command": text[:200]}
                 emit({"type": "assistant", "message": {"role": "assistant", "content": [
-                    {"type": "tool_use", "name": kind.split(" ", 1)[-1], "input": shown}]}})
+                    {"type": "tool_use", "id": call_id, "name": kind.split(" ", 1)[-1], "input": shown}]}})
             elif kind == "result":
                 answer = last or CUT.sub("", text.split(" — ", 1)[-1])
                 finish(answer, error="is_error=true" in text)
@@ -534,7 +551,7 @@ def main():
         if not sid:
             sid, url, trig = start(cfg)
             emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"],
-                  "env": cfg.get("env_id")})
+                  "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
             say(f"· the cloud session started: {url}")
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
         send(cfg, sid, with_usage_step(cfg["text"], since))

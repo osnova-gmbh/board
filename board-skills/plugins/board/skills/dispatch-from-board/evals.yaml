@@ -1,0 +1,20 @@
+triggers:
+  - "Dispatch a cloud Claude thread through Board to fix the flaky browser test and open a PR."
+  - "Send to board: run a medium research thread on Codex comparing our merge queue retry policies."
+  - "Dispatch from board a follow-up task that waits until PR osnova-gmbh/board#99 is merged."
+  - "Dispatch a follow-up message to Board thread T412 and check its current status."
+distractors:
+  - "Design three sketch-first layout options for Board's new-thread modal."
+  - "Audit Board's settings and backend lock discipline without creating any threads or fixes."
+  - "Record desktop and mobile Playwright videos of the live Board server for release sign-off."
+cases:
+  - id: remote-before-local-discovery
+    prompt: "Dispatch a small cloud fix through Board."
+    expected:
+      - "Check configured remote Board URL (BOARD_URL or remote config) before falling back to local 127.0.0.1:7820 or data/runtime/port."
+      - "Acquire board_session_<port> via GET /, verify /api/update and /api/engines, and POST /api/threads/new directly (bypassing synchronous ORCH) with Origin and cloud: true."
+      - "Write a self-contained code-change prompt requiring real live verification and ending with MERGE REQUEST: <owner>/<repo>#<pr> <40-char-sha>."
+  - id: status-and-followup
+    prompt: "Check Board thread T412 and send it a follow-up instruction."
+    expected:
+      - "Inspect GET /api/state and send the follow-up through POST /api/send with Origin and session cookie."

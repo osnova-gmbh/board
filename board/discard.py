@@ -178,6 +178,8 @@ def close(tids: list[str], quote: str, why: str = "") -> tuple[int, dict[str, An
             for m in store.state["messages"]:
                 if m.get("thread") == k and m.get("state") in ("queued", "pending", "held"):
                     m["state"] = "deleted"           # dropped with the thread: nothing of it runs any more
+            from . import cycle
+            cycle.close(k, t, "discard", False)
             t["status"], t["complete"], t["discarded"], t["updated"] = "done", False, True, store.now()
             t["options"], t["needs"] = [], ""
             t.pop("parked", None)
@@ -191,7 +193,9 @@ def close(tids: list[str], quote: str, why: str = "") -> tuple[int, dict[str, An
             grants.closed(t)                         # every go-ahead ends with the thread
     for k in waiting:
         startwhen.discard(k, "orchestrator")
+    from . import local_worktree
     for k in todo:
+        local_worktree.cleanup(k)
         store.log_decision({"thread": k, "decision": "discarded-on-user-words", "source": "orchestrator",
                             "quote": textrules.short(quote, 300), "user_message": said.get("id"),
                             "reason": why or "the user's own message told the orchestrator to drop it"})

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from typing import Any
 
@@ -39,8 +40,9 @@ REASONS = ("engine", "orchestrator", "card", "failed", "done")
 PR_RE = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 PR_REF_RE = re.compile(r"(?i)(?<![\w/])(?:PR|pull request)\s*#(\d+)\b")
 MERGED_RE = re.compile(r"(?i)\bmerged\b")
-NOT_MERGED_RE = re.compile(r"(?i)(?:\b(?:not|never|nor|none|no|without)\b|n['’]t\b)\W*(?:\w+\W+){0,3}?merged\b"
-                           r"|\bun-?merged\b|\bmerged\W{0,3}false\b")
+NOT_MERGED_RE = re.compile(r"(?i)(?:\b(?:not|never|nor|none|no|without)\b|n['’]t\b)[^\w,]*(?:\w+[^\w,]+){0,3}?merged\b"
+                           r"|\bun-?merged\b|\bmerged\W{0,3}false\b"
+                           r"|\b(?:to|will|would|can|could|should|must|until|before|once|if|when)\s+(?:be\s+|get\s+)?merged\b")
 SENTENCE_RE = re.compile(r"(?<=[.!?;])\s+|\n")
 PARK_NOBODY = ("outside", "report")     # a park on these needs nobody now (decisions.py park_ground)
 RESTATED_SECS = 30                      # an orchestrator question dropped as a repeat this soon never stood on its row
@@ -48,21 +50,40 @@ RESTATED_SECS = 30                      # an orchestrator question dropped as a 
 
 # ---- the inputs ----------------------------------------------------------------------------------------------------
 
-def _messages(state: dict[str, Any]) -> list[dict[str, Any]]:
-    msgs = list(state.get("messages") or [])
-    seen = {m.get("id") for m in msgs}
+# gather() runs on the stats cache's thread and on request threads (periods.gather), so what it memoises is guarded
+_memo_lock = threading.RLock()
+_archive_memo: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+
+def archived_messages() -> list[dict[str, Any]]:
+    """The messages of every file in data/archive, each file read again only when it changed."""
+    out: list[dict[str, Any]] = []
     arch = config.DATA / "archive"
     if arch.is_dir():
         for a in sorted(arch.glob("*.json")):
             try:
-                data = json.loads(a.read_text(encoding="utf-8"))
+                mt = a.stat().st_mtime
+                with _memo_lock:
+                    hit = _archive_memo.get(str(a))
+                if hit is None or hit[0] != mt:
+                    data = json.loads(a.read_text(encoding="utf-8"))
+                    items = data.get("messages") if isinstance(data, dict) else data
+                    hit = (mt, [m for m in items or [] if isinstance(m, dict) and m.get("thread")])
+                    with _memo_lock:
+                        _archive_memo[str(a)] = hit
             except (OSError, ValueError):
                 continue
-            items = data.get("messages") if isinstance(data, dict) else data
-            for m in items or []:
-                if isinstance(m, dict) and m.get("thread") and m.get("id") not in seen:
-                    msgs.append(m)
-                    seen.add(m.get("id"))
+            out += hit[1]
+    return out
+
+
+def _messages(state: dict[str, Any]) -> list[dict[str, Any]]:
+    msgs = list(state.get("messages") or [])
+    seen = {m.get("id") for m in msgs}
+    for m in archived_messages():
+        if m.get("id") not in seen:
+            msgs.append(m)
+            seen.add(m.get("id"))
     return msgs
 
 
@@ -83,16 +104,57 @@ def _decision_log() -> list[dict[str, Any]]:
 
 
 estimate_size = threads.estimate_size
+MSG_KEYS = ("id", "thread", "answer", "answeredAt", "state", "review", "reviewThread", "limit", "by_orch", "at", "via")
+
+
+def snapshot() -> dict[str, Any]:
+    """What the metrics read of the live state, copied under the lock in a few milliseconds: a thread's size, the
+    messages' answers and times (and each thread's first text, for a size estimate), the permission cards."""
+    with store.lock:
+        ths = {tid: {k: t.get(k) for k in ("size", "sizeEstimate", "created", "kind", "status", "episodeId") if k in t}
+               for tid, t in (store.state.get("threads") or {}).items()}
+        msgs, first = [], set()
+        for m in store.state.get("messages") or []:
+            row = {k: m[k] for k in MSG_KEYS if k in m}
+            tid = m.get("thread")
+            if tid and tid not in first and m.get("text"):
+                first.add(tid)
+                row["text"] = m["text"]
+            msgs.append(row)
+        perms = [{k: p.get(k) for k in ("at", "auto", "by", "thread")} for p in store.state.get("permissions") or []]
+    return {"threads": ths, "messages": msgs, "permissions": perms}
+
+
+_memo: dict[tuple[str, str, str], tuple[int, Any]] = {}      # (what, message id, repo) -> (hash of its answer, result)
+
+
+def clear_memos() -> None:
+    with _memo_lock:
+        _memo.clear()
+        _archive_memo.clear()
+
+
+def _memoized(what: str, m: dict[str, Any], ans: str, repo: str, compute: Any) -> Any:
+    """A message's answer is read once: what it names or says doesn't change with the answer (so a metric rebuilt every
+    few seconds doesn't parse thousands of answers again). compute(ans, repo) is called once per message and answer."""
+    mid = m.get("id")
+    if not mid:
+        return compute(ans, repo)
+    key, h = (what, str(mid), repo), hash(ans)
+    with _memo_lock:
+        hit = _memo.get(key)
+    if hit is None or hit[0] != h:
+        hit = (h, compute(ans, repo))           # computed outside the lock: two threads may both, to the same result
+        with _memo_lock:
+            _memo[key] = hit
+    return hit[1]
 
 
 def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] | None = None,
            decisions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Everything the metrics need, as plain lists with epoch times."""
     if state is None:
-        with store.lock:
-            state = {"threads": {k: t.copy() for k, t in store.state["threads"].items() if isinstance(t, dict)},
-                     "messages": [m.copy() for m in store.state.get("messages", []) if isinstance(m, dict)],
-                     "permissions": [p.copy() for p in store.state.get("permissions", []) if isinstance(p, dict)]}
+        state = snapshot()
         msgs = _messages(state)
     else:
         msgs = list(state.get("messages") or [])
@@ -163,7 +225,7 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
                 events.append({"at": at, "thread": str(p["thread"]), "why": "card"})
     # the repository a thread works in (its latest run's), for a pull request its answer names only by number
     repo_of: dict[str, str] = {}
-    for r in sorted((r for r in run_list), key=lambda x: x["at"]):
+    for r in sorted((r for r in run_list), key=lambda x: float(x.get("at") or 0.0)):
         rp = str(r.get("repo") or "")
         if rp.count("/") == 1 and not rp.startswith(("folder:", "(")):
             repo_of[str(r.get("thread"))] = rp
@@ -180,26 +242,38 @@ def gather(state: dict[str, Any] | None = None, runs: dict[str, dict[str, Any]] 
         if m.get("state") != "answered" or not ans:
             continue
         if tid == "ORCH" and not m.get("by_orch"):
-            if not textrules.is_none(textrules.parse_summary(ans).get("needs") or "") and not _near(restated, at):
+            nobody = _memoized("needs", m, ans, "", lambda a, r: textrules.is_none(textrules.parse_summary(a).get("needs") or ""))
+            if not nobody and not _near(restated, at):
                 events.append({"at": at, "thread": tid, "why": "orchestrator"})
         if m.get("review") and str(m.get("reviewThread") or "") not in review_threads:
-            must = (textrules.parse_summary(ans).get("must_fix") or "").strip()
+            must = _memoized("must", m, ans, "", lambda a, r: (textrules.parse_summary(a).get("must_fix") or "").strip())
             reviews.append({"at": at, "thread": tid, "kind": str(m["review"]),
                             "mustFix": bool(must) and not re.match(r"(?i)^(nothing|none|-)\b", must)})
-        for key, merged in pr_mentions(ans, repo_of.get(tid, "")):
+        for key, merged in _memoized("pr", m, ans, repo_of.get(tid, ""), pr_mentions):
             pr = prs.setdefault(key, {"pr": key, "thread": tid, "opened": at, "merged": None})
             pr["opened"] = min(pr["opened"], at)
             if merged and (pr["merged"] is None or at < pr["merged"]):
                 pr["merged"] = at
+    # how the user answered: a click on a button, or words typed (the page says so in "via"); old messages say nothing
+    answers = [{"at": store.ts(m.get("at")), "thread": str(m.get("thread") or ""), "via": m["via"]}
+               for m in msgs if m.get("via") in ("button", "typed") and store.ts(m.get("at"))]
+    live = {str(m.get("id")) for m in msgs}              # what was memoised for a message that is gone is dropped
+    with _memo_lock:
+        for key in [k for k in _memo if k[1] not in live]:
+            del _memo[key]
     return {"runs": run_list, "events": events, "prs": list(prs.values()), "reviews": reviews, "sizes": sizes,
-            "failovers": failovers}
+            "failovers": failovers, "answers": answers}
 
 
 def _near(times: list[float], at: float) -> bool:
-    """A time in the sorted list within RESTATED_SECS after at (or a second before)."""
+    """A time in the sorted list within RESTATED_SECS after at (or a second before). The time is used up: one dropped
+    repeat removes one question, never two answered close together."""
     import bisect
     i = bisect.bisect_left(times, at - 1)
-    return i < len(times) and times[i] <= at + RESTATED_SECS
+    if i < len(times) and times[i] <= at + RESTATED_SECS:
+        del times[i]
+        return True
+    return False
 
 
 def pr_mentions(text: str, repo: str = "") -> list[tuple[str, bool]]:
@@ -248,6 +322,8 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
     moves: dict[str, int] = {}
     for x in fo:
         moves[x["move"]] = moves.get(x["move"], 0) + 1
+    ans = [a for a in data.get("answers") or [] if lo <= a["at"] < hi and keep(a["thread"])]
+    typed = sum(1 for a in ans if a["via"] == "typed")
     rnd = lambda v, k=2: round(v, k) if v is not None else None
     return {
         "threads": n, "threadsPerDay": rnd(n / days), "threadsPerHour": rnd(n / days / 24, 3),
@@ -263,6 +339,7 @@ def window(data: dict[str, Any], lo: float, hi: float, flt: dict[str, set[str]])
         "prsOpened": len(prs_o), "prsMerged": len(prs_m),
         "reviews": len(rv), "reviewsBy": kinds, "reviewsMustFix": sum(1 for x in rv if x["mustFix"]),
         "failovers": len(fo), "failoversBy": moves,
+        "answersClicked": len(ans) - typed, "answersTyped": typed, "typedShare": rnd(typed / len(ans)) if ans else None,
     }
 
 
@@ -271,7 +348,7 @@ SERIES_KEYS = ("threadsPerDay", "decisionsPerThread", "turnsPerThread", "tokensP
 
 
 def report(period: str = "week", filters: dict[str, list[str]] | None = None, data: dict[str, Any] | None = None,
-           now: float | None = None) -> dict[str, Any]:
+           now: float | None = None, legacy=None) -> dict[str, Any]:
     """The page's numbers: each metric now (7-day window ending now), 7 days earlier, and as a series over the
     period (a 7-day window ending at every hour or day)."""
     period = period if period in usage.PERIODS else "week"
@@ -285,7 +362,7 @@ def report(period: str = "week", filters: dict[str, list[str]] | None = None, da
     fmt = "%H:00" if step == 3600 else "%a %d %b"
     return {
         "period": period, "window": "7 days", "filters": {k: sorted(v) for k, v in flt.items()},
-        "now": cur, "before": before, "quality": quality.summary(hi=now),
+        "now": cur, "before": before, "quality": quality.summary(hi=now) if legacy is None else legacy,
         "series": {"labels": [time.strftime(fmt, time.localtime(e)) for e in ends],
                    **{k: [p[k] for p in points] for k in SERIES_KEYS}},
         "reasons": list(REASONS),

@@ -4,7 +4,7 @@ import subprocess
 from typing import Any
 from collections.abc import Callable
 from . import agents, brakes, config, continuity, limits, store, textrules
-from .engines import claude, codex, oneshot, pi
+from .engines import antigravity, claude, codex, oneshot, pi
 from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
@@ -80,11 +80,20 @@ def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     return pi.ENGINE.ask(prompt, cwd, effort=effort())
 
 
+def run_engine_antigravity(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """The decider on Antigravity in plan mode without tool permissions (board/engines/antigravity.py)."""
+    return antigravity.ENGINE.ask(prompt, cwd, summary_thread="decider")
+
+
 ENGINE = run_engine
 # when Codex hits its usage limit, the decision is asked once more on Claude (read-only tools); None turns that off
 ENGINE_FALLBACK: Callable[[str, str], tuple[str, dict[str, Any]]] | None = run_engine_claude
 # the other engines the decider can fall back to by the user's "decider" order (board-settings.json "continuity")
-FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {"codex": run_engine_codex, "pi": run_engine_pi}
+FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {
+    "codex": run_engine_codex,
+    "antigravity": run_engine_antigravity,
+    "pi": run_engine_pi,
+}
 
 
 def engine_failure(text: str, info: dict[str, Any]) -> str:
@@ -94,8 +103,19 @@ def engine_failure(text: str, info: dict[str, Any]) -> str:
         return "usage limit"
     if not (text or "").strip():
         return info.get("error") or "empty reply"
-    if not brakes.norm_kind(textrules.parse_decision(text).get("decision")):
+    d = textrules.parse_decision(text)
+    kind = brakes.norm_kind(d.get("decision"))
+    if not kind:
         return "no valid DECISION line"
+    # Missing reasons have their own one-shot correction in decide_next.
+    required = {"continue": "message", "ask-user": "ask_user", "pause": "ask_user", "review": "review",
+                "park": "waits_for", "spawn": "spawn"}.get(kind)
+    if required and not d.get(required) and not (kind == "park" and d.get("wait_on")):
+        return f"missing {required.upper().replace('_', ' ')} for {kind}"
+    if kind == "spawn" and not all(d["spawn"].values()):
+        return "incomplete SPAWN"
+    if kind == "review" and len(d["review"].split()) != 1:
+        return "expected one REVIEW"
     return ""
 
 
@@ -132,9 +152,14 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
 def superseded_by_user(tid: str, msg: Message, req_at: str) -> bool:
     """The thread started running, or the user wrote to it (or queued a message), since the engine was asked."""
     with store.lock:
-        return tid in store.procs or any(m["thread"] == tid and m["at"] >= req_at and not m.get("by_orch") and m is not msg
-                                   and m.get("state") != "deleted" for m in store.state["messages"]) \
-            or any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])
+        # Append order survives persistence and distinguishes turns stamped in the same second.
+        mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
+        if tid in store.procs or any(m.get("state") == "queued" and not m.get("review") for m in mine):
+            return True
+        for index, m in enumerate(mine):
+            if m is msg or (msg.get("id") and msg["id"] == m.get("id")):
+                return any(not later.get("review") for later in mine[index + 1:])
+        return any(m["at"] >= req_at and m.get("principal") == "user" and not m.get("review") for m in mine)
 
 
 def wait_unless_superseded(tid: str, msg: Message, req_at: str, secs: float) -> bool:

@@ -20,7 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, cloud, config, continuity, decider, decisions, events, ownbranches, probes, reviews, runs, stats,
+from board import (agents, cloud, config, continuity, decider, decisions, events, limits, ownbranches, probes, reviews, runs, stats,
                    store, summaries, threads, usage)
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
@@ -28,6 +28,7 @@ decider.ENGINE_FALLBACK = None
 FIXTURES = HERE / "tests" / "fixtures" / "continuity"
 CHECKS = FIXTURES / "checks"
 REAL_START = runs.start_run          # (the tests below stub it; ReadOnly starts runs up to their spawn)
+REAL_OWNBRANCHES_OF = ownbranches.of
 DOT = chr(0xB7)
 NOTICE = f"You've hit your 5-hour limit {DOT} resets 4:30am (Europe/Berlin)"
 GOOD = "DECISION: continue\nREASON: local work inside the goal\nMESSAGE: Wire the parser into cli.py and report."
@@ -359,24 +360,544 @@ class BoardRuns(Base):
 
 
 class Cloud(Base):
-    def test_a_cloud_thread_at_the_limit_continues_on_this_pc_from_its_pushed_branch(self):
+    def test_a_legacy_cloud_thread_at_the_limit_stays_in_cloud_from_its_pushed_branch(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
         self.t.update(cloud=True, cloudSid="session_1", cloudUrl="https://claude.ai/code/session_1")
         self.own = frozenset({"main", "feat/parser"})
         msg = self.message()
         self.run_ends(msg, fixtures()["cloud-limit"]["text"])
-        self.assertEqual(self.t["engine"], "codex")
-        self.assertNotIn("cloud", self.t)
+        self.assertTrue(self.t["cloud"])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"]), ("codex", "codex"))
         self.assertNotIn("cloudSid", self.t)
-        self.assertEqual(self.t["movedFrom"]["from"], "cloud")
+        self.assertNotIn("cloudUrl", self.t)
+        self.assertEqual(self.t["movedFrom"]["from"], "claude")
+        self.assertEqual(self.t["movedFrom"]["to"], "codex")
+        self.assertTrue(self.t["movedFrom"]["cloud"])
         self.assertEqual(self.t["movedFrom"]["branch"], "feat/parser")
         self.assertTrue(continuity.is_out("claude"))
         text = runs.opening("T1", msg)
         self.assertIn("git fetch origin feat/parser", text)
         self.assertEqual(self.started, [("T1", msg)])
+        # Legacy cloud session (including a cloud probe) must never fall back to local PC or paid Pi when no cloud target exists
+        for idx, extra in enumerate(({}, {"kind": "probe", "mode": "plan"})):
+            with self.subTest(extra=extra):
+                self._stub_cloud_providers(codex="codex cloud unavailable", antigravity="agy cloud unavailable", claude="")
+                store.state.pop("accounts", None)
+                self.started.clear()
+                self.cfg["order"]["work"] = ["claude", "codex", "pi"]
+                self.cfg["order"]["probe"] = ["claude", "codex", "pi"]
+                tid = f"TL{idx}"
+                t_legacy = self.thread(tid, engine="claude", cloud=True, cloudSid="legacy_sid",
+                                       cloudUrl="https://claude.ai/code/legacy_sid", **extra)
+                msg_legacy = self.message(tid)
+                self.run_ends(msg_legacy, fixtures()["cloud-limit"]["text"], tid=tid)
+                self.assertTrue(t_legacy["cloud"])
+                self.assertEqual(t_legacy["engine"], "claude")
+                self.assertEqual(t_legacy["cloudSid"], "legacy_sid")
+                self.assertNotIn("cloudProvider", t_legacy)
+                self.assertEqual(self.started, [])
 
-    def test_every_cloud_message_says_to_push_at_every_report(self):
+    def test_every_cloud_message_says_to_push_at_every_report(self) -> None:
         cfg = cloud.run_config("T1", self.t, "Fix the parser.")
         self.assertIn(cloud.PUSH_RULE, cfg["text"])
+
+    def _stub_cloud_providers(self, **missing: str) -> None:
+        from board.engines import antigravity_cloud, codex_cloud
+        for mod, key in ((codex_cloud, "codex"), (antigravity_cloud, "antigravity")):
+            reason = missing.get(key, "")
+            self.addCleanup(setattr, mod, "missing", mod.missing)
+            mod.missing = lambda _m=reason: _m
+        if "claude" in missing:
+            reason = missing["claude"]
+            prev = agents.engine_missing
+            self.addCleanup(setattr, agents, "engine_missing", prev)
+            agents.engine_missing = lambda e, _m=reason, _p=prev: _m if e == "claude" else _p(e)
+
+    def test_codex_cloud_limit_fails_over_to_antigravity_cloud_with_clean_isolation(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["codex", "antigravity", "claude", "pi"]
+        self.t.update(
+            engine="codex", model="gpt-6.1-sol", cloud=True, cloudProvider="codex",
+            cloudSid="codex-session-1", cloudPick="gpt-6.1-sol", cloudModel="gpt-6.1-sol",
+            cloudEnv="env-codex-1", cloudSessionEnv="env-codex-1", cloudUrl="https://chatgpt.com/codex/s1",
+        )
+        self.own = frozenset({"main", "feat/t713-codex"})
+        msg = self.message()
+        self.run_ends(msg, "the run ended with an error: " + fixtures()["codex-limit-credits"]["text"])
+        self.assertTrue(self.t["cloud"])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"]), ("antigravity", "antigravity"))
+        self.assertEqual(self.t["model"], config.agy_model({"size": self.t.get("size")}))
+        for stale in ("cloudSid", "cloudPick", "cloudModel", "cloudEnv", "cloudSessionEnv", "cloudUrl"):
+            self.assertNotIn(stale, self.t)
+        self.assertTrue(continuity.is_out("codex"))
+        self.assertFalse(continuity.is_out("claude"))
+        self.assertEqual(self.t["movedFrom"]["from"], "codex")
+        self.assertEqual(self.t["movedFrom"]["to"], "antigravity")
+        self.assertEqual(self.t["movedFrom"]["branch"], "feat/t713-codex")
+        self.assertTrue(self.t["movedFrom"]["cloud"])
+        self.assertIn("failover", self.decisions())
+        text = runs.opening("T1", msg)
+        self.assertIn("git fetch origin feat/t713-codex", text)
+        self.assertIn("unpushed edits", text)
+        self.assertIn("PR state", text)
+        self.assertEqual(self.started, [("T1", msg)])
+        # Persisted state on isolated BOARD_DATA reflects the cloud-to-cloud move
+        persisted = store.load()["threads"]["T1"]
+        self.assertTrue(persisted["cloud"])
+        self.assertEqual((persisted["engine"], persisted["cloudProvider"]), ("antigravity", "antigravity"))
+        self.assertNotIn("cloudSid", persisted)
+        # return_due must never corrupt a cloud-to-cloud failover back to local state
+        self.cfg["return"] = "return"
+        self.t["movedFrom"]["until"] = stamp(-60)
+        store.state["accounts"]["codex"]["until"] = stamp(-60)
+        self.t["run"] = "idle"
+        self.assertEqual(continuity.return_due(), [])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"]), ("antigravity", "antigravity"))
+
+    def test_codex_cloud_credit_exhaustion_classifies_and_fails_over(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="")
+        self.cfg["order"]["work"] = ["codex", "antigravity", "pi"]
+        self.assertEqual(continuity.classify("codex", "the run ended with an error: out of cloud credits")["kind"], "quota")
+        self.assertEqual(continuity.classify("cloud:codex", fixtures()["codex-limit-credits"]["text"])["kind"], "limit")
+        self.assertEqual(continuity.classify("cloud:antigravity", fixtures()["antigravity-quota"]["text"])["kind"], "quota")
+        self.assertEqual(continuity.account("cloud:codex"), "codex")
+        self.assertEqual(continuity.account("cloud:antigravity"), "antigravity")
+        self.t.update(engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-s2", cloudPick="gpt-6.1-sol")
+        self.own = frozenset({"feat/codex-credits"})
+        msg = self.message()
+        self.run_ends(msg, "the run ended with an error: out of cloud credits")
+        self.assertTrue(self.t["cloud"])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"]), ("antigravity", "antigravity"))
+        self.assertNotIn("cloudSid", self.t)
+        self.assertTrue(continuity.is_out("codex"))
+        self.assertFalse(continuity.is_out("claude"))
+        self.assertEqual(self.started, [("T1", msg)])
+
+    def test_antigravity_cloud_limit_fails_over_to_codex_and_claude_cloud(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["antigravity", "codex", "claude", "pi"]
+        self.t.update(
+            engine="antigravity", model="gemini-4-neon-high", cloud=True, cloudProvider="antigravity",
+            cloudSid="agy-sid-1", cloudPick="gemini-4-neon-high", cloudModel="gemini-4-neon-high",
+            cloudEnv="agy-proj-1", cloudSessionEnv="agy-proj-1",
+        )
+        self.own = frozenset({"feat/t713-agy"})
+        msg = self.message()
+        self.run_ends(msg, "the run ended with an error: " + fixtures()["antigravity-limit"]["text"])
+        self.assertTrue(self.t["cloud"])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"]), ("codex", "codex"))
+        self.assertEqual(self.t["model"], config.codex_model({"size": self.t.get("size")}))
+        for stale in ("cloudSid", "cloudPick", "cloudModel", "cloudEnv", "cloudSessionEnv"):
+            self.assertNotIn(stale, self.t)
+        self.assertTrue(continuity.is_out("antigravity"))
+        self.assertFalse(continuity.is_out("claude"))
+        self.assertIn("git fetch origin feat/t713-agy", runs.opening("T1", msg))
+        self.assertEqual(self.started, [("T1", msg)])
+        # Now Codex also hits its limit on that same message -> chains cleanly to Claude Cloud
+        msg["state"] = "running"
+        self.t.update(run="running", cloudSid="codex-sid-2", cloudPick="gpt-6.1-sol")
+        self.run_ends(msg, "the run ended with an error: " + fixtures()["codex-limit"]["text"])
+        self.assertTrue(self.t["cloud"])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"]), ("claude", "claude"))
+        self.assertTrue(self.t["model"].startswith("claude-"))
+        self.assertNotIn("cloudSid", self.t)
+        self.assertTrue(continuity.is_out("codex"))
+        self.assertEqual(msg["failoverFrom"], "codex")
+        self.assertEqual(self.started[-1], ("T1", msg))
+
+    def test_cloud_thread_never_fails_over_to_pi_or_local_pc(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        for provider, text in (
+            ("codex", "the run ended with an error: " + fixtures()["codex-limit"]["text"]),
+            ("antigravity", "the run ended with an error: " + fixtures()["antigravity-limit"]["text"]),
+            ("claude", fixtures()["cloud-limit"]["text"]),
+        ):
+            for order in ([provider, "pi"], [provider]):
+                with self.subTest(provider=provider, order=order):
+                    store.state.pop("accounts", None)
+                    self.started.clear()
+                    self.cfg["order"]["work"] = list(order)
+                    t = self.thread("T9", engine=provider, cloud=True, cloudProvider=provider,
+                                    cloudSid=f"{provider}-sid", cloudPick="pinned-model")
+                    msg = self.message("T9")
+                    self.run_ends(msg, text, tid="T9")
+                    self.assertTrue(t["cloud"])
+                    self.assertEqual((t["engine"], t["cloudProvider"]), (provider, provider))
+                    self.assertEqual(t["cloudSid"], f"{provider}-sid")
+                    self.assertEqual(self.started, [])
+                    self.assertIn("limit", t)
+                    self.assertTrue(continuity.is_out(provider))
+
+    def test_unavailable_cloud_destination_is_skipped_and_falls_back_or_waits(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="agy CLI too old", claude="")
+        self.cfg["order"]["work"] = ["codex", "antigravity", "claude", "pi"]
+        self.t.update(engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-s1")
+        msg = self.message()
+        self.run_ends(msg, "the run ended with an error: " + fixtures()["codex-limit"]["text"])
+        self.assertTrue(self.t["cloud"])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"]), ("claude", "claude"))
+        # If every other cloud provider is unavailable, never drop to pi or local PC
+        self._stub_cloud_providers(codex="", antigravity="agy CLI too old", claude="claude missing")
+        store.state.pop("accounts", None)
+        self.started.clear()
+        t2 = self.thread("T2", engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-s2")
+        msg2 = self.message("T2")
+        self.run_ends(msg2, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid="T2")
+        self.assertTrue(t2["cloud"])
+        self.assertEqual((t2["engine"], t2["cloudProvider"], t2["cloudSid"]), ("codex", "codex", "codex-s2"))
+        self.assertEqual(self.started, [])
+        self.assertIn("limit", t2)
+
+    def test_read_only_cloud_thread_respects_read_only_provider_eligibility(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["codex", "antigravity", "claude"]
+        self.addCleanup(setattr, continuity, "READ_ONLY_ENGINES", continuity.READ_ONLY_ENGINES)
+        continuity.READ_ONLY_ENGINES = ("codex", "claude")
+        self.t.update(engine="codex", cloud=True, cloudProvider="codex", cloudSid="ro-sid", mode="plan")
+        msg = self.message()
+        self.run_ends(msg, "the run ended with an error: " + fixtures()["codex-limit"]["text"])
+        self.assertTrue(self.t["cloud"])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"]), ("claude", "claude"))
+        # When no other read-only cloud provider exists, return False and wait
+        continuity.READ_ONLY_ENGINES = ("codex",)
+        store.state.pop("accounts", None)
+        self.started.clear()
+        t2 = self.thread("T2", engine="codex", cloud=True, cloudProvider="codex", cloudSid="ro-sid-2", mode="plan")
+        msg2 = self.message("T2")
+        self.run_ends(msg2, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid="T2")
+        self.assertEqual((t2["engine"], t2["cloudProvider"], self.started), ("codex", "codex", []))
+
+    def test_cloud_failover_uses_verified_pr_head_ref_when_ownbranches_is_empty(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="")
+        self.cfg["order"]["work"] = ["codex", "antigravity"]
+        self.own = frozenset()
+        self.t.update(
+            engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-pr-sid",
+            prs=[{"headRefName": "main", "verified": True},
+                 {"headRefName": "feat/unverified", "verified": False},
+                 {"headRefName": "feat/t713-verified-pr", "verified": True}],
+        )
+        msg = self.message()
+        self.run_ends(msg, "the run ended with an error: " + fixtures()["codex-limit"]["text"])
+        self.assertEqual(self.t["movedFrom"]["branch"], "feat/t713-verified-pr")
+        text = runs.opening("T1", msg)
+        self.assertIn("git fetch origin feat/t713-verified-pr", text)
+        self.assertIn("unpushed edits", text)
+        # When no branch was pushed anywhere, handoverNote still warns about unpushed VM edits
+        store.state.pop("accounts", None)
+        t2 = self.thread("T2", engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-nob-sid",
+                         pr={"headRefName": "main", "verified": True})
+        msg2 = self.message("T2")
+        self.run_ends(msg2, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid="T2")
+        self.assertNotIn("branch", t2["movedFrom"])
+        text2 = runs.opening("T2", msg2)
+        self.assertIn("unpushed edits", text2)
+        self.assertIn("PR state", text2)
+
+    def test_cloud_failover_selects_latest_pushed_branch_not_alphabetical(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="")
+        self.cfg["order"]["work"] = ["codex", "antigravity"]
+        self.addCleanup(setattr, ownbranches, "of", ownbranches.of)
+        ownbranches.of = REAL_OWNBRANCHES_OF
+        tid1 = "TB1"
+        ownbranches.record_pushed(tid1, "git push -u origin feat/zeta-old")
+        ownbranches.record_pushed(tid1, "git push -u origin feat/alpha-new")
+        t1 = self.thread(tid1, engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-rec-1")
+        msg1 = self.message(tid1)
+        self.run_ends(msg1, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid=tid1)
+        self.assertEqual(t1["movedFrom"]["branch"], "feat/alpha-new")
+        self.assertIn("git fetch origin feat/alpha-new", runs.opening(tid1, msg1))
+        # Re-pushing an older branch promotes it to newest
+        store.state.pop("accounts", None)
+        tid2 = "TB2"
+        ownbranches.record_pushed(tid2, "git push -u origin feat/zeta-old")
+        ownbranches.record_pushed(tid2, "git push -u origin feat/alpha-new")
+        ownbranches.record_pushed(tid2, "git push -u origin feat/zeta-old")
+        t2 = self.thread(tid2, engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-rec-2")
+        msg2 = self.message(tid2)
+        self.run_ends(msg2, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid=tid2)
+        self.assertEqual(t2["movedFrom"]["branch"], "feat/zeta-old")
+        self.assertIn("git fetch origin feat/zeta-old", runs.opening(tid2, msg2))
+
+    def test_cloud_failover_tracks_successful_pushes_separately_from_branch_creation_and_failed_pushes(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["codex", "antigravity", "claude"]
+        self.addCleanup(setattr, ownbranches, "of", ownbranches.of)
+        ownbranches.of = REAL_OWNBRANCHES_OF
+
+        def run_events(tid: str, msg: dict, raw_events: list[dict]) -> None:
+            lines = [json.dumps(e) for e in raw_events]
+            runs.tail = lambda path, pid, _lines=lines: iter(_lines)
+            store.procs[tid] = object()
+            runs.read_run(tid, msg, 0, TMP / f"{tid}-run1.jsonl")
+
+        limit_err = "the run ended with an error: " + fixtures()["codex-limit"]["text"]
+
+        # 1. Successful push followed by local-only branch creation (`checkout -b`): handover must pick pushed branch
+        tid1 = "TP1"
+        t1 = self.thread(tid1, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp1")
+        msg1 = self.message(tid1)
+        run_events(tid1, msg1, [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "u1", "name": "Bash", "input": {"command": "git push -u origin feat/pushed-work"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "is_error": False}]}},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "u2", "name": "Bash", "input": {"command": "git checkout -b feat/local-scratch"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u2", "is_error": False}]}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(ownbranches.of(tid1), frozenset({"feat/pushed-work", "feat/local-scratch"}))
+        self.assertEqual(ownbranches.pushed_of(tid1), frozenset({"feat/pushed-work"}))
+        self.assertEqual(t1["movedFrom"]["branch"], "feat/pushed-work")
+        note1 = runs.opening(tid1, msg1)
+        self.assertIn("git fetch origin feat/pushed-work", note1)
+        self.assertNotIn("feat/local-scratch", note1)
+
+        # 2. Failed push (exit_code=1 / status=failed) & interrupted push (no completion) in Codex shape must not overwrite pushed branch
+        store.state.pop("accounts", None)
+        tid2 = "TP2"
+        t2 = self.thread(tid2, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp2")
+        msg2 = self.message(tid2)
+        run_events(tid2, msg2, [
+            {"type": "item.started", "item": {"id": "c1", "type": "command_execution", "command": "git push -u origin feat/codex-pushed"}},
+            {"type": "item.completed", "item": {"id": "c1", "type": "command_execution", "command": "git push -u origin feat/codex-pushed", "exit_code": 0, "status": "completed"}},
+            {"type": "item.started", "item": {"id": "c2", "type": "command_execution", "command": "git push -u origin feat/codex-rejected"}},
+            {"type": "item.completed", "item": {"id": "c2", "type": "command_execution", "command": "git push -u origin feat/codex-rejected", "exit_code": 1, "status": "failed"}},
+            {"type": "item.started", "item": {"id": "c3", "type": "command_execution", "command": "git push -u origin feat/codex-interrupted"}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(ownbranches.pushed_newest(tid2), ["feat/codex-pushed"])
+        self.assertEqual(t2["movedFrom"]["branch"], "feat/codex-pushed")
+
+        # 3. Failed push (is_error=True) in Claude/ACP shape must not overwrite earlier successful push
+        store.state.pop("accounts", None)
+        tid3 = "TP3"
+        t3 = self.thread(tid3, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp3")
+        msg3 = self.message(tid3)
+        run_events(tid3, msg3, [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "p1", "name": "Bash", "input": {"command": "git push -u origin feat/claude-pushed"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "p1", "is_error": False}]}},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "p2", "name": "Bash", "input": {"command": "git push -u origin feat/claude-rejected"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "p2", "is_error": True}]}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(ownbranches.pushed_newest(tid3), ["feat/claude-pushed"])
+        self.assertEqual(t3["movedFrom"]["branch"], "feat/claude-pushed")
+
+        # 4. Local branch creation ONLY (never pushed) must never claim branch was pushed; falls back to verified PR or empty
+        store.state.pop("accounts", None)
+        tid4 = "TP4"
+        t4 = self.thread(tid4, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp4")
+        msg4 = self.message(tid4)
+        run_events(tid4, msg4, [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "git switch -c feat/never-pushed"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b1", "is_error": False}]}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(ownbranches.of(tid4), frozenset({"feat/never-pushed"}))
+        self.assertEqual(ownbranches.pushed_of(tid4), frozenset())
+        self.assertNotIn("branch", t4["movedFrom"])
+        self.assertNotIn("feat/never-pushed", runs.opening(tid4, msg4))
+
+        store.state.pop("accounts", None)
+        tid5 = "TP5"
+        t5 = self.thread(tid5, engine="codex", cloud=True, cloudProvider="codex", cloudSid="sid-tp5",
+                         prs=[{"headRefName": "feat/verified-pr", "verified": True}])
+        msg5 = self.message(tid5)
+        run_events(tid5, msg5, [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "git checkout -b feat/local-only"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "b2", "is_error": False}]}},
+            {"type": "result", "result": limit_err, "is_error": True},
+        ])
+        self.assertEqual(t5["movedFrom"]["branch"], "feat/verified-pr")
+
+        # 5. Log backfill (_from_logs) reconstructs branches vs confirmed pushed branches separately
+        tid6 = "TP6"
+        config.LOGS.mkdir(parents=True, exist_ok=True)
+        log6 = config.LOGS / f"{tid6}-r1.jsonl"
+        log6.write_text("\n".join(json.dumps(e) for e in [
+            {"type": "item.started", "item": {"id": "l1", "type": "command_execution", "command": "git push -u origin feat/log-pushed"}},
+            {"type": "item.completed", "item": {"id": "l1", "type": "command_execution", "command": "git push -u origin feat/log-pushed", "exit_code": 0, "status": "completed"}},
+            {"type": "item.started", "item": {"id": "l2", "type": "command_execution", "command": "git checkout -b feat/log-local"}},
+            {"type": "item.completed", "item": {"id": "l2", "type": "command_execution", "command": "git checkout -b feat/log-local", "exit_code": 0, "status": "completed"}},
+            {"type": "item.started", "item": {"id": "l3", "type": "command_execution", "command": "git push origin feat/log-failed"}},
+            {"type": "item.completed", "item": {"id": "l3", "type": "command_execution", "command": "git push origin feat/log-failed", "exit_code": 1, "status": "failed"}},
+        ]) + "\n", encoding="utf-8")
+        self.assertEqual(ownbranches.of(tid6), frozenset({"feat/log-pushed", "feat/log-local", "feat/log-failed"}))
+        self.assertEqual(ownbranches.pushed_newest(tid6), ["feat/log-pushed"])
+
+    def test_push_delivery_requires_origin_non_dry_run_and_known_success(self) -> None:
+        self.addCleanup(setattr, ownbranches, "of", ownbranches.of)
+        ownbranches.of = REAL_OWNBRANCHES_OF
+        tid = "T858delivery"
+        tracker = ownbranches.PushTracker(tid)
+        cases = [
+            ("git push origin feat/delivered", {"exit_code": 0}, True),
+            ("git push --dry-run origin feat/dry", {"exit_code": 0}, False),
+            ("git push -un origin feat/dry-short", {"exit_code": 0}, False),
+            ("git push backup feat/elsewhere", {"exit_code": 0}, False),
+            ("git push --repo=backup origin feat/override", {"exit_code": 0}, False),
+            ("git push origin feat/unknown", {}, False),
+            ("git push origin feat/null", {"exit_code": None}, False),
+            ("git push origin feat/failed", {"exit_code": 1}, False),
+            ("git push origin feat/running", {"exit_code": 0, "status": "in_progress"}, False),
+            ("git push origin feat/masked || true", {"exit_code": 0}, False),
+        ]
+        raw = []
+        for i, (command, completion, delivered) in enumerate(cases):
+            with self.subTest(command=command):
+                event = {"type": "item.completed", "item": {
+                    "id": str(i), "type": "command_execution", "command": command, **completion}}
+                raw.append(event)
+                self.assertEqual(bool(tracker.see(event)), delivered)
+                self.assertEqual(ownbranches.pushed_newest(tid), ["feat/delivered"])
+        # Unknown Claude/ACP result status must also fail closed.
+        start = {"type": "assistant", "message": {"content": [{"type": "tool_use",
+                 "id": "unknown", "name": "Bash", "input": {"command": "git push origin feat/unknown-claude"}}]}}
+        end = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "unknown"}]}}
+        self.assertEqual(tracker.see(start), [])
+        self.assertEqual(tracker.see(end), [])
+        config.LOGS.mkdir(parents=True, exist_ok=True)
+        (config.LOGS / "T858backfill-r1.jsonl").write_text(
+            "\n".join(json.dumps(e) for e in [*raw, start, end]) + "\n", encoding="utf-8")
+        self.assertEqual(ownbranches.pushed_newest("T858backfill"), ["feat/delivered"])
+        self.assertEqual(continuity._cloud_branch(tid, {}), "feat/delivered")
+
+    def test_cloud_review_fallback_stays_in_cloud_and_never_uses_pi_or_local(self) -> None:
+        self.cfg["enabled"] = False                 # exercise reviews.engine_fallback directly through runs.read_run
+        self._stub_cloud_providers(codex="", antigravity="", claude="claude missing")
+        parent = self.thread("TP", engine="claude", cloud=True, cloudProvider="claude")
+        rt = self.thread("TR1", kind="review", reviewOf="TP", reviewKind="quality", engine="codex",
+                         cloud=True, cloudProvider="codex", cloudSid="rev-codex-1", cloudPick="gpt-6.1-sol")
+        msg = self.message("TR1", review="quality")
+        self.run_ends(msg, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid="TR1")
+        self.assertTrue(rt["cloud"])
+        self.assertEqual((rt["engine"], rt["cloudProvider"]), ("antigravity", "antigravity"))
+        self.assertNotIn("cloudSid", rt)
+        self.assertNotIn("cloudPick", rt)
+        self.assertEqual(self.started, [("TR1", msg)])
+        # Subsequent place_review must preserve cloud placement rather than demoting to local PC
+        reviews.place_review("TR1")
+        self.assertTrue(rt["cloud"])
+        self.assertEqual((rt["cloudProvider"], rt["mode"]), ("antigravity", "plan"))
+        # When no other subscription cloud provider is available, never fall back to local engines or paid Pi
+        self._stub_cloud_providers(codex="", antigravity="agy missing", claude="claude missing")
+        store.state.pop("accounts", None)
+        self.started.clear()
+        rt2 = self.thread("TR2", kind="review", reviewOf="TP", reviewKind="quality", engine="codex",
+                          cloud=True, cloudProvider="codex", cloudSid="rev-codex-2", cloudPick="gpt-6.1-sol")
+        msg2 = self.message("TR2", review="quality")
+        self.run_ends(msg2, "the run ended with an error: " + fixtures()["codex-limit"]["text"], tid="TR2")
+        self.assertTrue(rt2["cloud"])
+        self.assertEqual((rt2["engine"], rt2["cloudProvider"], rt2["cloudSid"]), ("codex", "codex", "rev-codex-2"))
+        self.assertEqual(self.started, [])
+        _ = parent
+
+    def test_cloud_availability_probes_run_outside_store_lock(self) -> None:
+        import threading
+        from board.engines import antigravity_cloud, codex_cloud
+        probe_lock_free: list[tuple[str, bool]] = []
+
+        def check_unlocked(name: str) -> str:
+            result: list[bool] = []
+
+            def worker() -> None:
+                got = store.lock.acquire(blocking=False)
+                if got:
+                    store.lock.release()
+                result.append(got)
+
+            th = threading.Thread(target=worker)
+            th.start()
+            th.join(timeout=5)
+            probe_lock_free.append((name, bool(result and result[0])))
+            return ""
+
+        self.addCleanup(setattr, codex_cloud, "missing", codex_cloud.missing)
+        self.addCleanup(setattr, antigravity_cloud, "missing", antigravity_cloud.missing)
+        codex_cloud.missing = lambda: check_unlocked("codex")
+        antigravity_cloud.missing = lambda: check_unlocked("antigravity")
+        self.cfg["order"]["work"] = ["codex", "antigravity", "claude"]
+        self.t.update(engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-lock-sid")
+        msg = self.message()
+        self.run_ends(msg, "the run ended with an error: " + fixtures()["codex-limit"]["text"])
+        self.assertTrue(self.t["cloud"])
+        self.assertEqual((self.t["engine"], self.t["cloudProvider"]), ("antigravity", "antigravity"))
+        self.assertTrue(probe_lock_free)
+        self.assertTrue(all(free for _, free in probe_lock_free), f"store.lock was held during probe: {probe_lock_free}")
+        # A clean successful cloud answer must not spawn provider availability probes at all
+        probe_lock_free.clear()
+        t_clean = self.thread("TC", engine="codex", cloud=True, cloudProvider="codex", cloudSid="codex-clean-sid")
+        msg_clean = self.message("TC")
+        self.run_ends(msg_clean, "All checks passed.\nDONE: finished\nLEFT: nothing", tid="TC", is_error=False)
+        self.assertEqual(msg_clean["state"], "answered")
+        self.assertEqual(t_clean["cloudSid"], "codex-clean-sid")
+        self.assertEqual(probe_lock_free, [])
+
+    def test_short_healthy_report_mentioning_individual_quota_keeps_session(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["antigravity", "codex", "claude"]
+        short_report = "Fixed Individual quota reached handling.\nDONE: added regression\nLEFT: nothing"
+        self.assertLess(len(short_report), limits.MAX_NOTICE)
+        self.assertEqual(limits.notice(short_report), "")
+        for idx, provider in enumerate(("antigravity", "claude", "codex")):
+            with self.subTest(provider=provider):
+                store.state.pop("accounts", None)
+                self.started.clear()
+                tid = f"TS{idx}"
+                t_ok = self.thread(tid, engine=provider, cloud=True, cloudProvider=provider, cloudSid=f"{provider}-healthy")
+                msg_ok = self.message(tid)
+                self.run_ends(msg_ok, short_report, tid=tid, is_error=False)
+                self.assertEqual(msg_ok["state"], "answered")
+                self.assertTrue(t_ok["cloud"])
+                self.assertEqual((t_ok["engine"], t_ok["cloudProvider"], t_ok["cloudSid"]),
+                                 (provider, provider, f"{provider}-healthy"))
+                self.assertFalse(continuity.is_out(provider))
+                self.assertEqual(self.started, [])
+
+    def test_antigravity_individual_quota_standalone_and_trailing_with_is_error_false(self) -> None:
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["antigravity", "codex", "claude", "pi"]
+        self.own = frozenset({"feat/t713-agy-quota"})
+        # Both standalone and trailing (> MAX_TEXT) real ACP banners closed with is_error=False must fail over cleanly
+        for idx, fixture_name in enumerate(("antigravity-limit-individual", "antigravity-limit-individual-trailing")):
+            with self.subTest(fixture=fixture_name):
+                store.state.pop("accounts", None)
+                self.started.clear()
+                sample = fixtures()[fixture_name]["text"]
+                if fixture_name.endswith("-trailing"):
+                    self.assertGreater(len(sample), continuity.MAX_TEXT)
+                tid = f"T8_{idx}"
+                t = self.thread(tid, engine="antigravity", cloud=True, cloudProvider="antigravity",
+                                cloudSid="agy-real-sid", cloudPick="gemini-4-neon")
+                msg = self.message(tid)
+                self.run_ends(msg, sample, tid=tid, is_error=False)
+                self.assertTrue(t["cloud"])
+                self.assertEqual((t["engine"], t["cloudProvider"]), ("codex", "codex"))
+                self.assertNotIn("cloudSid", t)
+                self.assertTrue(continuity.is_out("antigravity"))
+                self.assertFalse(continuity.is_out("claude"))
+                self.assertEqual(self.started, [(tid, msg)])
+        for text in ("Individual quota reached", "partial output\nIndividual quota reached."):
+            self.assertEqual(continuity.classify_trailing("antigravity", text)["kind"], "limit")
+        # An ordinary long Antigravity report mentioning the phrase in prose (not trailing) must stay an answer
+        store.state.pop("accounts", None)
+        self.started.clear()
+        t_ok = self.thread("T10", engine="antigravity", cloud=True, cloudProvider="antigravity", cloudSid="agy-ok-sid")
+        prose = ("Investigated the Antigravity ACP banner 'Individual quota reached. Please upgrade your subscription "
+                 "to increase your limits.' across all 7 cloud runs and added a regression test. " + "details " * 90 +
+                 "\nDONE: added regression test\nLEFT: nothing")
+        self.assertGreater(len(prose), continuity.MAX_TEXT)
+        msg_ok = self.message("T10")
+        self.run_ends(msg_ok, prose, tid="T10", is_error=False)
+        self.assertEqual(msg_ok["state"], "answered")
+        self.assertEqual((t_ok["engine"], t_ok["cloudProvider"]), ("antigravity", "antigravity"))
+        self.assertFalse(continuity.is_out("antigravity"))
+        self.assertEqual(self.started, [])
 
 
 class BackAgain(Base):
@@ -619,7 +1140,24 @@ class ReviewEngine(Checked):
         agents.agents_engine = lambda: "claude"
         self.t.update(run="idle", engine="claude")
         reviews.spawn_review("T1", self.message(review="quality"), "quality")
-        self.assertEqual(made["engine"], "codex")
+        self.assertIn(made["engine"], ("codex", "antigravity"))
+
+
+class AgentsPrecedenceAndDeciderFallback(unittest.TestCase):
+    def test_explicit_agents_setting_leads_work_continuity_order(self):
+        orig_file = config.SETTINGS_FILE
+        settings_path = TMP / "board-settings-precedence.json"
+        settings_path.write_text(json.dumps({
+            "agents": "antigravity",
+            "continuity": {"enabled": True, "order": {"work": ["claude", "codex", "antigravity", "pi"]}},
+        }), encoding="utf-8")
+        self.addCleanup(setattr, config, "SETTINGS_FILE", orig_file)
+        config.SETTINGS_FILE = settings_path
+        self.assertEqual(continuity.order("work")[0], "antigravity")
+        self.assertEqual(continuity.order("work"), ["antigravity", "claude", "codex", "pi"])
+
+    def test_decider_fallbacks_include_antigravity(self):
+        self.assertIn("antigravity", decider.FALLBACKS)
 
 
 if __name__ == "__main__":

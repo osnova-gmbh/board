@@ -17,8 +17,9 @@ What is the board's own (T534's security review):
   is not believed); right before the stop the start time is read again, so a number that went to another process
   meanwhile is not stopped.
 
-Never touched: the live data folder (config.DATA), the board's own folder, anything that is not such a folder
-directly in the temp folder, a symbolic link or junction (it is skipped, never followed).
+Temp cleanup never touches the live data folder (config.DATA), the board's own folder, anything that is not such
+a folder directly in the temp folder, or a symbolic link/junction. Separately, the hourly loop asks cloudturns to
+compact only its owned old request receipts, retaining permanent replay identities and decision audit.
 
 Each round that did something writes one line to data/cleanup.jsonl and the board's output: what went and how much
 it freed. totals() sums them for the stats page."""
@@ -131,8 +132,11 @@ def mark_test_board() -> None:
 def _lock_held(folder: pathlib.Path) -> bool:
     """A board runs on this data folder: its board.lock is locked (board/app.py lock_data). Never creates the file."""
     lock = folder / "board.lock"
-    if not lock.is_file():
-        return False
+    try:
+        if not lock.is_file():
+            return False
+    except OSError:
+        return True                                       # can't probe folder: treat as held/in-use
     try:
         f = open(lock, "r+", encoding="utf-8")
     except OSError:
@@ -215,7 +219,45 @@ def _script_of(cmd: str) -> pathlib.Path | None:
     return None
 
 
-def owner(pid: int, cmd: str, marker: dict[str, Any] | None, state: dict[str, Any]) -> str | None:
+def _has_git_entry(folder: pathlib.Path) -> bool:
+    """True when folder/.git exists (directory, worktree file, or link), or probing it fails safely."""
+    try:
+        (folder / ".git").lstat()
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
+def _is_standalone_checkout(script_dir: pathlib.Path, ancestor_cwd: pathlib.Path,
+                            root: pathlib.Path | None = None) -> bool:
+    """True when script_dir is a standalone repository or Board environment strictly under ancestor_cwd."""
+    cur = script_dir
+    while cur != ancestor_cwd and _inside(cur, ancestor_cwd):
+        if _has_git_entry(cur):
+            return True
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    try:
+        if (script_dir / ".env").is_file():
+            return True
+    except OSError:
+        return True
+    temp = _real(root or temp_root())
+    if not _inside(script_dir, temp):
+        try:
+            if (script_dir / "data" / "board.lock").is_file():
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def owner(pid: int, cmd: str, marker: dict[str, Any] | None, state: dict[str, Any],
+          root: pathlib.Path | None = None) -> str | None:
     """The thread that started this test board, or None when nothing tells."""
     if marker and marker.get("thread"):
         return str(marker["thread"])
@@ -231,7 +273,14 @@ def owner(pid: int, cmd: str, marker: dict[str, Any] | None, state: dict[str, An
         best = ("", 0)
         for t_id, t in (state.get("threads") or {}).items():
             cwd = str(t.get("cwd") or "")
-            if cwd and _inside(script, _real(pathlib.Path(cwd))) and len(cwd) > best[1]:
+            if not cwd:
+                continue
+            real_cwd = _real(pathlib.Path(cwd))
+            if not _inside(script.parent, real_cwd):
+                continue
+            if real_cwd != script.parent and _is_standalone_checkout(script.parent, real_cwd, root=root):
+                continue
+            if len(cwd) > best[1]:
                 best = (t_id, len(cwd))
         if best[0]:
             return best[0]
@@ -264,7 +313,8 @@ def _stop(pid: int, started: int | None = None) -> bool:
     return _gone_within(pid, 5.0)
 
 
-def _children(pid: int, cmds: dict[int, str], folder: str = "", marked: Any = ()) -> list[int]:
+def _children(pid: int, cmds: dict[int, str], folder: str = "", marked: Any = (),
+              root: pathlib.Path | None = None) -> list[int]:
     """server.py processes that belong to a board whose own process may be only a launcher (venv python, uv, the py
     launcher): when the launcher has ended, its server.py child lives on under another number. Those are the ones
     running the same script as the board's command line, or a script inside the board's own folder. Never this board
@@ -272,6 +322,7 @@ def _children(pid: int, cmds: dict[int, str], folder: str = "", marked: Any = ()
     mine = _script_of(cmds.get(pid, ""))
     base = _real(pathlib.Path(folder)) if folder else None
     guard = [_real(config.HERE), *protected()]
+    temp = _real(root or temp_root())
     out = []
     for q, c in cmds.items():
         if q == pid or q == os.getpid() or q in marked:
@@ -279,7 +330,12 @@ def _children(pid: int, cmds: dict[int, str], folder: str = "", marked: Any = ()
         script = _script_of(c)
         if script is None or any(_inside(script, g) or script == g for g in guard):
             continue
-        if (mine is not None and script == mine) or (base is not None and _inside(script, base)):
+        if base is not None and _inside(script, base):
+            out.append(q)
+            continue
+        if mine is not None and script == mine:
+            if not _inside(script.parent, temp) and _lock_held(script.parent / "data") and pid not in (peers.ancestry(q) or []):
+                continue
             out.append(q)
     return out
 
@@ -317,10 +373,10 @@ def test_boards(state: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any
             # board's own folder (or the board's script), while a board holds that folder's lock, is that server
             if not _lock_held(pathlib.Path(str(mk.get("folder") or ""))):
                 continue                                       # that board ended; its folder goes with the folders
-            kids = [q for q in _children(pid, cmds, mk["folder"], marks) if peers.started(q) is not None]
+            kids = [q for q in _children(pid, cmds, mk["folder"], marks, root=root) if peers.started(q) is not None]
             if not kids:
                 continue
-            tid = owner(kids[0], cmds.get(kids[0], ""), mk, state)
+            tid = owner(kids[0], cmds.get(kids[0], ""), mk, state, root=root)
             if tid is not None:
                 found.append({"pid": kids[0], "pids": kids, "started": {q: peers.started(q) for q in kids},
                               "port": mk.get("port"), "thread": tid, "folder": mk["folder"], "stop": _why(threads_.get(tid))})
@@ -337,10 +393,10 @@ def test_boards(state: dict[str, Any], root: pathlib.Path) -> list[dict[str, Any
                 mk = None
             elif mk.get("data") and _real(pathlib.Path(str(mk["data"]))) in protected():
                 continue
-        tid = owner(pid, cmds.get(pid, ""), mk, state)
+        tid = owner(pid, cmds.get(pid, ""), mk, state, root=root)
         if tid is None:
             continue                                           # nobody can be said to have started it: left alone
-        pids = [pid, *[q for q in _children(pid, cmds, (mk or {}).get("folder", ""), marks) if peers.started(q) is not None]]
+        pids = [pid, *[q for q in _children(pid, cmds, (mk or {}).get("folder", ""), marks, root=root) if peers.started(q) is not None]]
         found.append({"pid": pid, "pids": pids, "started": {q: (now_started if q == pid else peers.started(q)) for q in pids},
                       "port": (mk or {}).get("port"), "thread": tid, "folder": (mk or {}).get("folder", ""),
                       "stop": _why(threads_.get(tid))})
@@ -362,15 +418,18 @@ def _scan(folder: pathlib.Path) -> tuple[float, int]:
         newest = folder.lstat().st_mtime
     except OSError:
         return time.time(), 0
-    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False, onerror=lambda e: None):
-        for name in filenames + dirnames:
-            try:
-                st = os.lstat(os.path.join(dirpath, name))
-            except OSError:
-                continue
-            newest = max(newest, st.st_mtime)
-            if name in filenames:
-                size += st.st_size
+    try:
+        for dirpath, dirnames, filenames in os.walk(folder, followlinks=False, onerror=lambda e: None):
+            for name in filenames + dirnames:
+                try:
+                    st = os.lstat(os.path.join(dirpath, name))
+                except OSError:
+                    continue
+                newest = max(newest, st.st_mtime)
+                if name in filenames:
+                    size += st.st_size
+    except OSError:
+        return time.time(), 0
     return newest, size
 
 
@@ -398,14 +457,14 @@ def candidates(root: pathlib.Path, state: dict[str, Any], now: float, kept_by_bo
         try:
             if not e.is_dir(follow_symlinks=False) or _is_link(p):
                 continue
+            rp = _real(p)
+            if rp.parent != real_root or any(rp == g or _inside(g, rp) or _inside(rp, g) for g in guard):
+                continue                                   # never the live data, the board itself, or what holds them
+            if e.name.casefold() in used or _lock_held(p) or str(p) in kept_by_boards or any(_inside(pathlib.Path(k), p) for k in kept_by_boards):
+                continue
+            newest, size = _scan(p)
         except OSError:
             continue
-        rp = _real(p)
-        if rp.parent != real_root or any(rp == g or _inside(g, rp) or _inside(rp, g) for g in guard):
-            continue                                       # never the live data, the board itself, or what holds them
-        if e.name.casefold() in used or _lock_held(p) or str(p) in kept_by_boards or any(_inside(pathlib.Path(k), p) for k in kept_by_boards):
-            continue
-        newest, size = _scan(p)
         if now - newest < OLDER_THAN_S:
             continue
         out.append((p, size))
@@ -416,10 +475,19 @@ def _busy(p: pathlib.Path) -> bool:
     return p.name.casefold() in in_use(store.state).casefold() or _is_link(p) or _lock_held(p)
 
 
+def _is_git_file(p: pathlib.Path) -> bool:
+    """True when p/.git is a regular file (git worktree pointer), or when probing it fails safely."""
+    try:
+        return (p / ".git").is_file()
+    except OSError:
+        return True                                       # can't tell: leave it
+
+
 def _remove(p: pathlib.Path, size: int) -> int:
     """Removes the folder; the bytes it freed (all, or what went before a locked file stopped it)."""
-    if (p / ".git").is_file():
+    if _is_git_file(p):
         # Only git may remove a clean, unlocked checkout of this repository.
+        # Release store.lock before subprocess or filesystem lock I/O.
         try:
             cmd = ["git", "-C", str(config.HERE), *config.GIT_SAFE, "worktree"]
             listing = subprocess.run([*cmd, "list", "--porcelain", "-z"], capture_output=True, timeout=15, check=True)
@@ -431,29 +499,39 @@ def _remove(p: pathlib.Path, size: int) -> int:
                                     capture_output=True, timeout=15, check=True)
             if status.stdout:
                 return 0
+            if _is_link(p) or _lock_held(p):
+                return 0
             with store.lock:
-                if _busy(p):
+                if p.name.casefold() in in_use(store.state).casefold():
                     return 0
-                subprocess.run([*cmd, "remove", str(p)], capture_output=True, timeout=10, check=True)
+            subprocess.run([*cmd, "remove", str(p)], capture_output=True, timeout=10, check=True)
         except (OSError, subprocess.SubprocessError):
             return 0
     else:
+        if _is_link(p) or _lock_held(p) or _is_git_file(p):
+            return 0
         # A thread can start during the scan. Claim by rename under lock, then
         # delete outside the lock. Keep an owned name so interrupted removals retry.
         with store.lock:
-            if _busy(p) or (p / ".git").is_file():
+            if p.name.casefold() in in_use(store.state).casefold() or _is_git_file(p):
                 return 0
             claimed = p.with_name(p.name[:-8] + os.urandom(4).hex())
-            if claimed.exists() or claimed.is_symlink():
-                return 0
             try:
+                if claimed.exists() or claimed.is_symlink():
+                    return 0
                 p.rename(claimed)
             except OSError:
                 return 0
         p = claimed
-        rmtree(p)
-    if not p.exists():
-        return size
+        try:
+            rmtree(p)
+        except OSError:
+            pass
+    try:
+        if not p.exists():
+            return size
+    except OSError:
+        return 0
     return max(0, size - _scan(p)[1])
 
 
@@ -483,6 +561,9 @@ def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict
         root = root or temp_root()
         with store.lock:
             state = json.loads(json.dumps({"threads": store.state.get("threads") or {}}))
+        from . import local_worktree
+        for tid in state["threads"]:
+            local_worktree.cleanup(tid)
         boards = test_boards(state, root)
         stopped, still = [], set()
         for b in boards:
@@ -501,8 +582,12 @@ def run_once(now: float | None = None, root: pathlib.Path | None = None) -> dict
         kept = {b["folder"] for b in boards if b["folder"] and not b["stop"]} | still
         removed, freed = [], 0
         for p, size in candidates(root, state, now, kept):
-            got = _remove(p, size)
-            if got or not p.exists():
+            try:
+                got = _remove(p, size)
+                missing = not p.exists()
+            except OSError:
+                continue
+            if got or missing:
                 removed.append(p.name)
                 freed += got
         if not stopped and not removed:
@@ -529,6 +614,8 @@ def loop() -> None:
     while True:
         try:
             run_once()
+            from . import cloudturns
+            cloudturns.compact()
         except Exception as e:                            # never takes the board down
             print("cleanup:", type(e).__name__, e, flush=True)
         time.sleep(EVERY_S)

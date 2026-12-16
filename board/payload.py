@@ -21,10 +21,15 @@ from __future__ import annotations
 
 import json
 import queue
+import threading
+import time
+from dataclasses import asdict
 from typing import Any
 
+from . import stops
+
 ORCH_KEEP = 20
-ACTIVE = ("queued", "running", "steering", "pending", "held")
+ACTIVE = ("queued", "running", "steering", "pending", "held", "intake")
 KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # the parts of the state the page reads
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
@@ -64,6 +69,7 @@ def repeat(messages: list[dict[str, Any]], tid: str, text: str) -> bool:
 
 def page_state(state: dict[str, Any]) -> dict[str, Any]:
     """The page's state (see the module's note). Call with store.lock held."""
+    from . import status
     raw = state.get("threads")
     raw_threads = {k: t for k, t in raw.items() if isinstance(t, dict)} if isinstance(raw, dict) else {}
     messages = state.get("messages")
@@ -100,9 +106,23 @@ def page_state(state: dict[str, Any]) -> dict[str, Any]:
             auto[tid] = auto.get(tid, 0) + 1
         if p.get("state") in ("waiting", "deciding") or (p.get("by") == "no answer" and str(p.get("at") or "") >= first.get(tid, "~")):
             perms.append(p)
+    now = time.time()
+    cards = {str(p.get("thread")) for p in perms if p.get("state") == "waiting"}
     threads: dict[str, dict[str, Any]] = {}
     for tid, t in raw_threads.items():
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
+        # Classify the same projected messages the live page receives. Closed threads
+        # omit old answers; their missing summaries must not make the API say working.
+        visible = [m for m in by.get(tid, []) if id(m) in sent]
+        nt["tab"] = status.board_tab(t, visible, perms)
+        # T606 owns the tab; the stop projection is observational only.
+        runnable = {"running", "steering", "intake"}
+        if not t.get("startWhen") and not t.get("hold") and not t.get("held"):
+            runnable.add("queued")
+        facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
+                            summarizing=bool(t.get("needAfterSummary")),
+                            queued=any(m.get("state") in runnable for m in by.get(tid, [])), permission=tid in cards)
+        nt["effective"] = asdict(stops.effective_state(t, now, facts))
         nt["olderCount"] = older.get(tid, 0)
         nt["autoAllowed"] = auto.get(tid, 0)
         if tid in done_last and done_last[tid] > str(nt.get("updated") or ""):
@@ -138,6 +158,7 @@ class Feed:
     def __init__(self) -> None:
         self.threads: dict[str, str] = {}
         self.messages: dict[str, str] = {}
+        self.mthread: dict[str, str] = {}
         self.morder: list[str] = []
         self.perms: dict[str, str] = {}
         self.porder: list[str] = []
@@ -146,6 +167,7 @@ class Feed:
         self.stats_version = 0
         self.seq = 0
         self.ready = False
+        self._listeners_lock = threading.Lock()
         self.listeners: list[queue.Queue[str]] = []
 
     @staticmethod
@@ -184,6 +206,7 @@ class Feed:
                 out.append(part + "}")
             if key == "messages":
                 self.messages, self.morder = now, ids
+                self.mthread = {i: x.get("thread", "") for i, x in zip(ids, items, strict=True)}
             else:
                 self.perms, self.porder = now, ids
         al = _dumps(page["alwaysAllowed"])
@@ -208,6 +231,31 @@ class Feed:
                 + '],"permissions":[' + ",".join(self.perms[i] for i in self.porder)
                 + f'],"batches":{self.batches},"alwaysAllowed":{self.allowed}}}')
 
+    def publish_thread(self, state: dict[str, Any], tid: str) -> None:
+        """Apply just this thread to the mirror, retaining the order of every other message."""
+        self.stats_version += 1
+        if not self.listeners:
+            self.ready = False
+            return
+        page = page_state({**state, "threads": {tid: state["threads"][tid]},
+                           "messages": [m for m in state["messages"] if m.get("thread") == tid]})
+        thread = page["threads"][tid]
+        self.threads[tid] = _dumps(thread)
+        now, ids, changed = self._list(page["messages"], self.messages)
+        gone = [i for i in self.morder if self.mthread.get(i) == tid and i not in now]
+        for i in gone:
+            self.messages.pop(i)
+            self.mthread.pop(i)
+            self.morder.remove(i)
+        self.morder.extend(i for i in ids if i not in self.messages)
+        self.messages.update(now)
+        self.mthread.update(dict.fromkeys(ids, tid))
+        self.seq += 1
+        self._broadcast(_dumps({"seq": self.seq, "threads": {"set": {tid: thread}, "del": []},
+                                "messages": {"set": [json.loads(now[i]) for i in changed],
+                                             **({"order": self.morder} if gone else {})}}))
+
+
     def publish(self, state: dict[str, Any], *, live_only: bool = False) -> None:
         """After a change (store.save_and_push, under store.lock): what changed goes to every open page."""
         if not live_only:
@@ -219,9 +267,15 @@ class Feed:
             return
         self._broadcast(self.update(state))
 
+    def has(self, q: queue.Queue[str]) -> bool:
+        with self._listeners_lock:
+            return q in self.listeners
+
     def _broadcast(self, upd: str) -> None:
         if upd:
-            for q in list(self.listeners):
+            with self._listeners_lock:
+                listeners = list(self.listeners)
+            for q in listeners:
                 try:
                     if isinstance(q, queue.Queue):
                         q.put_nowait(upd)
@@ -235,7 +289,8 @@ class Feed:
         self._broadcast(self.update(state))
         q: queue.Queue[str] = queue.Queue(maxsize=BACKLOG)
         q.put_nowait(self.full())
-        self.listeners.append(q)
+        with self._listeners_lock:
+            self.listeners.append(q)
         return q
 
     def resync(self, q: queue.Queue[str]) -> None:
@@ -248,8 +303,9 @@ class Feed:
         q.put(self.full())
 
     def unsubscribe(self, q: queue.Queue[str]) -> None:
-        if q in self.listeners:
-            self.listeners.remove(q)
+        with self._listeners_lock:
+            if q in self.listeners:
+                self.listeners.remove(q)
 
 
 feed = Feed()

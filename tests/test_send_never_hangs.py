@@ -1,100 +1,15 @@
-"""A message to a busy thread is answered at once, and the page never keeps its send button disabled for good.
+"""Remaining JavaScript timeout scenarios pending real-browser replacements.
 
-11 Dec, right after a restart: the user could not send a follow-up to the orchestrator. The text box took their words,
-but the send button stayed disabled: the page disables it while a send is in flight, and the request had no time
-limit, so one the board never answered kept it disabled until the page was reloaded.
-
-Covered here: POST /api/send for a thread whose run is going is queued and answered at once (it never waits for a
-run to start); the page's post() gives up after its time limit with a plain note; the send button and the text box
-depend on nothing but the thread being run from the board and a send being in flight.
-Run:  python -I tests\\test_send_never_hangs.py
+Real server, capacity, replay/backpressure and intake coverage now lives in
+ test_send_capacity_http.py, test_caller_check.py, test_one_run_per_thread.py
+ and browser/test_ui_e2e.py. These remaining Node scenarios do not prove HTTP.
 """
-import json
-import os
-import pathlib
+from pathlib import Path
 import sys
-import tempfile
-import threading
-import time
 import unittest
 
-TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-send-never-hangs-"))
-os.environ["BOARD_DATA"] = str(TMP)
-HERE = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(HERE / "tests"))
-for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
-    del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import config, intake, runs, store, web
-assert config.DATA == TMP, "tests must never touch the real data folder"
-
-import test_index_ui as ui           # the page's code, run in node
-
-
-class BusyThreadSend(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from http.server import ThreadingHTTPServer
-        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
-        cls.port = cls.srv.server_address[1]
-        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.srv.shutdown()
-
-    def setUp(self):
-        self.addCleanup(setattr, intake.agents, "engine_missing", intake.agents.engine_missing)
-        intake.agents.engine_missing = lambda engine: ""
-        self.saved_start, self.release = runs.start_run, threading.Event()
-        self.saved_offer, self.offered = intake.offer, []
-        intake.offer = lambda: self.offered.append(1)    # no real intake run from a test
-        self.started = []
-
-        def stuck_start(tid, m):                 # a run start that never comes back on its own
-            self.started.append(m["id"])
-            self.release.wait(30)
-        runs.start_run = stuck_start
-        with store.lock:
-            store.state["threads"]["ORCH"] = {"id": "ORCH", "title": "orchestrator", "driver": "board",
-                                              "status": "working", "run": "running", "pid": 43408}
-            store.procs["ORCH"] = type("P", (), {"pid": 43408})()
-
-    def tearDown(self):
-        self.release.set()
-        runs.start_run = self.saved_start
-        intake.offer = self.saved_offer
-        with store.lock:
-            store.procs.pop("ORCH", None)
-            store.state["threads"].pop("ORCH", None)
-            store.state["messages"] = [m for m in store.state["messages"] if m["thread"] != "ORCH"]
-
-    def send(self, text):
-        import http.client
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        c.request("POST", "/api/send", body=json.dumps({"thread": "ORCH", "text": text, "by": "you"}),
-                  headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
-                           "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
-        r = c.getresponse()
-        out = (r.status, json.loads(r.read() or b"{}"))
-        c.close()
-        return out
-
-    def test_a_follow_up_to_a_running_orchestrator_is_queued_at_once(self):
-        t0 = time.monotonic()
-        st, j = self.send("I can't send a follow-up")
-        self.assertLess(time.monotonic() - t0, 2, "the answer must not wait for the run")
-        self.assertEqual((st, j), (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))   # its intake lane takes it
-        self.assertEqual(self.started, [], "a busy thread's message waits in its queue; no run is started for it")
-        queued = [m for m in store.state["messages"] if m["thread"] == "ORCH" and m["state"] == "queued"]
-        self.assertEqual([m["text"] for m in queued], ["I can't send a follow-up"])
-
-    def test_a_second_follow_up_is_queued_too(self):
-        self.assertEqual(self.send("first")[0], 200)
-        t0 = time.monotonic()
-        self.assertEqual(self.send("second"), (200, {"ok": True, "queued": True, "intake": True, "settle_s": intake.SETTLE}))
-        self.assertEqual(len(self.offered), 2)
-        self.assertLess(time.monotonic() - t0, 2)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_index_ui as ui
 
 
 @unittest.skipUnless(ui.NODE, "node is not installed")
@@ -132,19 +47,6 @@ class PageNeverStuck(unittest.TestCase):
                      " console.log(JSON.stringify({a,b})); })();")
         self.assertEqual(got, {"a": {"ok": True, "queued": True}, "b": True})
 
-    def test_send_button_and_box_never_depend_on_a_running_thread(self):
-        got = ui.page_run("""
-          t.run="running"; renderPanel(); $("msg").value="next";
-          const snapshot=()=>[$("msg").disabled,$("orb").disabled,$("msg").value];
-          let release,request;
-          post=(path,body)=>new Promise((resolve,reject)=>{request=[path,body]; release=reject});
-          const before=snapshot(), pending=send("next",true), during=snapshot();
-          release(new Error("timeout")); await pending; const failed=snapshot();
-          post=async()=>({queued:true}); await send("next",true);
-          console.log(JSON.stringify([request,before,during,failed,snapshot()]));
-        """)
-        self.assertEqual(got, [["/api/send", {"thread": "T1", "text": "next", "by": "you"}],
-                               [False, False, "next"], [False, True, "next"], [False, False, "next"], [False, False, ""]])
 
 
 @unittest.skipUnless(ui.NODE, "node is not installed")

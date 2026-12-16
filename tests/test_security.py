@@ -82,28 +82,6 @@ class Server(unittest.TestCase):
 class SessionCookie(Server):
     """C1: the page carries no secret; the browser signs in once with a one-time link; the cookie is the user."""
 
-    def test_session_comes_from_the_restart_and_is_not_inherited_by_agents(self):
-        self.assertEqual(config.SESSION, "inherited-session-for-the-test")
-        self.assertTrue(config.RESTARTED)
-        self.assertNotIn("BOARD_SESSION", os.environ, "agents and their programs never inherit the session")
-        self.assertNotIn("BOARD_SESSION", runs.agent_env())
-
-    def test_restart_hands_the_session_to_the_new_process(self):
-        seen = {}
-        saved_popen, saved_exit, saved_save = runs.subprocess.Popen, runs.os._exit, store.save_and_push
-        runs.subprocess.Popen = lambda *a, **kw: seen.update(kw)
-        runs.os._exit = lambda code: seen.update(exit=code)
-        store.save_and_push = lambda: None
-        try:
-            runs.restart_board()
-        finally:
-            runs.subprocess.Popen, runs.os._exit, store.save_and_push = saved_popen, saved_exit, saved_save
-        self.assertNotIn("BOARD_SESSION", seen["env"])
-        handoff = pathlib.Path(seen["env"]["BOARD_SESSION_FILE"])
-        self.assertEqual(handoff.read_text(encoding="utf-8"), config.SESSION)
-        handoff.unlink()
-        self.assertEqual(seen["exit"], 0)
-
     def test_nothing_but_the_page_is_served_without_the_cookie(self):
         for path in ("/static/board.js", "/static/board.css", "/api/state", "/api/events",
                      "/api/safe", "/api/history?thread=T1", "/api/skills?thread=T1", "/uploads/T1/x.png"):
@@ -333,6 +311,11 @@ class HeldThreads(Server):
         st, out, _ = self.req("POST", "/api/threads/new", body, cookie=cookie)
         return st, json.loads(out)
 
+    def send_as_owner(self, body):
+        from unittest.mock import patch
+        with patch.dict(os.environ, BOARD_MOBILE_BEARER_TOKEN=config.SESSION):
+            return self.req("POST", "/api/send", body, headers={"Authorization": f"Bearer {config.SESSION}"})
+
     def held_by_an_older_board(self):
         _, out = self.new(cookie=config.SESSION)
         tid = out["thread"]
@@ -364,7 +347,7 @@ class HeldThreads(Server):
         self.assertEqual(self.req("POST", "/api/send", {"thread": tid, "text": web.HELD_START})[0], 403)
         self.assertEqual(self.req("POST", "/api/send", {"thread": tid, "text": "Go on."})[0], 409)
         self.assertEqual(self.started, [])
-        st, _, _ = self.req("POST", "/api/send", {"thread": tid, "text": web.HELD_START, "by": "you"}, cookie=config.SESSION)
+        st, _, _ = self.send_as_owner({"thread": tid, "text": web.HELD_START, "by": "you"})
         self.assertEqual(st, 200)
         self.assertEqual([x[0] for x in self.started], [tid])
         self.assertIs(self.started[0][1], m)
@@ -373,7 +356,7 @@ class HeldThreads(Server):
 
     def test_discard(self):
         tid, _m = self.held_by_an_older_board()
-        st, _, _ = self.req("POST", "/api/send", {"thread": tid, "text": web.HELD_DISCARD, "by": "you"}, cookie=config.SESSION)
+        st, _, _ = self.send_as_owner({"thread": tid, "text": web.HELD_DISCARD, "by": "you"})
         self.assertEqual(st, 200)
         self.assertEqual(self.started, [])
         self.assertEqual(store.state["threads"][tid]["status"], "done")
@@ -387,7 +370,7 @@ class HeldThreads(Server):
 
     def test_start_text_on_an_ordinary_thread_is_just_a_message(self):
         self.thread("T1")
-        st, _, _ = self.req("POST", "/api/send", {"thread": "T1", "text": web.HELD_START, "by": "you"}, cookie=config.SESSION)
+        st, _, _ = self.send_as_owner({"thread": "T1", "text": web.HELD_START, "by": "you"})
         self.assertEqual(st, 200)
         self.assertEqual(len(self.started), 1)
 

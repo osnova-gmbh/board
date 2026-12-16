@@ -1,5 +1,6 @@
 """The short note for each answer (a small model run), and withdrawing "complete" when the answer or its note still
 names something open: the thread then asks its real question, or is parked when it asks nothing."""
+import logging
 import json
 import tempfile
 import re
@@ -31,8 +32,11 @@ def summarize_then_settle(msg: Message) -> None:
 
 
 def summary_note(prompt: str, tid: str) -> dict[str, Any]:
-    """Try local drivers in order. A failed or malformed reply cannot hide the answer."""
-    for engine in (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY):
+    """Try local drivers in settings/continuity order. A failed or malformed reply cannot hide the answer."""
+    preferred = continuity.order("work") if continuity.enabled() else []
+    fallback = (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY)
+    chain = list(dict.fromkeys([*preferred, *fallback]))
+    for engine in chain:
         try:
             if continuity.is_out(engine) or continuity.over_cap(engine, tid) or agents.engine_missing(engine):
                 continue
@@ -45,7 +49,8 @@ def summary_note(prompt: str, tid: str) -> dict[str, Any]:
             note = note_from_reply(reply)
             if note["summary"]:
                 return note
-        except Exception:
+        except Exception as error:
+            logging.getLogger(__name__).warning("summary_note failed (%s)", type(error).__name__)
             continue
     raise RuntimeError("no summary engine returned a usable note")
 
@@ -118,18 +123,20 @@ def recheck_complete_at_start(wait: bool = False):
     """At startup: every thread still marked complete whose latest answer (or its summary) asks the user or lists
     open work loses the mark, also while it runs (its next result is judged fresh anyway). A waiting thread whose
     question the board once made up itself is judged again too."""
-    for tid, t in list(store.state["threads"].items()):
-        if t.get("complete"):
-            last = last_answer(tid)
-            if last:
-                uncomplete_if_open(last, at_start=True)
+    with store.lock:
+        to_check = [last for tid, t in list(store.state["threads"].items())
+                    if t.get("complete") and (last := last_answer(tid)) is not None]
+    for last in to_check:
+        uncomplete_if_open(last, at_start=True)
     recheck_made_up_questions()
     # text from before this check existed: give it its buttons, or drop it. The git checks run side by side in the
     # background, so a slow folder never holds up the board's start.
     def match_all() -> None:
         import concurrent.futures
+        with store.lock:
+            tids = list(store.state["threads"])
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(buttons.match_decision_buttons, list(store.state["threads"])))
+            list(pool.map(buttons.match_decision_buttons, tids))
     worker = threading.Thread(target=match_all, daemon=True)
     worker.start()
     if wait:
@@ -178,8 +185,18 @@ def uncomplete_if_open(msg, at_start=False):
         box["pending"] = [e for e in box["pending"] if not (e.get("thread") == tid and e.get("decision") == "complete")]
         if t.get("run") == "running":                 # only the stale mark goes: the running turn keeps its status
             return
-        entry = settle_unfinished(tid, t, msg, found, ask, "complete withdrawn")
+        gap = textrules.verification_gap(answer, note) if t.get("kind") not in ("probe", "review") else ""
+        if gap:
+            t["lastDecision"] = {"kind": "continue", "words": "continue", "short": "Live verification required",
+                                 "reason": gap, "at": store.now(), "source": "summary", "run": msg.get("id")}
+            entry = {"thread": tid, "decision": "continue", "source": "summary", "reason": gap}
+        else:
+            entry = settle_unfinished(tid, t, msg, found, ask, "complete withdrawn")
     store.log_decision(entry)
+    if gap:
+        from . import threads
+        threads.enqueue(tid, "Run the live behavioral verification before claiming completion. Report commands and outputs. " + gap,
+                        auto=True, by_orch=True)
 
 
 def settle_unfinished(tid: str, t: Any, msg: Any, found: str, ask: str, why: str) -> dict[str, Any]:
@@ -191,7 +208,7 @@ def settle_unfinished(tid: str, t: Any, msg: Any, found: str, ask: str, why: str
     t.pop("escalated", None)
     # the agent's own buttons (best first) answer its own question or name what is left, so they go on the row when
     # it gave any, not the follow-up ideas that came with the withdrawn "complete" or the made-up question
-    own = [] if t.get("kind") == "probe" else buttons.vet(tid, textrules.parse_summary(answer)["options"])[:3]
+    own = [] if t.get("kind") == "probe" else buttons.vet(tid, textrules.parse_summary(answer)["options"])[:buttons.MAX_BUTTONS]
     if ask:
         status.show_need(tid, t, msg, check_latest=False)
         t.pop("parked", None)

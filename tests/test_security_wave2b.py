@@ -1,14 +1,11 @@
 """Wave 2B security regressions, including loopback HTTP and the board's JavaScript."""
-import http.client
 import json
 import os
 import pathlib
 import sys
 import tempfile
-import threading
 import time
 import unittest
-from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -21,7 +18,7 @@ for name in list(sys.modules):
 
 import pi_gate
 from test_index_ui import page_run
-from board import buttons, config, decider, fence, permissions, policy, relay, runs, steps, store, textrules, web
+from board import buttons, config, decider, fence, permissions, policy, relay, steps, store, textrules
 
 assert config.DATA == TMP
 
@@ -136,94 +133,13 @@ class Security(unittest.TestCase):
           S.permissions=[]; t.options=[{label:"Proceed",text:"Proceed",grants:["<deploy>"]}];
           renderPanel();
           console.log(JSON.stringify([tag("javascript:alert(1)"),tag("HTTPS://example.org"),choices,
-            $("conv").innerHTML,scrHtml({...scrOf(t),state:"open"},0,1,"")]));
+            $("conv").innerHTML,scrButtons({...scrOf(t),state:"open"})]));
         """)
         self.assertNotIn("href=", bad)
         self.assertIn('href="HTTPS://example.org"', good)
         self.assertEqual(choices, [[], [], ["always allow example"], ["always allow commands"]])
         for html in (chat, screen):
             self.assertIn('class="grants">· &lt;deploy&gt;', html)
-
-
-class LiveHTTP(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
-        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
-        cls.addClassCleanup(cls.server.server_close)
-        cls.addClassCleanup(cls.server.shutdown)
-
-    def setUp(self):
-        self.t = {"id": "T1", "driver": "board", "cwd": str(TMP), "status": "need", "run": "idle", "options": []}
-        self.enterContext(patch.object(store, "state", {"threads": {"T1": self.t}, "messages": [], "permissions": []}))
-        self.enterContext(patch.object(store, "save_and_push"))
-        self.enterContext(patch.object(store, "log_decision"))
-        self.enterContext(patch.object(runs, "start_run"))
-        self.agent = self.enterContext(patch.object(web.peers, "agent_of", return_value=""))
-
-    def request(self, path, body=None, code=200, signed=True):
-        conn = http.client.HTTPConnection(*self.server.server_address, timeout=5)
-        headers = {"Host": next(iter(web.HOSTS)), "Origin": next(iter(web.ORIGINS))}
-        if signed:
-            headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
-        try:
-            data = json.dumps(body).encode() if isinstance(body, dict) else body
-            conn.request("GET" if body is None else "POST", path, data, headers)
-            response = conn.getresponse()
-            raw = response.read()
-            self.assertEqual(response.status, code, (path, raw[:200]))
-            if code == 400:
-                self.assertIn("error", json.loads(raw))
-            return response.headers, raw
-        finally:
-            conn.close()
-
-    def test_bad_requests(self):
-        for bad in (42, ["T1"], {"id": "T1"}):
-            for route in ("send", "stop", "steering", "revoke"):
-                self.request("/api/" + route, {"thread": bad, "text": "test"}, 400)
-            self.request("/api/send", {"thread": "T1", "text": bad}, 400)
-        self.request("/uploads/a%00b", code=400)
-        for days in ("999999999", "0", "nan", "inf"):
-            self.request("/api/stats/period?days=" + days, code=400)
-
-    def test_login(self):
-        self.assertIn("Set-Cookie", self.request("/login", code=303, signed=False)[0])
-        self.agent.return_value = None
-        self.assertNotIn("Set-Cookie", self.request("/login", code=403, signed=False)[0])
-        self.agent.side_effect = RuntimeError
-        self.assertNotIn("Set-Cookie", self.request("/login", code=403, signed=False)[0])
-
-    def test_peer(self):
-        self.agent.return_value = "T1"
-        msg = {"thread": "T1", "text": "/compact do this"}
-        self.request("/api/send", msg, 403, False)
-        self.t["hold"] = {"by": "user"}
-        self.request("/api/send", msg, 409, False)
-        self.request("/api/stats/baseline", {}, 403, False)
-        self.request("/api/threads/new", {"cloud": True, "cwd": str(TMP), "first_message": "test"}, 403, False)
-        self.assertFalse(store.state["messages"])
-        del self.t["hold"]
-        self.t["waitFor"] = {"reason": "waiting"}
-        self.request("/api/send", {"thread": "T1", "text": "Independent security review"}, signed=False)
-        sent = store.state["messages"][-1]
-        self.assertNotIn("review", sent)
-        self.assertEqual(sent["from_thread"], "T1")
-        self.assertIn("waitFor", self.t)
-
-    def test_paths(self):
-        for route, data in (("/api/open", {"path": str(TMP)}), ("/api/threads/new", {"cwd": str(TMP), "first_message": "hello"})):
-            with patch.object(web.os.path, "realpath", return_value=r"\\server\share"):
-                self.request(route, data, 400)
-
-    def test_uploads(self):
-        def upload():
-            return json.loads(self.request("/api/upload?thread=T1&name=test.pdf", b"pdf")[1])["url"]
-        url = upload()
-        self.assertNotEqual(url, upload())
-        self.assertEqual(self.request(url)[0]["Content-Disposition"], "attachment")
-        with patch.object(web, "UPLOAD_MAX", 2):
-            self.request(url, code=413)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ import re
 import subprocess
 from typing import Any
 
-from . import config, ownbranches, status, store
+from . import config, fence, ownbranches, status, store
 from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, engine_of
 
 ENV_ID = "env_01PrfCEs3aMLR9pYArJu2M9q"          # the account's default cloud environment (Anthropic's cloud)
@@ -21,11 +21,15 @@ ENV_SHAPE = re.compile(r"env_[A-Za-z0-9]{8,64}")  # a cloud environment id; a th
 # Skill plugins a cloud thread may ask for ("skills": ["core"]). Claude Code loads plugins only when a session starts,
 # so they must come with the cloud environment: a plugin installed inside the session stays an "Unknown skill"
 # (Dec 2026: every run of the skills experiment). A thread that asks for one is checked before its task is sent.
-SKILLS = ("core",)
+SKILLS = ("core", "board")
 SKILL_CHECK = "core:review-work"
+SKILL_PLUGINS: dict[str, dict[str, str]] = {
+    "core": {"marketplace": "core-skillplane", "check": SKILL_CHECK, "env": "BOARD_CORE_PLUGIN"},
+    "board": {"marketplace": "board-skills", "check": "board:audit-board", "env": "BOARD_BOARD_PLUGIN"},
+}
 # the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
 KEYS = ("cloud", "cloudProvider", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
-        "cloudSessionEnv", "cloudToolEvents", "cloudSessionSkills")
+        "cloudSessionEnv", "cloudToolEvents", "cloudSessionSkills", "cloudEffort")
 MODEL = "claude-opus-5-5"                        # what a local Claude run of the board uses when the thread names none
 LEGACY = "claude-sonnet-5-5"                     # the model of a session made before the board noted it (11 Dec)
 ALIASES = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5", "fable": "claude-fable-5-2"}
@@ -56,6 +60,26 @@ def _git(cwd: str, *args: str) -> str:
     return ""
 
 
+def ensure_hooks(cwd: str) -> bool:
+    """Configure local `core.hooksPath = .githooks` when `cwd` is in a git repo with `.githooks/`. Non-fatal."""
+    if not cwd:
+        return False
+    root = _git(cwd, "rev-parse", "--show-toplevel")
+    if not root or not (pathlib.Path(root) / ".githooks").is_dir():
+        return False
+    if _git(root, "config", "--local", "--get", "core.hooksPath") == ".githooks":
+        return True
+    try:
+        p = subprocess.run(
+            ["git", *config.GIT_SAFE, "-C", root, "config", "--local", "core.hooksPath", ".githooks"],
+            capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
 def repos(t: dict[str, Any]) -> list[str]:
     """Every repository the thread's cloud session gets: its folder's own first, then the user's extra ones."""
     own = github_url(_git(str(t.get("cwd") or ""), "remote", "get-url", "origin")) if t.get("cwd") else ""
@@ -66,6 +90,8 @@ def repos(t: dict[str, Any]) -> list[str]:
 def handover(tid: str, t: dict[str, Any]) -> str:
     """The first cloud run's start: what the thread is and where it stands (the PC's files are out of its reach)."""
     cwd = str(t.get("cwd") or "")
+    if cwd:
+        ensure_hooks(cwd)
     # the folder's checked-out branch only when the thread made it: a thread working in a worktree of that folder
     # leaves the folder on some other branch, which must never be named as its own (11 Dec: T118 was told one)
     current = _git(cwd, "branch", "--show-current") if cwd else ""
@@ -78,11 +104,22 @@ def handover(tid: str, t: dict[str, Any]) -> str:
     before = (f"Until now it ran in an earlier cloud session ({t.get('cloudUrl') or t.get('cloudSid')}) on another "
               "model; from now on it runs here." if t.get("cloudSid") else
               "Until now it ran on the user's PC; from now on it runs here, in the cloud.")
-    parts = [f"You continue board thread {tid}: {t.get('title', '')}. {before} Use the session's configured repositories "
+    title = t.get("title", "")
+    task = status.first_task(tid) or "(none recorded)"
+    answer = last["answer"][-3000:] if last else "(no answer yet)"
+    heading = f"You continue board thread {tid}: {title}."
+    if provider(t) == CODEX:
+        marker = fence.new_marker()
+        heading = f"You continue board thread {tid}."
+        task = fence.block("Original message", task, marker)
+        answer = fence.block("Earlier answer", answer, marker)
+        if where:
+            where = fence.block("Branch information", where, marker)
+    parts = [f"{heading} {before} Use the session's configured repositories "
              "and repository access.",
              where,
-             "ORIGINAL TASK (the thread's first message):\n" + (status.first_task(tid) or "(none recorded)"),
-             "WHERE IT STANDS (its last answer):\n" + (last["answer"][-3000:] if last else "(no answer yet)"),
+             "ORIGINAL TASK (the thread's first message):\n" + task,
+             "WHERE IT STANDS (its last answer):\n" + answer,
              "Files on the user's PC (paths like C:\\...) are out of reach here: work from the repositories. Commit "
              "and push your work to the branch; one pull request per task. You can't merge it from here: the board merges it for "
              "you when the repository allows it (see the merge rule at the end of this message)."]
@@ -90,9 +127,15 @@ def handover(tid: str, t: dict[str, Any]) -> str:
 
 
 def default_where() -> str:
-    """Where a new thread runs when its request doesn't say (board-settings.json "default_where"): "cloud" unless the
+    """Where a new work thread runs when its request doesn't say (board-settings.json "default_where"): "cloud" unless the
     setting says "local". The user's call (13 Dec): the PC is overloaded and the lid goes shut, so work goes to the cloud."""
     return "local" if str(config.setting("default_where", "cloud") or "").strip().lower() == "local" else "cloud"
+
+
+def orch_where() -> str:
+    """Where ORCH runs (board-settings.json "orch_where"): "local" unless the setting says "cloud".
+    Independent of default_where so ORCH can run locally while work threads run in the cloud, or vice versa."""
+    return "cloud" if str(config.setting("orch_where", "local") or "").strip().lower() == "cloud" else "local"
 
 
 def _inside(path: str, base: pathlib.Path) -> bool:
@@ -102,15 +145,13 @@ def _inside(path: str, base: pathlib.Path) -> bool:
 
 def needs_this_pc(cwd: str, engine: str) -> str:
     """Why a new thread must stay on this PC, or '' when its native subscription cloud can do it: an unsupported
-    remote interface, the board's own live folder or its data, or a folder with no GitHub remote the
+    remote interface, the board's own data, or a folder with no GitHub remote the
     cloud can clone (the cloud session gets only that repository, never the PC's files)."""
     actual = engine_of({"engine": engine})
     if actual not in (CLAUDE, CODEX, ANTIGRAVITY):
         return f"the board has no subscription cloud runner for {engine}"
     if _inside(cwd, config.DATA):
         return "its folder is the board's data on this PC"
-    if _inside(cwd, config.HERE):
-        return "its folder is the board's live folder on this PC"
     if not github_url(_git(cwd, "remote", "get-url", "origin")):
         return (f"its folder {pathlib.Path(cwd).name or cwd} is no git repository with a GitHub remote the cloud can "
                 "clone")
@@ -121,6 +162,29 @@ def needs_this_pc(cwd: str, engine: str) -> str:
         from .engines import antigravity_cloud
         return antigravity_cloud.missing()
     return ""
+
+
+def orch_place(t: dict[str, Any]) -> tuple[bool, str]:
+    """Where ORCH runs: (True, '') in the cloud when orch_where is 'cloud' and its engine/repo support it, else (False, why).
+    Never hold store.lock while calling this: it may probe git remotes or cloud CLI readiness."""
+    if orch_where() != "cloud":
+        return False, "the board's setting orch_where is local"
+    actual = engine_of(t)
+    if actual not in (CLAUDE, CODEX, ANTIGRAVITY):
+        return False, f"the board has no subscription cloud runner for {actual}"
+    if not repos(t):
+        return False, "ORCH's folder has no GitHub remote the cloud can clone"
+    if actual == CODEX:
+        from .engines import codex_cloud
+        why = codex_cloud.missing()
+        if why:
+            return False, why
+    if actual == ANTIGRAVITY:
+        from .engines import antigravity_cloud
+        why = antigravity_cloud.missing()
+        if why:
+            return False, why
+    return True, ""
 
 
 def place(asked: Any, cwd: str, engine: str, why: Any = "") -> tuple[bool, str]:
@@ -163,9 +227,12 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
     t = store.state["threads"].get(tid)
     if not t or tid == "ORCH":
         return "unknown thread"
-    if t.get("kind") in ("probe", "review"):
-        return "only a work thread runs in the cloud"
+    if t.get("kind") == "probe":
+        return "a probe cannot run in the cloud"
     running = tid in store.procs or t.get("run") == "running"
+    if any(m["thread"] == tid and m.get("remoteWait") and not m.get("dropped") and not store.message_finished(m)
+           for m in store.state["messages"]):
+        return "waiting for remote turn"
     already = on and bool(t.get("cloud"))          # in the cloud already: a new model or repository counts from its next run
     if running and not already and not (while_running and on):
         return "it's working; change where it runs when this run has finished"
@@ -255,9 +322,36 @@ def model(t: dict[str, Any]) -> str:
     return spelled(t.get("cloudPick")) or spelled(t.get("model")) or MODEL
 
 
+PROVIDERS = (CLAUDE, CODEX, ANTIGRAVITY)
+
+
 def provider(t: dict[str, Any]) -> str:
     """The native subscription a remote session belongs to. Older cloud sessions are Claude's."""
     return str(t.get("cloudProvider") or engine_of(t))
+
+
+def missing(provider_name: str) -> str:
+    """Why this subscription cloud provider can't run from this PC, or '' when it can."""
+    if provider_name == CODEX:
+        from .engines import codex_cloud
+        return codex_cloud.missing()
+    if provider_name == ANTIGRAVITY:
+        from .engines import antigravity_cloud
+        return antigravity_cloud.missing()
+    if provider_name == CLAUDE:
+        from . import agents
+        return agents.engine_missing(CLAUDE)
+    return f"the board has no subscription cloud runner for {provider_name}"
+
+
+def available(provider_name: str) -> bool:
+    """True when `provider_name` is a supported subscription cloud provider available on this PC."""
+    return provider_name in PROVIDERS and not missing(provider_name)
+
+
+def available_providers() -> frozenset[str]:
+    """Probe subscription cloud providers (may run CLI subprocess checks). Call outside store.lock."""
+    return frozenset(p for p in PROVIDERS if available(p))
 
 
 def env_id(t: dict[str, Any]) -> str:
@@ -278,29 +372,47 @@ def session(t: dict[str, Any]) -> str:
     if provider(t) in (CODEX, ANTIGRAVITY):
         same = t.get("cloudModel") == model(t) and str(t.get("cloudSessionEnv") or "") == env_id(t)
         return str(t.get("cloudSid") or "") if same else ""
+    from . import agents
+    if t.get("effort") and t.get("cloudEffort") != agents.claude_effort(t["effort"]):
+        return ""
     if t.get("cloudSkills") and t["cloudSkills"] != t.get("cloudSessionSkills"):
         return ""  # the existing session never passed this plugin opener
     same = (t.get("cloudModel") or LEGACY) == model(t) and (t.get("cloudSessionEnv") or ENV_ID) == env_id(t)
     return str(t.get("cloudSid") or "") if same else ""
 
 
+def plugin_env(name: str = "core") -> str:
+    """Environment variable that pins the local copy of skill plugin `name`."""
+    return (SKILL_PLUGINS.get(name) or SKILL_PLUGINS["core"])["env"]
+
+
 def plugin_dirs(name: str = "core") -> list[pathlib.Path]:
-    """Local copies of the skill plugin a cloud environment has preinstalled, the one to trust first: BOARD_CORE_PLUGIN
-    alone when set (the plugin's own folder, holding skills/: pin it to the environment's version), else every version
-    Claude Code installed on this PC from the core-skillplane marketplace, newest first. The environment may hold an
-    older or newer version than this PC's newest, so the check accepts the sentence of any of them."""
-    own = os.environ.get("BOARD_CORE_PLUGIN", "").strip()
+    """Local copies of the skill plugin a cloud environment has preinstalled, the one to trust first: its env override
+    (BOARD_CORE_PLUGIN / BOARD_BOARD_PLUGIN) alone when set, else every version Claude Code installed on this PC from
+    the plugin's marketplace (core-skillplane / board-skills), newest first (plus the bundled repo plugin for board).
+    The environment may hold an older or newer version than this PC's newest, so the check accepts the sentence of any."""
+    meta = SKILL_PLUGINS.get(name)
+    if not meta:
+        return []
+    own = os.environ.get(meta["env"], "").strip()
     if own:
         return [pathlib.Path(own).expanduser()]
-    base = pathlib.Path(os.getenv("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude") / "plugins" / "cache" / "core-skillplane" / name
+    base = (pathlib.Path(os.getenv("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude")
+            / "plugins" / "cache" / meta["marketplace"] / name)
     try:
         versions = [p for p in base.iterdir() if (p / "skills").is_dir()]
     except OSError:
-        return []
+        versions = []
 
     def order(p: pathlib.Path) -> tuple[int, ...]:
         return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.-]", p.name))
-    return sorted(versions, key=order, reverse=True)
+
+    out = sorted(versions, key=order, reverse=True)
+    if name == "board":
+        bundled = config.HERE / "board-skills" / "plugins" / "board"
+        if (bundled / "skills").is_dir() and bundled not in out:
+            out.append(bundled)
+    return out
 
 
 def first_sentence(skill_md: str) -> str:
@@ -317,17 +429,21 @@ def skill_check(t: dict[str, Any]) -> dict[str, Any] | None:
     must hold ("expect", from the copy trusted first; "also": the other sentences the local versions have, any of which
     passes). None for a thread that asks for no skills; an empty "expect" when the plugin isn't found here (the runner
     then fails at once: an unchecked session would only follow the SKILL.md files by hand)."""
-    if not t.get("cloudSkills"):
+    requested = [s for s in (t.get("cloudSkills") or []) if s in SKILL_PLUGINS]
+    if not requested:
         return None
+    plugin = requested[0]
+    check_skill = SKILL_PLUGINS[plugin]["check"]
+    skill_dir = check_skill.split(":", 1)[1]
     sentences: list[str] = []
-    for folder in plugin_dirs():
+    for folder in plugin_dirs(plugin):
         try:
-            s = first_sentence((folder / "skills" / SKILL_CHECK.split(":", 1)[1] / "SKILL.md").read_text(encoding="utf-8"))
+            s = first_sentence((folder / "skills" / skill_dir / "SKILL.md").read_text(encoding="utf-8"))
         except (OSError, UnicodeError):
             continue
         if s and s not in sentences:
             sentences.append(s)
-    return {"skill": SKILL_CHECK, "expect": sentences[0] if sentences else "", "also": sentences[1:]}
+    return {"skill": check_skill, "expect": sentences[0] if sentences else "", "also": sentences[1:]}
 
 
 # A cloud turn that ends on a background wait (Monitor, a background command) reads to the board as a finished
@@ -364,7 +480,7 @@ def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, re
 # ruleset requires an approving review. The board merges from the PC when asked (board/cloudmerge.py).
 MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API or `PUT /pulls/<n>/merge`: from the cloud "
               "they fail (403, 405). When your pull request is green and a merge is yours to do (the repository's "
-              "admin-merge rule or a go-ahead), write the one line `MERGE REQUEST: <owner/repo>#<n> "
+              "unprotected default branch, admin-merge rule or a go-ahead), write the one line `MERGE REQUEST: <owner/repo>#<n> "
               "<full head sha>` in your reply, on a line of its own above your closing lines, which stay last "
               "(the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
               "The board merges it from the PC when the pull request is your own and goes into the default branch, every check of that head is green and "
@@ -375,9 +491,11 @@ MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API 
 
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
-    from . import continuity            # (continuity imports this module)
+    from . import agents, continuity            # (continuity imports this module)
+    rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
+             if agents.read_only(t) else f"{PUSH_RULE}\n\n{MERGE_RULE}")
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
-            "model": model(t), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{PUSH_RULE}\n\n{MERGE_RULE}", "session": session(t),
+            "model": model(t), "effort": agents.claude_effort(t.get("effort")), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
             # a session the account's limit makes unreadable ends the run, so continuity can move the thread on
             "end_on_limit": continuity.enabled()}

@@ -40,14 +40,14 @@ MUTATIONS = [
     Mutation("M09 leaked fields", "board/payload.py", " if k not in THREAD_INTERNAL", "", PAGE),
     Mutation("M10 stale timestamp", "board/payload.py", 'nt["updated"] = done_last[tid]', 'pass', PAGE),
     Mutation("M11 eager history", "board/payload.py", 'if t.get("status") == "done" and tid != "ORCH":', "if False:", PAGE),
-    Mutation("M12 unknown event", "board/orch.py", "events.EVENT_WORDS.get(e.get('decision', ''), str(e.get('decision') or 'event'))",
+    Mutation("M12 unknown event", "board/orch.py", "events.EVENT_WORDS.get(str(e.get('decision', '')), str(e.get('decision') or 'event'))",
              "events.EVENT_WORDS[e['decision']]", "fuzz_invariants.py::test_flush_unknown_events"),
     Mutation("M13 ignore origin", "board/web.py", 'if self.headers.get("Origin") not in ORIGINS:', 'if False:', "fuzz_invariants.py::test_http"),
     Mutation("M14 accept wrong cookie", "board/web.py", "bool(got) and hmac.compare_digest(got.encode(), config.SESSION.encode())",
              "bool(got)", "fuzz_invariants.py::test_http"),
     Mutation("M15 outside reads", "board/permissions.py", 'return t == b or t.startswith(b.rstrip("\\\\/") + os.sep)', 'return True',
              "security.py::ReadsAndSecrets::test_reads_outside_the_folder_get_a_card"),
-    Mutation("M16 stale stats", "board/web.py", "for d in usage.DIMS), payload.feed.seq)", "for d in usage.DIMS), 0)", "stats.py::StatsCache"),
+    Mutation("M16 stale stats", "board/web.py", "payload.feed.stats_version, *versions,", "0, *versions,", "stats.py::StatsCache"),
     Mutation("M17 ignore approval", "board/useronly.py", "def affirms_user_only(text: str | None) -> bool:",
              "def affirms_user_only(text: str | None) -> bool:\n    return False", "user_only_gates.py::GatedByTheUsersYes"),
     Mutation("M18 ignore prose", "board/textrules.py", "return _prose_hits(answer, OPEN_IN_PROSE)", 'return ""', "open_in_prose.py::OpenInProse"),
@@ -60,13 +60,14 @@ MUTATIONS = [
 ]
 
 
-def check(root, tests):
+def check(root: Path, tests: list[str]) -> tuple[str, str]:
     with tempfile.TemporaryDirectory() as data:
-        env = dict(os.environ, BOARD_POLICY="strict", BOARD_DATA=data, TMPDIR=data, PYTHONDONTWRITEBYTECODE="1")
+        env = dict(os.environ, BOARD_POLICY="strict", BOARD_DATA=data, TMPDIR=data, PYTHONDONTWRITEBYTECODE="1",
+                   PYTHONIOENCODING="utf-8")
         report = Path(data) / "pytest.xml"
         run = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short",
                               f"--junitxml={report}", *["tests/test_" + t for t in tests]], cwd=root, env=env,
-                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+                             encoding="utf-8", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
         # A collection or fixture error must never earn a kill. Pytest also
         # records unittest subtest failures here, independent of console format.
         if report.exists():

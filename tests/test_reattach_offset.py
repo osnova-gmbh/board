@@ -172,6 +172,18 @@ class Reattach(unittest.TestCase):
         t["logOffsetRun"] = "other"
         self.assertEqual(runs.resume_point("T3", "cafe0001", log), (0, None), "another run's place")
 
+    def test_helper_call_survives_restart_and_matches_only_one_usage(self):
+        msg, log = self.run_thread("T9", "abcd9999")
+        runs.usage.record_call.return_value = "helper-9"
+        report = {"type": "board.usage", "kind": "cloud-helper", "modelUsage": {"opus": {"inputTokens": 1, "outputTokens": 2}}}
+        write(log, [{"type":"board.call", "kind":"cloud-helper", "facts":{"engine":"claude"}}, said("working")])
+        self.first_board("T9", msg, log, 2)
+        state = self.restart()
+        write(log, [dict(report, kind="other"), report, report], "a")
+        runs._read_run("T9", state["messages"][0], DEAD, log, runs.RunActivity(), runs.steer.ReplyWatch(), True)
+        uses = [json.loads(s) for s in runs.usage.LEDGER.read_text().splitlines()]
+        self.assertEqual([u["callId"] for u in uses if u.get("thread") == "T9" and u["ev"] == "call-use"], ["", "helper-9", ""])
+
     def test_a_run_with_no_place_saved_reads_its_old_part_quietly(self):
         # the first restart after this change: the state has no place, so the old part is read once, with no save,
         # reminder or ledger line for each old line

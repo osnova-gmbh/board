@@ -1,11 +1,14 @@
+@font-face{font-family:"DM Sans";src:url("/static/fonts/dm-sans.ttf") format("truetype");font-weight:100 1000;font-display:swap}
+@font-face{font-family:"JetBrains Mono";src:url("/static/fonts/jetbrains-mono.ttf") format("truetype");font-weight:100 800;font-display:swap}
+@font-face{font-family:Newsreader;src:url("/static/fonts/newsreader.ttf") format("truetype");font-weight:200 800;font-display:swap}
 body{margin:0}
 
-/* layout: two-pane frame — sticky chat panel left (the selected thread), thread table right. single light look by choice. */
+/* layout: two-pane frame — sticky chat panel left (the selected thread), thread table right. light by default, with an explicit evening theme. */
 :root{
   --table:#f4f2eb; --paper:#fbfaf5; --ink:#292d27; --muted:#595c53; --line:#d9d9cd; --row:#e0e3d6; --head:#555f49; --rule:#939d84;
   --green:#3b5948; --green-dark:#2f493a; --wash:#e7ecdf; --btn:#eceee2; --btn-hover:#dfe6d3; --btn-line:#879277;
   --orange:#ad5c3a; --orange-dark:#8f4527; --warn-bg:#f5e8df; --warn-line:#d9b29e; --warn-ink:#87432c; --mark:#565c4b; --field:#f4f3ed; --user:#5c6653;
-  --sans:"Poppins","Segoe UI",system-ui,sans-serif; --mono:"IBM Plex Mono","Cascadia Mono",Consolas,monospace; --brandf:Consolas,"IBM Plex Mono",monospace;
+  --sans:"DM Sans",system-ui,sans-serif; --mono:"JetBrains Mono",monospace; --brandf:"JetBrains Mono",monospace;
   color-scheme:light;
 }
 *{box-sizing:border-box}
@@ -33,7 +36,7 @@ button:disabled{opacity:.45;cursor:default}
 .who .cp,.full-cp .cp{float:right;font:400 10px var(--mono);letter-spacing:.3px;color:var(--muted);padding:1px 6px;margin:-2px 0 0 6px;border-radius:3px;opacity:.6}
 .who .cp:hover,.who .cp:focus-visible,.full-cp .cp:hover,.full-cp .cp:focus-visible{opacity:1;background:var(--btn-hover);color:var(--ink)}
 .who .cp.done,.full-cp .cp.done{opacity:1;color:var(--green)}
-.message .who{display:block;color:var(--muted);font:400 10px var(--brandf);letter-spacing:1.2px;margin-bottom:6px;text-transform:lowercase}
+.message .who{display:block;color:var(--muted);font:400 10px var(--brandf);letter-spacing:1.2px;margin-bottom:6px;text-transform:none}
 .message.user{color:var(--user)}
 .composer.drop textarea{outline:2px dashed var(--green);outline-offset:2px}
 .att{display:inline-flex;align-items:center;gap:6px;margin:4px 6px 0 0;font:400 11px var(--mono);color:var(--green);text-decoration:none;border:1px solid var(--line);border-radius:5px;padding:3px 6px;background:var(--btn)}
@@ -79,7 +82,7 @@ button:disabled{opacity:.45;cursor:default}
 .button:hover{background:var(--btn-hover)}
 .button.primary{background:var(--green);color:var(--paper);border-color:var(--green)}
 .button.primary:hover{background:var(--green-dark)}
-.composer{flex:none;min-height:64px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin-top:6px;position:relative}
+.composer{flex:none;height:64px;min-height:64px;max-height:64px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;margin-top:6px;position:relative}
 /* "/" skill picker: opens above the text box while you type /name */
 .skill-pick{position:absolute;left:0;right:76px;bottom:calc(100% + 6px);z-index:30;background:var(--paper);border:1px solid var(--btn-line);border-radius:5px 4px 6px 3px;box-shadow:0 6px 18px #2c30241f;max-height:264px;overflow-y:auto;overflow-x:hidden;padding:4px 0}
 .skill-pick .sk{display:block;width:100%;text-align:left;padding:5px 10px;line-height:1.35;text-transform:none}
@@ -87,7 +90,7 @@ button:disabled{opacity:.45;cursor:default}
 .skill-pick .sk span{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .skill-pick .sk[aria-selected="true"],.skill-pick .sk:hover{background:var(--btn-hover)}
 .skill-pick .sk-none{padding:6px 10px;font-size:11px;color:var(--muted)}
-.composer textarea{display:block;width:100%;min-height:64px;height:auto;flex:none;max-height:30vh;field-sizing:content;resize:none;padding:13px 12px;background:var(--field);border:1px solid #d8dacf;border-radius:5px 7px 4px 6px;font-size:12px;line-height:1.5;text-transform:none}
+.composer textarea{display:block;width:100%;height:64px;min-height:64px;max-height:64px;flex:none;overflow-y:auto;resize:none;padding:13px 12px;background:var(--field);border:1px solid #d8dacf;border-radius:5px 7px 4px 6px;font-size:12px;line-height:1.5;text-transform:none}
 .orb{width:52px;height:52px;border:2px solid #536149;border-radius:49% 52% 48% 51%;display:grid;place-items:center;position:relative;background:#ecefdf;box-shadow:0 3px 0 #d7dcc9}
 .orb::before{content:"";position:absolute;inset:3px -3px -2px 2px;border:1px solid #78846977;border-radius:51% 48% 53% 47%;pointer-events:none}
 .orb:hover{background:#dde6d2}
@@ -125,6 +128,8 @@ button:disabled{opacity:.45;cursor:default}
 .tab .n{font:400 11px var(--mono);margin-left:6px;opacity:.85}
 .status-line{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 12px;min-height:25px;font:400 10px var(--mono);color:var(--muted);margin:8px 0 8px}
 /* room under the last thread: a snooze menu opened on the bottom rows fits inside the list, not cut off */
+#waiting-actions{text-align:left;padding:6px 12px}
+#resume-held{width:auto;height:auto;padding:4px 0;white-space:nowrap}
 .table-container{background:#fbfaf58c;border-top:1px solid var(--rule);overflow-x:hidden;padding-bottom:120px}
 table{border-collapse:collapse;width:100%;table-layout:fixed}
 th{position:relative;padding:14px 12px;color:var(--head);font:400 10px var(--mono);letter-spacing:.5px;text-align:left;border-bottom:1px solid #d1d6c6}
@@ -194,7 +199,7 @@ td:nth-child(4) .number{white-space:normal}
   .frame{padding-bottom:calc(var(--foot-h,150px) + 12px)}
 }
 /* a short window: a smaller box and send button, so the chat keeps room */
-@media (max-height:640px){.composer textarea{min-height:56px;padding:9px 10px}.orb{width:44px;height:44px}}
+@media (max-height:640px){.composer{height:56px;min-height:56px;max-height:56px}.composer textarea{height:56px;min-height:56px;max-height:56px;padding:9px 10px}.orb{width:44px;height:44px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 .brand{justify-content:space-between}
 .key{width:36px;height:36px;display:grid;place-items:center;background:#eceee2;border:1.2px solid #879277;border-radius:5px 4px 6px 3px;cursor:pointer;flex:none;padding:0}
@@ -281,6 +286,9 @@ details.full[open]>summary{margin-bottom:6px}
 a.loc{color:var(--green);text-decoration:underline dotted;cursor:pointer}
 .message.orch{border-left:2px solid var(--green);padding-left:10px}
 .message.orch .who{color:var(--green)}
+.message.orch summary{cursor:pointer;white-space:normal;text-transform:none}
+.message.orch summary .who{display:inline;margin:0}
+.message.orch details[open] .who:not(summary .who){display:block}
 /* a message the board itself sent (a review request, a review's must-fix items): one muted line, the text one click away */
 .message.board{font-size:11px;color:var(--muted);padding-bottom:10px}
 .message.board summary{cursor:pointer;white-space:normal;text-transform:none}
@@ -317,6 +325,7 @@ dialog.who::backdrop{background:#292d2766}
 .who-sum{margin:4px 0 10px;font-size:12px;line-height:1.5;color:var(--muted)}
 .who-body{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-width:thin;padding-right:8px;border-top:1px solid var(--rule)}
 .who-foot{flex:none;display:flex;flex-wrap:wrap;gap:2px 14px;border-top:1px solid var(--line);padding-top:8px;font:400 11px var(--mono);color:var(--muted)}
+.who-foot:empty{display:none}
 .who-foot.ok{color:var(--green)} .who-foot.err{color:var(--warn-ink)} .who-foot .who-again{color:var(--muted)}
 .who-h{margin:16px 0 0;padding-bottom:6px;color:var(--head);font:400 10px var(--mono);letter-spacing:.5px;border-bottom:1px solid #d1d6c6}
 .who-note{margin:8px 0;font-size:11px;line-height:1.55;color:var(--muted)}
@@ -391,7 +400,8 @@ body.in-dash .tab[aria-selected="true"]::after{display:none}
 body.in-screens .conversation,body.in-screens .dock{display:none}
 /* the deck gets the panel: the status line goes while the cards show (each card says its own); the keys stay and act
    on the thread of the card in view */
-body.in-screens #p-sub{display:none}
+body.in-screens #p-sub:not(.error){display:none}
+body.in-screens #p-sub.error{overflow-wrap:anywhere;max-height:25%;overflow:auto}
 body.in-screens .brand{margin-bottom:8px}
 .screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px}
 .screens[hidden]{display:none}
@@ -416,14 +426,21 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-full{margin-top:10px;font-size:14px}
 .scr-full>summary{cursor:pointer;font:400 11px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scr-fulltext{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);line-height:1.55}
+/* a card's earlier messages: one closed line under the answer, like "full answer" (16 Dec: no wall of history) */
+.scr-earlier{margin-top:6px;font-size:13px}
+.scr-earlier>summary{cursor:pointer;font:400 11px var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scr-earlier[open]>.scr-history{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
 /* same small label buttons as the chat answers: sized to their text, wrapping in a row, never full width */
 .scr-acts{flex:none;display:flex;flex-wrap:wrap;gap:7px;justify-content:flex-start;align-items:flex-start}
+.scr-acts[hidden]{display:none}
 .scr-b{flex:0 0 auto;min-height:30px;padding:4px 9px;font-size:11px;line-height:1.4;text-align:left;text-transform:none;background:var(--btn);border:1px solid var(--btn-line);border-radius:5px 4px 6px 3px;max-width:100%;min-width:0;overflow-wrap:anywhere}
 .scr-b:hover:not(:disabled){background:var(--btn-hover)}
 /* the preselected button: filled, and enter picks it */
 .scr-b.primary{background:var(--green);border-color:var(--green-dark);color:#fff}
 .scr-b.primary:hover:not(:disabled){background:var(--green-dark)}
 .scr-b.local:not(.primary){background:transparent;border-style:dashed}
+.kbd-hint{display:inline-block;margin-right:5px;padding:0 3px;font:500 9px/1.25 var(--mono);border:1px solid color-mix(in srgb,currentColor 35%,transparent);border-radius:3px;text-transform:uppercase;vertical-align:baseline;opacity:.78}
+.primary .kbd-hint{border-color:color-mix(in srgb,currentColor 45%,transparent);opacity:.9}
 /* answered or no longer open: every button that sends grays out; the one you chose keeps a mark */
 .scr-b:disabled{opacity:.4;filter:grayscale(1);cursor:default}
 .scr-b.chosen:disabled{opacity:.7;border-style:dashed}
@@ -436,17 +453,14 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-mine p{margin:0 0 3px;font-size:13px;line-height:1.45}
 .scr-mine-who,.scr-mine-st{font:400 12px var(--mono);color:var(--muted)}
 .scr-err{margin:0;font-size:12px;color:var(--warn-ink)}
-.scr-end{margin:auto 0;text-align:center;color:var(--muted)}
-.scr-end p{margin:0 0 16px;font-size:13px}
-.scr.end .scr-c{flex:1;justify-content:center}
-.scr-nav{flex:none;display:flex;align-items:center;justify-content:space-between}
-.scr-pos{font:400 11px var(--mono);color:var(--muted);white-space:nowrap}
-.scr-nav .qb{width:44px;height:32px;font-size:20px;line-height:1}
 /* the user's own new thread (tabs bar): the message, and its folder */
 .new-thread{align-self:center;min-height:40px;padding:0 14px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);color:var(--ink);font-size:13px;white-space:nowrap}
 .new-thread:hover{background:var(--btn-hover)}
+.goal-heading{display:inline-block;position:relative;max-width:100%;padding-right:28px}
+#group-batches{position:absolute;right:0;top:50%;transform:translateY(-50%);display:inline-grid;place-items:center;width:22px;height:20px;padding:2px;border:1px solid transparent;border-radius:4px;background:none;color:var(--muted);cursor:pointer}
+#group-batches svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.3}
+#group-batches:hover{background:var(--btn-hover);color:var(--ink)}
 #group-batches[aria-pressed="true"]{background:var(--green);border-color:var(--green);color:var(--paper)}
-body.in-dash #group-batches{display:none}
 @media (max-width:1280px){
   .tabs{gap:4px}
   .tabs .view-switch,.tabs .new-thread{min-height:36px;padding:0 6px;font-size:12px}
@@ -560,6 +574,225 @@ body.in-dash .table-container,body.in-dash .table-footer,body.in-dash .tab-note{
 /* a dimmed (snoozed or held) row's snooze menu lies above the rows under it: the dimming made each cell a layer of
    its own, and the next row's cells covered the menu, so "wake now" took no click (11 Dec) */
 tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
-.screen.followups{border-color:#8aa0b8;background:#eef2f6}
 .screen .fu-list{margin:4px 0 2px;padding-left:20px}.screen .fu-list li{margin:5px 0}
 .grants{font-size:.85em;opacity:.7}
+
+/* Option A settings sheet: reuses toolbar .tabs/.tab component and Board CSS theme variables. */
+#who {width:min(900px, calc(100vw - 32px)); max-height:90dvh; padding:24px; background:var(--paper); color:var(--ink);}
+.settings-tabs {flex:none; border-bottom:1px solid var(--rule); margin:14px 0 12px; padding-bottom:3px;}
+.settings-content {overflow:auto; min-height:0; padding:0 4px;}
+#who .who-body {overflow:visible;}
+.settings-field {display:grid; grid-template-columns:1fr 1.1fr; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid var(--row);}
+.settings-field input,.settings-field select,.settings-field textarea,#settings-paths input {box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid var(--btn-line); border-radius:4px; background:var(--field); color:var(--ink); font:inherit;}
+.settings-field input[type="checkbox"] {width:18px; height:18px; padding:0; justify-self:start; accent-color:var(--green); cursor:pointer;}
+.decisions-presets {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:4px 0 16px;}
+.decisions-preset {text-align:left; background:var(--btn); color:var(--ink); border:1px solid var(--btn-line); border-radius:6px; padding:12px 14px; font:inherit; font-size:12px; line-height:1.45; cursor:pointer; min-width:0;}
+.decisions-preset:hover {background:var(--btn-hover);}
+.decisions-preset b {display:block; font-size:14px; font-weight:600; margin-bottom:4px;}
+.decisions-preset span {display:block; opacity:.85;}
+.decisions-preset[aria-pressed="true"] {background:var(--green); border-color:var(--green); color:var(--paper);}
+.decisions-preset[aria-pressed="true"] span {opacity:.92;}
+.settings-card {background:var(--field); border:1px solid var(--line); padding:18px; border-radius:6px; margin:16px 0;}
+.settings-card h3 {margin-top:0; font-family:Newsreader,serif; font-size:23px; font-weight:500;}
+.settings-card p,.settings-reviews p {line-height:1.55;}
+.usage-engine {display:grid; gap:4px; padding:10px 0; border-bottom:1px solid var(--line);}
+.usage-engine small {color:var(--muted);}
+.settings-footer {display:flex; justify-content:space-between; gap:12px; align-items:center; padding-top:16px; border-top:1px solid var(--line); margin-top:8px;}
+.settings-footer .button {flex:none; white-space:nowrap; background:var(--green); border-color:var(--green-dark); color:var(--paper);}
+.settings-footer .button:hover {background:var(--green-dark);}
+.settings-route {display:flex; align-items:center; gap:8px; margin:6px 0;}
+.settings-route select {width:40%;}
+.rule-chips {display:flex; flex-wrap:wrap; gap:8px; margin:12px 0;}
+.settings-inline {display:flex;gap:8px;align-items:center;margin-top:12px;}
+.settings-inline input {flex:1;width:auto;}
+.settings-inline .button {flex:none;white-space:nowrap;}
+#settings-paths label {display:block;margin:20px 0 8px;}
+@media(max-width:600px) {#who {width:calc(100vw - 16px);padding:16px;max-height:94dvh;} .settings-field {grid-template-columns:1fr;gap:6px;} .decisions-presets {grid-template-columns:1fr;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
+/* Only the toolbar's bulk accept is orange (Academy terracotta). It has exactly the size, shape and hover of its
+   siblings (stats, new thread): no lift, no shadow. Every per-row, chat and Screens accept stays the standard green
+   primary button; .accept-button there is only a marker. */
+#accept-done.accept-button{
+  flex:none;align-self:center;min-height:40px;padding:0 14px;
+  font-size:13px;text-transform:lowercase;white-space:nowrap;
+  color:var(--paper);background:var(--orange);border:1px solid var(--orange-dark);border-radius:6px;
+}
+#accept-done.accept-button:hover:not(:disabled){background:var(--orange-dark)}
+/* The toolbar tabs scroll on phones; constrained desktop widths wrap below. */
+.tabs{min-width:0}
+.toolbar>.tabs{padding-block:4px 7px}
+@media (max-width:1280px){#accept-done.accept-button{min-height:36px;padding:0 6px;font-size:12px}}
+
+
+/* Keep repository controls inside Option A's scroll column, including focused inputs. */
+.who-add{max-width:100%;min-width:0;flex-wrap:wrap;align-items:center}
+.who-add input{min-width:0;max-width:100%;flex:1 1 150px}
+.who-add .button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.who-rule .who-title{overflow-wrap:anywhere}
+.settings-footer #settings-status{min-width:0;overflow-wrap:anywhere}
+.settings-footer #settings-status.err{color:var(--warn-ink)}
+.panel-heading,h1,h2,h3{font-family:Newsreader,serif}
+@media(max-width:600px){.who-rules>.who-add{display:flex;width:100%;flex-direction:column;align-items:stretch}.who-rules>.who-add input{width:100%;flex:none}.who-rules>.who-add .button{align-self:flex-start}}
+/* T627 A · quiet scorecard */
+.sc,.sc-runs{max-width:950px;margin:auto;font-size:14px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
+.sc{padding:10px 0 0;text-transform:none}
+.sc .dash-title{font:400 34px/1.1 Newsreader,Georgia,serif;margin-right:auto}
+.sc select{max-width:220px;background:var(--table);color:inherit;border:1px solid var(--rule);padding:6px;border-radius:6px}
+.sc p{color:var(--muted);font-size:13px;margin:6px 0 14px}
+.sc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0 22px;align-items:start}
+.sc-grid>details{background:#fbfaf5;color:#292d27;border:1px solid #dedcd2;border-radius:10px;padding:2px 18px}
+.sc-grid strong{display:block;color:#3b5948;font:400 38px/1.25 Newsreader,Georgia,serif;margin:6px 0}
+.sc-grid small{font-size:13px;color:#59665d}
+.sc summary,.sc-runs>summary{cursor:pointer;padding:13px 0;font-weight:500}
+.sc summary::marker,.sc-runs>summary::marker{color:var(--muted);font-size:.8em}
+.sc :focus-visible,.sc-runs>summary:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.sc>details,.sc-runs,.sc details>details{border-top:1px solid var(--rule)}
+.sc details>details{margin-left:14px}
+.sc-scroll{overflow:auto;max-width:100%;margin-bottom:14px}
+.sc table{width:100%;table-layout:auto;font-variant-numeric:tabular-nums;font-size:13px}
+.sc :is(td,th){position:static;text-align:right;padding:8px;white-space:normal;min-width:90px;vertical-align:top;border-bottom:1px solid var(--rule)}
+.sc :is(td,th):first-child{text-align:left;min-width:180px}
+.sc td summary{padding:0}
+.sc .dash-head{margin:0}
+@media(max-width:600px){.sc-grid{grid-template-columns:1fr;gap:8px}.sc-grid strong{font-size:30px;margin:2px 0}.sc-grid summary{padding:10px 0}.sc select{max-width:185px}}
+/* Leave room for the full bulk count with wider fallback fonts in the narrow desktop toolbar. */
+@media (min-width:821px) and (max-width:1120px){
+  .toolbar>.tabs{gap:2px}
+  .toolbar .tab{padding-inline:2px}
+  .toolbar .tab[aria-selected="true"]{padding-inline:4px}
+  .toolbar .tab .n{margin-left:2px}
+}
+
+/* file links (board/filelinks.py): a path in an answer that is a file of the thread; tapped, it opens in the reader */
+.flink{color:var(--green);text-decoration:underline dotted;text-underline-offset:2px;cursor:pointer;overflow-wrap:anywhere}
+.flink:hover,.flink:focus-visible{text-decoration-style:solid}
+/* the reader: a sheet over the page, the whole screen on a phone; back returns to the same card or message */
+dialog.fv{position:fixed;inset:0;margin:auto;width:min(860px,calc(100vw - 24px));max-width:none;height:calc(100dvh - 24px);max-height:none;padding:0;background:var(--paper);color:var(--ink);border:1.7px solid var(--mark);border-radius:10px;overflow:hidden;text-transform:none;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+dialog.fv[open]{display:flex;flex-direction:column}
+dialog.fv::backdrop{background:#292d2766}
+.fv-head{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--paper);min-width:0}
+.fv-btn{flex:none;white-space:nowrap;min-height:36px;padding:4px 10px;border:1px solid var(--btn-line);border-radius:6px;background:var(--btn);font-size:13px;text-transform:none}
+.fv-btn[hidden]{display:none}
+.fv-tl{flex:1;min-width:0;display:flex;flex-direction:column}
+.fv-tl strong{font:500 13px var(--mono);overflow-wrap:anywhere;text-transform:none}
+.fv-where{font-size:11px;color:var(--muted);text-transform:none}
+.fv-body{flex:1;overflow:auto;overscroll-behavior:contain;padding:14px 18px 40px;-webkit-overflow-scrolling:touch}
+.fv-md{font-size:14px;line-height:1.6;overflow-wrap:anywhere;max-width:72ch}
+.fv-md p{margin:0 0 10px;white-space:normal}
+.fv-md .fv-h{line-height:1.3;margin:18px 0 8px;font-weight:600}
+.fv-md h2.fv-h{font-size:21px}.fv-md h3.fv-h{font-size:17px}.fv-md h4.fv-h{font-size:15px}.fv-md h5.fv-h,.fv-md h6.fv-h{font-size:14px}
+.fv-md ul,.fv-md ol{margin:0 0 10px;padding-left:22px}
+.fv-md li{margin:2px 0}
+.fv-md blockquote{margin:0 0 10px;padding:2px 12px;border-left:3px solid var(--line);color:var(--muted)}
+.fv-md hr{border:0;border-top:1px solid var(--line);margin:14px 0}
+.fv-md .md-code{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}
+.fv-md .md-t{font-size:12px}
+.fv-text{font:400 12px/1.55 var(--mono)}
+.fv-l{display:flex;gap:10px}
+.fv-n{flex:none;min-width:3.2ch;text-align:right;color:var(--muted);user-select:none}
+.fv-t{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.fv-hit{background:var(--wash);outline:1px solid var(--btn-line)}
+@media (max-width:640px){
+  dialog.fv{inset:0;width:auto;height:auto;margin:0;border:0;border-radius:0}
+  .fv-body{padding:12px 14px 40px}
+  .fv-md{font-size:15px}
+}
+
+/* Continuous editorial Markdown; palette variables follow light and html.dark. */
+.md-p{margin:0 0 .65em;overflow-wrap:anywhere}
+.md-h1,.md-h2,.md-h3,.md-h4{font-family:var(--sans);font-weight:600;line-height:1.3;margin:1em 0 .45em;text-transform:none;overflow-wrap:anywhere;color:var(--ink)}
+.md-h1{font-size:1.22em}.md-h2{font-size:1.12em}.md-h3{font-size:1.05em}.md-h4{font-size:1em}
+.md-list{padding-left:1.6em;margin:.4em 0 .8em;white-space:normal}
+.md-list li{margin:.25em 0}.md-list li>.md-p{margin-bottom:.25em}.md-list .md-list{margin:.3em 0}
+.md-quote{border-left:2px solid var(--green);margin:.7em 0;padding:.15em 0 .15em 1em;color:var(--muted);white-space:normal}
+.md-quote>:last-child{margin-bottom:0}.md-hr{border:0;border-top:1px solid var(--line);margin:1em 0}
+.md-lang{font:400 10px var(--mono);color:var(--muted);margin:8px 0 -3px}
+.md-code{max-width:100%;overflow-wrap:normal}.md-code code{font:inherit}
+.md-tw{max-width:100%}.md-t .md-align-left{text-align:left}.md-t .md-align-center{text-align:center}.md-t .md-align-right{text-align:right}
+.sum-body,.scr-body,.scr-fulltext{white-space:normal;min-width:0;overflow-wrap:anywhere}
+.scr-body{max-height:17em;overflow:hidden;font-size:15px;line-height:1.55}
+.scr-fulltext a{color:var(--green)}
+.sum-body>:first-child,.scr-body>:first-child,.scr-fulltext>:first-child{margin-top:0}
+
+
+/* Thread-table phone column hiding must not hide Markdown table columns. */
+.md-t th:nth-child(n),.md-t td:nth-child(n){display:table-cell;width:auto}
+
+
+/* Academy-style compact theme control beside Settings. Sibling rules supply height and hover. */
+.board-menu{display:flex;align-items:center;gap:6px;flex:none}
+#theme-toggle{display:inline-grid;place-items:center;padding:0;color:var(--muted)}
+#theme-toggle:hover{color:var(--ink)}
+#theme-toggle svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#theme-toggle .theme-sun,html.dark #theme-toggle .theme-moon{display:none}
+html.dark #theme-toggle .theme-sun{display:block}
+
+/* Evening editorial palette. Keep every original light declaration above unchanged. */
+html.dark{
+  color-scheme:dark;
+  --table:#090b09; --paper:#0d0f0d; --ink:#f3f2ec; --muted:#b5bbaf; --line:#363e34; --row:#2c342a; --head:#bdc9b2; --rule:#65735b;
+  --green:#9bc9ac; --green-dark:#b5dfc2; --wash:#1d2b22; --btn:#222c24; --btn-hover:#304234; --btn-line:#718268;
+  --orange:#e0855f; --orange-dark:#ec9d7c; --warn-bg:#291e17; --warn-line:#92634d; --warn-ink:#f0b395; --mark:#65735b; --field:#171d18; --user:#c1d0b5;
+  --chart-1:#9bc9ac; --chart-2:#e0855f; --chart-3:#b0c592; --chart-4:#ddc170;
+  --chart-5:#91b8d7; --chart-6:#c6a4d5; --chart-7:#d9af95; --chart-8:#b5bbaf;
+  background:var(--table);
+  scrollbar-color:var(--btn-line) var(--paper);
+}
+html.dark *{scrollbar-color:var(--btn-line) var(--paper)}
+html.dark :focus-visible{outline-color:var(--green)}
+html.dark .marked::after{border-color:var(--line)}
+html.dark .composer textarea,html.dark .q-edit,html.dark .who-limit input,html.dark .who-add input,html.dark .who-rule-note{border-color:var(--btn-line)}
+html.dark textarea::placeholder,html.dark input::placeholder{color:var(--muted);opacity:1}
+html.dark .orb{background:var(--btn);border-color:var(--btn-line);box-shadow:0 3px 0 var(--row)}
+html.dark .orb::before{border-color:var(--rule)}
+html.dark .orb:hover{background:var(--btn-hover)}
+html.dark .live.on i{box-shadow:0 0 0 3px var(--wash)}
+html.dark .live.late i{background:var(--orange)}
+html.dark .table-container{background:var(--paper)}
+html.dark th,html.dark .who-h{border-bottom-color:var(--line)}
+html.dark tbody tr:hover,html.dark tbody tr.orch{background:var(--wash)}
+html.dark tbody tr[aria-selected="true"]{background:var(--btn-hover)}
+html.dark .row-now,html.dark .row-miss,html.dark .screen .sc-now,html.dark .who-about{color:var(--muted)}
+html.dark .empty strong{color:var(--head)}
+html.dark .who .cp,html.dark .full-cp .cp{opacity:1}
+html.dark td .number{white-space:normal;overflow-wrap:anywhere}
+/* Keep subdued rows readable: the light theme's .55 opacity loses AA contrast on dark paper. */
+html.dark tr.snoozed td{opacity:.85}
+html.dark tr.snoozed td:has(.snooze-menu){opacity:1}
+html.dark .act.primary,html.dark .scr-b.primary,html.dark .who-pick input:checked+span,html.dark .dash-chip[aria-pressed="true"]{color:var(--paper)}
+html.dark .pill.stuck{color:var(--table)}
+html.dark .key,html.dark .done-ico{background:var(--btn);border-color:var(--btn-line)}
+html.dark .key:hover:not(:disabled),html.dark .key[aria-pressed="true"],html.dark .done-ico:hover,html.dark .done-ico.is-pinned{background:var(--btn-hover)}
+html.dark #panel-view[aria-pressed="true"],html.dark .done-ico.is-done{background:var(--green)}
+html.dark #compactkey svg{stroke:var(--green)}
+html.dark .screen,html.dark .who-ask{background:var(--field)}
+html.dark .screen .sc-cta{color:var(--green)}
+html.dark .screen.need{background:var(--warn-bg);border-color:var(--warn-line)}
+html.dark .screen.done{background:var(--wash);border-color:var(--btn-line)}
+html.dark .done-ico.is-snoozed{background:var(--warn-bg)}
+html.dark .snooze-menu{border-color:var(--btn-line)}
+html.dark .snooze-menu button:hover,html.dark .snooze-menu button:focus-visible{background:var(--btn-hover)}
+html.dark tr.pinned td:first-child{box-shadow:inset 3px 0 0 var(--btn-line)}
+html.dark dialog.who::backdrop{background:#0009}
+html.dark .cmp input[type=date]{background:var(--field);color:var(--ink);border:1px solid var(--btn-line)}
+/* Dark ink on Academy terracotta is over 7:1; white ink on this orange would fail. */
+html.dark #accept-done.accept-button{color:var(--table)}
+
+/* Make room for the second global icon on narrow desktops, including wide fallback fonts.
+   Phones retain Board's existing scrollable filter strip; desktop/phone light palettes are unchanged. */
+@media (min-width:821px) and (max-width:1120px){.toolbar>.tabs{flex-wrap:wrap;overflow-x:visible}}
+
+html.dark dialog.fv::backdrop{background:#0009}
+
+/* Keep dense Stats comparison tables readable in the evening palette on phones. */
+html.dark .cmp{overflow-x:auto}
+html.dark .cmp-tab{min-width:800px;table-layout:auto}
+html.dark .cmp-tab th,html.dark .cmp-tab td{overflow-wrap:normal}
+
+html.dark .dash-tab{table-layout:auto}
+html.dark .dash-tab th:first-child{width:auto}
+html.dark .dash-tab th,html.dark .dash-tab td{overflow-wrap:normal}
+
+/* The newly merged scorecard uses its own light surfaces; map those only in dark mode. */
+html.dark .sc-grid>details{background:var(--paper);color:var(--ink);border-color:var(--line)}
+html.dark .sc-grid strong{color:var(--green)}
+html.dark .sc-grid small{color:var(--muted)}

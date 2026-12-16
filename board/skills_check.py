@@ -55,8 +55,12 @@ def local_skills_status() -> dict[str, dict[str, Any]]:
     roots = _roots()
     cache = roots[CLAUDE][0].parent / "plugins" / "cache"
     plugins = sorted(p for p in cache.glob("*/*/*") if p.is_dir() or p.is_symlink())
-    if os.getenv("BOARD_CORE_PLUGIN"):
-        plugins.extend(cloud.plugin_dirs())
+    pinned: dict[Path, str] = {}
+    for plugin_name, meta in cloud.SKILL_PLUGINS.items():
+        if os.getenv(meta["env"]):
+            for folder in cloud.plugin_dirs(plugin_name):
+                pinned[folder] = plugin_name
+                plugins.append(folder)
     roots[CLAUDE].extend(p / "skills" for p in plugins)
     result = {}
     for engine, folders in roots.items():
@@ -72,7 +76,12 @@ def local_skills_status() -> dict[str, dict[str, Any]]:
                     if entry.is_dir() or entry.is_symlink():
                         if (entry / "SKILL.md").is_file():
                             if folder.parent in plugins:
-                                plugin = folder.parent.parent.name if cache in folder.parents else "core"
+                                if folder.parent in pinned:
+                                    plugin = pinned[folder.parent]
+                                elif cache in folder.parents:
+                                    plugin = folder.parent.parent.name
+                                else:
+                                    plugin = "core"
                                 names.add(f"{plugin}:{entry.name}")
                             else:
                                 names.add(entry.name)
@@ -95,7 +104,8 @@ def cloud_skills_status(t: dict[str, Any]) -> dict[str, Any]:
     reason = cloud.check_options(t.get("cloudEnv"), requested, provider) if requested else ""
     check = cloud.skill_check(t) if requested and not reason and provider == CLAUDE else None
     if check and not check["expect"]:
-        reason = f"Missing local reference for {check['skill']} (BOARD_CORE_PLUGIN)"
+        env_var = cloud.plugin_env(str(check["skill"]).split(":", 1)[0])
+        reason = f"Missing local reference for {check['skill']} ({env_var})"
     return {"provider": provider, "source": source, "environment": cloud.env_id(t), "requested": requested,
             "ok": not reason, "verifiable": bool(check and check["expect"]), "check": check,
             "reason": reason or ("Remote skill inventory and tool receipts unavailable" if provider != CLAUDE else "")}

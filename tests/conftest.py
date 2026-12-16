@@ -10,6 +10,7 @@ import tempfile
 
 os.environ.setdefault("BOARD_POLICY", "strict")
 _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
+_SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
 os.environ["BOARD_SETTINGS"] = str(_NONE / "board-settings.json")
 os.environ["BOARD_AUTHORITY"] = str(_NONE / "authority.md")
 
@@ -28,6 +29,34 @@ _BOARDS: dict[str, dict] = {}
 
 def _board_modules() -> dict:
     return {k: m for k, m in sys.modules.items() if k == "board" or k.startswith("board.")}
+
+
+_SLOW_FILE_RANK = {
+    name: idx for idx, name in enumerate((
+        "test_followups_http.py",
+        "test_policy_hook.py",
+        "test_restart_keeps_timers.py",
+        "test_status_and_routing.py",
+        "test_decision_engine.py",
+        "test_reattach_offset.py",
+        "test_selfupdate_canary_wave4a.py",
+        "test_idle_working_rows.py",
+        "test_screen_card_fits.py",
+        "test_continuity_runner_process.py",
+        "test_review_gate.py",
+        "test_queue_delivery.py",
+        "test_codex_gate.py",
+        "test_live_saves_coalesce.py",
+        "test_review_conversation.py",
+        "test_signals_telemetry_review_wave5b.py",
+    ))
+}
+
+
+def pytest_collection_modifyitems(items):
+    # Preserve intra-file order (Timsort is stable) while scheduling heavy files first.
+    fallback = len(_SLOW_FILE_RANK)
+    items.sort(key=lambda item: _SLOW_FILE_RANK.get(item.path.name, fallback))
 
 
 @pytest.hookimpl(wrapper=True)
@@ -63,6 +92,29 @@ def _own_board(request):
                 del sys.modules[k]
         sys.modules.update(mods)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _own_snapshot(request):
+    # Legacy scenario suites reset their in-memory dictionaries and reuse IDs
+    # such as m0 in each test. Clear their previous real snapshot between cases:
+    # an earlier test's finished history must not become the next case's input.
+    # Use the real store's supported clear operation, not a bypass of its guard.
+    # Use the suite's actual store reference: some suites import other test
+    # helpers while collecting, which can replace the sys.modules snapshot.
+    store = getattr(request.module, "store", None)
+    if callable(getattr(store, "board_store", None)):
+        config = store.config
+        path = config.STATE_FILE.with_name("board.db")
+        if path.exists():
+            assert path.resolve().is_relative_to(_SYSTEM_TEMP), "test data must be temporary"
+            # Retire any snapshot captured by the previous case before waiting
+            # for the same disk mutex used by the real asynchronous writer.
+            with store.lock:
+                store._save_generation += 1
+                store._dirty.clear()
+            with store._disk:
+                store.board_store().write_state({"threads": {}, "messages": [], "permissions": []})
 
 
 # Nothing a test does may end the test process: an os._exit, a signal to itself or a kill of its own process id would

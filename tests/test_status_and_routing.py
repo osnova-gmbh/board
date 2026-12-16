@@ -40,12 +40,14 @@ def wait_for(cond, secs=5.0):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        wait_for(lambda: not decisions._engine_busy, secs=2.0)
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
+        store.flush()  # checkpoint the scenario reset after earlier decision threads settle
         store.procs.clear()
         decisions._engine_busy.clear()
-        if store.DECISIONS_LOG.exists():
-            store.DECISIONS_LOG.unlink()
+        with store._dec_lock:
+            store.DECISIONS_LOG.unlink(missing_ok=True)
         self.started, self.engine_calls, self.reply = [], [], ASK
         runs.start_run = lambda tid, msg: self.started.append(msg)
         self.gate = threading.Event()
@@ -330,6 +332,35 @@ class OneAcceptButton(Base):
         self.assertNotIn("Accept as done", labels)
         self.assertIn("Push the fix", labels)
 
+    def test_complete_rejected_for_skipped_live_trial_even_after_prior_nudge(self):
+        t = store.state["threads"]["T1"]
+        answer = DONE_ANSWER + "\nNeither merging nor a live queue trial was required, so the ownership refusal requires no further work here."
+        m = self.msg(answer=answer)
+        store.log_decision({"thread": "T1", "decision": "continue", "unparked": True})
+        decisions.apply_decision("T1", t, m, textrules.parse_summary(answer),
+                                 textrules.parse_decision("DECISION: complete\nREASON: goal reached"), store.now())
+        self.assertFalse(t.get("complete", False))
+        self.assertEqual(t["lastDecision"]["kind"], "continue")
+        self.assertIn("Execute the live end-to-end verification", store.state["messages"][-1]["text"])
+
+    def test_complete_rejected_for_only_fake_request_tests(self):
+        t = store.state["threads"]["T1"]
+        answer = DONE_ANSWER + "\nThe new tests only use FakeRequest and stubbed handlers."
+        m = self.msg(answer=answer)
+        decisions.apply_decision("T1", t, m, textrules.parse_summary(answer),
+                                 textrules.parse_decision("DECISION: complete\nREASON: goal reached"), store.now())
+        self.assertFalse(t.get("complete", False))
+        self.assertEqual(t["lastDecision"]["kind"], "continue")
+        self.assertIn("SQLite database", store.state["messages"][-1]["text"])
+
+    def test_late_summary_with_missing_trial_withdraws_complete_and_continues(self):
+        t = store.state["threads"]["T1"]
+        m = self.msg(answer=DONE_ANSWER, summary="Live queue trial was skipped.")
+        t.update(complete=True, run="idle", status="need")
+        summaries.uncomplete_if_open(m)
+        self.assertFalse(t["complete"])
+        self.assertIn("Run the live behavioral verification", store.state["messages"][-1]["text"])
+
     def test_close_label(self):
         for lb in ("Accept as done", "close thread", "Move to done.", "Mark as done"):
             self.assertTrue(status.close_label({"label": lb}), lb)
@@ -339,8 +370,14 @@ class OneAcceptButton(Base):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
+    def _agent(self):
+        return ""
+
     def __init__(self, path, body, token=True):
-        raw = json.dumps(body).encode()
+        raw = json.dumps({"via": "typed", **body}).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
                         "Host": f"127.0.0.1:{config.PORT}", **({"Cookie": f"{web.COOKIE}={config.SESSION}"} if token else {})}

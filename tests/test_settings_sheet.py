@@ -1,0 +1,321 @@
+"""Settings behavior through real persistence, ledger files and routing calls."""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+
+_TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-settings-sheet-test-"))
+os.environ["BOARD_DATA"] = str(_TMP)
+os.environ.setdefault("BOARD_POLICY", "strict")
+for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
+    del sys.modules[_name]
+from board import agents, config, policy, reviewgate, reviews, runs, runsettings, store, usage
+assert config.DATA == _TMP, "tests must never touch the real data folder"
+
+
+def test_settings_persist_validate_and_preserve(tmp_path, monkeypatch):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"unrelated": {"keep": True}, "merge_queue": "trunk"}))
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    assert runsettings.save("local_runs_max", 7) == ""
+    assert runsettings.save("merge_queue.repos", {"osnova-gmbh/board": "auto"}) == ""
+    data = json.loads(path.read_text())
+    assert data["unrelated"] == {"keep": True}
+    assert data["merge_queue"] == {"default": "trunk", "repos": {"osnova-gmbh/board": "auto"}}
+    before = path.read_text()
+    assert runsettings.save("review_routing.matrix", {"codex": "codex"})
+    assert runsettings.save("local_runs_max", -1)
+    assert runsettings.save("local_runs_max", float("nan"))
+    assert runsettings.save("continuity.cost_caps_usd.pi.per_day", float("inf"))
+    assert runsettings.save("vision_order", ["pi"])
+    assert runsettings.save("merge_queue.repos", {"invalid": "direct"})
+    assert path.read_text() == before
+    path.write_text("{broken")
+    assert runsettings.save("local_runs_max", 8)
+    assert path.read_text() == "{broken"
+
+
+def test_model_and_review_tiers_apply(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    assert runsettings.save("models.small", "claude-sonnet-5-5") == ""
+    assert runsettings.save("models.large", "claude-opus-5-5") == ""
+    assert runsettings.save("antigravity_model_large", "gemini-4-neon-high") == ""
+    assert agents.claude_model("T1", {"size": "small"}) == "claude-sonnet-5-5"
+    assert agents.claude_model("T1", {"size": "large"}) == "claude-opus-5-5"
+    assert config.agy_model({"size": "large"}) == "gemini-4-neon-high"
+    small = {"size": "small", "engine": "codex", "model": "gpt-6.1-sol", "effort": "medium"}
+    assert reviewgate.tier("claude", t=small) == {"model": "claude-sonnet-5-5", "effort": "medium"}
+    assert reviewgate.tier("codex", t={"engine": "claude", "size": "small"})["model"] == "gpt-6.1-sol"
+    assert reviewgate.tier("codex", t={"engine": "claude", "size": "large"})["model"] == "gpt-6.3-astra"
+    assert reviewgate.tier("codex", t={"engine": "claude", "size": "small", "model": "opus"})["model"] == "gpt-6.3-astra"
+    assert reviewgate.tier("claude", t={"engine": "codex", "size": "large", "model": "gpt-6.1-sol"})["model"] == "claude-sonnet-5-5"
+    assert agents.read_only({"kind": "review", "engine": "antigravity"})
+
+
+def test_live_local_count_uses_registered_processes(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(store, "state", {"threads": {"T1": {}, "T2": {"cloud": True}, "ORCH": {}}})
+    monkeypatch.setattr(runs, "_reserved", set())
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as process:
+        monkeypatch.setattr(store, "procs", {"T1": process, "T2": process, "ORCH": process})
+        assert runsettings.describe()["local_running"] == 1
+        store.procs.pop("T1")
+        assert runsettings.describe()["local_running"] == 0
+        process.stdin.close()
+
+
+def test_ledger_summary_counts_conversation_deltas(tmp_path, monkeypatch):
+    ledger = tmp_path / "usage.jsonl"
+    rows = [
+        {"ev": "start", "run": "1", "thread": "T1", "engine": "claude", "at": 1},
+        {"ev": "end", "run": "1", "tokens": 100, "cum": True, "spend": 0.1},
+        {"ev": "start", "run": "2", "thread": "T1", "engine": "claude", "at": 2},
+        {"ev": "end", "run": "2", "tokens": 150, "cum": True, "spend": 0.2},
+        {"ev": "start", "run": "3", "thread": "T2", "engine": "codex", "at": 3},
+    ]
+    ledger.write_text("\n".join(json.dumps(r) for r in rows))
+    monkeypatch.setattr(usage, "LEDGER", ledger)
+    result = {r["engine"]: r for r in usage.summary()["engines"]}
+    assert result["claude"]["tokens"] == 150
+    assert result["claude"]["estimated_spend"] == 0.3
+    assert result["codex"]["measured_runs"] == 0
+    assert result["codex"]["spend_runs"] == 0
+
+
+def test_auto_matrix_and_subscription_first_failover(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    # Only the readiness boundary is controlled; routing and fallback execute their real functions.
+    available = {"codex", "claude", "antigravity", "pi"}
+    monkeypatch.setattr(reviews, "review_ready", lambda e: e in available)
+    choices = {reviews.reviewer_engine({"id": f"T{i}", "engine": "codex"}) for i in range(10)}
+    assert choices == {"claude", "antigravity"}
+    assert reviews.review_candidates("claude")[-1] == "pi"
+    assert runsettings.save("review_routing.mode", "matrix") == ""
+    assert runsettings.save("review_routing.matrix", {"codex": "claude"}) == ""
+    work = {"id": "T1", "engine": "codex", "size": "small"}
+    assert reviews.reviewer_engine(work) == "claude"
+    assert reviews.reviewer_engine(work, visual=True) == "antigravity"
+    available.remove("claude")
+    assert reviews.reviewer_engine(work) == "antigravity"
+    available.remove("antigravity")
+    assert reviews.reviewer_engine(work) == "codex"
+    available.remove("codex")
+    assert reviews.reviewer_engine(work) == "pi"
+    assert reviews.review_candidates("codex", visual=True) == []
+
+
+def test_protected_paths_use_enforcement_matcher():
+    rules, problems = policy.never_parse([{"glob": "**/.env*", "match": ["/repo/.env.local"], "not_match": ["/repo/src/app.py"]}])
+    assert not problems
+    assert policy._nt_covers(rules[0], "/repo/.env.local")
+    assert not policy._nt_covers(rules[0], "/repo/src/app.py")
+
+
+def test_effective_defaults_match_runtime(tmp_path, monkeypatch):
+    from board import selfupdate
+    path = tmp_path / "settings.json"
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    path.write_text('{"ci_watch": false}')
+    def shown(key):
+        return next(i["value"] for g in runsettings.describe()["groups"] for i in g["items"] if i["key"] == key)
+    assert shown("agents") == agents.threads_engine() == "codex"
+    monkeypatch.setenv("BOARD_SELF_UPDATE", "1")
+    assert shown("self_update.mode") == "auto" and selfupdate.enabled()
+    assert runsettings.save("self_update.mode", "manual") == ""
+    assert shown("self_update.mode") == "manual" and not selfupdate.enabled()
+    assert runsettings.save("self_update.mode", "auto") == ""
+    monkeypatch.setenv("BOARD_SELF_UPDATE", "0")
+    assert shown("self_update.mode") == "off" and not selfupdate.enabled()
+
+
+def test_paid_caps_block_real_dispatch_and_driver_before_launch(tmp_path, monkeypatch):
+    import time
+    from board import continuity
+    from board.engines import pi
+    from board.engines.base import RunContext
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"continuity": {"cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(usage, "LEDGER", tmp_path / "usage.jsonl")
+    t = {"id": "T1", "engine": "pi", "cwd": str(tmp_path), "run": "idle"}
+    msg = {"id": "m1", "thread": "T1", "text": "work", "state": "queued"}
+    monkeypatch.setattr(store, "state", {"threads": {"T1": t}, "messages": [msg]})
+    # Isolate only UI broadcasting; admission, disk ledger and driver execute real code.
+    monkeypatch.setattr(store, "save_and_push", lambda: None)
+    usage.LEDGER.write_text(json.dumps({"ev": "start", "run": "r1", "thread": "T1", "engine": "pi", "cost": 5, "at": time.time()}) + "\n")
+    runs.start_run("T1", msg)
+    assert msg["state"] == "failed" and "per thread" in msg["answer"]
+    assert not (tmp_path / "runs").exists()
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as process:
+        monkeypatch.setattr(store, "procs", {"T1": process})
+        monkeypatch.setattr(store, "log_decision", lambda _: None)
+        t.update(run="running", pid=process.pid)
+        queued = {"id": "m2", "thread": "T1", "text": "next", "state": "queued"}
+        runs.start_run("T1", queued)
+        assert queued["state"] == "queued" and t["run"] == "running"
+        process.stdin.close()
+    t.update(run="idle")
+    import pytest
+    with pytest.raises(RuntimeError, match="per thread"):
+        pi.ENGINE.plan_run(RunContext("T1", t, msg, "blocked", "work"))
+    assert "cost cap" in pi.ENGINE.ask("decide", str(tmp_path), summary_thread="T1")[1]["error"]
+    assert continuity.over_cap("codex", "T1") == ""  # subscription estimates do not enforce paid caps
+    # One-shot spend contributes to the same rolling day cap without inflating thread-run counts.
+    usage.record_call("decider", {"engine": "pi", "model": "deepseek", "effort": "low", "cost_usd": 15})
+    assert "per day" in continuity.over_cap("pi", "T9")
+    paid = next(r for r in usage.summary()["engines"] if r["engine"] == "pi")
+    assert paid["estimated_spend"] == 20 and paid["measured_calls"] == 1
+    assert not reviews.review_ready("pi")
+    assert len(usage.load()[0]) == 1
+    assert runsettings.save("continuity.cost_caps_usd.pi.per_day", 30) == ""
+    assert continuity.over_cap("pi", "T9") == ""
+    usage.LEDGER.write_text(json.dumps({"ev": "start", "run": "r2", "thread": "R1", "budget_thread": "T1", "engine": "pi", "cost": 5, "at": time.time()}) + "\n")
+    assert "per thread" in continuity.over_cap("pi", "T1")
+
+
+def test_paid_helper_records_one_invocation_and_enforces_its_cost(tmp_path, monkeypatch):
+    from board import continuity, tokenstats
+    from board.engines import pi
+
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"continuity": {"cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
+    monkeypatch.setattr(config, "SETTINGS_FILE", settings)
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(usage, "LEDGER", tmp_path / "usage.jsonl")
+    marker = tmp_path / "provider-starts"
+    event = {"type": "message_end", "message": {"role": "assistant", "model": "deepseek",
+             "content": [{"type": "text", "text": "ok"}],
+             "usage": {"input": 2, "output": 1, "cost": {"total": 5}}}}
+    cli = tmp_path / "provider.py"
+    cli.write_text("from pathlib import Path\n"
+                   f"with Path({str(marker)!r}).open('a') as f: f.write('started\\n')\n"
+                   f"print({json.dumps(event)!r})\n")
+    # Only the provider command is substituted; launch, parsing, ledger and caps are real.
+    monkeypatch.setattr(config, "pi_command", lambda: [sys.executable, str(cli)])
+    answer, info = pi.ENGINE.ask("summarize", str(tmp_path), model="deepseek", summary_thread="Tpaid")
+    assert answer == "ok" and info["cost_usd"] == 5
+    calls = usage.calls()
+    assert len(calls) == 1
+    assert len(tokenstats._ledger()[2]) == 1
+    assert usage.paid_calls()[0]["callId"] == calls[0]["callId"]
+    # Re-observing the same call's cost cannot double its contribution to a cap.
+    usage.record_call_cost(calls[0]["callId"], 5, "pi", "Tpaid")
+    measured = next(r for r in usage.summary()["engines"] if r["engine"] == "pi")
+    assert measured["estimated_spend"] == 5 and measured["measured_calls"] == 1
+    assert "per thread" in continuity.over_cap("pi", "Tpaid")
+    answer, info = pi.ENGINE.ask("again", str(tmp_path), summary_thread="Tpaid")
+    assert answer == "" and "cost cap" in info["error"]
+    assert marker.read_text() == "started\n"
+
+
+def test_runsettings_describe_does_not_block_on_store_lock(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setattr(config, "SETTINGS_FILE", tmp_path / "settings.json")
+    monkeypatch.setattr(store, "state", {"threads": {"T1": {}, "T2": {"cloud": True}}})
+    monkeypatch.setattr(runs, "_reserved", set())
+    monkeypatch.setattr(store, "procs", {"T1": type("P", (), {"pid": 1})()})
+    with store.lock:
+        runs.refresh_local_running()
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold_lock():
+        with store.lock:
+            entered.set()
+            release.wait(5.0)
+
+    holder = threading.Thread(target=hold_lock, daemon=True)
+    holder.start()
+    assert entered.wait(2.0)
+    try:
+        t0 = time.perf_counter()
+        desc = runsettings.describe()
+        elapsed = time.perf_counter() - t0
+        assert elapsed < 0.5
+        assert desc["local_running"] == 1
+    finally:
+        release.set()
+        holder.join(timeout=2.0)
+
+
+def test_usage_summary_cache_incremental_and_reset(tmp_path, monkeypatch):
+    ledger = tmp_path / "usage.jsonl"
+    monkeypatch.setattr(usage, "LEDGER", ledger)
+    rows = [
+        {"ev": "start", "run": "r1", "thread": "T1", "engine": "claude", "at": 1},
+        {"ev": "end", "run": "r1", "tokens": 100, "cum": True, "spend": 0.1},
+        {"ev": "call", "callId": "c1", "kind": "decider", "engine": "pi", "cost": 0.25, "at": 2},
+    ]
+    # Write without trailing newline to ensure trailing-line handling works.
+    ledger.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    first = {r["engine"]: r for r in usage.summary()["engines"]}
+    assert first["claude"]["tokens"] == 100
+    assert first["pi"]["estimated_spend"] == 0.25
+
+    # Cache hit on unchanged file returns identical result without reading disk.
+    with monkeypatch.context() as m:
+        m.setattr(usage, "_build_summary", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should hit cache")))
+        second = {r["engine"]: r for r in usage.summary()["engines"]}
+        assert second == first
+
+    # Incremental append updates summary with new run + paid call.
+    with ledger.open("a", encoding="utf-8") as f:
+        f.write("\n" + json.dumps({"ev": "start", "run": "r2", "thread": "T2", "engine": "codex", "at": 3}) + "\n")
+        f.write(json.dumps({"ev": "end", "run": "r2", "tokens": 220}) + "\n")
+    third = {r["engine"]: r for r in usage.summary()["engines"]}
+    assert third["codex"]["runs"] == 1
+    assert third["codex"]["tokens"] == 220
+    assert third["claude"]["tokens"] == 100
+
+    # Truncation/rewrite resets cache cleanly.
+    ledger.write_text(json.dumps({"ev": "start", "run": "r3", "thread": "T3", "engine": "antigravity", "at": 4}) + "\n",
+                      encoding="utf-8")
+    fourth = {r["engine"]: r for r in usage.summary()["engines"]}
+    assert fourth["claude"]["runs"] == 0
+    assert fourth["codex"]["runs"] == 0
+    assert fourth["antigravity"]["runs"] == 1
+
+
+def test_primary_engine_syncs_continuity_order_and_exposes_default_where(tmp_path, monkeypatch):
+    from board import continuity
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({
+        "agents": "codex",
+        "continuity": {
+            "enabled": True,
+            "order": {
+                "work": ["claude", "codex", "antigravity", "pi"],
+                "orch": ["claude", "codex"],
+                "decider": ["codex", "claude", "pi"],
+                "review": ["claude", "codex", "antigravity"],
+                "probe": ["claude", "codex"],
+            },
+        },
+    }), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+
+    # Switching Primary engine to antigravity puts antigravity first in work failover order.
+    assert runsettings.save("agents", "antigravity") == ""
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["agents"] == "antigravity"
+    assert saved["continuity"]["order"]["work"] == ["antigravity", "claude", "codex", "pi"]
+    assert continuity.order("work")[0] == "antigravity"
+
+    # Switching Primary engine to claude also promotes claude in own-runs orders.
+    assert runsettings.save("agents", "claude") == ""
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["continuity"]["order"]["work"][0] == "claude"
+    assert saved["continuity"]["order"]["decider"][0] == "claude"
+
+    # Direct edit of continuity.order.work is exposed in describe() and persists.
+    assert runsettings.save("continuity.order.work", ["antigravity", "codex", "claude", "pi"]) == ""
+    desc = runsettings.describe()
+    by_key = {it["key"]: it for g in desc["groups"] for it in g["items"]}
+    assert by_key["continuity.order.work"]["value"] == ["antigravity", "codex", "claude", "pi"]
+    assert by_key["default_where"]["value"] == "cloud"

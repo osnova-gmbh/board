@@ -6,6 +6,7 @@ import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -14,6 +15,8 @@ TMP = pathlib.Path(TEMP.name)
 os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tests"))
+from fixtures.continuity.stand_in import make_python_cli
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import cloud, config, runs, store
@@ -24,6 +27,57 @@ import antigravity_cloud_runner as relay
 assert config.DATA == TMP / "data"
 SID = "019f0000-0000-7000-8000-000000000003"
 ALIAS = "019f0000-0000-7000-8000-000000000004"
+
+
+class CliSupport(unittest.TestCase):
+    def probe(self, version=("1.5.30", ""), help_=("", "--remote-agent"), acp=("", "--stdio"), returncode=0):
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
+        receipt = folder / "calls.jsonl"
+        script = folder / "cli.py"
+        outputs = {"--version": version, "--help": help_, "acp --help": acp}
+        script.write_text(f"""import json,sys
+with open({str(receipt)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+out, err = {outputs!r}[" ".join(sys.argv[1:])]
+print(out)
+print(err, file=sys.stderr)
+raise SystemExit({returncode})
+""", encoding="utf-8")
+        executable = make_python_cli(folder / "bin", script, name="agy")
+        antigravity_cloud._supports.cache_clear()
+        self.addCleanup(antigravity_cloud._supports.cache_clear)
+        supported = antigravity_cloud._supports(executable, 0.0)
+        self.assertEqual([json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()],
+                         [["--version"], ["--help"], ["acp", "--help"]])
+        return supported
+
+    def test_windows_help_on_stderr_with_version_on_stdout(self):
+        self.assertTrue(self.probe())
+
+    def test_all_probes_accept_either_output_stream(self):
+        for stderr in (False, True):
+            with self.subTest(stderr=stderr):
+                def output(text, stderr=stderr):
+                    return ("", text) if stderr else (text, "")
+                self.assertTrue(self.probe(version=output("1.5.30"),
+                                           help_=output("--remote-agent"), acp=output("--stdio")))
+
+    def test_missing_flags_are_rejected(self):
+        for stream in ("stdout", "stderr"):
+            output = ("usage", "") if stream == "stdout" else ("", "usage")
+            with self.subTest(stream=stream, flag="--remote-agent"):
+                self.assertFalse(self.probe(help_=output))
+            with self.subTest(stream=stream, flag="--stdio"):
+                self.assertFalse(self.probe(acp=output))
+
+    def test_old_or_missing_version_is_rejected(self):
+        for version in ("1.5.29", "1.4.99", "unknown", ""):
+            for stderr in (False, True):
+                with self.subTest(version=version, stderr=stderr):
+                    self.assertFalse(self.probe(version=("", version) if stderr else (version, "")))
+
+    def test_failed_help_is_rejected_even_with_required_flags(self):
+        self.assertFalse(self.probe(returncode=1))
 
 
 class Placement(unittest.TestCase):
@@ -74,7 +128,7 @@ class Placement(unittest.TestCase):
 
 class NativeBootstrap(unittest.TestCase):
     def setUp(self):
-        self.folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
         self.cfg = {"agy": "agy", "cwd": str(self.folder), "text": "actual task must never reach the terminal",
                     "stop_file": str(self.folder / "stop")}
 
@@ -138,20 +192,25 @@ class NativeBootstrap(unittest.TestCase):
 
 class StructuredTurns(unittest.TestCase):
     def setUp(self):
-        self.folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
         self.cfg = {"agy": "agy", "cwd": str(self.folder), "session": SID, "environment": "", "effort": "low",
                     "model": "gemini-4-neon-low", "text": "Unicode 雲\n" * 4000, "read_only": True,
                     "stop_file": str(self.folder / "stop")}
         self.events = []
 
-    def fake(self, mode="ok"):
+    def fake(self, mode: str = "ok", chunks: list[str] | None = None) -> tuple[pathlib.Path, pathlib.Path]:
         script = self.folder / "acp.py"
         receipt = self.folder / "requests.jsonl"
+        out_chunks = ["NEW ", "ANSWER 雲"] if chunks is None else list(chunks)
         script.write_text(f'''import json,os,sys
+with open({str(self.folder / 'launches.jsonl')!r}, "a", encoding="utf-8") as launches:
+    launches.write(json.dumps(sys.argv[1:]) + "\\n")
+assert sys.argv[1:3] == ["acp", "--stdio"], sys.argv
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stdin.reconfigure(encoding="utf-8",newline="")
 receipt={str(receipt)!r}
 mode={mode!r}
+out_chunks={out_chunks!r}
 def send(value):
     print(json.dumps({{"jsonrpc":"2.0",**value}},ensure_ascii=False),flush=True)
 def update(kind,text):
@@ -175,11 +234,12 @@ for line in sys.stdin:
             send({{"id":1000,"method":"session/request_permission","params":{{"options":[{{"optionId":"yes","kind":"allow_once"}},{{"optionId":"no","kind":"reject_once"}}]}}}})
         elif mode=="fail":
             send({{"id":pending,"error":{{"code":-1,"message":"cloud unavailable"}}}})
+        elif mode=="stop":
+            update("agent_message_chunk",out_chunks[0])
         else:
-            update("agent_message_chunk","NEW ")
-            if mode!="stop":
-                update("agent_message_chunk","ANSWER 雲")
-                send({{"id":pending,"result":{{"stopReason":"end_turn","usage":{{"inputTokens":7,"outputTokens":3}}}}}})
+            for chunk in out_chunks:
+                update("agent_message_chunk",chunk)
+            send({{"id":pending,"result":{{"stopReason":"end_turn","usage":{{"inputTokens":7,"outputTokens":3}}}}}})
     elif method=="session/cancel":
         send({{"id":pending,"result":{{"stopReason":"cancelled"}}}})
     elif r.get("id")==1000:
@@ -187,27 +247,47 @@ for line in sys.stdin:
 ''', encoding="utf-8")
         return script, receipt
 
-    def run_fake(self, mode="ok", on_emit=None):
-        script, receipt = self.fake(mode)
-        start = subprocess.Popen
-
-        def launch(args, **kw):
-            self.assertEqual(args[1:3], ["acp", "--stdio"])
-            return start([sys.executable, "-I", str(script)], **kw)
-
-        def emit(event):
-            self.events.append(event)
-            if on_emit:
-                on_emit(event)
-
-        with mock.patch.object(relay.subprocess, "Popen", side_effect=launch) as launched, \
-                mock.patch.object(relay, "emit", side_effect=emit), mock.patch.object(relay, "bootstrap") as bootstrap:
+    def run_fake(
+        self,
+        mode: str = "ok",
+        on_emit: object = None,
+        chunks: list[str] | None = None,
+    ) -> tuple[int, list[dict[str, object]]]:
+        script, receipt = self.fake(mode, chunks=chunks)
+        launches = self.folder / "launches.jsonl"
+        before = len(launches.read_text(encoding="utf-8").splitlines()) if launches.exists() else 0
+        self.cfg["agy"] = make_python_cli(self.folder / "bin", script, name="agy")
+        config_path = self.folder / "runner.json"
+        config_path.write_text(json.dumps(self.cfg), encoding="utf-8")
+        lines = queue.Queue()
+        with (self.folder / "runner-errors.log").open("w", encoding="utf-8") as errors, subprocess.Popen(
+                [sys.executable, "-I", str(HERE / "antigravity_cloud_runner.py"), str(config_path)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8") as proc:
+            def read():
+                for line in proc.stdout:
+                    lines.put(line)
+                lines.put(None)
+            reader = threading.Thread(target=read)
+            reader.start()
             try:
-                result = relay.run(self.cfg)
+                while True:
+                    line = lines.get(timeout=60)
+                    if line is None:
+                        break
+                    event = json.loads(line)
+                    self.events.append(event)
+                    if callable(on_emit):
+                        on_emit(event)
+                result = proc.wait(timeout=10)
             finally:
-                bootstrap.assert_not_called()
-                self.assertEqual(launched.call_count, 1)
-        requests = [json.loads(s) for s in receipt.read_text(encoding="utf-8").splitlines()]
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                reader.join(timeout=5)
+                self.assertFalse(reader.is_alive(), "runner output reader leaked")
+                proc.stdout.close()
+        self.assertEqual(len(launches.read_text(encoding="utf-8").splitlines()), before + 1)
+        requests = [json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()]
         return result, requests
 
     def test_exact_input_and_subscription_auth_with_history_excluded_from_the_final_answer(self):
@@ -234,15 +314,114 @@ for line in sys.stdin:
         self.assertFalse(any(e.get("type") == "result" for e in self.events))
 
     def test_permission_requests_are_declined_instead_of_autoapproved(self):
-        with self.assertRaisesRegex(RuntimeError, "requested permission"):
-            self.run_fake("deny")
+        result, _ = self.run_fake("deny")
+        self.assertEqual(result, 1)
+        self.assertIn("requested permission", self.events[-1]["result"])
         receipt = [json.loads(s) for s in (self.folder / "requests.jsonl").read_text().splitlines()]
         reply = next(r for r in receipt if r.get("id") == 1000)
         self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "no"})
 
     def test_a_submission_error_never_retries_or_changes_to_local_execution(self):
-        with self.assertRaisesRegex(RuntimeError, "cloud unavailable"):
-            self.run_fake("fail")
+        result, requests = self.run_fake("fail")
+        self.assertEqual(result, 1)
+        self.assertIn("cloud unavailable", self.events[-1]["result"])
+        self.assertEqual(sum(r.get("method") == "session/prompt" for r in requests), 1)
+
+    def test_acp_individual_quota_chunks_trigger_cloud_failover_with_is_error_false(self) -> None:
+        from board import agents, continuity, decisions, ownbranches, summaries
+        from board.engines import codex_cloud
+
+        fixtures_dir = HERE / "tests" / "fixtures" / "continuity"
+        standalone = json.loads((fixtures_dir / "antigravity-limit-individual.json").read_text(encoding="utf-8"))["text"]
+        trailing = json.loads((fixtures_dir / "antigravity-limit-individual-trailing.json").read_text(encoding="utf-8"))["text"]
+        self.assertGreater(len(trailing), continuity.MAX_TEXT)
+        banner_idx = trailing.index("\n\u26a0")
+        cases: list[tuple[str, list[str], str]] = [
+            ("standalone", [standalone], standalone),
+            ("trailing-beyond-max-text", [trailing[:banner_idx], trailing[banner_idx:]], trailing),
+        ]
+        for idx, (label, chunks, expected_text) in enumerate(cases):
+            with self.subTest(case=label):
+                self.events.clear()
+                rc, _ = self.run_fake(chunks=chunks)
+                self.assertEqual(rc, 0)
+                result_ev = next(e for e in self.events if e.get("type") == "result")
+                self.assertFalse(result_ev["is_error"])
+                self.assertEqual(result_ev["result"], expected_text)
+                lines = [json.dumps(e, ensure_ascii=False) for e in self.events]
+                tid = f"TA{idx}"
+                store.state["threads"], store.state["messages"], store.state["accounts"] = {}, [], {}
+                t = {
+                    "title": "Antigravity ACP failover", "goal": "Continue work", "cwd": str(self.folder),
+                    "engine": "antigravity", "cloud": True, "cloudProvider": "antigravity",
+                    "cloudSid": SID, "cloudPick": "gemini-4-neon-low", "status": "working",
+                    "run": "running", "options": [],
+                }
+                store.state["threads"][tid] = t
+                msg = {
+                    "id": f"m{idx}", "thread": tid, "text": "Continue work",
+                    "at": store.now(), "state": "running", "startedAt": store.now(),
+                }
+                store.state["messages"].append(msg)
+                log = self.folder / f"{tid}-run.jsonl"
+                log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                t["log"] = str(log)
+                store.procs[tid] = object()
+                started: list[tuple[str, str]] = []
+                cont_cfg = {"enabled": True, "order": {"work": ["antigravity", "codex", "claude", "pi"]},
+                            "wait_minutes": 0, "return": "stay"}
+                with mock.patch.object(config, "setting", side_effect=lambda k, d=None, _c=cont_cfg: _c if k == "continuity" else d), \
+                        mock.patch.object(codex_cloud, "missing", return_value=""), \
+                        mock.patch.object(antigravity_cloud, "missing", return_value=""), \
+                        mock.patch.object(agents, "engine_missing", return_value=""), \
+                        mock.patch.object(ownbranches, "of", return_value=frozenset({"feat/agy-acp-quota"})), \
+                        mock.patch.object(decisions, "decide_next"), \
+                        mock.patch.object(summaries, "summarize"), \
+                        mock.patch.object(runs, "start_run", side_effect=lambda rt, m, _s=started: _s.append((rt, m["id"]))), \
+                        mock.patch.object(runs, "tail", return_value=iter(lines)):
+                    runs.read_run(tid, msg, 0, log)
+                self.assertTrue(t["cloud"])
+                self.assertEqual((t["engine"], t["cloudProvider"]), ("codex", "codex"))
+                self.assertNotIn("cloudSid", t)
+                self.assertNotIn("cloudPick", t)
+                self.assertTrue(continuity.is_out("antigravity"))
+                self.assertFalse(continuity.is_out("claude"))
+                self.assertEqual(t["movedFrom"]["branch"], "feat/agy-acp-quota")
+                self.assertTrue(t["movedFrom"]["cloud"])
+                self.assertEqual(started, [(tid, msg["id"])])
+        # With only paid pi left in continuity.order, the real ACP is_error=False quota stream holds instead of falling back
+        self.events.clear()
+        rc, _ = self.run_fake(chunks=[trailing[:banner_idx], trailing[banner_idx:]])
+        self.assertEqual(rc, 0)
+        lines = [json.dumps(e, ensure_ascii=False) for e in self.events]
+        store.state["threads"], store.state["messages"], store.state["accounts"] = {}, [], {}
+        t_hold = {
+            "title": "Antigravity ACP hold", "goal": "Wait for reset", "cwd": str(self.folder),
+            "engine": "antigravity", "cloud": True, "cloudProvider": "antigravity",
+            "cloudSid": SID, "status": "working", "run": "running", "options": [],
+        }
+        store.state["threads"]["TH"] = t_hold
+        msg_hold = {"id": "mh", "thread": "TH", "text": "Continue", "at": store.now(), "state": "running", "startedAt": store.now()}
+        store.state["messages"].append(msg_hold)
+        log_hold = self.folder / "TH-run.jsonl"
+        log_hold.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        t_hold["log"] = str(log_hold)
+        store.procs["TH"] = object()
+        started_hold: list[tuple[str, str]] = []
+        pi_only = {"enabled": True, "order": {"work": ["antigravity", "pi"]}, "wait_minutes": 0, "return": "stay"}
+        with mock.patch.object(config, "setting", side_effect=lambda k, d=None, _c=pi_only: _c if k == "continuity" else d), \
+                mock.patch.object(antigravity_cloud, "missing", return_value=""), \
+                mock.patch.object(agents, "engine_missing", return_value=""), \
+                mock.patch.object(decisions, "decide_next"), \
+                mock.patch.object(summaries, "summarize"), \
+                mock.patch.object(runs, "start_run", side_effect=lambda rt, m: started_hold.append((rt, m["id"]))), \
+                mock.patch.object(runs, "tail", return_value=iter(lines)):
+            runs.read_run("TH", msg_hold, 0, log_hold)
+        self.assertTrue(t_hold["cloud"])
+        self.assertEqual((t_hold["engine"], t_hold["cloudProvider"], t_hold["cloudSid"]), ("antigravity", "antigravity", SID))
+        self.assertIn("limit", t_hold)
+        self.assertTrue(continuity.is_out("antigravity"))
+        self.assertEqual(started_hold, [])
 
 
 if __name__ == "__main__":

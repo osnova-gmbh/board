@@ -1,0 +1,117 @@
+F                                                               [100%]
+=================================== FAILURES ===================================
+_ CloudMerge.test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base (change={'statusCheckRollup': [{'name': 'tests', 'conclusion': 'FAILURE'}]}) _
+
+self = <test_cloud_merge.CloudMerge testMethod=test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base>
+
+    def test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base(self):
+        original = dict(self.pr)
+        for change in ({"headRefName": "feat/other"}, {"headRefName": "main"}, {"isCrossRepository": True},
+                       {"headRefOid": self.base}, {"state": "CLOSED"}, {"baseRefName": "staging"},
+                       {"statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]},
+                       {"statusCheckRollup": [{"name": "tests", "status": "IN_PROGRESS"}]}, {"statusCheckRollup": []}):
+            with self.subTest(change=change):
+                self.pr = {**original, **change}
+                result = self.request_merge()
+>               self.assertFalse(result["ok"], result)
+E               AssertionError: True is not false : {'ok': True, 'reason': '', 'commit': 'f20407b97752cdc1dc237be53c77d23a7b6dfb87'}
+
+tests/test_cloud_merge.py:130: AssertionError
+_ CloudMerge.test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base (change={'statusCheckRollup': [{'name': 'tests', 'status': 'IN_PROGRESS'}]}) _
+
+self = <test_cloud_merge.CloudMerge testMethod=test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base>
+
+    def test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base(self):
+        original = dict(self.pr)
+        for change in ({"headRefName": "feat/other"}, {"headRefName": "main"}, {"isCrossRepository": True},
+                       {"headRefOid": self.base}, {"state": "CLOSED"}, {"baseRefName": "staging"},
+                       {"statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]},
+                       {"statusCheckRollup": [{"name": "tests", "status": "IN_PROGRESS"}]}, {"statusCheckRollup": []}):
+            with self.subTest(change=change):
+                self.pr = {**original, **change}
+                result = self.request_merge()
+>               self.assertFalse(result["ok"], result)
+E               AssertionError: True is not false : {'ok': True, 'reason': '', 'commit': 'f20407b97752cdc1dc237be53c77d23a7b6dfb87'}
+
+tests/test_cloud_merge.py:130: AssertionError
+_ CloudMerge.test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base (change={'statusCheckRollup': []}) _
+
+self = <test_cloud_merge.CloudMerge testMethod=test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base>
+
+    def test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base(self):
+        original = dict(self.pr)
+        for change in ({"headRefName": "feat/other"}, {"headRefName": "main"}, {"isCrossRepository": True},
+                       {"headRefOid": self.base}, {"state": "CLOSED"}, {"baseRefName": "staging"},
+                       {"statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]},
+                       {"statusCheckRollup": [{"name": "tests", "status": "IN_PROGRESS"}]}, {"statusCheckRollup": []}):
+            with self.subTest(change=change):
+                self.pr = {**original, **change}
+                result = self.request_merge()
+>               self.assertFalse(result["ok"], result)
+E               AssertionError: True is not false : {'ok': True, 'reason': '', 'commit': 'f20407b97752cdc1dc237be53c77d23a7b6dfb87'}
+
+tests/test_cloud_merge.py:130: AssertionError
+_ CloudMerge.test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base _
+
+self = <test_cloud_merge.CloudMerge testMethod=test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base>
+
+    def test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base(self):
+        original = dict(self.pr)
+        for change in ({"headRefName": "feat/other"}, {"headRefName": "main"}, {"isCrossRepository": True},
+                       {"headRefOid": self.base}, {"state": "CLOSED"}, {"baseRefName": "staging"},
+                       {"statusCheckRollup": [{"name": "tests", "conclusion": "FAILURE"}]},
+                       {"statusCheckRollup": [{"name": "tests", "status": "IN_PROGRESS"}]}, {"statusCheckRollup": []}):
+            with self.subTest(change=change):
+                self.pr = {**original, **change}
+                result = self.request_merge()
+                self.assertFalse(result["ok"], result)
+                self.assertTrue(result["reason"])
+                self.assertEqual(self.mutations, [])
+        self.pr = original
+        self.own.record("T8", "git switch -c feat/mine")
+        self.assertFalse(self.request_merge()["ok"])
+>       self.assertEqual(self.mutations, [])
+E       AssertionError: Lists differ: [['pr', 'merge', '12', '-R', 'osnova-gmbh/[370 chars]87']] != []
+E       
+E       First list contains 3 additional elements.
+E       First extra element 0:
+E       ['pr', 'merge', '12', '-R', 'osnova-gmbh/board', '--admin', '--merge', '--match-head-commit', 'f20407b97752cdc1dc237be53c77d23a7b6dfb87']
+E       
+E       + []
+E       - [['pr',
+E       -   'merge',
+E       -   '12',
+E       -   '-R',
+E       -   'osnova-gmbh/board',
+E       -   '--admin',
+E       -   '--merge',
+E       -   '--match-head-commit',
+E       -   'f20407b97752cdc1dc237be53c77d23a7b6dfb87'],
+E       -  ['pr',
+E       -   'merge',
+E       -   '12',
+E       -   '-R',
+E       -   'osnova-gmbh/board',
+E       -   '--admin',
+E       -   '--merge',
+E       -   '--match-head-commit',
+E       -   'f20407b97752cdc1dc237be53c77d23a7b6dfb87'],
+E       -  ['pr',
+E       -   'merge',
+E       -   '12',
+E       -   '-R',
+E       -   'osnova-gmbh/board',
+E       -   '--admin',
+E       -   '--merge',
+E       -   '--match-head-commit',
+E       -   'f20407b97752cdc1dc237be53c77d23a7b6dfb87']]
+
+tests/test_cloud_merge.py:136: AssertionError
+----------------------------- Captured stdout call -----------------------------
+uuuuuuuuu
+=========================== short test summary info ============================
+SUBFAILED(change={'statusCheckRollup': [{'name': 'tests', 'conclusion': 'FAILURE'}]}) tests/test_cloud_merge.py::CloudMerge::test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base
+SUBFAILED(change={'statusCheckRollup': [{'name': 'tests', 'status': 'IN_PROGRESS'}]}) tests/test_cloud_merge.py::CloudMerge::test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base
+SUBFAILED(change={'statusCheckRollup': []}) tests/test_cloud_merge.py::CloudMerge::test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base
+FAILED tests/test_cloud_merge.py::CloudMerge::test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base
+4 failed, 6 subtests passed in 2.89s

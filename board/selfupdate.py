@@ -3,6 +3,7 @@ A separate process watches a restarted release so startup crashes can be rolled 
 """
 from __future__ import annotations
 
+import copy
 import http.client
 import json
 import os
@@ -36,8 +37,18 @@ _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "cur
                       "busy": False}
 
 
+def mode() -> str:
+    """Effective mode, including the legacy environment opt-in/disable."""
+    override = os.environ.get("BOARD_SELF_UPDATE")
+    settings = config.setting("self_update", {})
+    mode = settings.get("mode") if isinstance(settings, dict) else None
+    if mode in ("off", "manual", "auto"):
+        return "off" if mode == "auto" and override == "0" else mode
+    return "auto" if override == "1" else "manual"
+
+
 def enabled() -> bool:
-    return os.environ.get("BOARD_SELF_UPDATE") == "1"
+    return mode() == "auto"
 
 
 def _git(*args: str, timeout: float = 60) -> tuple[int, str]:
@@ -392,7 +403,7 @@ def _probe(port: int, deadline: float) -> None:
 
 
 def _stop_canary(proc: subprocess.Popen[bytes]) -> None:
-    if os.name == "nt":
+    if sys.platform == "win32":
         with suppress(OSError, subprocess.SubprocessError):
             subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=5)
     else:
@@ -414,7 +425,9 @@ def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
             return False, f"worktree: {why[:200]}"
         data.mkdir()
         if config.STATE_FILE.is_file():
-            shutil.copyfile(config.STATE_FILE, data / "state.json")
+            with store.lock:
+                snapshot = copy.deepcopy(store.state)
+            (data / "state.json").write_text(json.dumps(snapshot), encoding="utf-8")
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -506,10 +519,13 @@ def _launch(supervised: bool = False) -> tuple[subprocess.Popen[bytes], pathlib.
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(config.SESSION)
-        env = dict(os.environ, BOARD_SESSION_FILE=path)
+        env = config.clean_env(strip_session=True)
+        env["BOARD_SESSION_FILE"] = path
         if supervised:
             env["BOARD_SUPERVISED"] = "1"
-        return subprocess.Popen([sys.executable, "-I", str(REPO / "server.py")], env=env), pathlib.Path(path)
+        flags = (0x00000200 | config.NO_WINDOW) if os.name == "nt" else 0
+        return subprocess.Popen([sys.executable, "-I", str(REPO / "server.py")], cwd=str(REPO),
+                                stdin=subprocess.DEVNULL, creationflags=flags, close_fds=True, env=env), pathlib.Path(path)
     except Exception:
         pathlib.Path(path).unlink(missing_ok=True)
         raise
@@ -627,7 +643,8 @@ def loop() -> None:
 
 
 def run_once(force: bool = False) -> str:
-    if not enabled() and not force:
+    effective_mode = mode()
+    if effective_mode == "off" or (effective_mode != "auto" and not force):
         return "off"
     if not _lock.acquire(blocking=False):
         return str(_s["state"])
@@ -644,10 +661,54 @@ def run_once(force: bool = False) -> str:
         _lock.release()
 
 
+def _git_safe(*args: str, timeout: float = 10) -> tuple[int, str]:
+    try:
+        r = subprocess.run(["git", *config.GIT_SAFE, "-C", str(REPO), *args], capture_output=True, text=True,
+                           timeout=timeout, encoding="utf-8", errors="replace",
+                           creationflags=config.NO_WINDOW if os.name == "nt" else 0)
+        out = (r.stdout or "").strip() if r.returncode == 0 else ((r.stderr or "").strip() or (r.stdout or "").strip())
+        return r.returncode, out
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, type(e).__name__
+
+
+def health_info() -> dict[str, Any]:
+    """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
+    folder = ""
+    branch = ""
+    dirty = False
+    if (REPO / ".git").exists():
+        rc_head, head = _git_safe("rev-parse", "--verify", "-q", "HEAD^{commit}")
+        folder = head if rc_head == 0 else ""
+        rc_br, br_out = _git_safe("symbolic-ref", "--short", "-q", "HEAD")
+        branch = br_out if rc_br == 0 else ("HEAD" if folder else "")
+        rc_st, dirty_out = _git_safe("status", "--porcelain", "--untracked-files=no")
+        dirty = bool(rc_st == 0 and dirty_out)
+    effective_mode = mode()
+    return {
+        "ok": True,
+        "port": config.PORT,
+        "dataDir": config.DATA.name,
+        "running": START[:7],
+        "folder": folder[:7],
+        "branch": branch,
+        "dirty": dirty,
+        "selfUpdateMode": effective_mode,
+        "selfUpdateState": "off" if effective_mode == "off" else _s["state"],
+        "saveProblem": bool(store.save_problem()),
+        "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
+        "canary": bool(store.CANARY),
+    }
+
+
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
-    folder, on = _rev("HEAD"), enabled()
-    why = _s["why"] if on else "turned off"
-    return {"running": START[:7], "folder": folder[:7], "state": _s["state"] if on else "off", "why": why,
-            "target": str(_s.get("target") or "")[:7], "enabled": on,
-            "saveProblem": store.save_problem()}     # state.json can't be saved: the page's header says so
+    from . import orch
+    folder, effective_mode = _rev("HEAD"), mode()
+    off = effective_mode == "off"
+    why = "turned off" if off else _s["why"]
+    return {"running": START[:7], "folder": folder[:7], "state": "off" if off else _s["state"], "why": why,
+            "target": str(_s.get("target") or "")[:7], "enabled": effective_mode == "auto",
+            "saveProblem": store.save_problem(),     # state.json or board.db fault: the page's header says so
+            "saveFault": store.save_fault_view(),
+            "watches": orch.watch_health()}

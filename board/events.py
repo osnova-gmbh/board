@@ -10,7 +10,9 @@ EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete"
                "handoff": "hands you an open item to do or route (a board event, not for the user)",
                "waits": "waits on something outside the board (a board event, not for the user)",
                "blocked": "can't start", "batch": "batch finished",
-               "followups": "research finished: its recommended actions wait to become threads"}
+               "followups": "research finished: its recommended actions wait to become threads",
+               "pr-recovery": "PR repair needs judgement or exhausted its retries",
+               "trunk-ejection": "PR ejected from Trunk Merge Queue (needs rebase/fix or a fresh thread)"}
 
 
 def event_settings() -> dict[str, Any]:

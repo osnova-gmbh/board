@@ -73,6 +73,8 @@ class SendWhileItRuns(unittest.TestCase):
         cls.srv.shutdown()
 
     def setUp(self):
+        from unittest.mock import patch
+        self.enterContext(patch.dict(os.environ, BOARD_MOBILE_BEARER_TOKEN=config.SESSION))
         self.saved = runs.start_run
         self.started = []
 
@@ -99,16 +101,25 @@ class SendWhileItRuns(unittest.TestCase):
 
     def send(self, text):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        c.request("POST", "/api/send", body=json.dumps({"thread": "T167", "text": text, "by": "you"}),
+        c.request("POST", "/api/send", body=json.dumps({"thread": "T167", "text": text, "via": "typed", "by": "you"}),
                   headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
-                           "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
+                           "Content-Type": "application/json", "Authorization": f"Bearer {config.SESSION}"})
         r = c.getresponse()
         out = (r.status, json.loads(r.read() or b"{}"))
         c.close()
         return out
 
     def test_the_users_own_words_take_the_card_away(self):
-        self.assertEqual(self.send("Do a quality review in a separate thread."), (200, {"ok": True}))
+        text = "Do a quality review in a separate thread."
+        st, j = self.send(text)
+        self.assertEqual(st, 200, j)
+        self.assertTrue(j.get("ok"), j)
+        self.assertTrue(j.get("queued"), j)
+        mid = j.get("id")
+        self.assertTrue(mid, j)
+        self.assertEqual((j["message"]["id"], j["message"]["thread"], j["message"]["text"]), (mid, "T167", text))
+        self.assertEqual((j["thread"]["id"], j["thread"]["status"], j["thread"]["options"], j["thread"]["needs"]),
+                         ("T167", "working", [], ""))
         t = store.state["threads"]["T167"]
         self.assertEqual(len(self.started), 1, "an idle thread starts the message at once")
         self.assertEqual(t["options"], [], "the card's buttons go: the user answered in their own words")
@@ -140,8 +151,17 @@ class SendWhileItRuns(unittest.TestCase):
 
     def test_a_second_message_while_it_runs_waits_and_the_page_gets_it(self):
         self.send("Do a quality review in a separate thread.")
-        st, j = self.send("Also, I just sent this message, but I don't see it anywhere in the queue.")
-        self.assertEqual((st, j), (200, {"ok": True, "queued": True}))
+        text = "Also, I just sent this message, but I don't see it anywhere in the queue."
+        st, j = self.send(text)
+        self.assertEqual(st, 200, j)
+        self.assertTrue(j.get("ok"), j)
+        self.assertTrue(j.get("queued"), j)
+        mid = j.get("id")
+        self.assertTrue(mid, j)
+        self.assertEqual((j["message"]["id"], j["message"]["thread"], j["message"]["text"], j["message"]["state"]),
+                         (mid, "T167", text, "queued"))
+        self.assertEqual((j["thread"]["id"], j["thread"]["status"], j["thread"]["options"]),
+                         ("T167", "working", []))
         self.assertEqual(len(self.started), 1, "it waits for the run; nothing else starts")
         with store.lock:
             page = payload.page_state(store.state)
@@ -239,20 +259,20 @@ class OnComplete(unittest.TestCase):
 class OnTheDeck(unittest.TestCase):
     """The screens deck's own code, run in node."""
     def mine(self, messages):
-        js = "\n".join([ui.const("scrMineSt"), ui.const("scrMine"), ui.const("scrMineHtml")])
+        js = "\n".join([ui.func("principalLabel"), ui.const("sender"), ui.const("scrMineSt"), ui.const("scrMine"), ui.const("scrMineHtml")])
         return ui.run(js + f"\nS.messages={json.dumps(messages)};"
                       "const ms=scrMine('T167'); console.log(JSON.stringify({ids:ms.map(m=>m.id), html:scrMineHtml(ms)}));")
 
     def test_waiting_and_running_messages_are_on_the_card(self):
         got = self.mine([
-            {"id": "a", "thread": "T167", "text": "Do a quality review in a separate thread.", "state": "running", "at": stamp()},
-            {"id": "b", "thread": "T167", "text": "Also, I just sent this message", "state": "queued", "at": stamp()},
-            {"id": "c", "thread": "T167", "text": "old", "state": "answered", "at": stamp()},
+            {"principal": "user", "id": "a", "thread": "T167", "text": "Do a quality review in a separate thread.", "state": "running", "at": stamp()},
+            {"principal": "user", "id": "b", "thread": "T167", "text": "Also, I just sent this message", "state": "queued", "at": stamp()},
+            {"principal": "user", "id": "c", "thread": "T167", "text": "old", "state": "answered", "at": stamp()},
             {"id": "d", "thread": "T167", "text": "Orchestrator: go on", "state": "queued", "by_orch": True, "at": stamp()},
-            {"id": "e", "thread": "T167", "text": "Independent quality review", "state": "running", "review": "quality", "at": stamp()},
-            {"id": "f", "thread": "T9", "text": "another thread", "state": "queued", "at": stamp()},
-            {"id": "g", "thread": "T167", "text": "steered", "state": "steered", "at": stamp()},
-            {"id": "h", "thread": "T167", "text": "steered and replied", "state": "steered", "reply": "ok", "at": stamp()}])
+            {"principal": "user", "id": "e", "thread": "T167", "text": "Independent quality review", "state": "running", "review": "quality", "at": stamp()},
+            {"principal": "user", "id": "f", "thread": "T9", "text": "another thread", "state": "queued", "at": stamp()},
+            {"principal": "user", "id": "g", "thread": "T167", "text": "steered", "state": "steered", "at": stamp()},
+            {"principal": "user", "id": "h", "thread": "T167", "text": "steered and replied", "state": "steered", "reply": "ok", "at": stamp()}])
         self.assertEqual(got["ids"], ["a", "b", "g"])
         self.assertIn("running now", got["html"])
         self.assertIn("waits for the current run", got["html"])
@@ -263,16 +283,16 @@ class OnTheDeck(unittest.TestCase):
         # the deck moves on after a click; past the last card it goes back to the orchestrator's chat, where a message
         # to this thread shows nowhere: words written in the box keep the card (with the message on it) in view
         js = (ui.func("scrMark") + ui.func("scrWritten") +
-              "\nlet view='screens'; const scrErr=new Map(), scrDone=new Map(); let scrPin=null, moved=0;"
+              "\nlet view='screens'; const scrDone=new Map(); let scrPin=null, moved=0;"
               "const scrRender=()=>{}, scrIndex=()=>0, scrNext=()=>-1, scrGo=()=>{ moved++; };"
               "let scrList=[{key:'T167|m:a',tid:'T167',kind:'ask',state:'open'}];"
               "const realST=setTimeout; globalThis.setTimeout=(f)=>f();"
               "scrWritten('T167','Do a quality review'); const wrote=moved;"
-              "scrMark(scrList[0],0,''); console.log(JSON.stringify([wrote,moved,scrDone.get('T167|m:a').chosen]));")
-        self.assertEqual(ui.run(js), [0, 1, 0], "written: it stays; a click: it moves on")
+              "console.log(JSON.stringify([wrote,scrDone.get('T167|m:a').said]));")
+        self.assertEqual(ui.run(js), [0, "Do a quality review"])
 
     def test_nothing_waits_nothing_is_drawn(self):
-        self.assertEqual(self.mine([{"id": "c", "thread": "T167", "text": "x", "state": "answered", "at": stamp()}])["html"], "")
+        self.assertEqual(self.mine([{"principal": "user", "id": "c", "thread": "T167", "text": "x", "state": "answered", "at": stamp()}])["html"], "")
 
     def test_the_card_shows_them_outside_its_gray_part(self):
         html = ui.func("scrHtml")
@@ -293,13 +313,6 @@ class OnTheDeck(unittest.TestCase):
               "let scrList=[{key:'T167|m:new',tid:'T167',kind:'ask',state:'open'},{key:'T167|m:old',tid:'T167',kind:'ask',state:'gone'}];"
               "scrWritten('T167','x'); console.log(JSON.stringify(marked));")
         self.assertEqual(ui.run(js), ["T167|m:new"])
-
-    def test_the_deck_reads_the_threads_as_they_are_now(self):
-        # the table's list is rebuilt on its own redraw: a deck redraw before it met the new message with the thread
-        # still needing you, and drew one more card that stayed gray (seen in the browser replay)
-        body = ui.func("scrRender")
-        self.assertIn("scrFeed(Object.values(S.threads)", body)
-        self.assertNotIn("scrFeed(threads.", body)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,21 @@
+made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:60953
+the board: http://127.0.0.1:34813
+{"trial": "settings_edit_save_reload_restart", "width": 1440, "result": "pass", "seconds": 17.93, "board_data": "/tmp/t669-pkph3w7n/data-1440"}
+made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:41171
+the board: http://127.0.0.1:33355
+{"trial": "settings_edit_save_reload_restart", "width": 390, "result": "pass", "seconds": 16.88, "board_data": "/tmp/t669-pkph3w7n/data-390"}
+made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:58567
+the board: http://127.0.0.1:52313
+{"trial": "paid_cap_real_http_sqlite_restart", "cap": "per_thread", "result": "pass", "seconds": 7.48, "board_data": "/tmp/t669-pkph3w7n/cap-per_thread"}
+made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:54879
+the board: http://127.0.0.1:60111
+{"trial": "paid_cap_real_http_sqlite_restart", "cap": "per_day", "result": "pass", "seconds": 7.1, "board_data": "/tmp/t669-pkph3w7n/cap-per_day"}
+{"result": "PASS", "trials": 4, "exclusion_checks": 14, "report": "/tmp/t669-pkph3w7n/report.json"}

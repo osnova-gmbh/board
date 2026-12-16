@@ -1,0 +1,338 @@
+"""Replay actual ledgers, canonical events and public Stats HTTP requests on isolated data."""
+
+import http.client
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import ThreadingHTTPServer
+
+DATA = pathlib.Path(tempfile.mkdtemp(prefix="board-scorecard-"))
+os.environ["BOARD_DATA"] = str(DATA)
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+for name in list(sys.modules):
+    if name == "board" or name.startswith("board."):
+        del sys.modules[name]
+from board import config, cycle, measurements as m, quality, scorecard, statscache, statsimport, store, tokenstats, usage, web
+
+assert config.DATA == DATA
+
+
+def row(metric, identity, at, **kwargs):
+    return m.event(metric, identity, at, "fixture", **kwargs)
+
+
+def test_weighted_reports_retry_and_red_time():
+    a = row("mutationKillRate", "a", 10, numerator=7, denominator=10)
+    b = row("mutationKillRate", "b", 11, numerator=0, denominator=1)
+    events = m.unique(
+        [
+            a,
+            b,
+            a,
+            row("mutationKillRate", "c", 100, numerator=100, denominator=100),
+            row("ciRedMinutes", "x", 1, end=60),
+            row("ciRedMinutes", "y", 40, end=120),
+            *[row("coldLoadMs", str(i), 11, value=i) for i in range(1, 21)],
+        ]
+    )
+    result = m.audit(events, 10, 100)
+    assert result["mutationKillRate"]["value"] == 7 / 11
+    assert result["coldLoadMs"]["value"] == 10
+    assert result["coldLoadMs"]["p95"] == 19
+    assert result["ciRedMinutes"]["value"] == 1.5
+    assert result["firstPassGreenRate"]["value"] is None
+    attempts = [
+        dict(at=10, headSha="first", attempt=1, checks={"lint": "success", "ui": "failure"}),
+        dict(at=20, headSha="first", attempt=2, checks={"lint": "success", "ui": "success"}),
+    ]
+    data = list(statsimport.checks(dict(repo="o/r", pr=1, firstHead="first", required=["lint", "ui"]), attempts))
+    assert m.audit(data, 0, 100)["firstPassGreenRate"]["value"] == 0
+    assert data[-1]["metric"] == "green" and data[-1]["at"] == 20
+
+
+def test_maturity_and_lower_bound():
+    rows = []
+    for pr in (1, 2):
+        tags = dict(repo="o/r", pr=pr)
+        rows.extend(
+            [
+                row("merge", str(pr), 100, allocationComplete=True, hotfixThrough=100 + m.DAY, **tags),
+                row("allocation", str(pr), 50, weight=1, callId=str(pr), usd=3, basis="api", priceSource="ledger", **tags),
+            ]
+        )
+    rows.append(row("hotfix", "fix", 100, confirmed=True, repo="o/r", pr=2))
+
+    def cost(seconds):
+        return m.delivery(rows, 100, 200, 100 + seconds)["costPerCleanMergedPR"]
+
+    assert cost(m.DAY - 60)["value"] is None
+    assert cost(m.DAY)["value"] == 6
+    rows[1]["usd"] = None
+    assert cost(m.DAY)["value"] is None and cost(m.DAY)["knownUSD"] == 3
+    assert m.delivery(rows, 100, 200, 100 + m.DAY)["escapedDefectRate"]["pending"] == 2
+
+
+def test_clocks_disjoint_and_same_pr():
+    tags = dict(thread="T1", repo="o/r")
+    events = [
+        row("created", "a", 60, **tags),
+        row("pr", "b", 1260, pr=1, **tags),
+        row("pr", "c", 1500, pr=2, **tags),
+        row("merge", "d", 2000, pr=2, **tags),
+        row("merge", "e", 3060, pr=1, **tags),
+        row("thread-accepted-done", "f", 3660, **tags),
+    ]
+    for i, reason in (
+        (0, "idle"),
+        (5, "running"),
+        (20, "review"),
+        (28, "CI"),
+        (38, "upstream"),
+        (41, "paused"),
+        (46, "human"),
+        (50, "human"),
+    ):
+        events.append(row("state", str(i), 60 + i * 60, reasons=[reason, "running"] if i else [reason], ready=i == 50, **tags))
+    history = cycle.episodes(m.unique(events), [dict(kind="work", at=360, **tags)], {})
+    data = cycle.clocks(history, events, 1, 4000)
+    assert [
+        data["metrics"][k]["value"] / 60000
+        for k in ("dispatchWaitMs", "creationToFirstPRMs", "prToMergeMs", "creationToAcceptedDoneMs", "acceptanceLagMs")
+    ] == [5, 20, 30, 60, 10]
+    assert sum(data["seconds"].values()) == 3600
+    assert data["seconds"]["running"] == 900 and data["seconds"]["human"] == 840
+
+
+def test_conditional_eta_and_gates():
+    now = 10 * m.DAY
+
+    def episode(start):
+        return dict(
+            created=start, launch=start, dimensions=["medium", "claude", "cloud", "o/r"], states=[(start, "running")], reopened=False
+        )
+
+    target = episode(now - 300)
+    history = [dict(episode(30), pr=30 + p * 60, done=30 + d * 60) for p, d in [(15, 60)] * 20 + [(25, 100)] * 16 + [(40, 140)] * 4]
+
+    def estimate(end):
+        return cycle.estimate(target, history, end, now)
+
+    assert (estimate("pr")["p50"], estimate("pr")["p90"]) == (600, 1200)
+    assert (estimate("done")["p50"], estimate("done")["p90"]) == (3300, 5700)
+    target["dimensions"][-1] = "other"
+    assert estimate("pr")["tier"] == "pooled repositories"
+    for e in history[-10:]:
+        del e["done"]
+    assert estimate("done")["p90"] is None
+    del history[20:]
+    assert estimate("pr")["p50"] is None
+    target["states"].append((now, "human"))
+    assert estimate("done")["status"] == "awaiting prerequisite"
+    target["pr"] = now
+    assert estimate("pr")["status"] == "reached"
+
+
+def test_token_edges_missing_and_duplicate_helper():
+    use = {"m": {"in": 2, "cw": 3, "out": 4, "cr": 100, "usd": None}}
+    runs = {str(t): dict(end=t, use=use) for t in (9, 10, 20)}
+    helper = dict(at=11, callId="c", use=use)
+    window = tokenstats.window(runs, [dict(at=11, callId="absent")], [helper, helper], 10, 20)
+    assert window["totals"]["tokens"] == 18 and window["totals"]["cacheRead"] == 200
+    assert window["helpersWithoutFigures"] == 1 and window["totals"]["spend"] is None
+
+
+def test_tail_replacement_partial_and_rotation(tmp_path):
+    p = tmp_path / "log"
+    p.write_bytes(b"1\n2")
+    tail = statscache.Tail(lambda: p)
+    assert tail.read()[0] == ["1"]
+    with p.open("ab") as out:
+        out.write(b"\n")
+    assert tail.read()[0] == ["2"]
+    other = tmp_path / "other"
+    other.write_bytes(b"3\n4\n")
+    other.replace(p)
+    assert tail.read() == (["3", "4"], True)
+
+
+def test_both_http_routes_from_disk():
+    now = time.time()
+    usage.LEDGER.write_text(json.dumps(dict(ev="start", run="r", at=now - 300, thread="T1", kind="work", gen="abc", repo="o/r")) + "\n")
+    quality.record(mutationKillRate=0.5)
+    record = row("mutationKillRate", "suite", now - 100, numerator=3, denominator=4)
+    m.append(quality.LEDGER, record)
+    m.append(DATA / "quality-2026-01.jsonl", record)
+    store.log_decision(dict(thread="T1", decision="review-result", must_count=1, **{"from": "T2"}))
+    store.log_decision(dict(thread="T3", decision="review-result", must_count=1, **{"from": "T4"}))
+    statscache.build(force=True)
+    class PersistentHandler(web.H):
+        protocol_version = "HTTP/1.1"
+
+    before = len(live_rows(DATA))
+    with ThreadingHTTPServer(("127.0.0.1", 0), PersistentHandler) as server:
+        worker = threading.Thread(target=server.serve_forever, args=(0.01,))
+        worker.start()
+        try:
+            conn = http.client.HTTPConnection(*server.server_address, timeout=10)
+            for path in ("/api/stats", "/api/stats/quality"):
+                conn.request(
+                    "GET",
+                    path + "?period=day&scorecard=1",
+                    headers={"Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"},
+                )
+                response = conn.getresponse()
+                assert response.status == 200
+                result = json.load(response)
+                if path.endswith("quality"):
+                    assert result["mutationKillRate"] == 0.5
+                data = result["scorecard"]["current"]
+                assert data["to"] - data["from"] == m.DAY
+                assert data["metrics"]["mutationKillRate"]["value"] == 0.75
+                assert data["metrics"]["mutationKillRate"]["denominator"] == 4
+                assert data["metrics"]["reworkShare"]["value"] == 1
+                assert data["generations"] == [dict(gen="abc", runs=1, details=None)]
+            m._pending.join()
+            assert len(live_rows(DATA)) == before + 1
+        finally:
+            conn.close()
+            server.shutdown()
+            worker.join()
+
+
+def test_quota_resets_and_fixture_exclusions():
+    data = [row("quota", str(i), i*m.DAY, start=m.DAY, reset=8*m.DAY, provider="Claude", pool="a", used=u)
+            for i, u in [(1, 0), (2, .125)]]
+    result = cycle.quota(data, m.DAY, 3*m.DAY)
+    assert result["Claude"][0]["burn"] == 12.5
+    assert result["Claude"][0]["target"] == 100/7
+    assert result["Codex"] == [] and result["Gemini"] == []
+    assert cycle.quota(data, 8*m.DAY, 9*m.DAY)["Claude"] == []
+    report = statsimport.suite(dict(metric="realVsMockTestRatio", at=12, repo="o/r", headSha="abc",
+                                    suite="unit", version="v1", outcomes=["real", "mockOnly", "unknown"]))
+    value = m.audit([report], 10, 15)["realVsMockTestRatio"]
+    assert value["value"] == .5 and value["excluded"] == {"unknown": 1}
+
+
+def test_backtest_uses_preceding_histories():
+    history = [dict(created=i*m.DAY, launch=i*m.DAY, dimensions=["small","pi","local","o/r"],
+                    states=[(i*m.DAY,"running")], reopened=False, done=i*m.DAY+600) for i in range(1,33)]
+    result = cycle.backtest(history, 33*m.DAY)
+    assert {r["quantile"] for r in result} == {"p50","p90"}
+    assert all(r["n"] == 2 and r["maeSeconds"] == 0 and r["coverage"] == 1 for r in result)
+
+
+def live_rows(folder):
+    return [json.loads(line) for path in (folder / "stats-live").glob("*.jsonl") for line in path.read_text().splitlines()]
+
+
+def test_live_events_refresh_without_invalidating_or_growing_quality(tmp_path, monkeypatch):
+    m._pending.join()
+    ledger = tmp_path / "quality.jsonl"
+    monkeypatch.setattr(quality, "LEDGER", ledger)
+    now = time.time()
+    oldest = m.live_files(ledger, now)[0]
+    oldest.parent.mkdir()
+    expired = oldest.with_name(f"{int(oldest.stem) - 1}.jsonl")
+    expired.write_text("{}\n")
+    oldest.write_text("")
+    snapshot = statscache.build(force=True)
+    for n in range(10):
+        m.emit("ssePayloadKB", value=n, fixture="live")
+    m._pending.join()
+    assert not expired.exists() and oldest.exists()
+    assert not ledger.exists() and len(live_rows(tmp_path)) == 10
+    assert statscache.build() is snapshot
+    refreshed = statscache.build(force=True)["cards"][1]["current"]["metrics"]["ssePayloadKB"]
+    assert refreshed["samples"] == 10 and refreshed["value"] == 4.5
+    quality.record(coldLoadMs=123)
+    assert statscache.build()["legacy"]["coldLoadMs"] == 123
+
+
+def test_generation_change_only_blocks_saved_baseline_and_filters_are_windowed():
+    now = 20 * m.DAY
+    runs = [
+        dict(at=now-m.DAY-1, thread="old", kind="work", gen="before"),
+        dict(at=now-20, thread="active", kind="work", gen="after", model=""),
+        dict(at=now-10, thread="active", kind="work", gen="other", model="x"),
+        dict(at=now, thread="future", kind="work", gen="future"),
+    ]
+    rows = [row("coldLoadMs", tid, now-1, thread=tid, value=n) for n,tid in enumerate(("old","active","future"))]
+    facts = dict(at=now, runList=runs, runs={}, quality=rows, gens={}, decisions=[], stats=dict(events=[], answers=[]), baselines={})
+    scorecard.prepare(facts, {}, [], [])
+    pair = scorecard.report(facts, 1, {}, "")
+    assert pair["comparable"] and pair["reference"]["generations"][0]["gen"] == "before"
+    facts["baselines"]["old"] = dict(scorecard=pair["reference"])
+    assert scorecard.report(facts, 1, {}, "old")["reference"] is None
+    facts["baselines"]["same"] = dict(scorecard=pair["current"])
+    assert scorecard.report(facts, 1, {}, "same")["comparable"]
+    filtered = scorecard.report(facts, 1, {"model": ["(unknown)"]}, "")["current"]
+    assert filtered["metrics"]["coldLoadMs"]["samples"] == 1
+    assert filtered["metrics"]["coldLoadMs"]["value"] == 1
+    assert filtered["generations"] == [dict(gen="after", runs=1, details=None)]
+
+
+def test_red_gap_uses_same_half_open_overlap_as_duration():
+    rows = [row("ciRedMinutes", str(start), start, end=end, gap=True) for start,end in [(1,10),(20,21),(5,5)]]
+    rows.append(row("ciRedMinutes", "current", 12, lastObserved=18))
+    result = m.audit(rows, 10, 20)["ciRedMinutes"]
+    assert result["samples"] == 1 and result["status"] == "measured" and result["value"] == .1
+    assert m.audit(rows, 9, 20)["ciRedMinutes"]["coverage"]["missing"] == 1
+
+
+def test_eta_counts_cohort_endpoints_and_landmark_survivors_separately():
+    def case(start=1, **fields):
+        return dict(created=start, launch=start, dimensions=["small","pi","local","o/r"],
+                    states=[(start,"running")], reopened=False, **fields)
+
+    def estimate(history):
+        return cycle.estimate(case(900), history, "pr", 1000)
+
+    early = [case(pr=90) for _ in range(20)]
+    survivors = [case(pr=201) for _ in range(10)]
+    result = estimate(early + survivors + [case(closed=50), case(closed=300)])
+    assert result["competing"] == 1 and result["atRisk"] == 10 and result["p50"] == 100
+    future = estimate(early + survivors + [case(pr=1500), case(closed=1100)])
+    assert future["competing"] == 0 and future["censored"] == 2
+    assert estimate(early[:-1]+survivors)["p50"] is None
+    assert estimate(early+early[:1]+survivors[:-1])["p50"] is None
+    assert estimate(early[:10]+survivors[:-1]+[case() for _ in range(11)])["p50"] is None
+
+
+def test_import_ignores_blank_lines_but_keeps_both_records(tmp_path):
+    lines = [json.dumps(dict(metric="coldLoadMs", eventId=str(n), at=12, source="fixture", value=n)) for n in (1,2)]
+    subprocess.run([sys.executable, "-m", "board.statsimport"], input="\n"+lines[0]+"\n  \n"+lines[1]+"\n\n",
+                   text=True, env=dict(os.environ, BOARD_DATA=str(tmp_path)), check=True)
+    assert [json.loads(line)["value"] for line in (tmp_path/"quality.jsonl").read_text().splitlines()] == [1,2]
+
+
+def test_newer_green_cannot_hide_first_head_failure():
+    attempts = [
+        dict(at=11, headSha="first", attempt=1, checks={"lint": "failure"}),
+        dict(at=10, headSha="next", attempt=1, checks={"lint": "success"}),
+        dict(at=12, headSha="first", attempt=2, checks={"lint": "success"}),
+    ]
+    rows = list(statsimport.checks(dict(repo="o/r", pr=1, firstHead="first", required=["lint"]), attempts))
+    assert [(r["metric"], r["at"]) for r in rows] == [("green", 10), ("firstPassGreenRate", 11)]
+    assert m.audit(rows, 10, 12)["firstPassGreenRate"]["value"] == 0
+
+
+def test_quota_compares_selected_periods_across_resets_and_baselines():
+    day = m.DAY
+    rows = [row("quota", str(t), t*day, start=start*day, reset=(start+7)*day, provider="Claude", pool="a", used=u)
+            for t, start, u in [(6,0,.7), (6.5,0,.75), (7,7,0), (7.5,7,.1), (8,7,.4), (8.5,7,.5), (9,7,.9)]]
+    facts = dict(at=8*day, runList=[], runs={}, quality=rows, gens={}, decisions=[], stats=dict(events=[], answers=[]), baselines={})
+    scorecard.prepare(facts, {}, [], [])
+    day_view = scorecard.report(facts, 1, {}, "")
+    assert round(day_view["quota"]["Claude"][0]["burn"]) == 20
+    assert round(day_view["reference"]["quota"]["Claude"][0]["burn"]) == 10
+    assert len(scorecard.report(facts, 7, {}, "")["quota"]["Claude"]) == 2
+    facts["baselines"]["saved"] = {"scorecard": scorecard.window(facts, 8*day, 9*day)}
+    saved = scorecard.report(facts, 1, {}, "saved")
+    assert round(saved["reference"]["quota"]["Claude"][0]["burn"]) == 20
+    assert saved["reference"]["quota"]["Claude"][0]["samples"] == 2
+    assert not saved["quota"]["Gemini"]

@@ -28,8 +28,14 @@ import steer_runner
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
+    def _agent(self):
+        return ""
+
     def __init__(self, path, body):
-        raw = json.dumps(body).encode()
+        raw = json.dumps({"via": "typed", **body}).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
                         "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
@@ -151,7 +157,7 @@ class ClaudeRunStartsSteerable(unittest.TestCase):
         try:
             store.state = {"threads": {"T1": {"title": "x", "cwd": str(TMP), "engine": "claude", "mode": "default"}},
                            "messages": []}
-            msg = {"id": "m1", "thread": "T1", "text": "do it", "state": "queued"}
+            msg = {"principal": "user", "id": "m1", "thread": "T1", "text": "do it", "state": "queued"}
             store.state["messages"].append(msg)
 
             def fake_spawn(args, cwd, log, env, prompt=None):
@@ -395,6 +401,50 @@ class FakeProc:
 
 
 class AdapterEdges(unittest.TestCase):
+    def test_agy_preserves_response_with_string_or_missing_step_index(self):
+        for step in (0, "0", "answer", None, [], {}, 0.5):
+            with self.subTest(step=step):
+                a = steer_runner.AgyAdapter(FakeProc())
+                out, sys.stdout = sys.stdout, io.StringIO()
+                try:
+                    for text, state in (("hello ", "ACTIVE"), ("world", "DONE")):
+                        body = {"step_type": "agent_response", "text_delta": text, "state": state}
+                        if step is not None:
+                            body["step_index"] = step
+                        a.on_line(json.dumps({"event": "step_update", "step_update": body}))
+                    events = [json.loads(line) for line in sys.stdout.getvalue().splitlines()]
+                finally:
+                    sys.stdout = out
+                self.assertEqual([ev["item"]["text"] for ev in events], ["hello world"])
+                self.assertEqual(a.texts, {})
+
+    def test_agy_normalizes_numeric_step_and_flushes_partial_text_on_result(self):
+        a = steer_runner.AgyAdapter(FakeProc())
+        out, sys.stdout = sys.stdout, io.StringIO()
+        try:
+            for step, text in ((0, "hello "), ("0", "world")):
+                a.on_line(json.dumps({"event": "step_update", "step_update": {
+                    "step_type": "agent_response", "step_index": step, "text_delta": text}}))
+            a.on_line(json.dumps({"event": "result", "result": {"status": "SUCCESS"}}))
+            events = [json.loads(line) for line in sys.stdout.getvalue().splitlines()]
+        finally:
+            sys.stdout = out
+        self.assertEqual(events[0]["item"]["text"], "hello world")
+        self.assertEqual(events[1]["type"], "turn.completed")
+        self.assertEqual(a.texts, {})
+
+    def test_claude_ignores_switch_response_after_switch_cleared(self):
+        a = steer_runner.ClaudeAdapter(FakeProc())
+        a.switch_id = "stale"
+        out, sys.stdout = sys.stdout, io.StringIO()
+        try:
+            a.on_line(json.dumps({"type": "control_response", "response": {
+                "request_id": "stale", "subtype": "success"}}))
+            self.assertNotIn("board.model", sys.stdout.getvalue())
+        finally:
+            sys.stdout = out
+
+
     def test_claude_ends_only_when_every_message_was_answered(self):
         out, sys.stdout = sys.stdout, io.StringIO()
         try:

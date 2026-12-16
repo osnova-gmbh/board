@@ -29,7 +29,8 @@ with real reasons. No fixed "keep going" text is ever sent again.
    - `continue`: one precise next instruction written for this thread, naming the concrete next step and how to check
      it. Never a generic "keep going".
    - `review`: an independent review of a named kind (security, quality, architecture, approach), with the reason.
-   - `ask-user`: a short question in plain words plus 2–3 OPTION buttons, when only the user may decide
+   - `ask-user`: a short question in plain words plus usually 3 OPTION buttons (up to 6 when distinct choices
+     genuinely help, primary recommended action first), when only the user may decide
      (the `USER_ONLY` list, money, business choices) or the authority file doesn't cover it.
    - `complete`: the goal looks reached. Mark the thread complete so the user confirms with "move to done".
      Don't send it more work.
@@ -37,7 +38,7 @@ with real reasons. No fixed "keep going" text is ever sent again.
      Stop, and tell the user in one line why it's stuck and what would unblock it.
 4. **Output contract**, parsed like `parse_decision`:
    `DECISION: continue | review | ask-user | complete | pause`, `REASON:` (one short sentence: the authority rule or the evidence),
-   `MESSAGE:` (for continue), `REVIEW:`, `ASK USER:`, `OPTION: label | message` (2–3, for ask-user; the label is 2–4 plain words, at most 30 characters), `NOTIFY:` (optional).
+   `MESSAGE:` (for continue), `REVIEW:`, `ASK USER:`, `OPTION: label | message` (prefer 3, up to 6 when distinct choices help, primary recommended action first; the label is 2–4 plain words, at most 30 characters), `NOTIFY:` (optional).
 
 ## Hard rules (keep or tighten what exists)
 
@@ -158,6 +159,8 @@ left.
   GOAL REACHED: yes, NEEDS YOU: nothing (or only "close it") and LEFT: nothing, and neither its text nor the note
   written from it names anything open (`textrules.not_finished`). An optional extra, an item the user put off, and
   anything untested, unproven or uncommitted is something left. Nothing the engine writes waives this.
+- Treat paired `STATUS: COMPLETE` and `REMAINING ORIGINAL WORK: NONE` as a claim of goal reached with nothing
+  left. Verify it against the original request, evidence and open items as usual. Never continue for phrasing alone.
 - **The engine is told first.** Its prompt carries the result of that check. When the answer is not finished,
   `complete` is not among the choices, and the engine picks by who can move what is left: `continue` (the agent),
   `ask-user` (only the user, not asked yet) or `park`. No second engine call is needed.
@@ -249,3 +252,5 @@ This addition replaces the "user-only list" of the hard rules and the "always pa
 - The brakes and the user-only list are covered by tests that pass.
 - The row shows the latest decision, and every waiting thread has action buttons.
 - Report: what changed (files, functions), test output, and one real example decision from the log.
+
+Operational code/config changes require live behavioral verification. Reject GOAL REACHED when live, queue, integration or runtime trials were skipped, deferred or called outside scope. Return continue with an instruction to run the trial. Pure mocks, FakeRequest, stubbed handlers and source-text assertions alone are insufficient when a real local server, git repository or SQLite database can exercise the behavior.

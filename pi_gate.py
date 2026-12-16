@@ -21,9 +21,11 @@ Other tools (an extension's or an MCP server's) pass; they are named in the READ
 BOARD_PI_GATE (set by the board for the run) holds the rules: the board's folder, port and data folder, the files
 above, and the sha256 of the code this gate runs, as the board read it at its start. Runs with `python -I -S`.
 Any failure blocks the call: the agent is told to try once more."""
+import logging
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -183,7 +185,7 @@ def pattern(p: str) -> str:
 
 def gate(call: dict, rules: dict) -> dict:
     tool = str(call.get("tool") or "")
-    data = call.get("input") if isinstance(call.get("input"), dict) else {}
+    data = value if isinstance(value := call.get("input"), dict) else {}
     cwd = str(call.get("cwd") or "")
     question = None
     if tool == "pass":                                 # agy's harmless tools (agy_call)
@@ -200,7 +202,8 @@ def gate(call: dict, rules: dict) -> dict:
         hook = load("policy_hook.py", rules["sha"]["policy_hook.py"])
         try:
             hook.read_args(["--board-home", rules["home"], "--board-port", str(rules["port"]),
-                            "--board-data", rules["data"], "--expect-ghcalls", rules["sha"].get("board/ghcalls.py", "")])
+                            "--board-data", rules["data"], "--board-thread", rules["thread"], "--board-run", rules["run"],
+                            "--expect-ghcalls", rules["sha"].get("board/ghcalls.py", "")])
             out = hook.decide({"hook_event_name": "PreToolUse", "tool_name": shell, "tool_input": {"command": command},
                                "cwd": cwd}, rules["expect"])
         except Exception as e:           # the command check itself failed (a module of it is missing): ask, as Claude's hook does
@@ -210,7 +213,7 @@ def gate(call: dict, rules: dict) -> dict:
         if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "ask":
             question = {"tool_name": shell, "input": {"command": command, "description": data.get("description", "")}}
     elif tool in READS or tool in WRITES:
-        raw = data.get("paths") if isinstance(data.get("paths"), list) else [data.get("path") or data.get("file_path")]
+        raw = paths if isinstance(paths := data.get("paths"), list) else [data.get("path") or data.get("file_path")]
         for given in raw:                              # every path the call names (agy's tools may name several)
             path = norm(given, cwd)
             if not path:
@@ -228,6 +231,10 @@ def gate(call: dict, rules: dict) -> dict:
                 question = {"tool_name": "Write" if tool in WRITES else "Read", "input": {"file_path": path}}
     else:
         return {"block": True, "reason": UNKNOWN_TOOL.format(name=tool)}
+    if tool in WRITES and call.get("requestApproval") is True:
+        # App-server sandbox escalation. Always submit the original spelling so
+        # Board checks both lexical and resolved targets, even for ordinary files.
+        question = {"tool_name": "Edit", "input": {"file_path": data["path"]}}
     if question is None:
         return {"block": False}
     os.environ.update(BOARD_DIR=rules["data"], BOARD_THREAD=rules["thread"], BOARD_RUN=rules["run"],
@@ -258,7 +265,7 @@ def file_path(raw: str) -> str:
     return s
 
 
-def agy_paths(args: dict) -> list:
+def agy_paths(args: dict) -> list[str] | None:
     """Every path a tool's arguments name (Path, AbsolutePath, TargetFile, NotebookPath, SearchDirectory, Uri, ...,
     also lists of them); None when one of them is a network path."""
     out = []
@@ -275,16 +282,37 @@ def agy_paths(args: dict) -> list:
     return out
 
 
-def agy_call(hook: dict) -> dict:
+def agy_call(hook: object) -> dict:
     """agy's PreToolUse input as the gate's call. Each tool by its list: the shell and text typed into a running
     command get the command check; reads and writes the file checks of every path they name; a few harmless tools
-    pass; tools that run code, drive the browser or reach other services are a card; any other tool is denied."""
-    tc = hook.get("toolCall") if isinstance(hook.get("toolCall"), dict) else {}
-    name = str(tc.get("name") or "")
-    args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
-    cwd = str(hook.get("cwd") or "")
+    pass; tools that run code, drive the browser or reach other services are a card; any other tool is denied.
+    The native envelope is an object with toolCall{name: nonempty string, args: object}, and optional string cwd.
+    Validate before even harmless-tool classification; missing or malformed arguments never become an empty object.
+    Generic approvals keep every native JSON value for the shared lossless renderer and its encoded 16000 limit."""
+    invalid = {"tool": "deny", "reason": "Antigravity requires an object envelope, a nonempty string tool name, "
+               "JSON object arguments and an optional string cwd. This step was not run."}
+    if not isinstance(hook, dict) or not isinstance(tc := hook.get("toolCall"), dict):
+        return invalid
+    name, args, cwd = tc.get("name"), tc.get("args"), hook.get("cwd", "")
+    if not isinstance(name, str) or not name.strip() or not isinstance(args, dict) or not isinstance(cwd, str):
+        return invalid
+    # json.loads accepts NaN/Infinity as an extension; those are not native JSON numbers.
+    # Walk without coercion so null, booleans, arrays and nested objects retain their types.
+    pending = [args]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if not all(isinstance(k, str) for k in value):
+                return invalid
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                return invalid
+        elif value is not None and not isinstance(value, (str, int, bool)):
+            return invalid
     shell = "PowerShell" if os.name == "nt" else "Bash"
-    shown = {str(k): (v if isinstance(v, (int, float, bool)) else str(v)[:500]) for k, v in list(args.items())[:12]}
     if name in AGY_SHELL or name in AGY_SHELL_INPUT:
         key = "CommandLine" if name in AGY_SHELL else next((k for k in AGY_INPUT_ARGS if isinstance(args.get(k), str)), "")
         command = args.get(key) if key else None
@@ -294,7 +322,7 @@ def agy_call(hook: dict) -> dict:
             if name in AGY_SHELL:
                 return {"tool": "pass", "cwd": cwd}            # nothing to run
             # a bare Enter into a running command can say yes to its prompt: a card
-            return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": shown, "cwd": cwd}
+            return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": args, "cwd": cwd}
         return {"tool": "bash", "input": {"command": command, "description": args.get("toolSummary", "")},
                 "cwd": str(args.get("Cwd") or cwd), "shell": shell}
     if name in AGY_READ or name in AGY_WRITE:
@@ -307,8 +335,8 @@ def agy_call(hook: dict) -> dict:
     if name in AGY_PASS:
         return {"tool": "pass", "cwd": cwd}
     if name in AGY_ASK or name.startswith("browser_"):
-        return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": shown, "cwd": cwd}
-    return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name or "(no name)"), "cwd": cwd}
+        return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": args, "cwd": cwd}
+    return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name), "cwd": cwd}
 
 
 # Codex's tools (hooks.PreToolUse of `codex exec` and `codex app-server`, set by the board for the run, see
@@ -328,9 +356,10 @@ def codex_call(event: dict) -> dict:
     file checks of every file its patch names, harmless tools pass, any other tool is a card."""
     name = str(event.get("tool_name") or "")
     low = name.lower()
-    data = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+    data = event.get("tool_input")
     cwd = str(event.get("cwd") or "")
-    shown = {str(k): (v if isinstance(v, (int, float, bool)) else str(v)[:500]) for k, v in list(data.items())[:12]}
+    if not isinstance(data, dict):
+        return {"tool": "deny", "reason": "Codex tool arguments must be a JSON object; this call was not run.", "cwd": cwd}
     if low in CODEX_SHELL:
         command = data.get("command") if "command" in data else data.get("cmd")
         if isinstance(command, list):
@@ -355,7 +384,9 @@ def codex_call(event: dict) -> dict:
         return {"tool": "write", "input": {"paths": paths}, "cwd": cwd}
     if low in CODEX_PASS:
         return {"tool": "pass", "cwd": cwd}
-    return {"tool": "ask", "ask_as": f"Codex tool {name or '(no name)'}", "input": shown, "cwd": cwd}
+    # Permission decisions need the whole task, including nested arguments and restrictions at its end.
+    # The board bounds decision input and refuses oversize requests rather than approving a preview.
+    return {"tool": "ask", "ask_as": f"Codex tool {name or '(no name)'}", "input": data, "cwd": cwd}
 
 
 def codex_answer(out: dict) -> str:
@@ -373,8 +404,8 @@ def codex_alive(rules: dict) -> None:
         folder = pathlib.Path(rules["data"]) / "runs" / f"{rules['thread']}-{rules['run']}"
         if folder.is_dir():
             (folder / CODEX_ALIVE).write_text(str(os.getpid()), encoding="utf-8")
-    except Exception:
-        pass
+    except Exception as error:
+        logging.getLogger(__name__).warning("codex_alive failed (%s)", type(error).__name__)
 
 
 def pi_answer(out: dict) -> str:
@@ -415,8 +446,8 @@ def codex_approved(rules: dict, command: str, cwd: str = "") -> None:
         if folder.is_dir() and command.strip() and cwd and file_path(cwd) and not any(ord(c) < 32 for c in cwd):
             with open(folder / CODEX_APPROVED, "a", encoding="utf-8", newline="\n") as f:
                 f.write(json.dumps({"at": time.time(), "command": command, "cwd": cwd}) + "\n")
-    except Exception:
-        pass
+    except Exception as error:
+        logging.getLogger(__name__).warning("codex_approved failed (%s)", type(error).__name__)
 
 
 def main() -> None:

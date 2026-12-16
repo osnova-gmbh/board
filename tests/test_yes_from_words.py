@@ -1,6 +1,6 @@
 """A yes is no wider than its words, and it does not renew itself: words that only wish for a look at the result
 are no yes to a change, nothing is a yes to a step the same message rules out, one message gives its yes for a kind
-of step once, and the orchestrator takes a yes on into one further run only. The board's own refusal is not a fault
+of step once, and sensitive kinds require a fresh yes for each step. The board's own refusal is not a fault
 to route around, and the decision engine sees what other threads wrote to the thread.
 Fake inputs only: no engine and no command is ever run.
 Run:  python -I tests\\test_yes_from_words.py
@@ -12,7 +12,6 @@ import sys
 import tempfile
 import time
 import unittest
-import unittest.mock
 
 TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-yes-from-words-"))
 os.environ["BOARD_DATA"] = str(TMP)
@@ -31,7 +30,7 @@ HANDS_OFF = {"preset": "hands-off"}
 ANSWER = ("Fixed the parser.\nDONE: fixed the parser bug\nLEFT: wire it into the CLI\nNEEDS YOU: nothing\n"
           "GOAL REACHED: no\nCHECKPOINT: none\nOPTION: wire it | Wire it into the CLI")
 # a long message of the kind the user really sends: a yes to one step, wishes for the result, and limits at the end
-WISH = ("Yes: restart the engine once now. Afterwards check that nothing else was lost. Then confirm the importer runs "
+WISH = ("Yes: restart the Ubuntu server once now. Afterwards check that nothing else was lost. Then confirm the importer runs "
         "with the fix and that order 17 lands as one row. Remove the three leftovers.")
 LIMITS = " Do not touch the other orders, and do not push, merge or deploy."
 DEPLOY = "Deploy the fix to production and check the health endpoint."
@@ -43,11 +42,6 @@ def stamp(ago_s=0):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        # These tests are about a yes that is spent one step at a time (grants.PER_STEP: money, real people, keys). The
-        # steps they use stand in for such a kind: production here. What a yes of any other kind does is ExtendedYes below.
-        per_step = unittest.mock.patch.object(grants, "PER_STEP", (*grants.PER_STEP, "production"))
-        per_step.start()
-        self.addCleanup(per_step.stop)
         policy.FORCED = dict(HANDS_OFF)
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
@@ -83,7 +77,7 @@ class Base(unittest.TestCase):
         return (self.replies.pop(0) if self.replies else self.reply), {"secs": 0.1, "cost_usd": 0.01}
 
     def said(self, text, **kw):
-        m = {"id": f"u{len(store.state['messages'])}", "thread": "T1", "text": text, "at": stamp(30), "state": "answered", **kw}
+        m = {"principal": "user", "id": f"u{len(store.state['messages'])}", "thread": "T1", "text": text, "at": stamp(30), "state": "answered", **kw}
         store.state["messages"].append(m)
         return m
 
@@ -135,7 +129,9 @@ class AWishIsNoYes(Base):
 
     def test_a_look_is_a_yes_to_reading(self):
         self.said(WISH)
-        self.assertEqual(self.points_to(["production-read"], "Then confirm the importer runs with the fix"), ["production-read"])
+        self.assertEqual(self.points_to(["production-read"], "Then confirm the importer runs with the fix"), [])
+        self.said("Read-only access to the production logs.")
+        self.assertEqual(self.points_to(["production-read"], "Read-only access to the production logs"), ["production-read"])
 
     def test_a_look_followed_by_the_step_is_a_yes_to_the_step(self):
         for text, words in (("Check the build, then deploy it to production.", "then deploy it to production"),
@@ -148,16 +144,16 @@ class AWishIsNoYes(Base):
 
     def test_the_yes_in_the_same_message_still_counts_for_its_own_step(self):
         self.said(WISH)
-        self.assertEqual(self.points_to(["machine-setup"], "Yes: restart the engine once now"), ["machine-setup"])
+        self.assertEqual(self.points_to(["machine-setup"], "Yes: restart the Ubuntu server once now"), ["machine-setup"])
         # words that span the yes and the wish behind it stand on the yes
-        self.assertEqual(self.points_to(["machine-setup"], "restart the engine once now. Afterwards check"), ["machine-setup"])
+        self.assertEqual(self.points_to(["machine-setup"], "restart the Ubuntu server once now. Afterwards check"), ["machine-setup"])
 
     def test_at_start_a_yes_booked_on_a_wish_is_taken_back(self):
         self.said(WISH + LIMITS)
         self.t["goAheads"] = {"user": {
             "production": {"at": stamp(), "why": "your words: Then confirm the importer runs with the fix and that order "
                                                  "17 lands as one row."},
-            "machine-setup": {"at": stamp(), "why": "your words: Yes: restart the engine once now."}}}
+            "machine-setup": {"at": stamp(), "why": "your words: Yes: restart the Ubuntu server once now."}}}
         self.assertEqual(grants.recheck_said(self.t, store.state["messages"]), ["production"])
         self.assertEqual(list(self.t["goAheads"]["user"]), ["machine-setup"])
 
@@ -165,12 +161,12 @@ class AWishIsNoYes(Base):
 class RuledOutInTheSameMessage(Base):
     def test_no_words_of_a_message_are_a_yes_to_a_step_it_rules_out(self):
         self.said(WISH + LIMITS)
-        for words in ("Yes: restart the engine once now", "Remove the three leftovers",
+        for words in ("Yes: restart the Ubuntu server once now", "Remove the three leftovers",
                       "Then confirm the importer runs with the fix"):
             with self.subTest(words=words):
                 self.assertEqual(self.points_to(["production"], words), [])
                 self.assertEqual(self.points_to(["merge-pr", "push-default"], words), [])
-        self.assertEqual(self.points_to(["machine-setup"], "Yes: restart the engine once now"), ["machine-setup"],
+        self.assertEqual(self.points_to(["machine-setup"], "Yes: restart the Ubuntu server once now"), ["machine-setup"],
                          "what the message does not rule out is still theirs to give")
 
     def test_a_limit_on_one_step_leaves_the_yes_to_another(self):
@@ -186,8 +182,8 @@ class OnceAMessage(Base):
         self.assertEqual(self.points_to(["production"], "replace the container and check health"), ["production"])
         self.ran("r1", "production")
         booked = dict(self.t["goAheads"]["user"]["production"])
-        self.assertEqual(self.points_to(["production"], "replace the container and check health"), ["production"],
-                         "their yes still stands: the words are accepted")
+        self.assertEqual(self.points_to(["production"], "replace the container and check health"), [],
+                         "a used per-step yes cannot authorize the next step")
         self.assertEqual(self.t["goAheads"]["user"]["production"], booked, "and nothing is booked a second time")
 
     def test_a_yes_that_is_used_up_is_not_given_again_by_the_same_message(self):
@@ -239,21 +235,14 @@ class OnceAMessage(Base):
 
 
 class OneFurtherRun(Base):
-    def test_the_yes_covers_the_run_that_carries_it_out_and_one_the_orchestrator_sends_on(self):
+    def test_a_production_yes_cannot_be_carried_into_a_second_step(self):
         self.spoke("Deploy the fix to production.")
         self.assertEqual(grants.missing(self.t, DEPLOY), {})
         self.ran("r1", "production")
         self.assertEqual(grants.current(self.t).get("production"), "user")
-        self.assertEqual(grants.missing(self.t, "Fix the config and deploy to production again."), {},
-                         "a fix, a second try: the yes goes with it")
+        self.assertIn("production", grants.missing(self.t, DEPLOY))
         grants.renew(self.t, ["production"])
         self.t["runId"] = "r2"
-        self.assertEqual(grants.current(self.t).get("production"), "user")
-        grants.used(self.t, ["production"], "r2")
-        self.assertEqual(grants.current(self.t).get("production"), "user", "still this run's")
-        self.assertIn("production", grants.missing(self.t, "Deploy to production a third time."), "a third run is asked")
-        grants.renew(self.t, ["production"])             # even if such an instruction went out, the yes does not go on
-        self.t["runId"] = "r3"
         self.assertNotIn("production", grants.current(self.t))
 
     def test_an_instruction_that_used_nothing_does_not_use_the_yes_up(self):
@@ -263,22 +252,21 @@ class OneFurtherRun(Base):
             self.t["runId"] = run
             self.assertEqual(grants.missing(self.t, DEPLOY), {})
         self.ran("r4", "production")
-        self.assertEqual(grants.missing(self.t, "Fix the config and deploy to production again."), {})
+        self.assertIn("production", grants.missing(self.t, "Fix the config and deploy to production again."))
 
-    def test_a_card_the_user_allowed_goes_on_once_too(self):
+    def test_a_production_card_needs_a_new_yes_for_the_next_step(self):
         grants.card_allowed(self.t, ["production"], "r1")
-        self.assertEqual(grants.missing(self.t, DEPLOY), {})
-        grants.renew(self.t, ["production"])
-        self.ran("r2", "production")
+        self.assertEqual(grants.current(self.t).get("production"), "user")
         self.assertIn("production", grants.missing(self.t, DEPLOY))
+        grants.renew(self.t, ["production"])
+        self.t["runId"] = "r2"
+        self.assertNotIn("production", grants.current(self.t))
 
-    def test_always_on_a_card_is_never_used_up(self):
+    def test_always_on_a_card_cannot_extend_production(self):
         grants.card_always(self.t, ["production"], "r1")
-        for run in ("r2", "r3", "r4"):
-            grants.renew(self.t, ["production"])
-            self.ran(run, "production")
-            self.assertEqual(grants.missing(self.t, DEPLOY), {})
-        self.assertEqual(grants.used_up(self.t), [])
+        self.assertNotIn("always", self.t["goAheads"]["user"]["production"])
+        self.t["runId"] = "r2"
+        self.assertNotIn("production", grants.current(self.t))
 
     def test_production_in_another_thread_does_not_restore_a_spent_yes(self):
         self.spoke("Deploy the fix to production.")
@@ -301,13 +289,12 @@ class OneFurtherRun(Base):
     def test_what_is_used_up_is_named_for_the_engine(self):
         self.spoke("Deploy the fix to production.")
         self.ran("r1", "production")
-        self.assertEqual(grants.used_up(self.t), [])
+        self.assertEqual([g["class"] for g in grants.used_up(self.t)], ["production"])
         grants.renew(self.t, ["production"])
         self.ran("r2", "production")
         self.assertEqual([g["class"] for g in grants.used_up(self.t)], ["production"])
         self.assertEqual(grants.describe(self.t, onward=True), [])
-        self.assertEqual([g["class"] for g in grants.describe(self.t)], ["production", "deploy-test", "production-read"],
-                         "for the run that is going, or just ended, it still shows")
+        self.assertEqual(grants.describe(self.t), [], "an unauthorized later run cannot reuse the old approval")
 
 
 class UsedByWhateverLetsItThrough(Base):
@@ -386,7 +373,7 @@ class AYesNobodyActedOn(Base):
         self.t["goAheads"] = {"user": {
             "production": {"at": stamp(90 * 3600), "why": "you allowed it for good on a card", "always": True},
             "merge-pr": {"at": stamp(90 * 3600), "why": "your message: Merge PR #12 into main."}}}
-        self.assertEqual(grants.for_next(self.t).get("production"), "user")
+        self.assertNotIn("production", grants.for_next(self.t))
         self.assertEqual(grants.for_next(self.t).get("merge-pr"), "user")
 
     def test_a_yes_without_a_time_is_left_alone(self):
@@ -408,20 +395,16 @@ class TheEngine(Base):
         self.assertEqual(self.t["askedClasses"], ["production"])
         self.assertNotIn("goAheads", self.t)
 
-    def test_a_third_run_on_one_yes_is_asked(self):
+    def test_a_second_production_step_needs_a_new_yes(self):
         self.spoke("Deploy the fix to production.")
         go = ("DECISION: continue\nREASON: the user said yes to this deploy\nCLASS: production\n"
               "USER SAID: production | Deploy the fix to production\nMESSAGE: ")
         self.reply = go + DEPLOY
         self.assertEqual(self.decide(), "continue")
         self.ran("r2", "production")
-        self.reply = go + "Fix the config and deploy the fix to production again, then check the health endpoint."
-        self.assertEqual(self.decide(), "continue", "a fix and a second try go on the same yes")
-        self.ran("r3", "production")
-        self.reply = go + "Build worker version 2 and deploy that to production instead, then check the health endpoint."
+        self.reply = go + "Fix the config and deploy the fix to production again, then check health."
         self.assertEqual(self.decide(), "ask-user")
-        self.assertEqual(len(self.started), 2, "the third instruction was not sent")
-        self.assertIn("needs your yes", self.t["needs"])
+        self.assertEqual(len(self.started), 1)
         self.assertEqual(self.t["askedClasses"], ["production"])
 
     def test_a_question_about_a_yes_that_is_used_up_reaches_the_user(self):
@@ -443,7 +426,7 @@ class TheEngine(Base):
         # The board gave the question back twice ("the user already said yes to this"), and the engine sent the agent on
         self.spoke("Deploy the fix to production.")
         self.ran("r1", "production")
-        self.assertEqual(grants.for_next(self.t).get("production"), "user", "one retry would still go on this yes")
+        self.assertNotIn("production", grants.for_next(self.t), "a retry needs a fresh production yes")
         self.reply = ("DECISION: ask-user\nREASON: production is the user's; this is a further change\nCLASS: production\n"
                       "ASK USER: The parser fix is live. Switch the live worker to version 2 as well? It retries a failed "
                       "lookup. Undo: redeploy version 1.\n"
@@ -528,23 +511,17 @@ class TheEngine(Base):
 
 
 class ExtendedYes(Base):
-    """A yes covers further steps of the same kind in the thread, for the rest of its goal (13 Dec). Only money, real\n    people and keys are the user's one step at a time (the other classes of this file patch production to be one)."""
-
-    def setUp(self):
-        super().setUp()
-        unittest.mock.patch.stopall()                      # production is an ordinary kind here
-        self.assertNotIn("production", grants.PER_STEP)
-        policy.FORCED = dict(HANDS_OFF)
+    """A yes covers further steps of the same kind in the thread, for the rest of its goal (13 Dec). Only money, real\n    people and keys are the user's one step at a time (the other classes of this file patch publish to be one)."""
 
     def test_a_question_about_a_further_step_after_the_first_was_done_is_answered_with_the_yes(self):
-        self.spoke("Deploy the fix to production.")
-        self.ran("r1", "production")
-        self.assertEqual(grants.for_next(self.t).get("production"), "user")
-        self.assertEqual(grants.untouched(self.t).get("production"), "user", "a run acted on it: it still stands")
+        self.spoke("Publish the package.")
+        self.ran("r1", "publish")
+        self.assertEqual(grants.for_next(self.t).get("publish"), "user")
+        self.assertEqual(grants.untouched(self.t).get("publish"), "user", "a run acted on it: it still stands")
         self.replies = [
-            "DECISION: ask-user\nREASON: production is the user's; this is a further change\nCLASS: production\n"
-            "ASK USER: Switch the live worker to version 2 as well?\nOPTION: Switch | Yes, switch the live worker to version 2.",
-            "DECISION: continue\nREASON: the user's yes covers it\nCLASS: production\nMESSAGE: Switch the live worker to version 2 and check health."]
+            "DECISION: ask-user\nREASON: publish is the user's; this is a further change\nCLASS: publish\n"
+            "ASK USER: Publish package version 2 as well?\nOPTION: Publish | Yes, publish package version 2.",
+            "DECISION: continue\nREASON: the user's yes covers it\nCLASS: publish\nMESSAGE: Publish package version 2 and check health."]
         self.assertEqual(self.decide(), "continue")
         self.assertEqual(self.decisions(), ["ask-returned", "continue"])
         reason = store.recent_decisions("T1", n=9)[0]["reason"]
@@ -552,18 +529,18 @@ class ExtendedYes(Base):
         self.assertIn("their yes covers every", self.engine_calls[1])
         self.assertEqual(self.started[-1]["text"].split(":")[0], "Decision", "the instruction went out, not held")
 
-    def test_the_question_goes_to_the_user_when_the_engine_asks_twice_or_the_kind_is_per_step(self):
-        self.spoke("Deploy the fix to production.")
-        ask = ("DECISION: ask-user\nREASON: the agent declined and quotes the user against it\nCLASS: production\n"
-               "ASK USER: Deploy to production now?\nOPTION: Deploy | Yes, deploy.\nOPTION: Wait | No, wait.")
+    def test_an_ordinary_yes_still_answers_when_the_engine_asks_twice(self):
+        self.spoke("Publish the package.")
+        ask = ("DECISION: ask-user\nREASON: the agent declined and quotes the user against it\nCLASS: publish\n"
+               "ASK USER: Publish the package now?\nOPTION: Publish | Yes, publish.\nOPTION: Wait | No, wait.")
         self.replies = [ask, ask]
-        self.assertEqual(self.decide(), "ask-user")
-        self.assertEqual(self.decisions(), ["ask-returned", "ask-user"])
+        self.assertEqual(self.decide(), "continue")
+        self.assertEqual(self.decisions(), ["ask-returned", "continue"])
 
     def test_a_yes_to_money_is_still_spent_with_its_run(self):
         grants.card_allowed(self.t, ["spend-big"], "r1")
         grants.used(self.t, ["spend-big"], "r1")
-        self.assertEqual(grants.for_next(self.t).get("spend-big"), "user", "it goes into one further run")
+        self.assertNotIn("spend-big", grants.for_next(self.t), "another spend needs a fresh yes")
         self.t["runId"] = "r2"
         grants.used(self.t, ["spend-big"], "r2")
         self.assertNotIn("spend-big", grants.untouched(self.t))

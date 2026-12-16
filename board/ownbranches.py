@@ -5,6 +5,7 @@ A thread's branches are read from the commands its agent ran (git checkout -b, s
 <b>: policy.branches_made) and kept in data/own-branches/<thread>.json. A thread with no such file yet (a board that
 ran before this record existed) gets one from its run logs the first time it is asked. main, master, staging,
 release and production names are never anyone's own: the policy decides that from the name (policy._git_push)."""
+import logging
 import json
 import pathlib
 import re
@@ -32,14 +33,46 @@ def _read(f: pathlib.Path) -> list[str]:
         data = json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
+    if isinstance(data, dict):
+        data = data.get("branches", [])
     return [b for b in data if isinstance(b, str)] if isinstance(data, list) else []
 
 
-def _write(f: pathlib.Path, names: list[str]) -> None:
+def _read_pushed(f: pathlib.Path) -> list[str]:
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    pushed = data.get("pushed", [])
+    return [b for b in pushed if isinstance(b, str)] if isinstance(pushed, list) else []
+
+
+def _write(f: pathlib.Path, names: list[str], *, pushed: list[str] | None = None,
+           attributions: list | None = None) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(names[-MAX:], indent=0), encoding="utf-8")
+    try:
+        previous = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = {}
+    base = dict(previous) if isinstance(previous, dict) else {}
+    base["branches"] = names[-MAX:]
+    if attributions is not None:
+        base["attributions"] = attributions[-MAX:]
+    if pushed is not None:
+        base["pushed"] = pushed[-MAX:]
+    elif "pushed" not in base:
+        base["pushed"] = []
+    tmp.write_text(json.dumps(base, indent=0), encoding="utf-8")
     tmp.replace(f)
+
+
+def has_record(tid: str) -> bool:
+    """True when the thread has a persisted own-branches record on disk."""
+    f = _file(tid)
+    return bool(f is not None and f.exists())
 
 
 def commands_in_log(path: pathlib.Path) -> Iterable[str]:
@@ -63,14 +96,83 @@ def commands_in_event(ev: Any) -> list[str]:
     return [e.command for e in events.read(ev) if e.kind == "tool_start" and e.is_command and e.command]
 
 
-def _from_logs(tid: str) -> list[str]:
+def _completed_pushes(ev: Any, pending: dict[str, str]) -> list[str]:
+    """Extract shell commands that completed successfully in `ev` (Claude `tool_result` or Codex `item.completed`)."""
+    if not isinstance(ev, dict):
+        return []
+    for e in events.read(ev):
+        if e.kind == "tool_start" and e.is_command and e.id and e.command:
+            pending[e.id] = e.command
+    succeeded: list[str] = []
+    ty = ev.get("type")
+    if ty == "user":
+        content = (ev.get("message") or {}).get("content")
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict) or block.get("type") != "tool_result":
+                continue
+            tid_key = str(block.get("tool_use_id") or "")
+            cmd = pending.pop(tid_key, "") if tid_key else ""
+            if cmd and block.get("is_error") is False:
+                succeeded.append(cmd)
+    elif ty == "item.completed" and isinstance(ev.get("item"), dict):
+        it = ev["item"]
+        if it.get("type") == "command_execution":
+            iid = str(it.get("id") or it.get("command") or "")
+            cmd = (pending.pop(iid, "") if iid else "") or (it.get("command") if isinstance(it.get("command"), str) else "")
+            ec = it.get("exit_code") if "exit_code" in it else it.get("exitCode")
+            st = str(it.get("status") or "").lower()
+            ok = type(ec) is int and ec == 0 and st in ("", "completed")
+            if cmd and ok:
+                succeeded.append(cmd)
+    # A shell exit status cannot prove each push in a compound command succeeded.
+    return [cmd for cmd in succeeded if len(policy.pieces(cmd)) == 1]
+
+
+class PushTracker:
+    """Correlates shell command starts with successful completions in a run log to record confirmed pushes."""
+
+    def __init__(self, tid: str) -> None:
+        self.tid = tid
+        self.pending: dict[str, str] = {}
+
+    def see(self, ev: Any, *, record: bool = True) -> list[str]:
+        cmds = _completed_pushes(ev, self.pending)
+        if not record:
+            return []
+        recorded: list[str] = []
+        for cmd in cmds:
+            names = policy.branches_pushed(cmd)
+            if names:
+                record_pushed(self.tid, cmd)
+                recorded.extend(names)
+        return recorded
+
+
+def _from_logs(tid: str) -> tuple[list[str], list[str]]:
     names: list[str] = []
+    pushed: list[str] = []
     for log in sorted(config.LOGS.glob(f"{tid}-*.jsonl"), key=lambda p: p.stat().st_mtime):
-        for cmd in commands_in_log(log):
-            for b in policy.branches_made(cmd):
-                if b not in names:
+        pending: dict[str, str] = {}
+        try:
+            lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            for cmd in commands_in_event(ev):
+                for b in policy.branches_made(cmd):
+                    if b in names:
+                        names.remove(b)
                     names.append(b)
-    return names
+            for cmd in _completed_pushes(ev, pending):
+                for b in policy.branches_pushed(cmd):
+                    if b in pushed:
+                        pushed.remove(b)
+                    pushed.append(b)
+    return names, pushed
 
 
 def of(tid: str) -> frozenset[str]:
@@ -80,25 +182,252 @@ def of(tid: str) -> frozenset[str]:
         return frozenset()
     with _lock:
         if not f.exists():
+            names, pushed = _from_logs(tid)
             try:
-                _write(f, _from_logs(tid))
+                _write(f, names, pushed=pushed)
             except OSError:
-                return frozenset(_from_logs(tid))
+                return frozenset(names)
         return frozenset(_read(f))
 
 
+def pushed_of(tid: str) -> frozenset[str]:
+    """The branches the thread successfully pushed (or verified via a cloud PR)."""
+    f = _file(tid)
+    if f is None:
+        return frozenset()
+    of(tid)
+    with _lock:
+        return frozenset(_read_pushed(f)) if f.exists() else frozenset()
+
+
+def newest(tid: str, n: int = 3) -> list[str]:
+    """The thread's last n branches, the newest first (the record keeps them in the order they were made)."""
+    f = _file(tid)
+    if f is None:
+        return []
+    of(tid)                                          # a thread with no record yet gets one from its logs
+    with _lock:
+        names = _read(f) if f.exists() else []
+    return [b for b in reversed(names)][:max(0, n)]
+
+
+def pushed_newest(tid: str, n: int = 3) -> list[str]:
+    """The thread's last n successfully pushed (or verified PR) branches, newest first."""
+    f = _file(tid)
+    if f is None:
+        return []
+    of(tid)
+    with _lock:
+        pushed = _read_pushed(f) if f.exists() else []
+    return [b for b in reversed(pushed)][:max(0, n)]
+
+
 def record(tid: str, command: str) -> None:
-    """Note the branches one command of the thread's agent creates or pushes. Never raises."""
+    """Note the branches one command of the thread's agent creates or attempts to push (for ownership). Never raises."""
     try:
-        names = policy.branches_made(command)
+        names = list(dict.fromkeys(policy.branches_made(command)))
         f = _file(tid)
         if not names or f is None:
             return
         have = of(tid)
         with _lock:
             now = _read(f) if f.exists() else sorted(have)
-            new = [b for b in names if b not in now]
-            if new:
-                _write(f, now + new)
-    except Exception:
-        pass
+            updated = [b for b in now if b not in names] + names
+            if updated != now or not f.exists():
+                _write(f, updated)
+    except Exception as error:
+        logging.getLogger(__name__).warning("record failed (%s)", type(error).__name__)
+
+
+def record_pushed(tid: str, command: str) -> None:
+    """Note branches from a confirmed successful `git push` command. Never raises."""
+    try:
+        pushed_names = list(dict.fromkeys(policy.branches_pushed(command)))
+        f = _file(tid)
+        if not pushed_names or f is None:
+            return
+        have = of(tid)
+        made_names = list(dict.fromkeys(policy.branches_made(command)))
+        with _lock:
+            now = _read(f) if f.exists() else sorted(have)
+            updated_branches = [b for b in now if b not in made_names] + made_names if made_names else now
+            cur_pushed = _read_pushed(f) if f.exists() else []
+            updated_pushed = [b for b in cur_pushed if b not in pushed_names] + pushed_names
+            if updated_branches != now or updated_pushed != cur_pushed or not f.exists():
+                _write(f, updated_branches, pushed=updated_pushed)
+    except Exception as error:
+        logging.getLogger(__name__).warning("record_pushed failed (%s)", type(error).__name__)
+
+
+def _pushes_in_repo(command: str, cwd: str, repo: str) -> list[str]:
+    """Only a single direct Git command in the recorded repository can supply a receipt."""
+    if len(policy.pieces(command)) != 1 or re.search(r"[;&|<>`$\n\r]", command):
+        return []
+    words = policy._words(command)
+    if not words or words[0].lower() not in ("git", "git.exe"):
+        return []
+    index = 1
+    while index < len(words) and words[index] != "push":
+        option = words[index]
+        if option == "-C" and index + 1 < len(words):
+            cwd = str(pathlib.Path(cwd) / words[index + 1])
+            index += 2
+        elif option == "-c" and index + 1 < len(words) and words[index + 1] in config.GIT_SAFE:
+            index += 2
+        elif option in ("--no-pager", "--no-optional-locks"):
+            index += 1
+        else:
+            return []
+    origins = policy.repo_remote_map(cwd).get("origin", [])
+    if index == len(words) or not origins or any(policy._github_name(url) != repo.lower() for url in origins):
+        return []
+    # branches_made excludes force/reset/delete; branches_pushed excludes forks,
+    # dry runs and unnamed destinations. Neither alone is sufficient.
+    text = policy.git_config_text(cwd)
+    # An origin with a distinct push destination is a fork, even when its fetch
+    # URL is the requested repository. Repository-local URL rewrites are ambiguous.
+    if re.search(r'(?im)^\s*\[url\s', text):
+        return []
+    origin = re.search(r'(?ms)^\s*\[remote "origin"\]\s*$(.*?)(?=^\s*\[|\Z)', text)
+    push_urls = re.findall(r"(?im)^\s*pushurl\s*=\s*(\S+)", origin[1]) if origin else []
+    if any(policy._github_name(url) != repo.lower() for url in push_urls):
+        return []
+    made = policy.branches_made(command)
+    return [b for b in policy.branches_pushed(command) if b in made]
+
+
+def saved_push_evidence(tid: str, repo: str, branch: str) -> dict[str, Any]:
+    """Read trusted Board launch rows and their exact logs, without mutating any registry.
+
+    Launch metadata binds thread/run/repository. Only matching command start and
+    successful completion in that SAME log prove a push; quoted or provider metadata
+    cannot supply either half. Backfilled/guessed launch context is not evidence.
+    """
+    if _file(tid) is None:
+        return {}
+    try:
+        rows = (config.DATA / "usage.jsonl").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return {}
+    launches: dict[str, dict] = {}
+    for line in rows:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (not isinstance(row, dict) or row.get("ev") != "start" or row.get("thread") != tid
+                or row.get("backfilled") or row.get("guessed")):
+            continue
+        run = str(row.get("run") or "")
+        if SAFE_ID.fullmatch(run) and not run.startswith("."):
+            # Conflicting launch contexts fail closed, rather than choosing a row.
+            identity = ("thread", "run", "repo", "cwd")
+            previous = launches.get(run)
+            if run in launches and (not previous or any(previous.get(key) != row.get(key) for key in identity)):
+                launches[run] = {}
+            else:
+                launches[run] = row
+    for run, launch in reversed(list(launches.items())):
+        if not launch or str(launch.get("repo") or "").lower() != repo.lower():
+            continue
+        log = config.LOGS / f"{tid}-{run}.jsonl"
+        if log.is_symlink():
+            continue
+        try:
+            lines = log.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError):
+            continue
+        pending: dict[str, tuple[str, str]] = {}
+        seen: set[str] = set()
+        for line in lines:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("parent_tool_use_id"):
+                continue
+            if ev.get("thread", tid) != tid or ev.get("run", run) != run:
+                break
+            if ev.get("type") in ("thread.started", "board.cloud", "turn.started", "turn.completed", "turn.failed", "result"):
+                pending.clear()
+                seen.clear()
+                continue
+            raw_item = ev.get("item")
+            item = raw_item if isinstance(raw_item, dict) else {}
+            try:
+                normalized = events.read(ev)
+            except (TypeError, AttributeError):
+                continue
+            for start in normalized:
+                if start.kind == "tool_start" and start.is_command and start.id and start.command:
+                    if start.id in seen:
+                        pending.pop(start.id, None)
+                    else:
+                        seen.add(start.id)
+                        pending[start.id] = (start.command, str(item.get("cwd") or launch.get("cwd") or ""))
+            completions: list[tuple[str, bool, dict]] = []
+            if ev.get("type") == "item.completed" and item.get("type") == "command_execution":
+                code = item.get("exit_code", item.get("exitCode"))
+                success = type(code) is int and code == 0 and item.get("status", "completed") == "completed"
+                completions.append((str(item.get("id") or ""), success, item))
+            elif ev.get("type") == "user":
+                message = ev.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                for block in content if isinstance(content, list) else []:
+                    if isinstance(block, dict) and block.get("type") == "tool_result":
+                        completions.append((str(block.get("tool_use_id") or ""), block.get("is_error") is False, {}))
+            for iid, success, completion in completions:
+                matched = pending.pop(iid, None)
+                if not matched or not success:
+                    continue
+                command, cwd = matched
+                if completion.get("command", command) != command or completion.get("cwd", cwd) != cwd:
+                    continue
+                if not pathlib.Path(cwd).is_absolute():
+                    continue
+                if branch in _pushes_in_repo(command, cwd, repo):
+                    return {"basis": "successful-origin-push", "run": run, "log": log.name,
+                            "tool_id": iid, "command": command}
+    return {}
+
+
+def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: str) -> bool:
+    """Recover native ownership from successful saved commands, never PR names/authors/dates."""
+    from . import cloud, store
+    branch = str(info.get("headRefName") or "")
+    if (not thread.get("cloud") or cloud.provider(thread) not in ("codex", "antigravity")
+            or info.get("isCrossRepository") is not False
+            or re.match(r"^(?:main|master|staging|production|prod|release.*)$", branch, re.I)
+            or not branch):
+        return False
+    proof = saved_push_evidence(tid, repo, branch)
+    f = _file(tid)
+    if not proof or f is None:
+        return False
+    basis = {"repo": repo, "pr": pr, "branch": branch, "head": info.get("headRefOid"), **proof}
+    with _lock:
+        if any(branch in _read(other) for other in _folder().glob("*.json") if other != f):
+            return False
+        names = [b for b in _read(f) if b != branch] + [branch]
+        pushed = [b for b in _read_pushed(f) if b != branch] + [branch]
+        try:
+            old = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            old = {}
+        evidence = old.get("attributions", []) if isinstance(old, dict) else []
+        if not isinstance(evidence, list):
+            evidence = []
+        new_evidence = basis not in evidence
+        if new_evidence:
+            evidence.append(basis)
+        if new_evidence or names != _read(f) or pushed != _read_pushed(f):
+            _write(f, names, pushed=pushed, attributions=evidence)
+    if new_evidence:
+        store.log_decision({"thread": tid, "decision": "cloud-branch-attributed", "source": "rule", **basis})
+    return True
+
+
+def claimed_elsewhere(tid: str, branch: str) -> bool:
+    """Existing claims also protect branches already cached by this thread."""
+    with _lock:
+        return any(branch in _read(f) for f in _folder().glob("*.json") if f != _file(tid))

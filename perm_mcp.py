@@ -75,7 +75,7 @@ REFUSED = ("The board did not take this permission question: it doesn't come fro
            "The step was not run. Name it under NEEDS YOU in your report.")
 
 
-def send_request(req):
+def send_request(req, error_messages=None):
     """The question to the board: True when it took it, False when it refused it, None while it can't be reached."""
     c = None
     try:
@@ -84,7 +84,7 @@ def send_request(req):
                   headers={"Host": f"127.0.0.1:{PORT}", "Origin": f"http://127.0.0.1:{PORT}",
                            "Content-Type": "application/json"})
         r = c.getresponse()
-        r.read()
+        body = r.read(4096) if r.status == 413 else r.read()
     except (OSError, http.client.HTTPException):
         return None
     finally:
@@ -92,6 +92,13 @@ def send_request(req):
             c.close()
     if r.status == 200:
         return True
+    if r.status == 413 and error_messages is not None:
+        try:
+            error = json.loads(body).get("error")
+        except (ValueError, AttributeError):
+            error = None
+        detail = " ".join(error.split())[:400] if isinstance(error, str) else "The request exceeds the input limit."
+        error_messages.append("The board refused this permission question (HTTP 413): " + detail + " The step was not run.")
     return False if r.status in (400, 403, 404, 413) else None
 
 
@@ -160,25 +167,35 @@ class AwakeClock:
         return t - self.start - self.slept
 
 
+FILE_TOOL_PATHS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+
+
+def permission_input(tool, inp):
+    """File permissions concern the target path; the original edit stays in the bridge for updatedInput."""
+    key = FILE_TOOL_PATHS.get(tool)
+    return {key: inp.get(key)} if key and isinstance(inp, dict) else {} if key else inp
+
+
 def ask(args, wait=0.5, limit=None, gone=None, patience=20.0):
     """One question: written for the board, then asked for until the board has its answer, the time is up (limit
     seconds, CARD_WAIT when not given; 0 waits without end) or Claude Code withdrew it (gone is set). patience: how
     long the board is then tried for its last word (stop_waiting)."""
     rid = uuid.uuid4().hex[:12]
     proof = secrets.token_urlsafe(32)
-    req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": args.get("input", {}),
+    req = {"id": rid, "thread": THREAD, "run": RUN, "tool": args.get("tool_name"), "input": permission_input(args.get("tool_name"), args.get("input", {})),
            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
            "proof_sha256": hashlib.sha256(proof.encode()).hexdigest()}
     if isinstance(args.get("cwd"), str) and args["cwd"].strip():
         req["cwd"] = args["cwd"]
     limit = CARD_WAIT if limit is None else limit
     clock = AwakeClock(wait)
+    errors: list[str] = []
     for _attempt in range(5):  # reuse the same proof across transport failures
-        sent = send_request(req)
+        sent = send_request(req, error_messages=errors)
         if sent is True:
             break
         if sent is False:
-            return {"behavior": "deny", "message": REFUSED}
+            return {"behavior": "deny", "message": errors[-1] if errors else REFUSED}
         if (limit and clock.waited() >= limit) or (gone is not None and gone.is_set()):
             return {"behavior": "deny", "message": NO_ANSWER}
         if gone is not None:
@@ -225,7 +242,7 @@ def main(lines=None):
             continue
         try:
             msg = json.loads(line)
-        except Exception:
+        except ValueError:
             continue
         if not isinstance(msg, dict):
             continue

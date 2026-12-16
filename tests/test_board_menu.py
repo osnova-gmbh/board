@@ -90,14 +90,9 @@ class MenuIsProtected(unittest.TestCase):
         self.assertIn('data-menu="restart"', PAGE)
         self.assertIn('data-menu="stop-all"', PAGE)
 
-    def test_who_decides_comes_first_in_the_menu(self):
-        self.assertIn('<button role="menuitem" data-menu="who" aria-haspopup="dialog">who decides</button>', PAGE)
-        self.assertLess(PAGE.index('data-menu="who"'), PAGE.index('data-menu="restart"'))
-        self.assertTrue(ui.page_run("""
-          let opened=false; whoOpen=async()=>{opened=true};
-          await clickMenu("who"); console.log(JSON.stringify(opened));
-        """))
-        self.assertIn('<dialog class="who marked" id="who"', PAGE)
+    def test_settings_and_path_tests_require_the_signed_in_page(self):
+        self.assertTrue(web.needs_user("/api/run-settings", {}))
+        self.assertTrue(web.needs_user("/api/never-touch-test", {}))
 
 
 class NotDoneYet(unittest.TestCase):
@@ -229,9 +224,10 @@ class QuietWindowsAndStaticFiles(unittest.TestCase):
         self.assertNotIn("0x00000008", src)          # DETACHED_PROCESS: no console, so every child flashed a window
         self.assertIn("config.NO_WINDOW", src)
 
-    def test_only_the_page_files_and_the_icon_are_served(self):
+    def test_only_the_page_files_icons_and_bundled_fonts_are_served(self):
         self.assertEqual(set(web.STATIC), {"/static/board.js", "/static/board.css", "/static/favicon.svg",
-                                           "/static/favicon.ico", "/favicon.ico"})
+                                           "/static/favicon.ico", "/favicon.ico",
+                                           "/static/fonts/dm-sans.ttf", "/static/fonts/jetbrains-mono.ttf", "/static/fonts/newsreader.ttf"})
         for _, (name, _ctype) in web.STATIC.items():
             self.assertTrue((HERE / "static" / name).is_file())
         self.assertEqual(web.STATIC["/static/favicon.svg"][1], "image/svg+xml")

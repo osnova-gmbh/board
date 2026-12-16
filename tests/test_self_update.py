@@ -346,9 +346,20 @@ class OnlyTheFoldersOwnBoard(unittest.TestCase):
         config.DATA = TMP / "elsewhere"
         self.assertFalse(selfupdate.enabled())
         self.assertEqual(selfupdate.run_once(), "off")
-        self.assertEqual(selfupdate.view()["state"], "off")
+        with mock.patch.dict(selfupdate._s, state="held", why="manual update waits"):
+            self.assertEqual(selfupdate.view()["state"], "held")
+            self.assertEqual(selfupdate.view()["why"], "manual update waits")
         os.environ["BOARD_SELF_UPDATE"] = "1"
         self.assertTrue(selfupdate.enabled())
+
+    def test_forced_update_respects_environment_disabled_auto_mode(self):
+        settings = TMP / "disabled-auto-settings.json"
+        settings.write_text(json.dumps({"self_update": {"mode": "auto"}}))
+        with mock.patch.object(config, "SETTINGS_FILE", settings), \
+                mock.patch.dict(os.environ, {"BOARD_SELF_UPDATE": "0"}), \
+                mock.patch.object(selfupdate, "tick", side_effect=AssertionError("disabled updates cannot tick")):
+            self.assertEqual(selfupdate.mode(), "off")
+            self.assertEqual(selfupdate.run_once(force=True), "off")
 
     def test_zero_turns_it_off(self):
         config.HERE = TMP / "home"
@@ -401,12 +412,15 @@ class MenuLine(unittest.TestCase):
         return subprocess.run([shutil.which("node"), "-e", js], capture_output=True, check=True).stdout.decode("utf-8").strip()
 
     def test_lines(self):
-        self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "current"}), "running abc1234")
-        self.assertEqual(self.line({"running": "abc1234", "folder": "def5678", "state": "current"}),
-                         "running abc1234 · page def5678")
+        self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "current"}), "")
+        self.assertEqual(self.line({"running": "abc1234", "folder": "def5678", "state": "current"}), "")
         self.assertEqual(self.line({"running": "abc1234", "folder": "abc1234", "state": "ready", "target": "fff0000",
                                     "why": "you are using the page"}),
-                         "running abc1234 · update fff0000 ready: you are using the page")
+                         "update ready: you are using the page")
+        self.assertEqual(self.line({"running": "abc1234", "state": "held", "why": "active threads"}),
+                         "update held: active threads")
+        self.assertEqual(self.line({"running": "abc1234", "state": "off", "why": "disabled"}),
+                         "no self-update: disabled")
 
 
 class OnlyThePage(unittest.TestCase):

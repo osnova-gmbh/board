@@ -1,0 +1,417 @@
+"""Validated, atomic edits to the run settings exposed by the four-tab Settings sheet.
+
+Preserves unrelated keys and refuses to overwrite an unreadable user settings file.
+Policy authority and protected paths remain in policy.py and policy.json.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import tempfile
+import threading
+from typing import Any
+
+from . import agents, config, engines, policy, rounds, runs, selfupdate, store
+
+ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
+_save_lock = threading.Lock()
+
+# Three top-level bulk presets for Settings -> Decisions.
+# Each preset sets sensible defaults across policy.json and board-settings.json
+# while keeping every individual rule and delay editable afterwards.
+DECISION_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "restrict",
+        "title": "Restrict everything",
+        "about": "Ask you on merges, pushes, and external actions; no auto-accept.",
+        "policy": {"preset": "strict", "classes": {"push-feature": "user"}},
+        "settings": {
+            "auto_accept_complete": False,
+            "auto_accept_complete_after_minutes": 0,
+            "events.levels.now.delay_s": 0,
+            "events.levels.soon.delay_s": 300,
+            "events.levels.digest.delay_s": 1800,
+        },
+    },
+    {
+        "id": "approve",
+        "title": "Approve for me",
+        "about": "Routine work and verified PRs proceed autonomously; you confirm major releases and accept completed threads.",
+        "policy": {"preset": "balanced", "classes": {"merge-pr": "orchestrator"}},
+        "settings": {
+            "auto_accept_complete": False,
+            "auto_accept_complete_after_minutes": 0,
+            "events.levels.now.delay_s": 0,
+            "events.levels.soon.delay_s": 600,
+            "events.levels.digest.delay_s": 3600,
+        },
+    },
+    {
+        "id": "yolo",
+        "title": "YOLO / Turbo",
+        "about": "Maximum autonomy: auto-approve routine actions and enable guarded auto-accept for completed threads.",
+        "policy": {"preset": "hands-off", "classes": {"close-thread": "orchestrator"}},
+        "settings": {
+            "auto_accept_complete": True,
+            "auto_accept_complete_after_minutes": 0,
+            "events.levels.now.delay_s": 0,
+            "events.levels.soon.delay_s": 600,
+            "events.levels.digest.delay_s": 3600,
+        },
+    },
+]
+DECISION_PRESET_BY_ID: dict[str, dict[str, Any]] = {p["id"]: p for p in DECISION_PRESETS}
+
+
+def _s(key: str, group: str, title: str, kind: str, default: Any, **extra: Any) -> dict[str, Any]:
+    return {"key": key, "group": group, "title": title, "type": kind, "default": default, **extra}
+
+
+def catalog() -> list[dict[str, Any]]:
+    out = [
+        _s("agents", "Runs", "Primary engine", "choice", engines.CODEX, options=ENGINES),
+        _s("default_where", "Runs", "Work threads location", "choice", "cloud", options=["cloud", "local"]),
+        _s("orch_where", "Runs", "Orchestrator (ORCH) location", "choice", "local", options=["local", "cloud"]),
+        _s("continuity.order.work", "Runs", "Work failover order", "order",
+           [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI], options=ENGINES),
+        _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
+        _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
+        _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
+        _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
+        _s("merge_queue.repos", "Runs", "Per-repository merge queue overrides", "mapping", {}),
+    ]
+    for key, title, default in [
+        ("models.small", "Claude · small / normal (Sonnet)", agents.CLAUDE_SONNET),
+        ("models.medium", "Claude · medium (Sonnet)", agents.CLAUDE_SONNET),
+        ("models.large", "Claude · large (Opus)", agents.CLAUDE_OPUS),
+        ("models.hierarchical", "Claude · complex (Opus)", agents.CLAUDE_OPUS),
+        ("codex_model_small", "Codex · small / normal (Sol)", "gpt-6.1-sol"),
+        ("codex_model_large", "Codex · large / complex (Astra)", "gpt-6.3-astra"),
+        ("antigravity_model", "Antigravity / Gemini · default (Neon)", "gemini-4-neon"),
+        ("antigravity_model_large", "Antigravity / Gemini · optional large tier", ""),
+        ("pi_model", "Pi · default (DeepSeek, both tiers)", config.PI_MODEL),
+    ]:
+        out.append(_s(key, "Runs", title, "model", default))
+    out += [
+        _s("review_routing.mode", "Reviews", "Reviewer routing", "choice", "auto", options=["auto", "matrix"]),
+        _s("review_routing.matrix", "Reviews", "From → to", "routes", {engines.CODEX: engines.CLAUDE, engines.CLAUDE: engines.ANTIGRAVITY, engines.ANTIGRAVITY: engines.CODEX, engines.PI: engines.CODEX}),
+        _s("vision_order", "Reviews", "Vision critic priority", "order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX], options=ENGINES[:-1]),
+        _s("continuity.cost_caps_usd.pi.per_thread", "Limits & Safety", "Pi per-thread cap (USD)", "number", 5, min=0),
+        _s("continuity.cost_caps_usd.pi.per_day", "Limits & Safety", "Pi per-day cap (USD)", "number", 20, min=0),
+        _s("auto_accept_complete", "Decisions", "Guarded auto-accept completed threads", "bool", False),
+        _s("auto_accept_complete_after_minutes", "Decisions", "Auto-accept completed threads after (minutes; 0 = off, or immediate when enabled)", "int", 0, min=0, max=10080),
+    ]
+    for level in ("now", "soon", "digest"):
+        out.append(_s(f"events.levels.{level}.delay_s", "Decisions", f"{level} notification delay (seconds)", "int", {"now": 0, "soon": 600, "digest": 3600}[level], min=0, max=86400))
+    return out
+
+
+def by_key(key: str) -> dict[str, Any] | None:
+    return next((s for s in catalog() if s["key"] == key), None)
+
+
+def _read() -> tuple[dict[str, Any], str]:
+    """board-settings.json as an object, and why it can't be used ('' when it can). Its example while it is missing."""
+    src = config.SETTINGS_FILE if config.SETTINGS_FILE.exists() else config._FOLDER / "board-settings.example.json"
+    try:
+        raw = json.loads(src.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, ""
+    except (OSError, ValueError) as e:
+        return {}, f"board-settings.json can't be read ({type(e).__name__}): fix or remove it first"
+    if not isinstance(raw, dict):
+        return {}, "board-settings.json is not an object: fix or remove it first"
+    if isinstance(raw.get("merge_queue"), str):
+        raw["merge_queue"] = {"default": raw["merge_queue"], "repos": {}}
+    return raw, ""
+
+
+def _get(d: Any, path: list[str]) -> Any:
+    for p in path:
+        if not isinstance(d, dict):
+            return None
+        d = d.get(p)
+    return d
+
+
+def _state_value(key: str) -> Any:
+    with store.lock:
+        v = rounds.page_view()
+    return v["on"] if key == "state:rounds.on" else v["every_min"]
+
+
+def current(raw: dict[str, Any], s: dict[str, Any]) -> tuple[Any, bool]:
+    """The value in force and whether it is set in the file (False: the default applies)."""
+    if s["key"].startswith("state:"):
+        v = _state_value(s["key"])
+        return v, v != s["default"]
+    v = _get(raw, s["key"].split("."))
+    if s["key"].startswith("events.levels.") and v is None and isinstance(_get(raw, ["events", "levels"]), dict) \
+            and _get(raw, ["events", "levels"]):
+        return s["default"], False                   # the file names its own levels without this one
+    if v is None or (s["type"] in ("model", "text") and v == "") or (s["type"] == "list" and v == []):
+        return s["default"], False
+    return v, True
+
+
+def _active_decision_preset(raw: dict[str, Any]) -> str:
+    """Return the active bulk Decision preset id ('restrict' | 'approve' | 'yolo'), or '' if customized."""
+    pol = policy.load()
+    cat_by_key = {s["key"]: s for s in catalog()}
+    for preset in DECISION_PRESETS:
+        p_pol = preset["policy"]
+        p_set = preset["settings"]
+        if pol.get("preset") != p_pol["preset"]:
+            continue
+        if (pol.get("moved") or {}) != p_pol["classes"]:
+            continue
+        matched = True
+        for key, expected in p_set.items():
+            item = cat_by_key.get(key)
+            if not item:
+                matched = False
+                break
+            val, _ = current(raw, item)
+            if item["type"] == "bool":
+                if bool(val) != bool(expected):
+                    matched = False
+                    break
+            elif item["type"] == "int":
+                try:
+                    if int(val) != int(expected):
+                        matched = False
+                        break
+                except (TypeError, ValueError):
+                    matched = False
+                    break
+            elif val != expected:
+                matched = False
+                break
+        if matched:
+            return str(preset["id"])
+    return ""
+
+
+def describe() -> dict[str, Any]:
+    raw, why = _read()
+    cat = catalog()
+    primary = agents.agents_setting()
+    items = []
+    for s in cat:
+        v, own = current(raw, s)
+        if s["key"] == "agents":
+            v = primary
+        elif s["key"] == "self_update.mode":
+            v = selfupdate.mode()
+        elif s["key"] == "continuity.order.work" and not own:
+            v = [primary, *[e for e in ENGINES if e != primary]]
+        items.append({**s, "value": v, "set": own})
+    groups: list[dict[str, Any]] = []
+    for it in items:
+        if not groups or groups[-1]["name"] != it["group"]:
+            groups.append({"name": it["group"], "items": []})
+        groups[-1]["items"].append(it)
+    active = runs.local_running_fast()
+    presets = [{"id": p["id"], "title": p["title"], "about": p["about"], "settings": dict(p["settings"]),
+                "policy": {"preset": p["policy"]["preset"], "classes": dict(p["policy"]["classes"])}}
+               for p in DECISION_PRESETS]
+    return {"file": str(config.SETTINGS_FILE), "problem": why, "groups": groups, "engines": ENGINES,
+            "local_running": active, "decision_presets": presets,
+            "decision_preset": _active_decision_preset(raw)}
+
+
+def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
+    """The value as it is written, or why it can't be."""
+    t, title = s["type"], s["title"]
+    if t == "bool":
+        if not isinstance(v, bool):
+            return None, f"{title}: on or off"
+        return v, ""
+    if t in ("int", "number"):
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            try:
+                v = float(str(v).strip())
+            except ValueError:
+                return None, f"{title}: a number"
+        if not math.isfinite(v):
+            return None, f"{title}: a finite number"
+        if t == "int":
+            if v != int(v):
+                return None, f"{title}: a whole number"
+            v = int(v)
+        if v < s.get("min", 0) or ("max" in s and v > s["max"]):
+            return None, f"{title}: from {s.get('min', 0)}" + (f" to {s['max']}" if "max" in s else " up")
+        return v, ""
+    if t == "choice":
+        if v not in s["options"]:
+            return None, f"{title}: one of " + ", ".join(map(str, s["options"]))
+        return v, ""
+    if t in ("mapping", "routes"):
+        if not isinstance(v, dict) or len(v) > 100:
+            return None, f"{title}: an object with at most 100 entries"
+        if t == "routes" and any(k not in ENGINES or x not in ENGINES or k == x for k, x in v.items()):
+            return None, "Review routes must name different engines"
+        if t == "mapping" and any(not isinstance(k, str) or not re.fullmatch(r"[\w.-]+/[\w.-]+", k) or x not in ("direct", "trunk", "auto") for k, x in v.items()):
+            return None, "Use owner/repo and direct, trunk or auto"
+        return v, ""
+    if t == "order":
+        if not isinstance(v, list) or not v or not all(isinstance(x, str) for x in v):
+            return None, f"{title}: a list of engines"
+        seen: list[str] = []
+        for x in v:
+            if x not in s["options"]:
+                return None, f"{title}: unknown engine {x}"
+            if x not in seen:
+                seen.append(x)
+        return seen, ""
+    if t == "model":
+        v = " ".join(str(v or "").split())
+        if len(v) > 120 or any(c in v for c in "\"'`;|&<>$\\"):
+            return None, f"{title}: a model name (letters, digits, - . / :)"
+        if v and s["key"].startswith(("models.", "review_tiers.claude")) and not (
+                agents.claude_spelled(v) or v in ("opus", "sonnet", "haiku", "fable")):
+            return None, f"{title}: a Claude model (opus, sonnet, haiku, opusplan or claude-...)"
+        return v, ""
+    if t == "text":
+        v = " ".join(str(v or "").split())
+        if len(v) > 300:
+            return None, f"{title}: at most 300 characters"
+        return v, ""
+    if t == "list":
+        items = v if isinstance(v, list) else str(v or "").split(";")
+        out = [" ".join(str(x).split()) for x in items if str(x).strip()]
+        if len(out) > 20 or any(len(x) > 300 for x in out):
+            return None, f"{title}: at most 20 entries of 300 characters"
+        return out, ""
+    return None, f"{title} can't be changed here"
+
+
+def _write(raw: dict[str, Any]) -> None:
+    path = config.SETTINGS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".board-settings.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(raw, indent=1, ensure_ascii=False) + "\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _apply_key(raw: dict[str, Any], s: dict[str, Any], value: Any, reset: bool = False) -> None:
+    path = s["key"].split(".")
+    if path[:2] == ["events", "levels"]:
+        # a level alone in the file would replace all three (events.event_settings): the levels go in whole,
+        # and a reset writes the default back instead of taking the level out
+        if not isinstance(raw.get("events"), dict):
+            raw["events"] = {}
+        if not isinstance(raw["events"].get("levels"), dict) or not raw["events"]["levels"]:
+            raw["events"]["levels"] = json.loads(json.dumps(config.DEFAULT_EVENTS["levels"]))
+        if reset:
+            reset, value = False, s["default"]
+    d = raw
+    for p in path[:-1]:
+        if not isinstance(d.get(p), dict):
+            if reset:
+                return                               # nothing set there: the default is in force already
+            d[p] = {}
+        d = d[p]
+    if reset:
+        d.pop(path[-1], None)
+    else:
+        d[path[-1]] = value
+
+
+def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
+    """Keep continuity.order aligned with Primary engine so failover never routes away from it."""
+    if primary not in ENGINES:
+        return
+    cont = raw.get("continuity")
+    if not isinstance(cont, dict):
+        cont = {}
+        raw["continuity"] = cont
+    order = cont.get("order")
+    if not isinstance(order, dict):
+        order = {}
+        cont["order"] = order
+    raw_work = order.get("work")
+    cur_work = raw_work if isinstance(raw_work, list) else ENGINES
+    base_work = [e for e in cur_work if isinstance(e, str) and e in ENGINES and e != primary]
+    if not base_work:
+        base_work = [e for e in ENGINES if e != primary]
+    order["work"] = [primary, *base_work]
+    if engines.caps(primary).own_runs:
+        for kind in ("orch", "decider", "review", "probe"):
+            cur = order.get(kind)
+            if isinstance(cur, list):
+                rest = [e for e in cur if isinstance(e, str) and e in ENGINES and e != primary]
+                order[kind] = [primary, *rest]
+
+
+def save(key: Any, value: Any = None, reset: bool = False) -> str:
+    """Change one setting (reset: back to its default). '' or why not."""
+    s = by_key(str(key or ""))
+    if not s:
+        return "no such setting"
+    if s.get("locked"):
+        return f"{s['title']} is {s['locked']}"
+    if s["key"].startswith("state:"):
+        v = s["default"] if reset else value
+        v, why = check(s, v)
+        if why:
+            return why
+        with store.lock:
+            if s["key"] == "state:rounds.on":
+                rounds.set_rounds(on=v)
+            else:
+                rounds.set_rounds(every_min=v)
+        store.save_and_push()
+        return ""
+    if not reset:
+        value, why = check(s, value)
+        if why:
+            return why
+    with _save_lock:
+        raw, why = _read()                           # without a file of its own yet: the example, in force until now
+        if why:
+            return why
+        _apply_key(raw, s, value, reset=reset)
+        if s["key"] == "agents":
+            _sync_continuity_order(raw, str(s["default"] if reset else value))
+        _write(raw)
+    return ""
+
+
+def apply_decision_preset(preset_id: Any) -> str:
+    """Apply one of the three bulk Decisions presets across policy.json and board-settings.json.
+
+    Every individual rule and granular setting remains editable afterwards. Returns '' or an error message.
+    """
+    pid = str(preset_id or "").strip().lower()
+    preset = DECISION_PRESET_BY_ID.get(pid)
+    if not preset:
+        return "preset must be one of " + ", ".join(DECISION_PRESET_BY_ID)
+    checked: list[tuple[dict[str, Any], Any]] = []
+    for k, val in preset["settings"].items():
+        s = by_key(k)
+        if not s:
+            return f"unknown setting in preset: {k}"
+        v, why = check(s, val)
+        if why:
+            return why
+        checked.append((s, v))
+    with _save_lock:
+        raw, why = _read()
+        if why:
+            return why
+        p_why = policy.save({"preset": preset["policy"]["preset"], "classes": dict(preset["policy"]["classes"])})
+        if p_why:
+            return p_why
+        for s, v in checked:
+            _apply_key(raw, s, v)
+        raw["decision_preset"] = pid
+        _write(raw)
+    return ""

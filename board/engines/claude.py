@@ -4,7 +4,6 @@ import json
 import re
 import time
 import subprocess
-import os
 import pathlib
 import shutil
 import sys
@@ -83,10 +82,9 @@ class Claude:
                     "--effort", agents.claude_effort(effort), "--output-format", "json",
                     "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
                     "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
-        usage.record_call("summary" if summary_thread is not None else "decider", usage.facts_of(args), cwd, summary_thread or "")
-        env = dict(os.environ)
-        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-            env.pop(k, None)
+        kind = "summary" if summary_thread is not None else "decider"
+        call_id = usage.record_call(kind, usage.facts_of(args), cwd, summary_thread or "")
+        env = config.clean_env(strip_session=True)
         final, info, t0 = "", {}, time.time()
         try:
             if config.refused_exe(args[0]):
@@ -97,6 +95,9 @@ class Claude:
                 out = json.loads((r.stdout or "").strip().splitlines()[-1])
             except Exception:
                 out = {}
+            spent = usage.TokenCount(fresh=True)          # what the call used, for the run ledger
+            spent.see(out if isinstance(out, dict) else {})
+            usage.record_call_use(kind, usage.facts_of(args), spent, summary_thread or "", call_id)
             if not out.get("is_error"):
                 final = (out.get("result") or "").strip()
             if out.get("total_cost_usd") is not None:
@@ -159,7 +160,7 @@ class Claude:
                    "timeout": agents.HOOK_TIMEOUT,
                    # a hook that times out or crashes blocks the command instead of letting it through (Claude Code 2.1.295 on)
                    **({"onFailure": "block"} if self.hook_fails_closed() else {})}
-            s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell")]}
+            s["hooks"] = {"PreToolUse": [{"matcher": m, "hooks": [cmd]} for m in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit")]}
             env = policy.auto_mode_environment(cwd, go_aheads)
             if env:
                 s["autoMode"] = {"environment": ["$defaults", *env]}

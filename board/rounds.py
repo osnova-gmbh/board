@@ -2,7 +2,7 @@
 user changes it) the board looks over the open threads and, when some need attention that ORCH can move, sends ORCH one
 board event that lists them, one line each: what is wrong and the thread's latest closing lines. ORCH acts on what it can
 move by its prompt's rule. A round is skipped while ORCH runs or has a message waiting (it comes right after ORCH's run),
-and while ORCH is on hold; a thread that has not changed since the round that last listed it is never listed again, and
+and while ORCH is on hold; unchanged ordinary items are suppressed, while unresolved handoffs retry and then escalate, and
 an empty list sends nothing.
 Only what ORCH can move is listed. A thread whose only way forward is the user's (its goal is reached and it waits to be
 accepted, or it needs a step only the user decides) is not: it is counted, and the count is the one line of digest the
@@ -178,9 +178,11 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
         return [("idle-working", f"it says working, but nothing has run in it for {mins} min and no review of it is open")]
     if status.asks_user(tid, t):
         return None
-    if (t.get("status") in ("done", "working") or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
+    if ((t.get("status") == "done" or (t.get("status") == "working" and not t.get("handoff"))) or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
-            or t.get("waitFor") or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor: the board wakes it itself
+            or t.get("waitFor") or (t.get("startWhen") and not t["startWhen"].get("blocked"))
+            or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")
+            or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor / trunkQueue: the board wakes it itself
         return None
     out: list[tuple[str, str]] = []
     sw = t.get("startWhen") if isinstance(t.get("startWhen"), dict) else None
@@ -189,6 +191,8 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
             out.append(("blocked", f"its start condition ({textrules.short(sw.get('text'), 120)}) can no longer happen: "
                                    f"{textrules.short(sw.get('blocked'), 160)}"))
         return None if not out else out              # not started: nothing else about it is open
+    if t.get("handoff"):
+        return [("handoff", "still unresolved with the orchestrator: " + textrules.short(t["handoff"].get("item"), 200))]
     if any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]):
         return None                                  # something waits to run there already
     last = last_message(tid)
@@ -311,10 +315,10 @@ def attention(now_s: float | None = None, user: list[str] | None = None) -> list
         listed = {      # the pull requests the threads' own lines name (pr_problem)
             m.lower() for x in out for m in re.findall(r"pull request ([\w.-]+/[\w.-]+#\d+)", str(x["line"]))}
         for x in CI_OPEN():                          # what the CI watch found red and is still red (ciwatch.py)
-            if str(x.get("key") or "").lower() in listed:
+            if not x.get("sweep") and str(x.get("key") or "").lower() in listed:
                 continue                             # its thread's line names that pull request already
             out.append({"thread": f"CI {x['key']}", "kinds": ["ci"], "sig": str(x.get("sig") or ""),
-                        "line": "still red (CI watch): " + str(x.get("line") or x["key"]).splitlines()[0]})
+                        "line": ("PR watch: " if x.get("sweep") else "still red (CI watch): ") + str(x.get("line") or x["key"]).splitlines()[0]})
     return out
 
 
@@ -326,7 +330,9 @@ def answered(entry: Any) -> bool:
     if not mid:
         return True                                  # listed before message ids were kept, or not sent yet
     m = next((x for x in reversed(store.state["messages"]) if x.get("id") == mid), None)
-    if m is None or m.get("state") in ("queued", "running", "steered"):
+    if m is None:
+        return False
+    if m.get("state") in ("queued", "running", "steered"):
         return True                                  # pruned from the list, or ORCH has not answered yet
     if m.get("state") != "answered":
         return False
@@ -341,6 +347,57 @@ def relist(entry: Any, sig: str) -> bool:
     if isinstance(entry, str):
         return entry != sig
     return not isinstance(entry, dict) or entry.get("sig") != sig
+
+
+def reconcile_handoffs(now_s: float) -> bool:
+    """Retire completed round references. Three ignored rounds return a handoff to the user.
+
+    Queued/running rounds never count. Failed/timed-out rounds count once too, so
+    repeated ORCH failures cannot hide an unresolved handoff forever. Return whether
+    recovery state changed so it can be saved before a later busy return. Under lock.
+    """
+    seen = box()["seen"]
+    before = dict(seen)
+    messages = {m.get("id"): m for m in store.state["messages"]}
+    for tid, entry in list(seen.items()):
+        t = store.state["threads"].get(tid) or {}
+        m = messages.get(entry.get("msg")) if isinstance(entry, dict) else None
+        if not t.get("handoff"):
+            if isinstance(entry, dict) and entry.get("msg") and (m is None or m.get("state") == "deleted"):
+                del seen[tid]
+            continue
+        if isinstance(entry, dict) and entry.get("handoff") and entry["handoff"] != t["handoff"]:
+            del seen[tid]
+            continue
+        # A run, explicit wait, close or user question resolves this round's responsibility.
+        if (t.get("status") == "done" or _going(tid, t) or t.get("startWhen") or t.get("waitFor")
+                or holds.hold_of(t) or t.get("held") or store.ts(t.get("snoozeUntil")) > now_s
+                or status.asks_user(tid, t)):
+            del seen[tid]
+            continue
+        if m and m.get("state") in ("queued", "running", "steering", "steered", "pending", "intake"):
+            continue
+        # Missing/deleted messages do not prove ORCH had an opportunity to handle it.
+        misses = int(entry.get("misses", 0)) if isinstance(entry, dict) else 0
+        if m and m.get("state") != "deleted":
+            misses += 1
+        if misses >= 3:
+            item = textrules.short(t["handoff"].get("item"), 200)
+            t.pop("handoff", None)
+            t.pop("parked", None)
+            t["status"], t["complete"] = "need", False
+            t["needs"] = ("The orchestrator left this handoff unresolved after three review rounds: " + item
+                          + ". Please decide how to continue; no run or explicit wait was started.")
+            t["options"] = status.recovery_options(item, t.get("options"), rec=True)
+            t["updated"] = store.now()
+            t["lastDecision"] = {"kind": "ask-user", "source": "rule", "at": store.now(),
+                                 "reason": t["needs"]}
+            store.log_decision({"thread": tid, "decision": "ask-user", "source": "rule", "reason": t["needs"]})
+            del seen[tid]
+        else:
+            # Keep the bounded count, but remove the old signature/message suppression.
+            seen[tid] = {"misses": misses, "handoff": dict(t["handoff"])}
+    return seen != before
 
 
 def due(now_s: float | None = None) -> bool:
@@ -370,6 +427,10 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
             return None
         if orch_busy():
             return None                              # it runs once ORCH's run is over: lastAt stays, so it is still due
+    with store.lock:
+        recovered = reconcile_handoffs(now_s)
+    if recovered:
+        store.save_and_push()
     waits: list[str] = []
     items = attention(now_s, waits)
     with store.lock:
@@ -387,7 +448,10 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
             record(f"nothing new ({len(items)} unchanged)", now_s, len(waits))
         else:
             for x in new:
-                seen[x["thread"]] = {"sig": x["sig"], "at": now_s}
+                previous = seen.get(x["thread"])
+                misses = previous.get("misses", 0) if isinstance(previous, dict) else 0
+                seen[x["thread"]] = {"sig": x["sig"], "at": now_s, "misses": misses,
+                                       "handoff": dict((store.state["threads"].get(x["thread"]) or {}).get("handoff") or {})}
             record(f"sent {len(new)}: " + ", ".join(x["thread"] for x in new), now_s, len(waits))
     if not new:
         store.save_and_push()

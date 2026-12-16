@@ -11,9 +11,8 @@ COUNTED = set(ENGINE_KINDS) | {"approve", "answer", "escalate"}     # what the p
 
 
 def norm_kind(raw: str | None) -> str:
-    w = (raw or "").strip().strip("*`<>[] ").lower().split()
-    k = w[0].rstrip(".,:;|") if w else ""
-    if k == "ask" and len(w) > 1 and w[1].startswith("user"):
+    k = " ".join((raw or "").strip("*`<>[] .,:;\t\n").lower().split())
+    if k == "ask user":
         k = "ask-user"
     k = LEGACY_KINDS.get(k, k)
     return k if k in ENGINE_KINDS else ""
@@ -80,10 +79,23 @@ def spend_last_hour(tid: str, msgs: list[Message], now_s: float, decs: list[dict
 
 
 def user_spoke_at(tid: str, msgs: list[Message]) -> str:
-    """When the user last wrote to the thread. Buttons count; the engine's, the board's and other agents' messages
+    """When the user last wrote to the thread. Only typed messages count. The engine's, the board's and other agents' messages
     (sent without the page's token, marked from_agent) don't: an agent can't reset the user's brakes."""
-    return max((m["at"] for m in msgs if m["thread"] == tid and not m.get("by_orch") and not m.get("auto")
-                and not m.get("from_agent") and m.get("state") != "deleted"), default="")
+    return store.last_user_message(tid, msgs).get("at", "")
+
+
+def after_user(d: dict[str, Any], user: Message) -> bool:
+    """Break ties by message identity. Backdated runs cannot reset a later brake."""
+    stamp, since = d.get("at") or "", user.get("at") or ""
+    if stamp == since and "userMessageId" in d:
+        return bool(d["userMessageId"] == user.get("id"))
+    return stamp >= since
+
+
+def is_continue_brake(reason: str | None) -> bool:
+    """True when a brake reason is the automatic continue-streak brake (e.g. 10 continues in a row)."""
+    low = str(reason or "").lower()
+    return "continues" in low and ("brake" in low or "in a row" in low or "without you" in low)
 
 
 def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -93,12 +105,11 @@ def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) 
     continues made in the rest's own second would be counted again after it."""
     last = -1
     for i, d in enumerate(decs):
-        if d.get("decision") == "rest" and d.get("rest") == "brake" and str(d.get("reason") or "").startswith("brake: ") \
-                and "continues" in str(d.get("reason")):
+        if d.get("decision") == "rest" and d.get("rest") == "brake" and is_continue_brake(d.get("reason")):
             last = i
-    since = user_spoke_at(tid, msgs)
+    user = store.last_user_message(tid, msgs)
     return [d for d in decs[last + 1:] if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
-            and (d.get("at") or "") >= since]
+            and after_user(d, user)]
 
 
 def brakes(tid: str, msgs: list[Message], decs: list[dict[str, Any]], now_s: float) -> tuple[str, str] | None:
@@ -131,7 +142,7 @@ def free_at(reason: str, decs: list[dict[str, Any]], now_s: float) -> float:
     the hour, the streak after a fixed rest, the spend cap when it is looked at again."""
     if reason.startswith("budget"):
         return now_s + config.BUDGET_REST_SECS
-    if "continues" in reason:
+    if is_continue_brake(reason):
         return now_s + config.STREAK_REST_SECS
     hour = sorted(store.ts(d.get("at")) for d in hour_decisions(decs, now_s))
     per_hour = max(1, int(policy.limit("decisions_per_hour")))

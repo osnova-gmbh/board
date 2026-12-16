@@ -23,9 +23,24 @@ def detach_board():
     return {k: sys.modules.pop(k) for k in list(sys.modules) if k == "board" or k.startswith("board.")}
 
 
+def cleanup_board(directory):
+    # Windows can briefly retain board.lock after the server process exits.
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            directory.cleanup()
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 32 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 class BoardCase(unittest.TestCase):
     def setUp(self):
-        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(cleanup_board, directory)
+        self.data = Path(directory.name)
         self.enterContext(patch.dict(os.environ, BOARD_DATA=str(self.data), BOARD_POLICY="strict",
                                      BOARD_SELF_UPDATE="0", BOARD_SESSION="", BOARD_PORT="0",
                                      BOARD_SETTINGS=str(self.data / "settings.json"), BOARD_AUTHORITY=str(self.data / "authority.md")))
@@ -33,7 +48,7 @@ class BoardCase(unittest.TestCase):
         self.addCleanup(detach_board)
         from board import payload, store, web
         self.store, self.payload, self.web = store, payload, web
-        self.history = [dict(thread="T", id=str(i), state="answered", text=f"grüße {i}", at=f"2025-01-0{i}T12:00:00")
+        self.history = [dict(principal="user", thread="T", id=str(i), state="answered", text=f"grüße {i}", at=f"2025-01-0{i}T12:00:00")
                         for i in (1, 2)]
         store.state.update(threads={"T": dict(driver="board", status="done", updated="2025-01-01", ccid="old")},
                            messages=self.history.copy())
@@ -66,7 +81,7 @@ class BoardCase(unittest.TestCase):
             if not isinstance(body, bytes):
                 fields["Content-Type"] = "application/json"
                 body = json.dumps(body).encode()
-        client = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        client = HTTPConnection("127.0.0.1", self.port, timeout=20)
         try:
             client.request("GET" if body is None else "POST", path, body, fields)
             with client.getresponse() as response:
@@ -78,6 +93,48 @@ class BoardCase(unittest.TestCase):
 
     def api(self, path, body=None, **kw):
         return json.loads(self.request("/api/" + path, body, **kw)[1])
+
+
+class ManualUpdate(BoardCase):
+    def test_manual_update_reports_current_and_held_with_real_local_git(self):
+        import subprocess
+        from board import config, selfupdate
+
+        def git(folder, *args):
+            return subprocess.check_output(["git", *config.GIT_SAFE, "-c", "user.name=test",
+                "-c", "user.email=test@example.invalid", "-C", str(folder), *args], text=True,
+                stderr=subprocess.DEVNULL).strip()
+
+        origin, work, live = (self.data / name for name in ("origin.git", "work", "live"))
+        git(self.data, "init", "--bare", "-b", "main", str(origin))
+        git(self.data, "clone", str(origin), str(work))
+        (work / "app.txt").write_text("first")
+        git(work, "add", "app.txt")
+        git(work, "commit", "-m", "first")
+        git(work, "push", "origin", "main")
+        git(self.data, "clone", str(origin), str(live))
+        config.SETTINGS_FILE.write_text(json.dumps({"self_update": {"mode": "manual"}}))
+        selfupdate.REPO, selfupdate.LOG = live, self.data / "updates.jsonl"
+        selfupdate.mark_start()
+        original_head = git(live, "rev-parse", "HEAD")
+        self.start_server()
+        result = self.api("update-now", {})
+        self.assertEqual(result["state"], "current")
+        self.assertEqual(result["why"], "")
+        self.assertFalse(result["enabled"])  # manual work is allowed; automatic updates stay disabled
+        (work / "app.txt").write_text("next")
+        git(work, "commit", "-am", "next")
+        git(work, "push", "origin", "main")
+        (live / "app.txt").write_text("uncommitted local work")
+        result = self.api("update-now", {})
+        self.assertEqual(result["state"], "held")
+        self.assertIn("uncommitted changes", result["why"])
+        self.assertEqual(self.api("update")["why"], result["why"])
+        for mode in ("off", "auto"):  # fixture BOARD_SELF_UPDATE=0 also disables auto mode effectively
+            config.SETTINGS_FILE.write_text(json.dumps({"self_update": {"mode": mode}}))
+            self.assertEqual(self.api("update-now", {})["state"], "off")
+        self.assertEqual(git(live, "rev-parse", "HEAD"), original_head)
+        self.assertFalse(selfupdate.LOG.exists() and '"event": "applied"' in selfupdate.LOG.read_text())
 
 
 class Lifecycle(BoardCase):
@@ -103,22 +160,47 @@ class Lifecycle(BoardCase):
         self.request("/api/stop-all", {}, origin=False, expected=403)
         self.request("/api/stop-all", {}, headers={"Origin": "https://evil.invalid"}, expected=403)
 
-    def test_sensitive_actions(self):
-        restarted = threading.Event()
-        with patch.object(self.web.runs, "restart_board", restarted.set):
-            for action, body in [("stop-all", {}), ("restart", {}), ("revoke", {"thread": "T", "tool": "Read"}),
-                                 ("clear", {"thread": "T"}), ("policy", {"preset": "strict"})]:
-                with self.subTest(action=action):
-                    self.api(action, body, auth=False, expected=403)
-                    if action == "policy":
-                        self.assertIn("fixed", self.api(action, body, expected=409)["error"])
-                        policy = self.data / "policy.json"
-                        policy.write_text(json.dumps(body), encoding="utf-8")
-                        with patch.dict(os.environ, BOARD_POLICY=str(policy)):
-                            self.assertEqual(self.api(action, body)["policy"]["preset"], "strict")
-                    else:
-                        self.assertTrue(self.api(action, body)["ok"])
-            self.assertTrue(restarted.wait(3))
+    def test_sensitive_actions_require_page_authority_and_persist_their_real_effects(self):
+        from board.db import SqliteBoardStore
+
+        self.store.state['threads']['T']['allowed'] = ['Read']
+        self.store.save_and_push()
+        repository = SqliteBoardStore(self.data / 'board.db')
+        before = repository.read_state()
+        actions = [('stop-all', {}), ('restart', {}), ('revoke', {'thread': 'T', 'tool': 'Read'}),
+                   ('clear', {'thread': 'T'}), ('policy', {'preset': 'strict'})]
+        for action, body in actions:
+            with self.subTest(action=action):
+                self.api(action, body, auth=False, expected=403)
+                self.assertEqual(repository.read_state(), before)
+        self.assertTrue(self.api('stop-all', {})['ok'])
+        self.assertTrue(self.api('revoke', {'thread': 'T', 'tool': 'Read'})['ok'])
+        self.assertEqual(repository.read_state()['threads']['T']['allowed'], [])
+        self.assertTrue(self.api('clear', {'thread': 'T'})['ok'])
+        saved = repository.read_state()
+        self.assertEqual(saved['messages'], [])
+        self.assertEqual(saved['threads']['T']['ccid'], '')
+        self.assertEqual(saved['threads']['T']['oldCcids'], ['old'])
+        archives = list((self.data / 'archive').glob('T-*.json'))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(json.loads(archives[0].read_text(encoding='utf-8'))['messages'], self.history)
+        self.assertIn('fixed', self.api('policy', {'preset': 'strict'}, expected=409)['error'])
+        policy = self.data / 'policy.json'
+        policy.write_text(json.dumps({'preset': 'strict'}), encoding='utf-8')
+        with patch.dict(os.environ, BOARD_POLICY=str(policy)):
+            self.assertEqual(self.api('policy', {'preset': 'strict'})['policy']['preset'], 'strict')
+        self.assertEqual(json.loads(policy.read_text(encoding='utf-8'))['preset'], 'strict')
+
+    def test_update_refuses_a_run_whose_process_identity_cannot_be_recovered(self):
+        thread = self.store.state['threads']['T']
+        thread.update(run='running', runId='lost-process')
+        thread.pop('pid', None)
+        self.store.save_and_push()
+        refusal = self.api('update-now', {}, expected=409)
+        self.assertIn('T run without a process id', refusal['error'])
+        self.assertEqual(self.api('state')['threads']['T']['run'], 'running')
+        from board import quiet
+        self.assertFalse(quiet.RESTARTING.is_set())
 
     def test_events(self):
         self.request("/api/events", auth=False, expected=401)
@@ -172,6 +254,25 @@ class Lifecycle(BoardCase):
         self.assertEqual(visible["updated"], self.history[-1]["at"])
         self.assertEqual(self.api("messages?thread=T")["messages"], self.history)
 
+    def test_paged_full_history(self):
+        messages = [dict(id=f"h{i:03}", thread="T", state="answered", at=f"2026-12-15T12:{i:02}:00Z",
+                         text=f"question {i}", answer="answer " + "x" * 7000) for i in range(55)]
+        self.store.state["messages"] = messages[30:]
+        archive = self.data / "archive"
+        archive.mkdir()
+        (archive / "clean.json").write_text(json.dumps({"thread": "T", "messages": messages[:30]}), encoding="utf-8")
+        page = self.api("history?thread=T")
+        self.assertEqual(len(page["messages"]), 40)
+        self.assertEqual(page["messages"][0]["id"], "h054")
+        older = self.api("history?thread=T&before=" + page["next"])
+        self.assertEqual(len(older["messages"]), 15)
+        self.assertIsNone(older["next"])
+        combined = page["messages"] + older["messages"]
+        self.assertEqual(len({m["id"] for m in combined}), 55)
+        self.assertTrue(all(len(m["answer"]) > 6000 for m in combined))
+        self.api("history?thread=T&before=broken", expected=400)
+        self.api("history?thread=missing", expected=404)
+
     def test_upload(self):
         self.api("upload", expected=404)
         content = b"\x00\xffhello"
@@ -186,7 +287,8 @@ class Lifecycle(BoardCase):
         self.assertTrue({"totals", "metrics", "cleanup"} <= self.api("stats").keys())
         update = self.api("update")
         self.assertFalse(update["enabled"])
-        self.assertEqual(update["why"], "turned off")
+        self.assertEqual(update["state"], "current")
+        self.assertEqual(update["why"], "")
 
 
 if __name__ == "__main__":

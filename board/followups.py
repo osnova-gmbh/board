@@ -75,6 +75,9 @@ def prompt_rule(tid: str, t: dict[str, Any]) -> str:
 
 
 def _clip(v: Any, n: int = FIELD_MAX) -> str:
+    # An agent may give a field as a list of sentences; keep the sentences, never a Python list repr ("['a', 'b']").
+    if isinstance(v, (list, tuple)):
+        v = " ".join(str(x) for x in v if x not in (None, ""))
     return textrules.short(" ".join(str(v or "").split()), n)
 
 
@@ -178,7 +181,12 @@ def watch() -> list[str]:
             if got is None and not is_research(t):
                 continue
             sig = _sig(got)
-            if (t.get("followups") or {}).get("sig") == sig:
+            previous = t.get("followups") or {}
+            # An API record is authoritative until a different valid report arrives.
+            # Missing/invalid blocks and the report already present at recording cannot erase it.
+            if previous.get("sig") == "recorded" and (got is None or previous.get("report_sig") == sig):
+                continue
+            if previous.get("sig") == sig:
                 continue
             old = {a["id"]: a for a in (t.get("followups") or {}).get("actions") or []}
             f: dict[str, Any] = {"sig": sig, "at": store.now(), "msg": mid}
@@ -230,7 +238,8 @@ def record(src: str, raw: Any, by: str, replace: bool = False) -> tuple[int, dic
         old = t.get("followups") or {}
         if old and not old.get("missing") and not replace and old.get("by") != by:
             return 409, {"error": f"{src} has its result already"}
-        f: dict[str, Any] = {"sig": "recorded", "at": store.now(), "by": by, **got}
+        _, report = _latest(src)
+        f: dict[str, Any] = {"sig": "recorded", "report_sig": _sig(report), "at": store.now(), "by": by, **got}
         mine = {}                      # threads already made for an action of this thread (follow_up_of), the newest last
         for k, o in store.state["threads"].items():
             ref = o.get("followUpOf") or {}

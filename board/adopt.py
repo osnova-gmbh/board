@@ -94,6 +94,7 @@ def take(tid: str, run: str, pid: int | None) -> str:
             t.pop("cutOff", None)
             t.pop("parked", None)
             store.procs[tid] = type("P", (), {"pid": root})()
+            runs.refresh_local_running()
     if why:
         store.log_decision({"thread": tid, "decision": "stray-run-question", "source": "rule", "run": run[:32], "pid": root,
                             "reason": f"a question from run {run[:12]}, verifiably this thread's agent, was refused; "
@@ -117,11 +118,12 @@ def _message_of(tid: str) -> dict[str, Any]:
     m = next((m for m in reversed(mine) if m.get("state") == "running"), None)
     if m is None and mine and mine[-1].get("state") == "stopped" and mine[-1].get("answer") == store.CUT_OFF_ANSWER:
         m = mine[-1]
+        store.preserve_finished(m, carry_authority=True)
         for k in ("answer", "answeredAt"):
             m.pop(k, None)
         m["state"] = "running"
     if m is None:
-        m = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": ADOPTED_TEXT, "at": store.now(), "state": "running",
+        m = {"id": uuid.uuid4().hex[:10], "thread": tid, "principal": "board", "text": ADOPTED_TEXT, "at": store.now(), "state": "running",
              "startedAt": store.now(), "auto": True, "adopted": True}
         store.state["messages"].append(m)
     m.setdefault("live", "")

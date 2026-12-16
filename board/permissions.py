@@ -11,7 +11,7 @@ import subprocess
 import time
 import uuid
 from typing import Any
-from . import config, grants, intake, ownbranches, policy, store, textrules
+from . import config, fence, grants, intake, ownbranches, policy, store, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -342,13 +342,49 @@ def titles(classes: list[str] | tuple[str, ...]) -> str:
     return "; ".join(policy.BY_ID[c].title for c in classes if c in policy.BY_ID)
 
 
-def step_text(req: dict[str, Any], limit: int = 3000) -> str:
+def step_text(req: dict[str, Any], limit: int | None = None) -> str:
     """One request as the engine, the log and the user's no see it: the command, or the tool's input."""
     inp = req.get("input") or {}
     if isinstance(inp, dict) and isinstance(inp.get("command"), str):
         return inp["command"][:limit]
     parts = [f"{k}: {' '.join(str(v).split())[:400]}" for k, v in (inp.items() if isinstance(inp, dict) else [])]
-    return "\n".join(parts)[:limit]
+    return "\n".join(parts)[:3000 if limit is None else limit]
+
+
+COMMAND_LIMIT = 128_000
+DECISION_INPUT_LIMIT = 16000
+TOOL_NAME_LIMIT = 200
+INPUT_LIMIT_MESSAGE = ("The complete tool input exceeds the decision limit of 16000 characters. "
+                       "No step was run; a clipped preview cannot establish its scope.")
+
+
+def request_limit_error(req: dict[str, Any]) -> str:
+    """Reject incomplete generic evidence before routing, persistence or a resumed decision."""
+    if req.get("inputIncomplete"):
+        return "The complete tool input is unavailable. This step was not run."
+    tool = req.get("tool")
+    if not isinstance(tool, str):
+        return "The tool name must be a string. This step was not run."
+    if not isinstance(req.get("input"), dict):
+        return "The tool input must be a JSON object. This step was not run."
+    if len(tool) > TOOL_NAME_LIMIT:
+        return "The tool name exceeds the limit of 200 characters. This step was not run."
+    if tool in ("Bash", "PowerShell") and len(str(req["input"].get("command") or "")) > COMMAND_LIMIT:
+        return f"The complete command exceeds {COMMAND_LIMIT} characters. Split the work into smaller steps."
+    if tool not in ("Bash", "PowerShell", *policy.FILE_TOOLS):
+        try:
+            if not fence.json_within_limit(req["input"], DECISION_INPUT_LIMIT):
+                return INPUT_LIMIT_MESSAGE
+        except (TypeError, ValueError, RecursionError):
+            return "The complete tool input cannot be represented as JSON. This step was not run."
+    return ""
+
+
+def decision_text(req: dict[str, Any]) -> str:
+    """Decision evidence, separate from the short display/refusal text. Never decode opaque task text."""
+    if req.get("tool") in ("Bash", "PowerShell", *policy.FILE_TOOLS):
+        return step_text(req)
+    return fence.json_text(req.get("input") or {})
 
 
 def said_no(no: dict[str, Any], classes: list[str] | tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
@@ -562,8 +598,9 @@ def went_through(t: dict[str, Any] | None, req: dict[str, Any]) -> None:
     try:
         hits = policy.classify_command(command, str(req.get("cwd") or t.get("cwd") or ""))
         grants.used(t, list(dict.fromkeys(h.cls for h in hits)), str(req.get("run") or "") or grants.run_now(t))
-    except Exception:
-        pass                 # the answer is on its way to the agent: a booking that fails must never keep it back
+    except Exception as error:
+        logging.getLogger(__name__).warning("went_through failed (%s)", type(error).__name__)
+        # the answer is on its way to the agent: a booking that fails must never keep it back
 
 
 def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -574,6 +611,8 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
       ("card", {...})          the user's card
     A step whose card got no answer earlier in this run gets no second card: it would wait as long again.
     Under the lock."""
+    if error := request_limit_error(req):
+        return "deny", {"message": error, "by": "input limit"}
     what, more = _route(t, req)
     if what == "card" and t is not None:
         quiet = unanswered_of(str(req.get("thread") or ""), str(req.get("run") or "") or grants.run_now(t), step_text(req),
@@ -591,6 +630,20 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
     no = grants.refusal_of(t, step_text(req))
     if no:
         return said_no(no)
+    if tool in policy.FILE_TOOLS:
+        key = policy.FILE_TOOLS[tool]
+        path = inp.get(key)
+        folder = str(t.get("cwd") or "")
+        file_input = inp
+        if isinstance(path, str) and path.strip() and not re.match(r"^(?:[/\\~$%]|[A-Za-z]:)", path.strip().strip("\"'")):
+            file_input = {key: os.path.join(str(req.get("cwd") or folder), path)}
+        v = policy.file_verdict(tool, file_input, folder, str(config.DATA))
+        if v.action == "refuse":
+            return "deny", {"message": v.why, "by": "file policy", "classes": v.classes}
+        if v.action == "allow":
+            return "allow", {"by": "policy", "classes": v.classes, "why": v.why}
+        if t.get("engine") == "codex" and v.action == "user" and not secret_request(tool, inp):
+            return "card", {"policy": {"classes": v.classes, "why": v.why}}
     if secret_request(tool, inp) and not keys_read_by_policy(tool, inp):
         return keys_file(t, req)
     run = str(req.get("run") or "") or None
@@ -648,12 +701,11 @@ def _route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str
     return "card", {}
 
 
-NO_ALWAYS = ("change-credentials",)     # reading out or changing keys and sign-ins is never allowed for good
+NO_ALWAYS = grants.PER_STEP     # these kinds always require a fresh yes for the next step
 
 
 def always_kinds(req: dict[str, Any]) -> list[str]:
-    """The kinds of step "always" on this card allows for good: the card's classes, without reading out or changing
-    keys (asked again in every run, whether the card came from the file check or from the command's kind). Empty
+    """The kinds of step "always" on this card allows for good: its classes except the per-step boundaries. Empty
     for a card without classes: there "always" allows the tool."""
     pol = req.get("policy") or {}
     if pol.get("why") == KEYS_FILE:
@@ -675,6 +727,7 @@ def card_answered(req: dict[str, Any], allow: bool, always: bool = False, every_
     run = str(req.get("run") or "")
     classes = list((req.get("policy") or {}).get("classes") or [])
     if allow and always and always_kinds(req):
+        grants.card_allowed(t, classes, run)     # mixed cards still grant the per-step kinds for this step
         grants.card_always(t, always_kinds(req), run, every_thread)
     elif allow and always and not classes:
         t.setdefault("allowed", [])
@@ -687,7 +740,7 @@ def card_answered(req: dict[str, Any], allow: bool, always: bool = False, every_
         grants.card_allowed(t, classes, run)
     if allow:
         went_through(t, req)                         # what else in the command stood on an earlier yes of theirs
-    if not allow:
+    if not allow and req.get("state") == "denied" and not req.get("auto") and req.get("by") in (None, "user"):
         # their no stands for this step and its kind until they write to the thread again: the board refuses a repeat
         # by itself, and neither the agent nor the orchestrator asks a second time
         grants.card_refused(t, classes, step_text(req), run, words, str(req.get("tool") or ""))
@@ -811,6 +864,9 @@ REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256", "c
 def request_fields(raw: dict[str, Any]) -> dict[str, Any]:
     """Keep the bridge envelope; the execution folder is context, never a new file permission."""
     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+    if isinstance(req.get("tool"), str) and req["tool"] in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
+        key = policy.FILE_TOOLS[req["tool"]]
+        req["input"] = {key: req["input"].get(key)}
     cwd = req.get("cwd")
     if not isinstance(cwd, str) or not cwd.strip() or config.is_unc(cwd) or any(ord(c) < 32 for c in cwd):
         req.pop("cwd", None)
@@ -885,11 +941,18 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
     its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept."""
-    req = request_fields(raw)
-    if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or not isinstance(req.get("input", {}), dict):
+    req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+    if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")):
         return ""
     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
         return ""                                    # over HTTP only the bridge that keeps the secret can ask
+    if error := request_limit_error(req):
+        if f is not None:
+            answer_file(req, False, error)             # an older file bridge still needs its bounded denial
+            f.unlink(missing_ok=True)
+            return "deny"
+        return ""                                    # no partial card or unbounded denied input is persisted
+    req = request_fields(raw)
     memo = look_ahead(req)
     with store.lock:
         if again := next((p for p in store.state["permissions"] if p["id"] == req["id"]), None):
@@ -950,9 +1013,18 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
     on: it is booked as an allowed step, and the hook tells Claude Code "allow", so the auto-mode classifier does not
     second-guess what the board approved. Anything else (a no, a card, the orchestrator's look) is left to the normal
     path: nothing is booked, no card shown, and the hook goes on as before. Returns {"allow": bool, "why": str}."""
-    req = {k: raw[k] for k in REQUEST_KEYS if k in raw and k != "proof_sha256"}
-    if req.get("tool") not in ("Bash", "PowerShell") or not isinstance(req.get("input", {}), dict):
+    if request_limit_error(raw):
         return {"allow": False}
+    req = request_fields(raw)
+    req.pop("proof_sha256", None)
+    if req.get("tool") not in ("Bash", "PowerShell", *policy.FILE_TOOLS) or not isinstance(req.get("input", {}), dict):
+        return {"allow": False}
+    if req["tool"] in policy.FILE_TOOLS:
+        key = policy.FILE_TOOLS[req["tool"]]
+        path = req.get("input", {}).get(key)
+        if not isinstance(path, str) or not path.strip():
+            return {"allow": False}
+        req["input"] = {key: path}                  # file content is neither permission metadata nor an audit record
     req["id"] = uuid.uuid4().hex[:12]
     req["proof_sha256"] = hashlib.sha256(secrets.token_bytes(16)).hexdigest()    # nobody fetches an answer to this
     memo = look_ahead(req)

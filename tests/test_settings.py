@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -109,10 +110,57 @@ class Rules(WithSettings):
         # 9 Dec: with its prompt on the command line every orchestrator run ended at its start ("The filename or
         # extension is too long": 33,400 characters, Windows takes 32,767)
         self.use()
-        args = agents.claude_args("ORCH", {"cwd": str(TMP)}, "x", "r2", resume=False)
-        self.assertNotIn("--append-system-prompt", args)
-        self.assertLess(sum(len(a) + 3 for a in args), 12000)
-        self.assertIn("ORCHESTRATOR", pathlib.Path(args[args.index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8"))
+        # A temporary root can itself be long (run_tmp nests it again). The 12,000 budget describes a real
+        # short installation: C:\b-xxxxxxxx on Windows, /tmp/b-xxxxxxxx on POSIX, at most 16 characters.
+        # Only this fixture uses the drive root or /tmp explicitly; both contexts remove their own files.
+        short_parent = HERE.anchor if sys.platform == "win32" else "/tmp"
+        echo = [sys.executable, "-I", "-c", "import json, sys; print(json.dumps(sys.argv[1:]))"]
+        with tempfile.TemporaryDirectory(prefix="b-", dir=short_parent) as short, \
+                tempfile.TemporaryDirectory(prefix="b-") as nested:
+            self.assertLessEqual(len(short), 16, "the regression fixture must really be a short installation")
+            installations = (("short", pathlib.Path(short)), ("nested", pathlib.Path(nested)),
+                             ("long", pathlib.Path(nested) / ("long checkout \U0001f680 " + "x" * 90)))
+            for name, home in installations:
+                with self.subTest(installation=name, root=str(home)):
+                    for source in (*agents.RUNTIME_FILES, "prompts/orchestrator-prompt.md"):
+                        target = home / source
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(HERE / source, target)
+                    data = home / "data"
+                    data.mkdir()
+                    with mock.patch.multiple(config, HERE=home, DATA=data, STATE_FILE=data / "state.json",
+                                             PENDING=data / "pending", DECISIONS=data / "decisions"), \
+                            mock.patch.object(agents, "_runtime", {}):
+                        args = agents.claude_args("ORCH", {"cwd": str(home)}, "x", "r2", resume=False)
+                    self.assertNotIn("--append-system-prompt", args)
+                    prompt = pathlib.Path(args[args.index("--append-system-prompt-file") + 1])
+                    prompt_text = prompt.read_text(encoding="utf-8")
+                    self.assertIn("ORCHESTRATOR", prompt_text)
+                    self.assertNotIn(prompt_text, args)
+                    detail = f"root={home!s} ({len(str(home))} characters); argv={args!r}"
+                    if name == "short":
+                        self.assertLess(sum(len(a) + 3 for a in args), 12000, detail)
+                    # Popen serializes argv with list2cmdline on Windows. CreateProcessW counts UTF-16 code
+                    # units, including the terminating NUL, rather than the old per-argument estimate.
+                    serialized = subprocess.list2cmdline(args)
+                    self.assertLessEqual(len(serialized.encode("utf-16-le")) // 2 + 1, 32767, detail)
+                    if name == "short":
+                        # Recreate the original failure independently of path growth: an oversized inline prompt
+                        # must breach both budgets even in the genuinely short installation.
+                        inline = args[:]
+                        index = inline.index("--append-system-prompt-file")
+                        inline[index:index + 2] = ["--append-system-prompt", prompt_text + "\U0001f680" * 17000]
+                        self.assertGreater(sum(len(a) + 3 for a in inline), 12000)
+                        self.assertGreater(len(subprocess.list2cmdline(inline).encode("utf-16-le")) // 2 + 1, 32767)
+                        if sys.platform == "win32":
+                            with self.assertRaises(OSError) as rejected:
+                                subprocess.run([*echo, *inline], capture_output=True, text=True, timeout=30, check=True)
+                            self.assertEqual(rejected.exception.winerror, 206)
+                    if sys.platform == "win32":
+                        # Round-trip all arguments through a real Windows child, without starting Claude.
+                        result = subprocess.run([*echo, *args],
+                                                capture_output=True, text=True, timeout=30, check=True)
+                        self.assertEqual(json.loads(result.stdout), args)
 
     def test_orchestrator_prompt_places(self):
         self.use()

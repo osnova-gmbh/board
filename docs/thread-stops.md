@@ -517,3 +517,50 @@ parks: they would reach the user's screen once, with a button.
 ## Rest limits
 
 Brake, stuck and engine-failed rests share a cap of six consecutive rests on the same ground. The seventh attempt hands the thread to the orchestrator. Interrupted runs keep their own three tries.
+
+## T615: current observational foundation
+
+The merged foundation supplies `board/stops.py:effective_state(thread, now, facts)`
+and adds `t.effective` to the outgoing copy in `payload.page_state`. Its five blocker
+values are none (`""`), rest, wait, hold and needs. The separate proposal state is
+working, needs or done; T606's four-tab `status.board_tab` remains authoritative.
+
+This release is strictly additive and observational. Legacy flags, message states,
+callable names and logs remain compatible. No scheduler, rounds, orchestrator or
+browser decision consumes the projection as policy. No deadlines, releases or
+escalations are invented. Missing clocks remain empty. Deleting held, terminology
+migration and replacing authoritative readers belong to a future migration, not
+the acceptance criteria of this observational task. No prompt files changed.
+
+Facts distinguish pending conditional messages and blocked queued messages from
+runnable work. Running, steering and intake messages remain activity; queued
+messages count only without startWhen, hold or held. The existing deciding
+predicate includes the persisted deciding note. Parked records retain their kind,
+owner and original timestamp even when their setter also adds a user question.
+Legacy clocks use at or set verbatim; a future snooze is interpreted as UTC.
+An outstanding review/probe child takes precedence over completion, snooze, park
+and question fields retained on its parent. Its explanation identifies the child.
+Usage limits retain their recorded reason or fall back to their reset description;
+a standalone reviewLimit reports its review kind and timestamp to the orchestrator.
+These are observations only: no child is resolved or legacy flag cleared.
+
+Replay covers all 128 combinations of the seven requested flags at three times,
+and 60 realistic snapshots recorded independently from main aa80bb7. T606 merged
+as c42ba7d531ded7ca03b2249ffcfd33e8b302852e before T615 landed in PR #554.
+Only handoff cases 24–26 changed in that baseline; stop_replay_t606.json records
+those exact deltas. Replay asserts unchanged rounds/orchestrator output, inputs
+and disk. T614's resume/grouping behavior was integrated before landing as well.
+
+Real-message regressions cover conditional pending turns, held/startWhen/hold
+queued turns, activity states, deciding notes and the actual status.park setter.
+Desktop/phone tests run server.py against temporary BOARD_DATA, compare HTTP
+observations and stored legacy fields, navigate the waiting tab, and restart the
+process. Condition labels may legitimately be refreshed by background ticks in
+the server timezone; assertions preserve conditions and clocks rather than
+requiring the derived label to match a hand-written UTC label.
+
+Steps 4–5 can use the projection and replay suite as a comparison oracle. Future
+policy work must decide expiry/escalation values and reader precedence, add
+fake-clock wake/escalation scenarios, and only then consolidate setters into
+t.block. Readiness for that work is delivered; its implementation is not remaining
+work in T615.

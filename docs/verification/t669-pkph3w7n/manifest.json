@@ -1,0 +1,140 @@
+{
+  "screenshots": [
+    {
+      "path": "settings-1440-decisions.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Decisions"
+    },
+    {
+      "path": "settings-1440-limits.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Limits & Safety"
+    },
+    {
+      "path": "settings-1440-paths.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Never Touch Paths"
+    },
+    {
+      "path": "settings-1440-repository-error.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: visible repository error"
+    },
+    {
+      "path": "settings-1440-repository.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: repository controls"
+    },
+    {
+      "path": "settings-1440-reviews.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Reviews"
+    },
+    {
+      "path": "settings-1440-runs.png",
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "view": "Settings: Runs"
+    },
+    {
+      "path": "settings-390-decisions.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Decisions"
+    },
+    {
+      "path": "settings-390-limits.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Limits & Safety"
+    },
+    {
+      "path": "settings-390-paths.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Never Touch Paths"
+    },
+    {
+      "path": "settings-390-repository-error.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: visible repository error"
+    },
+    {
+      "path": "settings-390-repository.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: repository controls"
+    },
+    {
+      "path": "settings-390-reviews.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Reviews"
+    },
+    {
+      "path": "settings-390-runs.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Settings: Runs"
+    }
+  ],
+  "videos": [
+    "settings-videos/page@691fb68af91944c38a6dacbdc9aa3899.webm",
+    "settings-videos/page@cf5a3d22e6545eea28d7155ed3a9d1e7.webm"
+  ],
+  "settings_verification": {
+    "1440": {
+      "revision": "a628a3b644009502b1e85f96748e29347f22a6f7",
+      "url": "http://127.0.0.1:60953",
+      "settings_file": "/tmp/t669-pkph3w7n/data-1440/settings.json",
+      "policy_file": "/tmp/t669-pkph3w7n/data-1440/policy.json",
+      "browser_errors": [],
+      "video": "settings-videos/page@cf5a3d22e6545eea28d7155ed3a9d1e7.webm",
+      "restart_persistence": "pass"
+    },
+    "390": {
+      "revision": "a628a3b644009502b1e85f96748e29347f22a6f7",
+      "url": "http://127.0.0.1:41171",
+      "settings_file": "/tmp/t669-pkph3w7n/data-390/settings.json",
+      "policy_file": "/tmp/t669-pkph3w7n/data-390/policy.json",
+      "browser_errors": [],
+      "video": "settings-videos/page@691fb68af91944c38a6dacbdc9aa3899.webm",
+      "restart_persistence": "pass"
+    }
+  }
+}

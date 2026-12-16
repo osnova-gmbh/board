@@ -58,19 +58,25 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     if not MODEL_EFFORT.search(model):
         # a slug that ends in its effort ("gemini-4-hydrogen-low") takes no --effort: agy refuses the two together
         args += ["--effort", EFFORT.get(str(t.get("effort") or "high"), "high")]
+    cwd = str(t.get("cwd") or "").strip()
+    rules: dict[str, Any] = {"permissions": {"allow": [], "deny": []}}
+    if cwd:
+        # Trust only this thread's own folder for this session only (never saved to the user's agy settings).
+        rules["trustedWorkspaces"] = [cwd]
     if agents.read_only(t):
         args += ["--mode", "plan"]                         # it only reads and plans
     else:
-        dirs = git_dirs(str(t.get("cwd") or ""))
+        dirs = git_dirs(cwd)
         if dirs:
             # agy's terminal sandbox (when the user turned it on) keeps commands out of .git, so a thread could not
             # commit (agy 1.5.30, 12 Dec). This run, and only this run, may write the git folders of its own folder:
             # a session setting, never saved to the user's agy settings; the sandbox stays on for everything else.
             # Never the parts of them that make git run a program (hooks, and config: core.hooksPath, aliases,
             # fsmonitor): agy's deny wins over its allow (a real run: commit worked, both writes "Access denied")
-            rules = {"permissions": {"allow": [f"write_file({d})" for d in dirs],
-                                     "deny": [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]}}
-            args += ["--settings", json.dumps(rules)]
+            rules["permissions"] = {"allow": [f"write_file({d})" for d in dirs],
+                                    "deny": [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]}
+    if cwd or rules["permissions"]["allow"] or rules["permissions"]["deny"]:
+        args += ["--settings", json.dumps(rules)]
     return [*args, "-p="]           # print mode, the prompt on stdin ("-p" alone would take the next flag as its prompt)
 
 
@@ -122,9 +128,11 @@ class Antigravity:
     def ask(self, prompt: str, cwd: str, *, summary_thread: str) -> tuple[str, dict[str, Any]]:
         """One print-mode turn in an empty folder, without tool permissions."""
         from .. import usage
+        settings: dict[str, Any] = {"permissions": {"deny": ["*"]}}
+        if cwd:
+            settings["trustedWorkspaces"] = [cwd]
         cmd = [config.agy_command(), "--input-format", "stream-json", "--output-format", "stream-json",
-               "--disable-slash-commands", "--mode", "plan", "--settings",
-               json.dumps({"permissions": {"deny": ["*"]}}), "-p="]
+               "--disable-slash-commands", "--mode", "plan", "--settings", json.dumps(settings), "-p="]
         usage.record_call("summary", usage.facts_of(cmd), cwd, summary_thread)
         line = json.dumps({"event": "user", "message": {"content": prompt}})
         result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,
@@ -146,6 +154,10 @@ class Antigravity:
         """First Antigravity run of a thread a Claude, Codex or Pi agent worked on."""
         return agents.takeover(tid, thread, "antigravity")
 
+    def review_args(self, tid: str, t: dict[str, Any], run_id: str) -> list[str]:
+        """Use the normal hooked runner with plan mode enforced for independent reviews."""
+        return args(tid, {**t, "mode": "plan"}, run_id)
+
     def plan_run(self, ctx: RunContext) -> RunPlan:
         """agy driven by steer_runner.py (stream-json in and out), its conversation (agy_sid) resumed; every tool call
         passes the board's gate (pi_gate.py as agy's hook, from the run's own hook folder). agy takes no system prompt,
@@ -157,7 +169,7 @@ class Antigravity:
         text += MESSAGE_MARK + ctx.text
         rdir = config.DATA / "runs" / f"{tid}-{run_id}"
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
-        argv = args(tid, t, run_id)
+        argv = self.review_args(tid, t, run_id) if t.get("kind") == "review" else args(tid, t, run_id)
         # the hook folder is part of agy's workspace (--add-dir): without this its first file landed there (11 Dec)
         text += (f"\n\n(Your working folder is {t['cwd']}. The folder {argv[argv.index('--add-dir') + 1]} only holds "
                  "the board's check of your tool calls: never read or write anything there.)")

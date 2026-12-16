@@ -119,6 +119,18 @@ NO_ANSWER_WORDS = (200, {"answered": True, "allow": False, "message": "nobody an
 
 
 class TheBridgeWaitsOutARestart(Stand):
+    def test_file_tool_cards_send_paths_and_return_original_inputs(self):
+        for tool, key in (("Write", "file_path"), ("Edit", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")):
+            script = Script(ask=[OK], answer=[YES])
+            pm = self.bridge(script)
+            original = {key: "../private.txt", "content": "private file contents", "edits": [{"new_string": "private edit"}],
+                        "new_source": "private notebook source"}
+            result = pm.ask({"tool_name": tool, "input": original}, wait=0.01, limit=2)
+            self.assertEqual(result, {"behavior": "allow", "updatedInput": original})
+            self.assertEqual(self.asks(script)[0]["input"], {key: "../private.txt"})
+            self.assertNotIn("private file contents", json.dumps(script.seen))
+            self.assertNotIn("private notebook source", json.dumps(script.seen))
+
     def test_truncated_ask_and_answer_responses_keep_the_same_question(self):
         s = Script(ask=["partial", OK], answer=["partial", YES])
         result = self.ask(self.bridge(s))

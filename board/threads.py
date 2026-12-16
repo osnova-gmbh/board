@@ -8,8 +8,8 @@ import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, engines, events, grants, holds, orders, runs, startwhen, status, store, textrules
-from .shapes import Message
+from . import agents, config, engines, events, grants, holds, orders, runs, senders, startwhen, status, store, textrules
+from .shapes import Message, Thread
 
 SETTING_MODES = config.SETTING_MODES
 BOARD_SETTINGS = re.compile(r"(?i)^\s*board settings:\s*(?:mode\s+(\S+)|allow\s+(.+?)|revoke\s+(.+?))\s*\.?\s*$")
@@ -88,13 +88,22 @@ def change_engine(tid: str, engine: str, model: str) -> str:
 ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "answer"}   # board-made work for a thread
 
 
-def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Message | None:
+def enqueue(tid: str, text: str, read_as: str | None = None, *,
+            eligible: Callable[[], bool] | None = None, on_admit: Callable[[], None] | None = None,
+            consent: Callable[[], Thread] | None = None, expected_wait: dict[str, Any] | None = None,
+            **flags: Any) -> Message | None:
     """Add a message to a thread and start it if the thread is idle. Two backstops for messages the board itself writes:
+    eligible, consent (a non-mutating thread preview) and on_admit run under the admission lock.
+    Only a fresh append commits side effects. A merge returns the original message unchanged.
     - one that affirms something only the user may do is never sent: the thread waits for the user instead;
     - a thread waiting for its probe gets nothing started meanwhile (only the probe's own result may start it);
     - a thread on hold (board/holds.py) gets nothing at all: the message is logged and dropped.
     read_as: the words the first backstop reads, when the board added a sentence of its own that quotes a step (the
     one the user refused on a card: "Leave out the step ... (the command)")."""
+    with store.lock:
+        pending = (store.state["threads"].get(tid) or {}).get("localWorktreePending")
+    if pending and any(flags.get(k) for k in ("auto", "wake", "autoRetry", "resumed", "by_orch", "from_agent")):
+        return None
     with store.lock:
         h = holds.hold_of(store.state["threads"].get(tid)) if tid != "ORCH" else None
     if h:
@@ -109,13 +118,6 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
                                 "message": textrules.short(text, 200),
                                 "reason": "its question is the user's: the board's own message waits for them to write or click"})
             return None
-    if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH":
-        with store.lock:                             # a step the user already said yes to is not held again
-            need = grants.missing(store.state["threads"].get(tid), text if read_as is None else read_as,
-                                  flags.get("classes") or ())
-        if need:
-            hold_for_user(tid, text, flags.get("orch_kind", ""))
-            return None
     with store.lock:
         if startwhen.waiting(store.state["threads"].get(tid)) and not flags.get("review"):
             kept = True                              # waits to start: only its own start condition starts it
@@ -128,15 +130,39 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
         return None
     who = orders.decider_of(flags)
     with store.lock:
-        verdict, other = (orders.check(store.state["messages"], tid, text, who, time.time(), store.ts)
-                          if tid != "ORCH" and who else ("ok", None))
-        if verdict != "ok" and other is not None:
-            held = orders.held_entry(tid, who, verdict, other, text, textrules.short)
-        else:
-            held = None
-            msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
-                   "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
-            store.state["messages"].append(msg)
+        current = store.state["threads"].get(tid)
+        if eligible and not eligible():
+            return None
+        if tid != "ORCH" and (holds.hold_of(current) or (startwhen.waiting(current) and not flags.get("review"))):
+            return None
+        if expected_wait is not None and (not current or current.get("waitFor") is not expected_wait
+                                          or current.get("status") == "done" or current.get("run") == "running"
+                                          or tid in store.procs or status.asks_user(tid)):
+            return None
+        need = {}
+        if flags.get("by_orch") and flags.get("orch_kind") in ORCH_INSTRUCTIONS and tid != "ORCH":
+            need = grants.missing(consent() if consent else current, text if read_as is None else read_as,
+                                  flags.get("classes") or ())
+        if not need:
+            verdict, other = (orders.check(store.state["messages"], tid, text, who, time.time(), store.ts)
+                              if tid != "ORCH" and who else ("ok", None))
+            if verdict != "ok" and other is not None:
+                held = orders.held_entry(tid, who, verdict, other, text, textrules.short)
+            else:
+                held = None
+                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
+                       "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
+                msg.setdefault("principal", senders.internal(msg))
+                if on_admit:
+                    on_admit()
+                if expected_wait is not None and current:
+                    current.pop("waitFor", None)
+                store.state["messages"].append(msg)
+    if need:
+        # Consent may have changed after the engine screened the instruction. Recheck
+        # eligibility under lock before replacing the row with the user's question.
+        hold_for_user(tid, text, flags.get("orch_kind", ""), eligible)
+        return None
     if held is not None:
         # one decider at a time (board/orders.py): a repeat of the sender's own open message is merged into it, the
         # other kind's open order or decision holds the thread until it is answered
@@ -145,6 +171,10 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
     with store.lock:
         store.drop_probe_prefix(tid)
         t = store.state["threads"].get(tid) or {}
+        if flags.get("reviewFix") and t.get("status") == "done":
+            from . import measurements
+            t["episodeId"] = uuid.uuid4().hex
+            measurements.emit("created", thread=tid, episodeId=t["episodeId"])
         waiting = bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe"
         busy = (tid in store.procs or waiting) and not msg.get("review")   # a review runs in its own thread: it never waits
     store.save_and_push()
@@ -153,15 +183,15 @@ def enqueue(tid: str, text: str, read_as: str | None = None, **flags: Any) -> Me
     return msg
 
 
-def hold_for_user(tid: str, text: str, kind: str) -> None:
+def hold_for_user(tid: str, text: str, kind: str, eligible: Callable[[], bool] | None = None) -> None:
     """A board-made message that affirms a user-only action: logged, not sent; the thread waits for the user."""
     reason = f"the board kept this for you: a {kind or 'board'} message touches something only you may approve"
-    store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "ask_user": textrules.short(text, 300),
-                  "source": "guard", "held": kind, "importance": events.event_level("ask-user", "")})
     with store.lock:
         t = store.state["threads"].get(tid)
-        if not t:
+        if not t or (eligible and not eligible()):
             return
+        store.log_decision({"thread": tid, "decision": "ask-user", "reason": reason, "ask_user": textrules.short(text, 300),
+                            "source": "guard", "held": kind, "importance": events.event_level("ask-user", "")})
         if tid not in store.procs:
             t["status"] = "need"
         t["needs"] = f"{reason}: {textrules.short(text, 160)}"
@@ -189,37 +219,108 @@ def conversation_file(ccid):
     return None
 
 
-def history(t, limit=40):
-    """User and assistant TEXT from the thread's conversation, before the board started driving it:
-    no tool calls or results, no <system-reminder> blocks. Later turns are already on the board."""
-    p = conversation_file(t.get("ccid"))
-    if not p:
-        return []
+def history_page(t, before="", limit=40):
+    """One newest-first timeline, with an exclusive (timestamp, id) cursor.
+
+    Disk reads happen outside store.lock. Board records take precedence over mirrored
+    session turns; unmatched conversation text remains visible after board adoption.
+    """
+    import base64
+    import hashlib
+    import copy
+
+    limit = max(1, min(100, int(limit)))
     with store.lock:
-        board_start = min((m["at"] for m in store.state["messages"] if m["thread"] == t["id"]), default=None)
-    out = []
-    size = p.stat().st_size
-    with open(p, "rb") as f:
-        if size > 30_000_000:            # very long conversations: the tail is enough for the last 40
-            f.seek(size - 30_000_000)
-            f.readline()
-        for raw in f:
-            try:
-                e = json.loads(raw)
-            except Exception:
-                continue
-            if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
-                continue
-            ts = (e.get("timestamp") or "")[:19] + "Z"
-            if board_start and ts >= board_start:
-                continue
-            c = (e.get("message") or {}).get("content")
-            parts = [c] if isinstance(c, str) else [b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"]
-            text = REMINDER.sub("", "\n".join(x for x in parts if x)).strip()
-            if not text or text.startswith(("<command-", "<local-command", "[Request interrupted")):
-                continue
-            out.append({"role": e["type"], "at": ts, "text": text[:6000]})
-    return out[-limit:]
+        t = copy.deepcopy(t)
+        live = copy.deepcopy([m for m in store.state["messages"] if m.get("thread") == t["id"]])
+        permissions = copy.deepcopy([p for p in store.state["permissions"] if p.get("thread") == t["id"]])
+    records = {}
+    starts = {}
+    ccids = list(dict.fromkeys([*(t.get("oldCcids") or []), t.get("ccid")]))
+    for folder in (config.DATA / "archive", config.STATE_FILE.with_name("archive-messages")):
+        if not folder.exists():
+            continue
+        for path in sorted(folder.glob("*.json")):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            msgs = data if isinstance(data, list) else data.get("messages", [])
+            relevant = [m for m in msgs if isinstance(m, dict) and m.get("thread") == t["id"]]
+            if isinstance(data, dict) and data.get("thread") == t["id"] and data.get("ccid"):
+                cid = data["ccid"]
+                ccids.append(cid)
+                if relevant:
+                    starts[cid] = min(m.get("at", "") for m in relevant)
+            for m in relevant:
+                if not m.get("principal"):
+                    m["principal"] = senders.legacy(m)
+                records[str(m["id"])] = m
+    for m in live:
+        if m.get("thread") == t["id"]:
+            records[str(m["id"])] = m
+    current = [m.get("at", "") for m in live if m.get("thread") == t["id"]]
+    if current and t.get("ccid"):
+        starts[t["ccid"]] = min(current)
+    board_start = min((m.get("at", "") for m in records.values()), default=None)
+    for cid in dict.fromkeys(ccids):
+        path = conversation_file(cid)
+        if not path:
+            continue
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
+                    continue
+                at = (e.get("timestamp") or "")[:19] + "Z"
+                c = (e.get("message") or {}).get("content")
+                parts = [c] if isinstance(c, str) else [x.get("text", "") for x in (c or [])
+                                                         if isinstance(x, dict) and x.get("type") == "text"]
+                text = REMINDER.sub("", "\n".join(parts)).strip()
+                if not text or text.startswith(("<command-", "<local-command", "[Request interrupted")):
+                    continue
+                # Board prompts frame the user's words and append a message id. The
+                # answer is mirrored verbatim. Keep other conversation-only text.
+                if board_start and at >= starts.get(cid, board_start):
+                    mirrored = False
+                    for m in records.values():
+                        if str(m.get("id", "")).startswith("conversation:"):
+                            continue
+                        fields = ("text",) if e["type"] == "user" else ("answer", "reply")
+                        if any(text == str(m.get(field) or "").strip() for field in fields):
+                            mirrored = True
+                            break
+                        if e["type"] == "user" and m.get("text") and m["text"] in text and str(m["id"]) in text:
+                            mirrored = True
+                            break
+                    if mirrored:
+                        continue
+                ident = "conversation:" + str(e.get("uuid") or hashlib.sha256(
+                    (str(cid) + line).encode()).hexdigest())
+                records[ident] = {"id": ident, "thread": t["id"], "at": at, "answeredAt": at,
+                                  "principal": "unknown", "answerPrincipal": "agent:claude",
+                                  "state": "answered", "summary": "",
+                                  "text": text if e["type"] == "user" else "",
+                                  "answer": text if e["type"] == "assistant" else ""}
+    key = lambda m: (str(m.get("at", "")), str(m["id"]))
+    boundary = None
+    if before:
+        try:
+            boundary = tuple(json.loads(base64.urlsafe_b64decode(before.encode())))
+            if len(boundary) != 2 or not all(isinstance(x, str) for x in boundary):
+                raise ValueError("invalid history cursor")
+        except Exception as ex:
+            raise ValueError("invalid history cursor") from ex
+    ordered = sorted((m for m in records.values() if m.get("state") != "deleted"
+                      and (boundary is None or key(m) < boundary)), key=key, reverse=True)
+    page = ordered[:limit]
+    cursor = base64.urlsafe_b64encode(json.dumps(key(page[-1])).encode()).decode() if len(ordered) > limit else None
+    return {"thread": t["id"], "messages": page, "permissions": permissions, "next": cursor}
+
+
+def history(t, limit=40):
+    """Compatibility for callers displaying conversation text."""
+    return history_page(t, limit=limit)["messages"]
 
 
 # the buttons of a thread an older board made held (proposed by an agent); new threads are never held
@@ -229,19 +330,31 @@ HELD_OPTIONS = [{"label": "start it", "text": "Board: start this thread.", "rec"
 
 def ensure_orch() -> bool:
     """A fresh board has no threads: the orchestrator's row (ORCH) is made at start, so the page has somewhere to send
-    the first task. It runs in the board's own folder. Returns True when it was made."""
+    the first task. It runs in the board's own folder (local or cloud per orch_where). Returns True when it was made."""
     with store.lock:
         if "ORCH" in store.state["threads"]:
             return False
-        engine = agents.agents_engine()
-        store.state["threads"]["ORCH"] = {
-            "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
-            "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
-            "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
-            "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
-            "model": "", "effort": "high", "tier": "ultrafast",
-            "steering": True, "created": store.now(),
-        }
+    engine = agents.agents_engine()
+    orch_t: dict[str, Any] = {
+        "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
+        "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
+        "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
+        "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
+        "model": "", "effort": "high", "tier": "ultrafast",
+        "steering": True, "created": store.now(),
+    }
+    from . import cloud
+    if cloud.orch_where() == "cloud":
+        use_cloud, why = cloud.orch_place(orch_t)
+        if use_cloud:
+            orch_t["cloud"] = True
+            orch_t["cloudProvider"] = engines.engine_of(orch_t)
+        elif why:
+            orch_t["localWhy"] = why
+    with store.lock:
+        if "ORCH" in store.state["threads"]:
+            return False
+        store.state["threads"]["ORCH"] = orch_t
     return True
 
 
@@ -320,7 +433,8 @@ def estimate_size(first: str) -> str:
 def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str], where: str | None = None,
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
-               start_by: str = "orchestrator", start_otherwise: str = "", **extra: Any) -> str:
+               start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
+               admission: tuple[store.BoardStore, int] | None = None, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -333,6 +447,8 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     if model is None:
         model = ""                       # a Codex thread's model follows its size (config.codex_pick) until one is set
     with store.lock:
+        if eligible and not eligible():
+            return ""
         nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
         tid = f"T{max(nums or [0]) + 1:02d}"
         where = " ".join(str(where or cwd).split())
@@ -355,13 +471,24 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             th.pop("size", None)
             th["sizeEstimate"] = estimate_size(first)
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(), "state": "queued",
-               **(msg_flags or {})}
+               "principal": "board", **(msg_flags or {})}
         if start_when:
             msg["state"] = "pending"
             startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)
         store.state["messages"].append(msg)
+        if th.get("kind") not in ("review", "probe"):
+            from . import measurements
+            measurements.emit("created", thread=tid, episodeId=tid)
         if on_created:
             on_created(tid)
+        if admission:
+            repository, seq = admission
+            try:
+                store.record_send(repository, seq, msg, {}, th, {"ok": True, "thread": tid})
+            except OSError:
+                store.state["messages"].remove(msg)
+                del store.state["threads"][tid]
+                raise
     if start_when:
         store.log_decision({"thread": tid, "decision": "start-when-set", "source": start_by, "conditions": start_when,
                             "reason": "waits to start: " + startwhen.plain(store.state["threads"][tid]["startWhen"])})

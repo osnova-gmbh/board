@@ -1,0 +1,113 @@
+"""Disk-backed reconciliation with real Board admission and isolated transport boundaries."""
+import hashlib
+import hmac
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+TEMP = tempfile.TemporaryDirectory()
+os.environ["BOARD_DATA"] = TEMP.name
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+for name in list(sys.modules):
+    if name == "board" or name.startswith("board."):
+        del sys.modules[name]
+from board import config, events, ghcalls, ownbranches, policy, pr_recovery as recovery, runs, store
+
+REPO = "org/project"
+HEAD = "a" * 40
+
+
+class Recovery(unittest.TestCase):
+    def setUp(self):
+        with recovery.SqliteBoardStore.recovery_database(config.DATA) as db:
+            db.execute("DELETE FROM prs")
+        self.thread = {"id": "T1", "cwd": TEMP.name, "cloud": True, "run": "idle", "status": "working"}
+        store.state.update(threads={"T1": self.thread}, messages=[])
+        self.pr = {"headRefOid": HEAD, "headRefName": "feat/t1", "baseRefName": "main", "isCrossRepository": False,
+                   "state": "OPEN", "mergeable": "CONFLICTING", "statusCheckRollup": [{"name": "tests", "conclusion": "SUCCESS"}]}
+        ownbranches.record("T1", "git switch -c feat/t1")
+        recovery.track(REPO, 1, "T1", "feat/t1", "main")
+        self.enterContext(patch.object(ghcalls, "json_call", return_value=self.pr))
+        self.enterContext(patch.object(policy, "repo_identity", return_value=REPO))
+        self.launch = self.enterContext(patch.object(runs, "start_run"))
+
+    def step(self, now):
+        for row in recovery.due(now):
+            recovery.reconcile(row, now)
+
+    def test_conflict_retry_budget_survives_new_heads_and_escalates_once(self):
+        self.thread["hold"] = {"by": "user"}
+        self.step(1)
+        self.launch.assert_not_called()
+        self.thread.pop("hold")
+        for i in range(3):
+            self.pr["headRefOid"] = str(i) * 40
+            self.step(5000 * (i+1))
+            self.assertEqual(self.launch.call_count, i+1)
+            msg = store.state["messages"][-1]
+            self.assertIn(self.pr["headRefOid"], msg["text"])
+            msg["state"] = "answered"
+        self.step(20000)
+        self.step(25000)
+        self.assertEqual(self.launch.call_count, 3)
+        self.assertTrue(any(e["decision"] == "pr-recovery" for e in events.events_box()["pending"]))
+
+    def test_ci_failure_then_green_dispatches_head_bound_review(self):
+        self.pr.update(mergeable="MERGEABLE", statusCheckRollup=[{"name": "tests", "conclusion": "FAILURE"}])
+        self.step(1)
+        msg = store.state["messages"][-1]
+        self.assertIn("failed CI", msg["text"])
+        msg["state"] = "answered"
+        self.pr.update(headRefOid="b"*40, statusCheckRollup=[{"name": "tests", "conclusion": "SUCCESS"}])
+        self.step(1000)
+        review = store.state["messages"][-1]
+        self.assertEqual(review["review"], "quality")
+        self.assertEqual(review["recoveryHead"], "b"*40)
+        self.thread["reviewOk"] = {"quality": {"src": [{"kind": "pr", "pr": "1", "repo": REPO, "head": HEAD}]}}
+        self.assertFalse(recovery.review_required(REPO, 1, "T1", HEAD))
+        self.assertTrue(recovery.review_required(REPO, 1, "T1", "b"*40))
+
+    def test_hook_only_accelerates_owned_pr_and_ejection_checks_live_head(self):
+        self.pr["mergeable"] = "MERGEABLE"
+        self.step(1)
+        raw = json.dumps({"repository": {"full_name": REPO}, "pull_request": {"number": 1}}).encode()
+        with patch.object(config, "setting", return_value="secret"):
+            self.assertEqual(recovery.webhook(raw, {})[0], 403)
+            self.assertFalse(recovery.due(2))
+            sig = hmac.new(b"secret", raw, hashlib.sha256).hexdigest()
+            self.assertEqual(recovery.webhook(raw, {"X-Hub-Signature-256": "sha256="+sig})[0], 202)
+            self.assertEqual(len(recovery.due(2)), 1)
+        self.assertTrue(recovery.ejection(REPO, 1, "T1", "c"*40))
+        self.step(3)
+        self.launch.assert_not_called()
+        self.assertTrue(recovery.ejection(REPO, 1, "T1", HEAD))
+        self.step(4)
+        self.launch.assert_called_once()
+
+    def test_backfill_only_matching_open_same_repo_claims_and_semantic_stop(self):
+        item = {"number": 7, "head": {"repo": {"full_name": REPO}, "ref": "feat/t1"},
+                "base": {"ref": "main", "repo": {"default_branch": "main"}}}
+        fork = {**item, "number": 9, "head": {"repo": {"full_name": "someone/fork"}, "ref": "feat/t1"}}
+        with patch.object(ghcalls, "json_call", return_value=[item, fork]):
+            next(recovery.discover())
+        rows = recovery.due(1)
+        self.assertEqual({r["pr"] for r in rows}, {1, 7})
+        recovery.reconcile(rows[0], 1)
+        msg = store.state["messages"][-1]
+        msg.update(state="answered", answer="PR RECOVERY: judgement")
+        recovery.judgement("T1", msg)
+        recovery.reconcile(recovery.due(2000)[0], 2000)
+        self.launch.assert_called_once()
+
+    def test_ten_thousand_rows_are_claimed_in_disjoint_bounded_batches(self):
+        with recovery.SqliteBoardStore.recovery_database(config.DATA) as db:
+            db.executemany("INSERT INTO prs(repo,pr,tid,branch,base,due) VALUES(?,?,?,?,?,0)",
+                           ((REPO, n, f"T{n}", f"feat/t{n}", "main") for n in range(2, 10001)))
+        first, second = ({row["pr"] for row in recovery.due(10)} for _ in range(2))
+        self.assertEqual(len(first), recovery.BATCH)
+        self.assertEqual(len(second), recovery.BATCH)
+        self.assertTrue(first.isdisjoint(second))

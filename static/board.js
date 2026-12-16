@@ -1,6 +1,24 @@
 (function(){
   const $=id=>document.getElementById(id);
 
+  // The head script applies the saved theme before paint; read the actual class, as Academy does.
+  {
+    const button=$("theme-toggle"), root=document.documentElement;
+    function syncTheme(){
+      const dark=root.classList.contains("dark");
+      const label=dark?"Switch to light version":"Switch to dark version";
+      button.setAttribute("aria-label",label);
+      button.title=label;
+      document.querySelector('meta[name="theme-color"]').content=dark?"#090b09":"#f4f2eb";
+    }
+    button.addEventListener("click",()=>{
+      const dark=root.classList.toggle("dark");
+      try{localStorage.setItem("theme",dark?"dark":"light");}catch(e){/* blocked storage: this page still switches */}
+      syncTheme();
+    });
+    syncTheme();
+  }
+
   // Keep blank space equal to three quarters of the last visible thread row.
   (function(){
     const table=document.querySelector(".table-container table"), rows=$("rows"), gap=$("thread-gap");
@@ -33,18 +51,18 @@
     });
   })();
   let S={threads:{},messages:[],permissions:[]}, threads=[], filter="need", sel=null, connected=false, dataAt=null, sending=false;
-  const LABEL={need:"needs you",working:"working",done:"done"};
+  const LABEL={need:"needs you",working:"working",waiting:"waiting",done:"done"};
   // the line above a tab's rows that says what the tab holds (no tab has one now)
-  const TAB_NOTE={};   // three states only: working, needs you, done (there is no "waiting" tab)
+  const TAB_NOTE={};
   const SNOOZE=[["1 hour",1],["1 day",24],["3 days",72],["1 week",168],["1 month",720]];
   let snoozeOpen=null;
   const snoozed=t=>!!(t&&t.snoozeUntil&&Date.parse(t.snoozeUntil)>Date.now());
   // a thread on hold (moved to the cloud, or stopped on an order): nothing starts it until you write to it. it stays
-  // in its tab but sinks to the bottom, dimmed, and doesn't count as "needs you"
+  // waiting, including user holds. It sinks to the bottom, dimmed.
   const onHold=t=>!!(t&&t.hold&&t.status!=="done");
   // who holds it: you (the page, your stop) or the orchestrator (relaying an order, or parking a thread until
   // something else happens, such as an experiment's judge). a hold the orchestrator set is not yours: its row sits
-  // under "working" and says so; a hold you set stays under "needs you". neither is a card in the deck: a hold waits
+  // under "waiting" and says so; a hold you set waits there too. neither is a card in the deck: a hold waits
   // for what its reason says, and you lift it whenever you write to the thread (12 Dec: 13 parked experiment threads
   // filled the deck as "kept for you")
   const heldByYou=t=>onHold(t)&&t.hold.by==="user";
@@ -67,15 +85,15 @@
   const followBlock=t=>{ const f=t&&t.followups; if(!f) return "";
     if(f.missing) return `<div class="screen need"><div class="sc-h">no list of recommended actions</div><p>This research ended without the list the board asks for; the orchestrator asks it to add one.</p></div>`;
     const acts=(f.actions||[]).map(a=>{ const st=followState(a); return `<li><b>${esc(a.title)}</b>${a.after&&a.after.length?` <span class="sc-now">(after ${esc(a.after.join(", "))})</span>`:""}<div class="sc-now">${st.thread?`<a href="#" data-goto="${esc(st.thread)}">${esc(st.txt)}</a>`:esc(st.txt)}</div></li>`; }).join("");
-    return `<div class="screen followups"><div class="sc-h">result</div>`
+    return `<div class="screen"><div class="sc-h">result</div>`
       +(f.found?`<p><b>found</b> ${esc(f.found)}</p>`:"")+(f.recommends?`<p><b>recommends</b> ${esc(f.recommends)}</p>`:"")+(f.costs?`<p><b>costs</b> ${esc(f.costs)}</p>`:"")
       +(acts?`<ol class="fu-list">${acts}</ol>`:`<p class="sc-now">no recommended actions</p>`)+`</div>`; };
   const reviewLine=t=>{ const r=t&&t.waitingReview&&S.threads[t.waitingReview];
     return r&&t.status!=="done"&&!r.reviewDone&&r.status!=="done" ? `<div class="row-snooze">in review by <a href="#${esc(r.id)}" data-go="${esc(r.id)}">${esc(r.id)}</a> · its verdict comes back here</div>` : ""; };
   // a thread that waits to start (made with a start condition): its agent runs once the board sees the condition hold
   const waitStart=t=>!!(t&&t.startWhen&&t.status!=="done");
-  // parked (server word): not finished, and the board can't take it further. there is no "waiting" tab: it is in
-  // "needs you", and its row says what is open (the server's own line, or this note from an older server)
+  // parked (server word): not finished, and the board cannot take it further. It belongs in waiting;
+  // its row says what is open (the server's own line, or this note from an older server)
   const parked=t=>!!(t&&t.parked&&t.status==="need"&&!t.complete&&nothing(t.needs));
   // a thread the board moved to another engine because its account ran out (board/continuity.py row_note)
   const movedLine=t=>{ const m=t&&t.movedFrom; return m&&m.from&&m.to ? `<div class="row-snooze" title="${esc((m.at||"")+(m.when?" · resets "+m.when:""))}">moved from ${esc(m.from)} to ${esc(m.to)}: ${esc(m.why||"")}</div>` : ""; };
@@ -95,7 +113,7 @@
     return `<div class="row-park clamp"><b>${rep?"kept open by its report"+(own?":":""):own?"waits for:":"waiting"}</b>${own||!rep?" "+esc(own||parkNote(t)):""}</div>`
       +(small?`<div class="row-since clamp"${said?` title="${esc(said)}"`:""}>${esc(small)}</div>`:""); };
   // a snooze that runs out brings the thread back without a reload
-  let snoozeSeen=""; setInterval(()=>{ const k=threads.map(t=>snoozed(t)?"1":"0").join(""); if(k!==snoozeSeen){ snoozeSeen=k; renderTable(); } },30000);
+  let snoozeSeen=""; setInterval(()=>{ const k=threads.map(t=>snoozed(t)?"1":"0").join(""); if(k!==snoozeSeen){ snoozeSeen=k; renderTable(); scrRender(true); } },30000);
   // live view: only the last few lines of what the agent is doing; strip raw PowerShell wrapper paths so ORCH stays readable
   const cleanDoing=s=>{ s=String(s||"").replace(/^running:\s*/i,"").trim();
     if(/["']?[A-Za-z]:\\[^"']*?(?:pwsh|powershell)(?:\.exe)?["']?\s+-NoProfile/i.test(s)) return "running PowerShell check…";
@@ -114,31 +132,240 @@
   const linkBare=h=>h.replace(/(<a\b[^>]*>[\s\S]*?<\/a>)|\bhttps?:\/\/(?:[^\s<>"&`]|&amp;)+|(?<![\w\/\\:])[A-Za-z]:\\(?:[^\s<>"&*?|`]|&amp;)+/g,(m,a,off,all)=>{ if(a) return a; const u=trimTail(m), rest=m.slice(u.length); if(!u||/^(https?:\/\/|[A-Za-z]:\\)$/i.test(u)) return m;
     if(!/^https?:/i.test(u)&&/^ [^\n`]*?(?<![A-Za-z]:)\\/.test(all.slice(off+m.length).split("\n")[0])) return m;
     return (/^https?:/i.test(u)?`<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>`:`<a href="#" class="loc" data-open="${u}" title="${u}">${u}</a>`)+rest; });
-  // tiny markdown: only **bold**, [text](http-link or path) and bare links; everything else stays plain, escaped text
+  // Parse source tokens before generating HTML: raw HTML is always text, never markup.
   const md=s=>{
-    // Keep explicit link destinations intact. Only code tokens get wrappers, never generated HTML.
-    const tokens=String(s??"").split(/(`[^`\n]+`|\[[^\]\n]+\]\((?:https?:\/\/|[A-Za-z]:[\\\/]|\\\\)[^)\n]+\))/g);
-    const plain=text=>linkBare(esc(text).split(location.origin+"/#").map((part,i,a)=>i===0?part:a[i-1].endsWith("(")?location.origin+"/#"+part:part.replace(/^([A-Za-z0-9]+)/,(m,id)=>`[${id}](${location.origin}/#${id})`)).join("").replace(/\*\*([^*\n]+?)\*\*/g,"<b>$1</b>").replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s"<>]+)\)/g,(m,t,u)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${t}</a>`:`<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`).replace(/\[([^\]\n]+)\]\(((?:[A-Za-z]:[\\\/]|\\\\)[^)\n"<>]+)\)/g,(m,t,u)=>`<a href="#" class="loc" data-open="${u}" title="${u}">${t}</a>`));
-    return tokens.map((text,i)=>i%2&&text.startsWith("`")?'<code class="ic">'+linkBare(esc(text.slice(1,-1)))+'</code>':plain(text)).join("");
+    const src=String(s??"");
+    const plain=t=>linkBare(esc(t)).replace(/<a href="([^"]+)" target="_blank" rel="noopener noreferrer">([^<]+)<\/a>/g,(all,u,label)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${label}</a>`:all).split(/(<a\b[^>]*>[\s\S]*?<\/a>)/g).map((part,i)=>i%2?part:part.replace(/(^|[^\w])#(T\d+)\b/g,'$1<a href="/#$2" data-go="$2">#$2</a>')).join('');
+    // Recognize destinations before Markdown escapes or emphasis can alter them.
+    const bareAt=(text,i)=>{
+      const prev=text[i-1]||'', rest=text.slice(i);
+      if(!/[\w]/.test(prev)&&/^https?:\/\//i.test(rest)) return rest.match(/^https?:\/\/[^\s<>"'`]+/i)?.[0]||'';
+      if(!/[\w/\\:]/.test(prev)&&/^[A-Za-z]:[\\/]/.test(rest)){
+        const token=rest.match(/^[A-Za-z]:[\\/][^\s<>"'*?|`]+/)?.[0]||'';
+        // Preserve the established behavior for paths containing spaces: inert text.
+        if(/^ [^\n`]*?(?<![A-Za-z]:)\\/.test(rest.slice(token.length).split('\n')[0])) return rest.split(/[\n`]/)[0];
+        return token;
+      }
+      return '';
+    };
+    const closeMark=(text,start,mark)=>{
+      const char=mark[0], nested=[]; let j=start;
+      while(j<text.length){
+        const rest=text.slice(j), code=rest.match(/^(`+)([^\n]*?)\1(?!`)/), link=rest.match(/^\[[^\]\n]+\]\([^\n]*?\)/), bare=bareAt(text,j);
+        if(code||link){ j+=(code?.[0]||link[0]).length; continue; }
+        if(bare){ let size=bare.length; while(size&&bare[size-1]===char) size--; j+=size; continue; }
+        if(text[j]==='\\'&&j+1<text.length){ j+=2; continue; }
+        if(text[j]!==char){ j++; continue; }
+        let count=1; while(text[j+count]===char) count++;
+        const prev=text[j-1]||'', next=text[j+count]||'', canClose=prev&&!/\s/.test(prev)&&!(char==='_'&&/\w/.test(next)), canOpen=next&&!/\s/.test(next)&&!(char==='_'&&/\w/.test(prev));
+        let used=0;
+        if(canClose){
+          while(nested.length&&count-used>=nested[nested.length-1]) used+=nested.pop();
+          if(!nested.length&&count-used>=mark.length) return j+used;
+        }
+        if(canOpen&&count>used) nested.push(Math.min(3,count-used));
+        j+=count;
+      }
+      return -1;
+    };
+    const format=(text,depth=0)=>{
+      if(depth>32) return esc(text);
+      let out="", i=0, buf="";
+      const flush=()=>{ out+=plain(buf); buf=""; };
+      while(i<text.length){
+        const rest=text.slice(i), bare=bareAt(text,i); let m;
+        if(bare){ flush(); out+=plain(bare); i+=bare.length; continue; }
+        if((m=rest.match(/^\\([\\`*_[\]~])/))){ flush(); out+=esc(m[1]); i+=m[0].length; continue; }
+        if((m=rest.match(/^(`+)([^\n]*?)\1(?!`)/))){ flush(); out+='<code class="ic">'+linkBare(esc(m[2]))+'</code>'; i+=m[0].length; continue; }
+        if((m=rest.match(/^\[([^\]\n]+)\]\(([^\n]*?)\)/))){
+          flush(); const label=esc(m[1]), url=m[2].trim();
+          if(/^https?:\/\/[^\s<>"']+$/i.test(url)){
+            const go=url.startsWith(location.origin+'/#')?url.split('#')[1]:null;
+            out+=`<a href="${esc(url)}" ${go?`data-go="${esc(go)}"`:'target="_blank" rel="noopener noreferrer"'}>${label}</a>`;
+          }else if(/^(?:[A-Za-z]:[\\/]|\\\\)[^<>"']+$/.test(url)) out+=`<a href="#" class="loc" data-open="${esc(url)}" title="${esc(url)}">${label}</a>`;
+          else if(/^(?!\/\/)(?![A-Za-z][\w+.-]*:)[\w.@+~/#% -]+(?:\.[\w]+|#L\d+)(?:#L\d+(?:-L?\d+)?)?$/.test(url)) out+=`<span class="fpath" data-fpath="${esc(url)}">${label}</span>`;
+          else out+=esc(m[0]);
+          i+=m[0].length; continue;
+        }
+        const mark=['***','___','**','__','~~','*','_'].find(x=>rest.startsWith(x));
+        if(mark){
+          const prev=text[i-1]||'', next=text[i+mark.length]||'';
+          if(next&&!/\s/.test(next)&&!(mark.includes('_')&&/\w/.test(prev))){
+            const end=closeMark(text,i+mark.length,mark);
+            if(end>i+mark.length){ flush(); const content=format(text.slice(i+mark.length,end),depth+1), tag=mark==='~~'?'del':mark.length===2?'b':'em'; out+=mark.length===3?`<b><em>${content}</em></b>`:`<${tag}>${content}</${tag}>`; i=end+mark.length; continue; }
+          }
+        }
+        buf+=text[i++];
+      }
+      flush(); return out;
+    };
+    return format(src);
   };
 
-  // block markdown: ``` code fences, | tables |, `inline code`; everything else goes through md()
-  const inl=t=>md(t);
-  function mdb(src){
-    const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
+  const inl=t=>fileMark(md(t));
+  // Block parsing is recursive for list items and quotes, and never accepts HTML.
+  function mdb(src,depth=0){
+    if(depth>32) return `<div class="md-p">${esc(src)}</div>`;
+    const lines=String(src||"").replace(/\t/g,'    ').split(/\r?\n/), out=[]; let i=0, para=[];
+    const li=/^( *)([-+*]|\d{1,9}[.)]) +(.*)$/;
+    const hr=l=>/^ {0,3}([-*_])(?:\s*\1){2,}\s*$/.test(l);
+    const cells=r=>r.trim().replace(/^\||\|$/g,'').split(/(?<!\\)\|/).map(c=>c.trim().replace(/\\\|/g,'|'));
     const flush=()=>{ if(para.length){ out.push(`<div class="md-p">${inl(para.join("\n"))}</div>`); para=[]; } };
     while(i<lines.length){
-      const l=lines[i];
-      if(/^\s*```/.test(l)){ flush(); const body=[]; i++; while(i<lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]); i++; out.push(`<pre class="md-code">${esc(body.join("\n"))}</pre>`); continue; }
-      if(/^\s*\|.*\|\s*$/.test(l)){ flush(); const rows=[]; while(i<lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
-        const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim());
-        const body=rows.filter(r=>!/^\s*\|[\s:|-]+\|\s*$/.test(r));
-        const head=body.shift();
-        out.push(`<div class="md-tw"><table class="md-t"><thead><tr>${cells(head||"").map(c=>`<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${body.map(r=>`<tr>${cells(r).map(c=>`<td>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`); continue; }
+      const l=lines[i]; let m;
+      if(!l.trim()){ flush(); i++; continue; }
+      if((m=l.match(/^ {0,3}(`{3,}|~{3,})(.*)$/))){
+        flush(); const fence=m[1], lang=m[2].trim().split(/\s/)[0], body=[]; i++;
+        while(i<lines.length&&!new RegExp('^ {0,3}'+fence[0]+'{'+fence.length+',}\\s*$').test(lines[i])) body.push(lines[i++]);
+        if(i<lines.length) i++;
+        out.push(`${lang?`<div class="md-lang">${esc(lang)}</div>`:''}<pre class="md-code"><code>${esc(body.join('\n'))}</code></pre>`); continue;
+      }
+      if((m=l.match(/^ {0,3}(#{1,4})\s+(.*?)\s*#*\s*$/))){ flush(); const n=m[1].length; out.push(`<h${n+2} class="md-h${n}">${inl(m[2])}</h${n+2}>`); i++; continue; }
+      if(hr(l)){ flush(); out.push('<hr class="md-hr">'); i++; continue; }
+      if(/^ {0,3}>/.test(l)){ flush(); const q=[]; while(i<lines.length&&/^ {0,3}>/.test(lines[i])) q.push(lines[i++].replace(/^ {0,3}> ?/,'')); out.push(`<blockquote class="md-quote">${mdb(q.join('\n'),depth+1)}</blockquote>`); continue; }
+      if(l.includes('|')&&i+1<lines.length&&cells(lines[i+1]).every(c=>/^:?-{3,}:?$/.test(c))&&cells(l).length===cells(lines[i+1]).length){
+        flush(); const head=cells(l), aligns=cells(lines[i+1]).map(c=>c.startsWith(':')&&c.endsWith(':')?'center':c.endsWith(':')?'right':'left'); i+=2;
+        const row=(cs,tag)=>'<tr>'+head.map((_,k)=>`<${tag} class="md-align-${aligns[k]}">${inl(cs[k]||'')}</${tag}>`).join('')+'</tr>', rows=[];
+        while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')) rows.push(row(cells(lines[i++]),'td'));
+        out.push(`<div class="md-tw"><table class="md-t"><thead>${row(head,'th')}</thead><tbody>${rows.join('')}</tbody></table></div>`); continue;
+      }
+      if((m=l.match(li))){
+        flush(); const indent=m[1].length, ordered=/\d/.test(m[2]), tag=ordered?'ol':'ul', items=[], start=ordered?parseInt(m[2],10):1;
+        while(i<lines.length){
+          const item=lines[i].match(li);
+          if(!item||item[1].length!==indent||/\d/.test(item[2])!==ordered||hr(lines[i])) break;
+          const content=[item[3]], pad=item[0].length-item[3].length; i++;
+          while(i<lines.length){
+            const next=lines[i], match=next.match(li);
+            if(match&&match[1].length<=indent) break;
+            if(!next.trim()){
+              let k=i+1; while(k<lines.length&&!lines[k].trim()) k++;
+              if(k===lines.length||lines[k].search(/\S/)<pad) break;
+              content.push(''); i++; continue;
+            }
+            if(next.search(/\S/)<pad) break;
+            content.push(next.slice(pad)); i++;
+          }
+          items.push(`<li>${mdb(content.join('\n'),depth+1)}</li>`);
+          if(!lines[i]?.trim()&&lines[i+1]?.match(li)?.[1].length===indent) i++;
+        }
+        out.push(`<${tag} class="md-list"${ordered&&start!==1?` start="${start}"`:''}>${items.join('')}</${tag}>`); continue;
+      }
       para.push(l); i++;
     }
     flush(); return out.join("");
   }
+  // file links (board/filelinks.py, 14 Dec: on a phone the user couldn't open docs/design/remote-boards.md named in an
+  // answer). every path in an answer (docs/x.md, board/drivers.py, C:/x/y.py, path:line) is marked here; the board says
+  // which of them are files of that thread (POST /api/files/check), and only those become links. a tap opens the file in
+  // the board's own reader (a dialog over the page: closing it leaves you on the same card or message)
+  const FILE_RE=/(?<![\w.\/\\:@~#$%-])(?:[A-Za-z]:\/|\/|\.{1,2}\/)?(?:[\w@+~-][\w.@+~-]*\/)+[\w@+~-][\w.@+~-]*\.[A-Za-z0-9]{1,10}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?(?![\w\/])/g;
+  const BARE_RE=/^[\w@+~-][\w.@+~-]*\.[A-Za-z][A-Za-z0-9]{0,9}(?::\d{1,7}(?:[:-]\d{1,7})?|#L\d{1,7}(?:-L?\d{1,7})?)?$/;
+  const fspan=p=>`<span class="fpath" data-fpath="${p}">${p}</span>`;
+  // in already-escaped html: text outside links and code blocks gets its paths marked; inside `inline code` a lone file
+  // name (server.py) counts too. a path that is already a link (a C:\ path's "open" link) gets its mark on the link
+  function fileMark(h){ let inA=0, inPre=0, inCode=0;
+    // A bare Windows path is inert until discovery. Explicit Markdown links retain their destination.
+    return String(h).replace(/<a href="#" class="loc" data-open="([^"]*)" title="[^"]*">([^<]*)<\/a>/g,
+      (all,path,label)=>path===label?fspan(path):all).split(/(<[^>]*>)/).map(tok=>{
+      if(tok.startsWith("<")){ const m=tok.match(/^<(\/?)(a|pre|code|span)\b/i); if(m){ const d=m[1]?-1:1, k=m[2].toLowerCase(); if(k==="a"||k==="span") inA+=d; else if(k==="pre") inPre+=d; else inCode+=d; } return tok; }
+      if(!tok||inA>0||inPre>0) return tok;
+      if(inCode>0&&(BARE_RE.test(tok.trim())||/^[A-Za-z]:[\\/][^<>]+[.][a-z0-9]+(:\d+)?$/i.test(tok.trim()))&&!/^\d/.test(tok.trim())) return tok.replace(tok.trim(),fspan(tok.trim()));
+      return tok.replace(FILE_RE,m=>/^\.{1,2}\/?$/.test(m)?m:fspan(m)); }).join(""); }
+  const fileKnown=new Map();       // "thread|path" -> {at, hit (the board's answer) or null}
+  let fileAsking=false, fileTimer=null;
+  const fileTid=el=>{ const s=el.closest("[data-tid]"); return s?s.dataset.tid:(typeof sel==="string"&&sel?sel:"ORCH"); };
+  function fileApply(el,hit){ el.dataset.fok=hit?"1":"0"; if(!hit) return;
+    el.classList.add("flink"); if(el.tagName!=="A"){ el.setAttribute("role","link"); el.tabIndex=0; }
+    el.title="open "+hit.rel+(hit.line?" at line "+hit.line:"")+(hit.where&&hit.where!=="the thread's folder"?" ("+hit.where+")":""); }
+  function fileHydrate(root=document){
+    const want=new Map();
+    (root||document).querySelectorAll("[data-fpath]:not([data-fok])").forEach(el=>{ const tid=fileTid(el), k=tid+"|"+el.dataset.fpath, kn=fileKnown.get(k);
+      if(kn&&(kn.hit||Date.now()-kn.at<60000)) return fileApply(el,kn.hit);
+      if(!want.has(tid)) want.set(tid,new Set()); want.get(tid).add(el.dataset.fpath); });
+    return want; }
+  async function fileScan(){ fileTimer=null;
+    const want=fileHydrate(document);
+    if(!want.size||fileAsking) return;
+    fileAsking=true;
+    try{ for(const [tid,ps] of want){ const paths=[...ps].slice(0,200);
+        let j; try{ j=await post("/api/files/check",{thread:tid,paths}); }catch(e){ j={found:{}}; }   // an older board: no links
+        paths.forEach(p=>fileKnown.set(tid+"|"+p,{at:Date.now(),hit:(j.found||{})[p]||null})); } }
+    finally{ fileAsking=false; }
+    if(fileHydrate(document).size) fileSoon(); }
+  const fileSoon=()=>{ if(!fileTimer) fileTimer=setTimeout(fileScan,60); };
+  if(typeof MutationObserver!=="undefined") new MutationObserver(fileSoon).observe(document.documentElement,{childList:true,subtree:true});
+  // the reader: markdown drawn (headings, lists, quotes, tables, code), any other text as numbered lines with the named
+  // line in view. ✕ (or the phone's back) closes it
+  function mdFile(src){
+    // Only generate structural tags. No URLs, images, HTML or board actions from documents.
+    const inl=text=>esc(text).replace(/\*\*([^*]+)\*\*/g,"<strong>$1</strong>").replace(/`([^`]+)`/g,"<code>$1</code>");
+    const lines=String(src||"").split(/\r?\n/), out=[]; let i=0, para=[];
+    const flush=()=>{ if(para.length){ out.push(`<p>${inl(para.join("\n"))}</p>`); para=[]; } };
+    const LI=/^(\s*)([-*+]|\d{1,4}[.)])\s+(.*)$/;
+    while(i<lines.length){ const l=lines[i];
+      if(/^\s*(```|~~~)/.test(l)){ flush(); const fence=l.trim().slice(0,3), body=[]; i++; while(i<lines.length&&!lines[i].trim().startsWith(fence)) body.push(lines[i++]); i++; out.push(`<pre class="md-code">${esc(body.join("\n"))}</pre>`); continue; }
+      const h=l.match(/^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/); if(h){ flush(); const lv=Math.min(6,h[1].length+1); out.push(`<h${lv} class="fv-h">${inl(h[2])}</h${lv}>`); i++; continue; }
+      if(/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(l)){ flush(); out.push("<hr>"); i++; continue; }
+      if(/^\s*\|.*\|\s*$/.test(l)){ flush(); const rows=[]; while(i<lines.length&&/^\s*\|.*\|\s*$/.test(lines[i])) rows.push(lines[i++]);
+        const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim()), body=rows.filter(r=>!/^\s*\|[\s:|-]+\|\s*$/.test(r)), head=body.shift();
+        out.push(`<div class="md-tw"><table class="md-t"><thead><tr>${cells(head||"").map(c=>`<th>${inl(c)}</th>`).join("")}</tr></thead><tbody>${body.map(r=>`<tr>${cells(r).map(c=>`<td>${inl(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`); continue; }
+      if(/^\s*>/.test(l)){ flush(); const q=[]; while(i<lines.length&&/^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/,"")); out.push(`<blockquote>${inl(q.join("\n"))}</blockquote>`); continue; }
+      if(LI.test(l)){ flush(); const stack=[]; let html="";
+        while(i<lines.length&&(LI.test(lines[i])||(/^\s+\S/.test(lines[i])&&stack.length))){ const m=lines[i].match(LI);
+          if(!m){ html+=" "+inl(lines[i].trim()); i++; continue; }
+          const ind=m[1].replace(/\t/g,"    ").length, tag=/\d/.test(m[2])?"ol":"ul";
+          while(stack.length&&ind<stack[stack.length-1].ind){ html+=`</li></${stack.pop().tag}>`; }
+          if(stack.length&&ind===stack[stack.length-1].ind&&tag!==stack[stack.length-1].tag) html+=`</li></${stack.pop().tag}>`;
+          if(!stack.length||ind>stack[stack.length-1].ind){ stack.push({ind,tag}); html+=`<${tag}><li>`; } else html+="</li><li>";
+          html+=inl(m[3].replace(/^\[([ xX])\]\s+/,(x,c)=>c===" "?"☐ ":"☑ ")); i++; }
+        while(stack.length) html+=`</li></${stack.pop().tag}>`; out.push(html); continue; }
+      if(!l.trim()){ flush(); i++; continue; }
+      para.push(l); i++; }
+    flush(); return out.join(""); }
+  function fileLines(text,line){ return `<div class="fv-text">${String(text).split(/\r?\n/).map((l,k)=>`<div class="fv-l${k+1===line?" fv-hit":""}" data-n="${k+1}"><span class="fv-n">${k+1}</span><span class="fv-t">${esc(l)||" "}</span></div>`).join("")}</div>`; }
+  let fileOpen=null, fileBacking=false, fileBackTimer=null, fileSeq=0; const fileBackDone=[];
+  function fileBackFinish(){ clearTimeout(fileBackTimer); fileBackTimer=null; fileBacking=false; fileBackDone.splice(0).forEach(f=>f()); }
+  function fileDlg(){ let d=$("fv"); if(d) return d;
+    d=document.createElement("dialog"); d.id="fv"; d.className="fv"; d.setAttribute("aria-labelledby","fv-h");
+    d.innerHTML=`<div class="fv-head"><button class="fv-btn fv-x" id="fv-x" aria-label="back" title="back to where you were">‹ back</button><div class="fv-tl"><strong id="fv-h"></strong><span class="fv-where" id="fv-where"></span></div><button class="fv-btn fv-mode" id="fv-mode" hidden></button></div><div class="fv-body" id="fv-body" tabindex="0"></div>`;
+    document.body.appendChild(d);
+    d.addEventListener("cancel",e=>{ e.preventDefault(); fileClose(); });
+    $("fv-x").addEventListener("click",()=>fileClose());
+    $("fv-mode").addEventListener("click",()=>{ if(fileOpen){ fileOpen.raw=!fileOpen.raw; fileDraw(); } });
+    // the phone's back closes the reader; the back the reader itself took on ✕ is only waited for (fileBacking)
+    window.addEventListener("popstate",()=>{ if(fileBacking){ fileBackFinish(); return; }
+      if(fileOpen&&!(history.state&&history.state.fv)) fileClose(true); });
+    return d; }
+  function fileDraw(){ const f=fileOpen, d=fileDlg(), body=$("fv-body"), j=f.j;
+    $("fv-h").textContent=j.rel; $("fv-where").textContent=j.where+(j.revision?" · "+(j.where.includes(" on ")?j.revision.slice(0,10):new Date(Number(j.revision)/1e6).toLocaleString()):"")+(j.line?" · line "+j.line:"")+(j.cut?" · only the first 1 MB":"");
+    const md=j.kind==="markdown"; $("fv-mode").hidden=!md; $("fv-mode").textContent=f.raw?"rendered":"as text";
+    body.innerHTML=md&&!f.raw?`<div class="fv-md">${mdFile(j.text)}</div>`:fileLines(j.text,j.line);
+    if(!d.open) d.showModal();
+    body.scrollTop=0; const hit=body.querySelector(".fv-hit"); if(hit) hit.scrollIntoView({block:"center"});
+  }
+  async function fileShow(tid,path,from){
+    const seq=++fileSeq;
+    let j; try{ const r=await fetchWithin("/api/file?thread="+encodeURIComponent(tid)+"&path="+encodeURIComponent(path),{cache:"no-store"},30000);
+      j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"couldn't open it"); }
+    catch(e){ if(seq===fileSeq) status(e.message,true); return; }
+    if(seq!==fileSeq) return;
+    if(fileBacking) await new Promise(ok=>{ fileBackDone.push(ok); setTimeout(ok,600); });   // the last close's back first
+    if(seq!==fileSeq) return;
+    const d=fileDlg(), again=!!fileOpen; d.dataset.tid=tid;
+    const fromPath=again?fileOpen.fromPath:(from&&from.dataset?from.dataset.fpath:"");
+    fileOpen={j, raw:j.kind==="markdown"&&!!j.line, from:again?fileOpen.from:from, tid:again?fileOpen.tid:tid, fromPath};
+    if(!again){ try{ history.pushState({...(history.state||{}),fv:1},""); }catch(e){} }
+    fileDraw(); }
+  function fileClose(popped){ ++fileSeq; const d=$("fv"); if(!fileOpen) return; const {from,tid,fromPath}=fileOpen; fileOpen=null;
+    if(d&&d.open) d.close();
+    if(!popped&&history.state&&history.state.fv){ try{ fileBacking=true; clearTimeout(fileBackTimer); fileBackTimer=setTimeout(fileBackFinish,600); history.back(); }catch(e){ fileBackFinish(); } }
+    const target=from&&from.isConnected?from:(fromPath&&[...document.querySelectorAll('[data-fpath][data-fok="1"]')].find(el=>el.dataset.fpath===fromPath&&fileTid(el)===tid));
+    if(target) try{ target.focus({preventScroll:true}); }catch(e){} }
+  const fileHit=e=>{ const el=e.target.closest&&e.target.closest('[data-fpath][data-fok="1"]'); if(!el) return;
+    e.preventDefault(); e.stopPropagation(); fileShow(fileTid(el),el.dataset.fpath,el); };
+  document.addEventListener("click",fileHit,true);
+  document.addEventListener("keydown",e=>{ if(e.key==="Enter"&&e.target.matches&&e.target.matches('span[data-fpath][data-fok="1"]')) fileHit(e); },true);
   function since(ms){ if(ms==null||isNaN(ms)) return "—"; const s=Math.max(0,Math.round((Date.now()-ms)/1000)); if(s<30) return "just now"; if(s<60) return s+" s ago"; const m=Math.round(s/60); if(m<60) return m+" min ago"; return Math.round(m/60)+" h ago"; }
   const hm=iso=>{try{return new Date(iso).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}catch(e){return ""}};
   const nothing=v=>!v||/^(nothing|none|-)\.?$/i.test(v.trim());
@@ -229,8 +456,18 @@
     : m.by_orch&&m.orch_kind==="ci-watch" ? `CI watch: red ${newsFrom(m).length?`for ${newsFrom(m).join(", ")}`:"main or pull requests"}` : "";
   // the threads a board-events message is about, in order (11 Dec: an answer to them didn't say which thread it was from)
   const newsFrom=m=>[...new Set(String((m||{}).text||"").match(/\bT\d+\b/g)||[])];
+  function principalLabel(p){
+    if(p==="user") return "you";
+    if(p==="decision-engine") return "decision engine";
+    if(p==="orchestrator"||p==="board") return p;
+    if(/^thread:T\d+$/.test(p)) return p.slice(7)+" (note)";
+    if(/^supervisor:.+/.test(p)) return "Supervisor ("+p.slice(11)+")";
+    if(/^agent:.+/.test(p)) return p==="agent:unknown"?"agent":"agent ("+p.slice(6)+")";
+    return "unknown sender";
+  }
+  const sender=m=>principalLabel(m.principal);
   // who wrote an answer: the orchestrator in its own chat (and what it answered, when that was the threads' news)
-  const answerBy=(t,m)=>!isOrch(t) ? "agent" : m.orch_kind==="events"&&newsFrom(m).length ? `orchestrator · on news from ${newsFrom(m).join(", ")}`
+  const answerBy=(t,m)=>!isOrch(t) ? (m.answerPrincipal?principalLabel(m.answerPrincipal):"agent") : m.orch_kind==="events"&&newsFrom(m).length ? `orchestrator · on news from ${newsFrom(m).join(", ")}`
     : m.orch_kind==="review-round"&&newsFrom(m).length ? `orchestrator · review round of ${newsFrom(m).join(", ")}`
     : m.orch_kind==="ci-watch" ? "orchestrator · on the CI watch" : "orchestrator";
   const permOwner=(p,msgs)=>{ let o=""; for(const m of msgs) if(m.state!=="queued"&&(m.startedAt||m.at||"")<=(p.at||"")) o=m.id; return o; };
@@ -247,7 +484,7 @@
     // a button already sent (or on its way) says so and can't be sent twice, here as in the chat (optMark)
     const optBtns = (t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||rowOff.has(i)) return ""; const mk=optMark(t.id,o.text||o.label);
       return `<button class="act${o.rec&&!t.complete&&!mk?" primary":""}${o.review?" review":""}${mk?" sent":""}" data-act-opt="${i}" data-thread="${esc(t.id)}" title="${esc(o.text||o.label)}"${onBoard&&!mk?"":" disabled"}>${mk?esc(mk)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("");
-    const doneBtn = `<button class="act${t.complete?" primary":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept as done":"move to done"}</button>`;
+    const doneBtn = `<button class="act${t.complete?" primary accept-button":""}" data-act-status="done" data-thread="${esc(t.id)}" title="${t.complete?"the goal is reached; accept it (the other buttons are optional extras)":"close this thread"}">${t.complete?"accept":"move to done"}</button>`;
     const acts = perms.length
       ? `<button class="act primary" data-act-perm="${esc(perms[0].id)}" data-allow="1">allow</button><button class="act" data-act-perm="${esc(perms[0].id)}" data-allow="0">deny</button>`
       : t.run==="running" ? (stopping(t.id) ? `<span class="number">stopping…</span>` : `<button class="act" data-act-stop="${esc(t.id)}">stop</button>`)
@@ -262,11 +499,13 @@
     return {acts,again}; }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
-    const c={need:0,working:0,parked:0,done:0};
-    threads.filter(t=>!isOrch(t)&&!onHold(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
-    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; if($("n-parked")) $("n-parked").textContent=c.parked||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
-    const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`Accept done (${readyN})`:"Accept done"; accBtn.disabled=!readyN; }
-    document.querySelectorAll(".tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
+    const c={need:0,working:0,waiting:0,done:0};
+    $("waiting-actions").hidden=!(filter==="need"||filter==="waiting")||!tabResumableHeld().length;
+    $("resume-held").disabled=resumingHeld;
+    threads.filter(t=>!isOrch(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
+    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-waiting").textContent=c.waiting||0; $("n-done").textContent=c.done||0; $("n-all").textContent=threads.filter(t=>!isOrch(t)).length;
+    const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`accept (${readyN})`:"accept"; accBtn.disabled=!readyN; }
+    document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
@@ -287,9 +526,9 @@
       const act = lastAct[t.id];
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
       const dTitle = displayTitle(t);
-      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz||hold?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
+      return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:`<span class="pill ${esc(t.status)}">${esc(t.status!=="done"&&t.complete?"complete · accept":(LABEL[t.status]||t.status))}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
+      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(tabOf(t))}">${esc(t.status!=="done"&&t.complete?"complete · accept":LABEL[tabOf(t)])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
@@ -315,7 +554,7 @@
     groupBatches=!groupBatches;
     try{ localStorage.setItem("groupBatches",groupBatches?"1":"0"); }catch(e){}
     syncGroupButton();
-    renderTable();
+    renderTable(); scrRender(true);
   });
 
   const batchMembers=bid=>{
@@ -335,11 +574,11 @@
     return t.batch&&S.batches&&S.batches[t.batch]&&batchMembers(t.batch).length>1?t.batch:""; };
   function batchProgress(bid){ const c={n:0,done:0,accept:0,working:0,need:0,wait:0};
     batchMembers(bid).forEach(t=>{ c.n++; if(t.status==="done") c.done++; else if(t.complete) c.accept++; else if(waitStart(t)) c.wait++;
-      else if(tabOf(t)==="working") c.working++; else c.need++; });
+      else if(tabOf(t)==="working") c.working++; else if(tabOf(t)==="waiting") c.wait++; else c.need++; });
     return c; }
   function batchLine(bid){ const p=batchProgress(bid);
     return [`${p.done} of ${p.n} done`, p.accept?`${p.accept} to accept`:"", p.working?`${p.working} working`:"",
-            p.need?`${p.need} needs you`:"", p.wait?`${p.wait} waiting to start`:""].filter(Boolean).join(" · "); }
+            p.need?`${p.need} needs you`:"", p.wait?`${p.wait} waiting`:""].filter(Boolean).join(" · "); }
   const batchFold=(()=>{ try{ return JSON.parse(localStorage.getItem("batchFold")||"{}")||{}; }catch(e){ return {}; } })();
   const folded=bid=>{ if(bid in batchFold) return !!batchFold[bid]; const p=batchProgress(bid); return p.n>0&&p.done===p.n; };
   function foldBatch(bid){ batchFold[bid]=!folded(bid); try{ localStorage.setItem("batchFold",JSON.stringify(batchFold)); }catch(e){} }
@@ -364,16 +603,16 @@
   function batchHead(bid){ const b=(S.batches||{})[bid]||{}, open=!folded(bid);
     return `<tr class="batch-head" data-batch="${esc(bid)}"><td colspan="5"><button class="batch-toggle" data-batch-toggle="${esc(bid)}" aria-expanded="${open}" title="${open?"fold":"show"} this topic's threads"><span class="batch-caret" aria-hidden="true">${open?"▾":"▸"}</span><span class="batch-topic">${esc(b.topic||"batch "+bid)}</span><span class="batch-prog">${esc(batchLine(bid))}</span></button></td></tr>`; }
 
-  // the table's list. a snoozed thread that needs you sits at the bottom of "working" until the snooze ends
+  // the table's list. a snoozed thread that needs you sits at the bottom of "waiting" until the snooze ends
   // the latest answer still waits for its summary (stopped and failed runs get none; a failed summary ends the wait)
   // the summary times out after 3 minutes; an answer older than 4 minutes without one waits no longer (a failure may not reach the page)
   const sumWait=m=>m.state==="answered"&&m.summary==null&&!m.summaryError&&!(Date.now()-Date.parse(m.answeredAt)>240000);
   // the board's own review placeholders and "compacted" lines never get a summary: no "summary coming" for them
   const summarizing=t=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===t.id&&m.answer&&m.state!=="deleted"&&!m.compact&&!(m.review&&!m.title)) return sumWait(m); } return false; };
   // running, deciding or summarizing: the thread is working, whatever its status says
-  // a thread waiting for the usage limit to reset counts as working too: the board resumes it by itself
+  // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||!!((t.limit||t.handoff||t.waitFor||(t.parked&&t.parked.on==="outside"))&&t.status!=="done"));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held?["queued"]:[])].includes(m.state)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -391,7 +630,7 @@
   // a stop asked for: the row says "stopping…" until the run has ended (a runner ends its turn softly: up to 20 s)
   const stopAsked=new Map();
   const stopping=tid=>{ const at=stopAsked.get(tid); return !!at&&Date.now()-at<30000; };
-  // three tabs only: working, needs you, done. a thread that isn't finished and isn't working needs you
+  // Every thread belongs to one of needs you, working, waiting or done.
   // a thread's own icons: move to done (or reopen), snooze, pin. the table's rows and the screens both carry them
   function rowIcons(t){ if(isOrch(t)) return ""; const zz=snoozed(t);
     const snoozeBtn = (isOrch(t)||t.status==="done") ? "" : `<div class="snooze-wrap"><button class="done-ico${zz?" is-snoozed":""}" data-snooze-open="${esc(t.id)}" title="${zz?"snoozed until "+esc(untilText(t.snoozeUntil))+" · click to change":"snooze"}" aria-label="snooze ${esc(t.id)}" aria-haspopup="menu" aria-expanded="${snoozeOpen===t.id}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.8M5 4.5L3 6.5M19 4.5l2 2"/></svg></button>${snoozeOpen===t.id?`<div class="snooze-menu" role="menu"><div class="snooze-head">snooze for</div>${SNOOZE.map(([l,h])=>`<button role="menuitem" data-snooze="${h}" data-thread="${esc(t.id)}">${l}</button>`).join("")}${zz?`<button role="menuitem" data-snooze="0" data-thread="${esc(t.id)}">wake now</button>`:""}</div>`:""}</div>`;
@@ -399,10 +638,40 @@
     return (t.status==="done"
         ? `<button class="done-ico is-done" data-act-status="need" data-thread="${esc(t.id)}" title="done · click to reopen" aria-label="reopen ${esc(t.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`
         : `<button class="done-ico" data-act-status="done" data-thread="${esc(t.id)}" title="move to done" aria-label="move ${esc(t.id)} to done"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg></button>`)+snoozeBtn+pinBtn; }
-  // a thread that waits to start asks nothing of you while its condition can still happen: it is under "working"
+  // A thread waiting to start belongs to waiting while its condition can still happen.
   // ("waiting to start"); a blocked one asks you (start anyway or discard) and stays under "needs you"
   const waitsQuietly=t=>waitStart(t)&&!t.startWhen.blocked&&!heldByYou(t);
-  const tabOf=t=>waitingPerms(t.id).length?(snoozed(t)?"working":"need"):busy(t)?"working":t.status==="need"&&(snoozed(t)||onHold(t)&&!heldByYou(t)||waitsQuietly(t))?"working":t.status;
+  const tabOf=t=>{
+    if(waitingPerms(t.id).length) return snoozed(t)?"waiting":"need";
+    if(busy(t)) return "working";
+    if(t.status==="done") return "done";
+    if(snoozed(t)) return "waiting";
+    if(onHold(t)) return "need";
+    if(t.startWhen&&t.startWhen.blocked) return "need";
+    if(t.held||t.startWhen||t.waitFor||t.handoff||t.waitingReview||t.waitingProbe||(t.trunkQueue&&t.trunkQueue.state==="queued")) return "waiting";
+    const lim=t.limit&&typeof t.limit==="object"?t.limit:null;
+    if(lim&&lim.rest){
+      const w=String(lim.why||"").toLowerCase();
+      const contBrake=lim.rest==="brake"&&w.includes("continues")&&(w.includes("brake")||w.includes("in a row")||w.includes("without you"));
+      if(!contBrake) return "waiting";
+    }
+    return "need";
+  };
+  // Bulk resume is for the user's holds; orchestrator holds keep their own owner.
+  // Reuse each row's user action so scheduled start conditions remain in force.
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  const tabResumableHeld=()=>resumableHeld().filter(t=>tabOf(t)===filter);
+  let resumingHeld=false;
+  $("resume-held").onclick=async()=>{
+    if(resumingHeld) return;
+    resumingHeld=true; renderTable();
+    const failures=[];
+    try{ for(const t of tabResumableHeld()){
+      try{ await post("/api/send",{thread:t.id,text:t.held?"Board: start this thread.":"The hold is lifted: continue where you stopped."},SLOW_WAIT); }
+      catch(err){ failures.push(t.id+": "+err.message); }
+    } } finally { resumingHeld=false; renderTable(); }
+    if(failures.length) status(failures.join("; "),true);
+  };
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
   // with you because the orchestrator's latest decision was to ask you (nothing was sent to the thread since)
@@ -431,7 +700,7 @@
     let ok=false; try{ ok=document.execCommand("copy"); }catch(_){} ta.remove(); return ok; } }
 
   const openFull=new Set();
-  // a thread's earlier messages, fetched when you ask for them (GET /api/messages): {messages, permissions}. the live
+  // a thread's earlier messages, fetched when you ask for them (GET /api/history): {messages, permissions, next}. the live
   // updates carry only the latest of each thread's messages (board/payload.py); what was fetched stays while the
   // thread is open and is never wiped by an update
   const fetched={}, loadingOlder=new Map(), olderAutoTried=new Set();
@@ -449,13 +718,19 @@
   function msgById(id){ let m=S.messages.find(x=>x.id===id); if(m) return m;
     for(const f of Object.values(fetched)){ m=(f.messages||[]).find(x=>x.id===id); if(m) return m; } return null; }
   // "earlier messages": the thread's whole history, then PAGE more of it above what you see (your place stays)
-  async function loadOlder(tid,btn){ if(loadingOlder.has(tid)) return; const request={}; loadingOlder.set(tid,request); if(btn){ btn.disabled=true; btn.textContent="loading…"; }
-    try{ const r=await fetchWithin("/api/messages?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT); const j=await r.json().catch(()=>({}));
+  async function loadOlder(tid,btn){ if(loadingOlder.has(tid)||fetched[tid]?.next===null) return; const request={}; loadingOlder.set(tid,request); if(btn){ btn.disabled=true; btn.textContent="loading…"; }
+    try{ const r=await fetchWithin("/api/history?thread="+encodeURIComponent(tid)+(fetched[tid]?.next?"&before="+encodeURIComponent(fetched[tid].next):""),{cache:"no-store"},POST_WAIT); const j=await r.json().catch(()=>({}));
       if(!r.ok) throw new Error(r.status===404?(S.threads[tid]?OLD_SERVER:"no such thread"):(j.error||"failed"));
       if(loadingOlder.get(tid)!==request) return;
-      fetched[tid]={messages:j.messages||[],permissions:j.permissions||[]};
+      const prev=fetched[tid], by=new Map((prev?.messages||[]).map(m=>[m.id,m]));
+      (j.messages||[]).forEach(m=>by.set(m.id,m));
+      fetched[tid]={messages:[...by.values()].sort((a,b)=>String(a.at).localeCompare(String(b.at))||a.id.localeCompare(b.id)),permissions:j.permissions||[],next:j.next};
       loadingOlder.delete(tid);
-      if(sel===tid){ const all=threadMsgs(tid), i=convFirst?all.findIndex(m=>m.id===convFirst):-1; convFirst=(all[Math.max(0,(i<0?all.length:i)-PAGE)]||{}).id||null; if(i>=0) convGrow=true; renderPanel(); }
+      if(sel===tid&&view==="chat"){
+        const all=threadMsgs(tid), i=all.findIndex(m=>m.id===convFirst);
+        convGrow=readingChat&&i>0;
+        convFirst=all[Math.max(0,(convGrow?i:all.length)-PAGE)]?.id||null;
+        renderPanel(); }
       if(view==="screens"&&(sel===tid||scrPin===tid)) scrRender(true); }
     catch(e){ if(loadingOlder.get(tid)!==request) return; loadingOlder.delete(tid); status(e.timeout?"the board didn't answer: try again.":e.message,true); if(btn&&btn.isConnected){ btn.disabled=false; btn.textContent="earlier messages"; } else if(sel===tid) renderPanel(); } }
   async function clearHistory(tid){
@@ -471,6 +746,10 @@
   function saveDrafts(){ try{ const ta=$("msg"); if(ta&&draftFor!=null){ if(ta.value.trim()) drafts[draftFor]=ta.value; else delete drafts[draftFor]; } sessionStorage.setItem(DRAFT_KEY,JSON.stringify(drafts)); }catch(e){} }
   document.addEventListener("input",e=>{ if(e.target&&e.target.id==="msg") saveDrafts(); });
   document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-full]")){ if(d.open) openFull.add(d.dataset.full); else openFull.delete(d.dataset.full); } },true);
+  // left-hand triage shortcuts: A, S, D, Y/Z (QWERTZ Y and QWERTY Z both trigger slot 4), X, C; Q/W/E remain unbound
+  const OPT_KEYS=["A","S","D","Y/Z","X","C"];
+  const optKeyIndex=key=>{ const k=String(key||"").toLowerCase(); return k==="a"?0:k==="s"?1:k==="d"?2:(k==="y"||k==="z")?3:k==="x"?4:k==="c"?5:-1; };
+  const isTypingTarget=el=>!!el&&(el.isContentEditable===true||!!(el.closest&&el.closest('textarea,input,select,[contenteditable],dialog,[role="menu"]')));
   let keyWant=null;   // the run state a click on the play/stop key asked for, until the board reports it
   function renderPanel(){
     const t=S.threads[sel];
@@ -490,7 +769,7 @@
     // a different thread: start again at its last PAGE messages and open at its latest answer
     const sw=t.id!==convSel;
     if(sw){
-      convFirst=null;
+      convFirst=null; convGrow=false; readingChat=false; userScrollAt=0;
       // The hidden chat never reaches the scroll code that normally records the selection.
       if(view==="screens") convSel=t.id;
       const keep=id=>id===t.id||(view==="screens"&&id===scrPin);
@@ -498,10 +777,10 @@
       for(const id of olderAutoTried) if(!keep(id)) olderAutoTried.delete(id);
       for(const id of loadingOlder.keys()) if(!keep(id)) loadingOlder.delete(id);
     }
-    const all=threadMsgs(t.id), olderN=fetched[t.id]?0:(t.olderCount||0);
+    const all=threadMsgs(t.id), olderN=fetched[t.id]?(fetched[t.id].next?1:0):1;
     let from=convFirst?all.findIndex(m=>m.id===convFirst):-1;
     if(from<0){ from=Math.max(0,all.length-PAGE); convFirst=all[from]?all[from].id:null; }
-    convMore=from>0;
+    convMore=from>0||!!olderN;
     const perms=waitingPerms(t.id);
     showNote(perms.length ? "it's waiting for your permission." : running&&checking(t.id) ? "the orchestrator is checking a step." : "");   // what status() says shows here first, for a few seconds
     const onBoard=t.driver==="board";
@@ -516,7 +795,7 @@
     if(!onBoard) html.push(`<div class="driver-note">${esc(t.driverNote||"")}</div>`);
     // screens, in the style of the Bot Maker bots: a welcome screen on top, a "your call" or "done" screen at the end
     const orchT=isOrch(t), stands=t.done||t.now||"";
-    const autoLoading=!all.length&&olderN&&!fetched[t.id]&&typeof loadingOlder!=="undefined"&&typeof olderAutoTried!=="undefined"&&(loadingOlder.has(t.id)||!olderAutoTried.has(t.id));
+    const autoLoading=olderN&&!fetched[t.id]&&typeof loadingOlder!=="undefined"&&typeof olderAutoTried!=="undefined"&&(loadingOlder.has(t.id)||!olderAutoTried.has(t.id));
     if(autoLoading&&!olderAutoTried.has(t.id)){ olderAutoTried.add(t.id); loadOlder(t.id); }
     if(convMore) html.push(`<div class="older">earlier messages load as you scroll up</div>`);
     else if(autoLoading) html.push(`<div class="older">loading conversation…</div>`);
@@ -528,11 +807,6 @@
       +(stands&&!orchT?`<p class="sc-now">where it stands: ${esc(stands)}</p>`:"")
       +(orchT?`<p class="sc-now rounds-line">${esc(roundsLine())}</p>`:"")
       +`<div class="sc-cta">👉 >> write a message, type / for a skill, or pick an action below</div></div>`);
-    const hi=hist[t.id];
-    if(hi && hi.items.length && !convMore){
-      html.push(`<details class="hist" data-hist="${esc(t.id)}"${histOpen[t.id]?" open":""}><summary>earlier in this thread (${hi.items.length})</summary>${hi.items.map(x=>`<div class="message${x.role==="user"?" user":""}"><span class="who">${x.role==="user"?"you":"agent"} · ${esc(hmd(x.at))}</span>${md(x.text)}</div>`).join("")}</details>`);
-    }
-    loadHist(t);
     // each agent answer is a screen: the open one (nothing sent after it yet) carries the buttons inside its own box,
     // sticky to the bottom while it is on screen; an answer that got a reply or a newer message carries none
     let ansIdx=-1, ansRec=-1, ansRaw=false; const ansPos={};
@@ -541,50 +815,58 @@
     const tried={}; permsOf(t.id).forEach(p=>{ if(p.thread===t.id&&permBy(p)&&p.by!=="your no"){ const o=permOwner(p,all); if(o) (tried[o]=tried[o]||[]).push(p); } });
     all.slice(from).forEach((m,k)=>{
       const lead=m.state==="merged"&&m.mergedInto?msgById(m.mergedInto):null;
-      const st = m.state==="intake" ? (t.run==="running" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : "stopped") : m.state==="merged" ? "read together with your message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? (t.run==="running" ? "running since "+hm(m.startedAt) : "stopped") : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
+      const st = m.state==="intake" ? "taken now by the intake run, next to the main run · since "+hm(m.startedAt) : m.state==="merged" ? "read together with the message of "+(lead?hm(lead.at):"before")+": one answer for both" : m.state==="queued" ? (t.slotWait&&t.slotWait.msg===m.id&&t.run!=="running" ? t.slotWait.text : "waiting for the current run to finish") : m.state==="running" ? (t.run==="running" ? "running since "+hm(m.startedAt) : "stopped") : m.state==="answered" ? "answered "+hm(m.answeredAt)+(m.cost!=null?" · $"+Number(m.runCost!=null?m.runCost:m.cost).toFixed(2):"") : m.state==="stopped" ? "stopped" : m.state==="failed" ? "failed" : m.state==="pending" ? "waits to start: "+((t.startWhen||{}).text||"its start condition") : m.state==="steering" ? "passing it into the running turn…" : m.state==="steered" ? (m.reply ? "sent into the running turn ✓ "+hm(m.steeredAt)+" · replied "+hm(m.repliedAt) : m.noReply ? "sent into the running turn "+hm(m.steeredAt)+" · the run ended without a reply" : "sent into the running turn ✓ "+hm(m.steeredAt)+" · waiting for its reply") : m.state;
       if(m.state==="queued"){
-        if(editing===m.id){ html.push(`<div class="message user"><span class="who">you · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
-        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">you · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns"><button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button><button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
+        if(editing===m.id){ html.push(`<div class="message user"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))} · waiting</span><textarea class="q-edit" id="q-edit" data-id="${esc(m.id)}">${esc(m.text)}</textarea><div class="q-acts"><button class="button primary" data-qsave="${esc(m.id)}">save</button><button class="button" data-qcancel>cancel</button></div></div>`); }
+        else html.push(`<div class="message user queued" title="${esc(m.text)}"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))} · ${m.resent?"no reply in the last run: it goes next":"waiting"}</span>${m.compact?`<span class="q-chip" title="compacts the conversation when its turn comes; what is queued after it runs on the compacted conversation">compact</span>`:""}<span class="q-line">${esc(clip((m.compact?(m.compactWith||"the conversation"):m.text).replace(/\s+/g," "),30))}</span><span class="q-btns">${m.principal==="user"?`<button class="qb" data-qedit="${esc(m.id)}" title="edit while it waits" aria-label="edit">✎</button>`:""}<button class="qb" data-qnow="${esc(m.id)}" title="send now: steer it into the running turn (where that can't be done: stop the run and start this)" aria-label="send now">➤</button><button class="qb" data-del="${esc(m.id)}" title="remove: it won't run" aria-label="remove">✕</button></span></div>`);
         return;
       }
       const no=tried[m.id]?byLines(tried[m.id]):"";
       const fromBoard=boardSent(m);
-      if(fromBoard){   // a message the board sent (a review request, the must-fix items a review found): one muted line
-        html.push(`<div class="message board"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}</details>${no}</div>`);
-      } else if(m.by_orch){
-        const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
-        html.push(`<div class="message orch"><span class="who">${m.decider==="engine"?"decision engine":"orchestrator"} ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}${cpBtn(m.id,"q")}</span>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span>${no}</div>`);
-      } else
-      html.push(`<div class="message user"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"an agent (not you)"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
+      const internalPrompt=!orchT&&(!!fromBoard||!!m.by_orch||(!!m.from_agent&&(m.decider==="orchestrator"||m.decider==="intake")));
+      if(!internalPrompt){
+        if(fromBoard){   // a message the board sent (ORCH only): one muted line
+          html.push(`<div class="message board"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}</details>${no}</div>`);
+        } else if(m.by_orch){
+          const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
+          const bodyTxt=m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,"");
+          const sumHint=clip((m.orch_reason||bodyTxt).replace(/\s+/g," "),80);
+          html.push(`<div class="message orch"><details data-full="${esc(m.id)}:orch"${openFull.has(m.id+":orch")?" open":""}><summary><span class="who">${esc(sender(m))} ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}</span>${sumHint?" · "+esc(sumHint):""} · ${esc(st)}</summary>${cpBtn(m.id,"q")}${inl(bodyTxt)}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span></details>${no}</div>`);
+        } else if(m.text)
+        html.push(`<div class="message user"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
+      }
       if(m.state==="steered" && m.reply){
         // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
         // all, as the last thing on the page); its closing lines never show here
         const rp=m.replyIn?msgById(m.replyIn):null, rep=rp&&rp.summary?rp:null, said=mdb(stripSummary(m.reply)||m.reply);
         html.push(rep
-          ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
-          : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
+          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied in its report</span>${rep.title?`<div class="sum-title">${esc(rep.title)}</div>`:""}${rep.subtitle?`<div class="sum-sub">${inl(rep.subtitle)}</div>`:""}<div class="sum-body">${mdb(rep.summary)}</div><details class="full" data-full="${esc(m.id)}:reply"${openFull.has(m.id+":reply")?" open":""}><summary>full reply</summary>${said}</details></div>`
+          : `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · replied while it works</span>${said}</div>`);
       }
-      if((m.state==="running"||m.state==="intake") && m.live && t.run==="running"){
+      if(((m.state==="running" && t.run==="running") || m.state==="intake") && m.live){
         const {words,doing}=liveParts(m.live);
         html.push(`<div class="message"><span class="who">${esc(answerBy(t,m))} · ${m.state==="intake"?"intake run, working":"working"}</span>${words?mdb(words):""}${doing?`<div class="doing">now: ${esc(cleanDoing(doing.slice(2)))}</div>`:""}</div>`);
       }
       if(m.answer){
         const full=mdb(stripSummary(m.answer)||m.answer);
         html.push(m.summary
-          ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="md-p sum-body">${inl(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
+          ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${m.review?"independent reviewer · "+esc(m.review):esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${m.title?`<div class="sum-title">${esc(m.title)}</div>`:""}${m.subtitle?`<div class="sum-sub">${inl(m.subtitle)}</div>`:""}<div class="sum-body">${mdb(m.summary)}</div><details class="full" data-full="${esc(m.id)}"${openFull.has(m.id)?" open":""}><summary>full answer</summary><div class="full-cp">${cpBtn(m.id,"a")}</div>${full}</details></div>`
           : (m.state==="stopped"||m.state==="failed")
-            ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:"this run ended without an answer."} pick continue below, or ask where it stood.</div></div>`
+            ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · ${m.state==="stopped"?"stopped":m.stalled?"went silent":"broke off"}</span><div class="sum-sub">${m.state==="stopped"?"you stopped this run.":m.stalled?`no output for ${esc(m.stalled)} min: the board closed this run so what waits could go on.`:(m.answer&&!m.brokeOff?esc(m.answer):"this run ended without an answer.")} pick continue below, or ask where it stood.</div></div>`
             : sumWait(m)
-              ? `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${full}</div>`
-              : `<div class="message" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${full}</div>`);
+              ? `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))} · summarizing…</span>${full}</div>`
+              : `<div class="message" data-tid="${esc(m.thread)}" data-mid="${esc(m.id)}"><span class="who">${esc(answerBy(t,m))}${cpBtn(m.id,"a")}</span>${full}</div>`);
         ansIdx=html.length-1; ansRec=from+k; ansPos[m.id]=ansIdx; ansRaw=!m.summary&&m.state!=="stopped"&&m.state!=="failed";
         if(isOrch(t)) html.push(sinceLine(m));
       }
     });
     // the same buttons as the thread's row: "move to done" first when the agent says the goal is reached
-    const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? `<button class="button primary" data-act-status="done" data-thread="${esc(t.id)}" title="the goal is reached; accept it (the other buttons are optional extras)">accept as done</button>` : "";
+    let qSlot=0;
+    const doneQ = (t.complete && !isOrch(t) && t.status!=="done") ? (qSlot=1,`<button class="button primary accept-button" data-act-status="done" data-thread="${esc(t.id)}" data-kbd-idx="0" data-kbd="A" title="the goal is reached; accept it (the other buttons are optional extras)"><kbd class="kbd-hint" aria-hidden="true">A</kbd>accept</button>`) : "";
     const hideOpt=orchT?dupOpts(t.options):new Set();
-    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all); return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}" ${u||!onBoard?"disabled":""}>${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
+    const qBtns=doneQ+(t.options||[]).map((o,i)=>{ if(dropOpt(t,o)||hideOpt.has(i)) return ""; const u=optMark(t.id,o.text||o.label,all);
+      const idx=qSlot<OPT_KEYS.length?qSlot++:-1, hint=idx>=0&&!u&&onBoard?OPT_KEYS[idx]:"";
+      return `<button class="button${o.rec&&!u&&!doneQ?" primary":""}${o.review?" review":""}${u?" sent":""}" data-i="${i}" title="${esc(o.text||o.label)}"${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(OPT_KEYS[idx])}"`:""} ${u||!onBoard?"disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${u?esc(u)+" ":""}${esc(o.label)}${o.grants&&o.grants.length?` <span class="grants">· ${esc(o.grants.join(", "))}</span>`:""}</button>`; }).join("")
       +(canRedecide(t)?againBtn(t.id):"");   // waiting, or asked by the orchestrator: "decide again", quietly, after the thread's own buttons
     // the orchestrator's buttons can be hidden when you dealt with them elsewhere
     const notNow=orchT&&ansRec>=0 ? `<button class="qb" data-dismiss="${esc(all[ansRec].id)}" title="hide these buttons: you've dealt with it">not now ✕</button>` : "";
@@ -622,11 +904,10 @@
     // 11 Dec: no "your no stands" note here, and the orchestrator's chat no longer lists the waiting threads' buttons
     // under its answer (they pushed the answer out of sight; the needs-you list shows those threads)
     const idleNow=t.run!=="running"&&!deciding(t)&&!S.messages.some(m=>m.thread===t.id&&(m.state==="queued"||m.state==="running"));
-    if(!orchT&&t.followups) html.push(followBlock(t));
     if(idleNow&&!orchT&&t.status==="done"&&!summarizing(t))
       html.push(`<div class="screen done"><div class="sc-h">✅ done</div><p>${esc(stands||"the goal is reached.")}</p>${t.left&&!/^(nothing|none|-)\b/i.test(t.left)?`<p class="sc-now">left: ${esc(t.left)}</p>`:""}<div class="sc-cta">👉 write a message to reopen it</div></div>`);
-    const conv=$("conv"); const atEnd=conv.scrollHeight-conv.scrollTop-conv.clientHeight<60;
-    outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">you · ${esc(hm(o.at))} · not sent yet: no board connection</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
+    const conv=$("conv");
+    outbox.filter(o=>o.tid===t.id).forEach(o=>html.push(`<div class="message user queued" title="${esc(o.text)}"><span class="who">outbox · ${esc(hm(o.at))} · not sent yet: no board connection</span><span class="q-line">${esc(clip(o.text.replace(/\s+/g," "),30))}</span></div>`));
     if(qHtml&&ansIdx<0) html.push(qHtml);           // no answer yet at all (a run that broke off before answering)
     const qd=$("q-edit"), qv=qd&&qd.value, qf=qd&&document.activeElement===qd, qs=qd&&qd.selectionStart;
     // don't wipe the user's text selection or an open right-click menu; catch up once they're gone
@@ -636,18 +917,18 @@
     // a thread switch or loading older messages always redraws at once; the old thread's scroll offset never carries over
     const force=sw||convGrow, scrolling=!force&&Date.now()-userScrollAt<1200;
     if(scrolling && !convTimer) convTimer=setTimeout(()=>{ convTimer=null; renderPanel(); },1300);
-    if(!force&&(ctx||selInConv()||scrolling)){ convPending=true; }
+    if(!sw&&pressed){ convPending=true; }
+    else if(!force&&(ctx||selInConv()||scrolling)){ convPending=true; }
     else if(!force&&newHtml===convDrawn && conv.childElementCount){ convPending=false; }
-    else { convPending=false; const prevTop=conv.scrollTop, h0=conv.scrollHeight; conv.innerHTML=newHtml; convDrawn=newHtml;
-      const lastAns=lastAnswer(conv), key=t.id+":"+(lastAns?lastAns.dataset.mid:"");
-      if(sw){ convSel=t.id; jumpAt=Date.now(); conv.scrollTop=0; }
-      if(convGrow){ convGrow=false; conv.scrollTop=prevTop+conv.scrollHeight-h0; }   // older messages added on top: keep your place
-      else if(jumping()){ seenAns[t.id]=key; toLatest(); }   // just opened: stay on the latest answer while history and images arrive
-      else { conv.scrollTop=prevTop;   // a redraw never moves what you're reading
-        if(lastAns && seenAns[t.id]!==key){ seenAns[t.id]=key; toLastAnswer(); }
-        else if(atEnd) conv.scrollTop=conv.scrollHeight; }
-      if(sw) followLate();
-      if(convMore && conv.scrollHeight<=conv.clientHeight+80) setTimeout(older,0); }   // too short to scroll up: fetch more now
+    else { convPending=false; const prevTop=conv.scrollTop, h0=conv.scrollHeight;
+      const af=document.activeElement, focusPath=af&&conv.contains(af)&&af.matches&&af.matches('[data-fpath]')?af.dataset.fpath:null;
+      conv.innerHTML=newHtml; convDrawn=newHtml;
+      fileHydrate(conv);
+      if(focusPath){ const next=[...conv.querySelectorAll('[data-fpath][data-fok="1"]')].find(el=>el.dataset.fpath===focusPath); if(next) try{ next.focus({preventScroll:true}); }catch(e){} }
+      convSel=t.id;
+      if(readingChat) conv.scrollTop=prevTop+(convGrow?conv.scrollHeight-h0:0);
+      else toLatest();
+      convGrow=false; chatTop=conv.scrollTop; }
     updateDock();
     const qn=$("q-edit"); if(qn&&qd){ qn.value=qv; if(qf){ qn.focus({preventScroll:true}); qn.setSelectionRange(qs,qs); } }   // keep an edit in progress across live updates
   }
@@ -657,9 +938,6 @@
   function saveDismissed(){ try{ localStorage.setItem(DISMISS_KEY,JSON.stringify([...dismissed].slice(-300))); }catch(e){} }
   // the threads a set of orchestrator buttons acts on: "Send T07: …" or a "T07: …" label
   const optTargets=opts=>[...new Set((opts||[]).map(o=>((o.text||"").match(/^Send\s+(T\d+)\b/)||(o.label||"").match(/^(T\d+)\b/)||[])[1]).filter(Boolean))];
-  // an orchestrator answer's question is settled once you clicked one of its buttons or dismissed it,
-  // or every thread its buttons act on got a newer message (the question there has moved on)
-  function orchSettled(m, opts){ return qFate(m, opts, false)!==""; }
   // a question's words without times, numbers and punctuation: "Independent architecture review (20:21)" and "(20:45)"
   // are the same ask
   const askKey=s=>String(s||"").toLowerCase().replace(/^send\s+t\d+\s*:\s*/,"").replace(/\d{1,2}:\d{2}/g,"").replace(/[^a-z0-9]+/g," ").trim();
@@ -668,7 +946,7 @@
     const A=new Set(x.split(" ")), B=new Set(y.split(" ")); let n=0; A.forEach(w=>{ if(B.has(w)) n++; });
     return n/Math.max(A.size,B.size)>=0.9; };
   // what you write yourself in a row (not the orchestrator's events, an agent's message or a scheduled check-in)
-  const ownMsg=x=>!x.by_orch&&!x.from_agent&&!x.event&&!/^scheduled check-in\b/i.test(x.text||"");
+  const ownMsg=x=>x.principal==="user"||(x.principal==="board"&&x.via==="button");
   // the fate of a set of buttons under answer m (5 Dec): "" while it is open, otherwise why it is closed:
   //   "dismissed" you hid it · "answered" you clicked one of its buttons or wrote to the row after it · "answered in T07"
   //   every thread its buttons act on got a newer message · "superseded" a newer answer in the same row replaced it (newer)
@@ -717,25 +995,16 @@
   let dockRaf=0; const dockSoon=()=>{ if(!dockRaf) dockRaf=requestAnimationFrame(()=>{ dockRaf=0; updateDock(); }); };
   $("conv").addEventListener("scroll",dockSoon,{passive:true}); window.addEventListener("resize",dockSoon);
   // the latest answer in the chat (only answer bubbles carry data-mid on the .message itself)
-  const lastAnswer=c=>[...c.querySelectorAll(".message[data-mid]")].pop();
-  const toLastAnswer=()=>landAt($("conv"), false);
-  // where an opened chat lands: the orchestrator's at its very bottom (it ends with every waiting thread's buttons),
-  // a work thread at its latest answer
-  function landAt(c, orch){ const a=lastAnswer(c); if(orch||!a){ c.scrollTop=c.scrollHeight; return; }
-    c.scrollTop+=a.getBoundingClientRect().top-c.getBoundingClientRect().top-8; }
-  const toLatest=()=>landAt($("conv"), isOrch(S.threads[sel]));
-  // for a few seconds after opening a thread, until you scroll yourself
-  const jumping=()=>Date.now()-jumpAt<4000 && userScrollAt<jumpAt;
-  // what renders after the switch (images, the line of open questions under the chat that makes it shorter, buttons)
-  // moves the place you landed on: land again whenever the chat's size changes, while jumping() lasts
-  let lateTimer=0;
-  function followLate(){ const c=$("conv"); let seen=""; clearTimeout(lateTimer);
-    const step=()=>{ lateTimer=0; if(!jumping()) return; const k=c.scrollHeight+"/"+c.clientHeight;
-      if(k!==seen){ seen=k; toLatest(); } lateTimer=setTimeout(step,16); };
-    step(); }
+  // Keep following late media and dock resizes until the reader scrolls up.
+  function toLatest(){ const c=$("conv"); c.scrollTop=c.scrollHeight; chatTop=c.scrollTop; }
+  function followLate(){ if(view==="chat"&&convSel===sel&&!readingChat) toLatest(); }
+  if(window.ResizeObserver) new ResizeObserver(followLate).observe($("conv"));
+  $("conv").addEventListener("load",followLate,true);
+  if(document.fonts) document.fonts.ready.then(followLate);
   // load the PAGE messages before the first one shown
-  function older(){ const t=S.threads[sel]; if(!t||!convMore||convGrow) return;
-    const all=threadMsgs(t.id), i=all.findIndex(m=>m.id===convFirst); if(i<=0) return;
+  function older(){ const t=S.threads[sel]; if(view!=="chat"||!t||!convMore||convGrow) return;
+    readingChat=true;
+    const all=threadMsgs(t.id), i=all.findIndex(m=>m.id===convFirst); if(i<=0){ loadOlder(t.id); return; }
     convFirst=all[Math.max(0,i-PAGE)].id; convGrow=true; renderPanel(); }
 
   // under an orchestrator answer: the threads it talks about that have moved on since and now ask you something.
@@ -779,9 +1048,12 @@
   // and "started" or "queued" was never shown at all)
   let errTimer=null, note=null;
   function status(text,err,ms){ clearTimeout(errTimer); note=text?{text:String(text),err:!!err,until:Date.now()+(ms||(err?9000:4000))}:null;
-    if(note) errTimer=setTimeout(()=>{ note=null; showNote(); },note.until-Date.now()); showNote(); }
+    if(note) errTimer=setTimeout(()=>{ note=null; showNote(); },note.until-Date.now()); showNote();
+    // On a phone the table is below the panel. Bring a failed row action into view.
+    if(note?.err&&view==="screens"&&matchMedia("(max-width:820px)").matches)
+      document.querySelector(".panel").scrollIntoView({block:"start"}); }
   function showNote(base){ const v=$("p-sub"); if(!v) return; if(base!=null) v.dataset.base=base;
-    const n=note&&Date.now()<note.until?note:null; v.textContent=n?n.text:(v.dataset.base||""); v.style.color=n&&n.err?"var(--warn-ink)":""; v.classList.toggle("said",!!n); }
+    const n=note&&Date.now()<note.until?note:null; v.textContent=n?n.text:(v.dataset.base||""); v.style.color=n&&n.err?"var(--warn-ink)":""; v.classList.toggle("said",!!n); v.classList.toggle("error",!!n&&n.err); }
 
   // first-sight notes: the first time a control the board added is on the page, one line under the panel's title says
   // what it is and why. each shows once, then the browser remembers it. a new control adds one entry here (its id, the
@@ -789,7 +1061,7 @@
   const NEWS_KEY="board.news.seen";
   const NEWS=[
     {id:"queue", text:"New: a message you send while an agent is working waits in a queue you can see; edit it, send it now or remove it.",
-     when:()=>S.messages.some(m=>m.state==="queued"&&!m.from_agent&&!m.by_orch)},
+     when:()=>S.messages.some(m=>m.state==="queued"&&m.principal==="user")},
     {id:"screens", text:"New: the screens show each question as one small card; the switch beside the panel's title shows the chat again.",
      when:()=>!!$("panel-view")},
   ];
@@ -840,7 +1112,7 @@
       const result=await post("/api/accept-done",{threads:Object.fromEntries(ready.map(t=>[t.id,t.updated]))},SLOW_WAIT);
       status(result.closed.length ? "Accepted "+result.closed.join(", ") : "No completed threads to accept.");
     }catch(err){ status(err.message,true); }
-    finally{ button.disabled=false; }
+    finally{ renderTable(); }
   });
 
   // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
@@ -858,7 +1130,7 @@
     document.addEventListener("click",e=>{ if(!menu.hidden&&!e.target.closest(".board-menu")) shut(); });
     document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&!menu.hidden){ shut(); btn.focus(); } });
     menu.addEventListener("click",async e=>{ const it=e.target.closest("[data-menu]"); if(!it) return; e.stopPropagation();
-      if(it.dataset.menu==="who"){
+      if(it.dataset.menu==="settings"){
         // the panel opens only with the policy in hand: an older server (no /api/policy) gets a note here instead
         say("opening…"); try{ await whoOpen(); shut(); }catch(err){ say(err.message); }
         return; }
@@ -891,26 +1163,24 @@
       } });
     // the new board has a new page token: reload once it answers again
     async function backAfterRestart(){
-      const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
+      const t0=Date.now(); await new Promise(r=>{setTimeout(r,1500);});
       while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ saveDrafts(); if(sel) history.replaceState(null,"","#"+sel); location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
-        await new Promise(r=>setTimeout(r,1000)); }
+        await new Promise(r=>{setTimeout(r,1000);}); }
       say("the board didn't come back within a minute: start it with start-board.cmd.");
     }
     btn.addEventListener("click",()=>{ if(!menu.hidden) loadUpdate(); });
   }
 
-  // keeping the board current (board/selfupdate.py): the commit it runs, quietly in the menu; an update that waits
-  // for the user to leave the page (or for their go) is a small grey note beside the menu button, never a reload
+  // keeping the board current (board/selfupdate.py): only show pending/held/disabled update state (never running commit SHA)
   function updateText(u){ if(!u) return "";
-    const run=u.running?`running ${u.running}`+(u.folder&&u.folder!==u.running?` · page ${u.folder}`:""):"";
-    const next=u.state==="ready"?`update ${u.target||""} ready: ${u.why}`:u.state==="held"?`update ${u.target||""} held: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:"";
-    return [run,next].filter(Boolean).join(" · "); }
+    return u.state==="ready"?`update ready: ${u.why}`:u.state==="held"?`update held: ${u.why}`:u.state==="off"?`no self-update: ${u.why}`:""; }
   function showUpdate(u){
     const v=$("menu-ver"), n=$("upd-note"), b=$("menu-update"); if(!v||!u) return;
     const notice=$("notice");
     notice.textContent=u.saveProblem||"";
     notice.hidden=!u.saveProblem;
-    v.textContent=updateText(u);
+    const txt=updateText(u);
+    v.textContent=txt; v.hidden=!txt;
     const pend=u.state==="ready"||u.state==="held";
     n.hidden=!pend; n.textContent=u.state==="held"?"update held":"update ready"; n.title=pend?u.why:"";
     b.hidden=!pend; }
@@ -919,6 +1189,148 @@
   // the user is here: a click or a key tells the board (once a minute at most), so no update restarts under them
   { let sent=0; const seen=()=>{ const t=Date.now(); if(t-sent<60000) return; sent=t; post("/api/seen",{}).catch(()=>{}); };
     ["pointerdown","keydown","wheel"].forEach(ev=>document.addEventListener(ev,seen,{capture:true,passive:true})); }
+
+  let settingsData=null;
+  const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions"};
+  const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
+  function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
+  function settingField(it){
+    const attrs=`data-setting="${esc(it.key)}" id="setting-${esc(it.key)}"`;
+    let input;
+    if(it.type==="choice") input=`<select ${attrs}>${it.options.map(v=>`<option value="${esc(v)}"${v===it.value?" selected":""}>${esc(v==="local"?"this pc":v==="auto"&&it.key==="self_update.mode"?"auto with canary":v==="manual"?"manual — Update & Restart":v)}</option>`).join("")}</select>`;
+    else if(it.type==="bool") input=`<input ${attrs} type="checkbox"${it.value?" checked":""}>`;
+    else if(it.type==="routes") input=`<div ${attrs}>${Object.entries(it.value).map(([f,t])=>routeRow(f,t)).join("")}<button class="button" type="button" data-add-route>Add route</button></div>`;
+    else if(it.type==="mapping") input=`<textarea ${attrs} rows="3" placeholder='{"owner/repo":"trunk"}'>${esc(JSON.stringify(it.value,null,2))}</textarea>`;
+    else input=`<input ${attrs} type="${["int","number"].includes(it.type)?"number":"text"}" ${it.min!==undefined?`min="${it.min}"`:""} ${it.max!==undefined?`max="${it.max}"`:""} value="${esc(it.type==="order"?it.value.join(" → "):it.value)}">`;
+    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}</div>`;
+  }
+
+  function renderDecisionSettings(){
+    if(!settingsData) return;
+    const presets=settingsData.decision_presets||[], active=settingsData.decision_preset||"";
+    const box=$("decisions-presets");
+    if(box){
+      box.innerHTML=presets.map(p=>`<button type="button" class="decisions-preset" data-decision-preset="${esc(p.id)}" aria-pressed="${p.id===active}"><b>${esc(p.title)}</b><span>${esc(p.about)}</span></button>`).join("");
+      box.querySelectorAll("[data-decision-preset]").forEach(btn=>btn.onclick=async()=>{
+        const pid=btn.dataset.decisionPreset;
+        box.querySelectorAll("button").forEach(b=>{b.disabled=true;});
+        $("settings-status").textContent="Applying preset…";
+        try{
+          const d=await post("/api/decision-preset",{preset:pid});
+          if(d.settings) settingsData=d.settings;
+          if(d.policy&&Array.isArray(d.policy.groups)){ whoPol=d.policy; whoAsk=null; whoDraw(); }
+          renderDecisionSettings();
+          const chosen=(settingsData.decision_presets||[]).find(x=>x.id===pid);
+          $("settings-status").textContent=`Applied "${chosen?chosen.title:pid}" preset`;
+        }catch(e){
+          $("settings-status").textContent="Preset failed: "+e.message;
+        }finally{
+          box.querySelectorAll("button").forEach(b=>{b.disabled=false;});
+        }
+      });
+    }
+    const fields=settingsData.groups.filter(g=>g.name==="Decisions").flatMap(g=>g.items).map(settingField).join("");
+    $("settings-events").innerHTML=fields;
+    const autoEl=$("setting-auto_accept_complete"), minsEl=$("setting-auto_accept_complete_after_minutes");
+    if(autoEl&&minsEl){
+      minsEl.addEventListener("input",()=>{ if(Number(minsEl.value)>0) autoEl.checked=true; });
+      autoEl.addEventListener("change",()=>{ if(!autoEl.checked&&Number(minsEl.value)>0) minsEl.value="0"; });
+    }
+  }
+
+  async function settingsOpen(){
+    const [r,u,pol]=await Promise.all([fetchWithin("/api/run-settings",{cache:"no-store"},15000),
+      fetchWithin("/api/usage",{cache:"no-store"},15000),whoLoad()]);
+    if(!r.ok) throw new Error("Could not load Settings");
+    if(!u.ok) throw new Error("Could not load usage ledger");
+    settingsData=await r.json();
+    for(const [name,id] of Object.entries(settingsPanels)){
+      if(name==="Decisions") continue;
+      const fields=settingsData.groups.filter(g=>g.name===name).flatMap(g=>g.items).map(settingField).join("");
+      $(id).innerHTML=fields;
+    }
+    renderDecisionSettings();
+    $("settings-runs").insertAdjacentHTML("afterbegin",`<p id="settings-local-count">${settingsData.local_running} active local runs on this PC</p><p class="who-note" id="settings-runs-note"></p>`);
+    const syncRunsSummary=()=>{
+      const eng=$("setting-agents")?.value||"codex", where=$("setting-default_where")?.value||"cloud";
+      const note=$("settings-runs-note"); if(!note) return;
+      const base=where==="cloud"?"New work threads default to subscription cloud unless the folder needs this PC.":"New work threads default to this PC (local concurrency cap applies).";
+      const piNote=eng==="pi"&&where==="cloud"?" Note: Pi has no subscription cloud runner and always runs on this PC.":"";
+      note.textContent=`${base}${piNote} Size routing applies across all engines; explicit thread models take priority.`;
+    };
+    syncRunsSummary();
+    $("setting-agents")?.addEventListener("change",()=>{
+      const eng=$("setting-agents").value, ordEl=$("setting-continuity.order.work");
+      if(ordEl){
+        const cur=ordEl.value.split(/\s*(?:→|,)\s*/).filter(Boolean);
+        ordEl.value=[eng,...cur.filter(x=>x!==eng)].join(" → ");
+      }
+      syncRunsSummary();
+    });
+    $("setting-default_where")?.addEventListener("change",syncRunsSummary);
+    $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
+    $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
+    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Subscription engines have no enforced USD tracking.</p>`);
+    settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
+    $("settings-status").textContent=settingsData.problem||"Changes apply to the next run.";
+    $("settings-runs").insertAdjacentHTML("beforeend",`<button class="button" type="button" id="settings-update">Update & Restart</button><p class="who-note">Manual updates also run the canary before restarting. Environment overrides for automatic updates still apply.</p>`);
+    $("settings-update").onclick=async()=>{try{const d=await post("/api/update-now",{},SLOW_WAIT);$("settings-status").textContent=d.why||d.state;if(d.state==="restarting")setTimeout(()=>location.reload(),3000);}catch(e){$("settings-status").textContent=e.message;}};
+    selectSettingsTab("Runs");
+    return pol;
+  }
+  setInterval(async()=>{if(!$("who").open)return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();$("settings-local-count").textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
+  function selectSettingsTab(name){ for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
+    document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===name)); b.tabIndex=b.dataset.settingsTab===name?0:-1;});
+    $("settings-status").classList.remove("err");
+    if(name==="Decisions"&&whoPol) whoFoot();
+    else $("settings-status").textContent="Changes apply to the next run.";
+  }
+  document.querySelectorAll("[data-settings-tab]").forEach(b=>{
+    b.addEventListener("click",()=>selectSettingsTab(b.dataset.settingsTab));
+    b.addEventListener("keydown",e=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return; e.preventDefault(); const tabs=[...document.querySelectorAll("[data-settings-tab]")]; const i=e.key==="Home"?0:e.key==="End"?3:(tabs.indexOf(b)+(e.key==="ArrowRight"?1:3))%4; tabs[i].click(); tabs[i].focus();});
+  });
+  $("who").addEventListener("click",e=>{if(e.target.closest("[data-remove-route]"))e.target.closest(".settings-route").remove(); if(e.target.closest("[data-add-route]"))e.target.insertAdjacentHTML("beforebegin",routeRow());});
+  let settingsRules=[];
+  function drawRules(){
+    let box=$("settings-paths"); if(!box){box=document.createElement("article");box.id="settings-paths";box.className="settings-card";$("settings-limits").append(box);}
+    box.innerHTML=`<h3>Never Touch Paths</h3><p>Protect matching paths from agent writes. Use **/ for every repository, for example **/.env* or **/secrets/**.</p><div class="rule-chips">${settingsRules.map((r,i)=>`<button class="button" type="button" data-remove-rule="${i}" aria-label="Remove ${esc(r.glob)}">${esc(r.glob)} ×</button>`).join("")}</div>${settingsRules.map((r,i)=>`<div class="settings-rule-examples"><strong>${esc(r.glob)}</strong><label>Example protected path<input data-rule-match="${i}" value="${esc((r.match||[])[0]||"")}" placeholder="/repo/secrets/key.pem"></label><label>Example unprotected path<input data-rule-not-match="${i}" value="${esc((r.not_match||[])[0]||"")}" placeholder="/repo/src/app.py"></label></div>`).join("")}<div class="settings-inline"><input id="settings-path-new" aria-label="New protected path" placeholder="**/.env* or /absolute/path/**"><button class="button" id="settings-path-add" type="button">Add rule</button></div><div class="rule-chips">${[".env*","secrets/","*.pem","prod/"].map(p=>`<button class="button" type="button" data-preset="${p}">${p}</button>`).join("")}</div><label for="settings-path-test">Test a path against your rules</label><input id="settings-path-test" placeholder="/repo/secrets/key.pem"><p id="settings-path-result" role="status">Enter a path to verify protection before saving.</p>`;
+    box.querySelectorAll("[data-rule-match]").forEach(i=>i.oninput=()=>{settingsRules[Number(i.dataset.ruleMatch)].match=[i.value];});
+    box.querySelectorAll("[data-rule-not-match]").forEach(i=>i.oninput=()=>{settingsRules[Number(i.dataset.ruleNotMatch)].not_match=[i.value];});
+    box.querySelectorAll("[data-remove-rule]").forEach(b=>b.onclick=()=>{settingsRules.splice(Number(b.dataset.removeRule),1);drawRules();});
+    const add=v=>{if(v&&!/^(?:\*\*\/|\/|~\/|[A-Za-z]:)/.test(v))v="**/"+v;if(v.endsWith("/"))v+="**";if(v&&!settingsRules.some(r=>r.glob===v))settingsRules.push({glob:v});drawRules();};
+    box.querySelectorAll("[data-preset]").forEach(b=>b.onclick=()=>(()=>{const p=b.dataset.preset;const glob="**/"+p+(p.endsWith("/")?"**":"");if(!settingsRules.some(r=>r.glob===glob))settingsRules.push({glob,match:["/repo/"+(p===".env*"?".env.local":p==="*.pem"?"key.pem":p+"example.txt")],not_match:["/repo/src/app.py"]});drawRules();})());
+    $("settings-path-add").onclick=()=>add($("settings-path-new").value.trim());
+    let seq=0; $("settings-path-test").oninput=async()=>{const n=++seq;try{const d=await post("/api/never-touch-test",{rules:settingsRules,path:$("settings-path-test").value});if(n===seq)$("settings-path-result").textContent=d.problems.length?d.problems.join("; "):d.matches.length?"Protected by "+d.matches.join(", "):"No matching rule";}catch(e){if(n===seq)$("settings-path-result").textContent=e.message;}};
+  }
+  $("settings-save").addEventListener("click",async()=>{
+    const button=$("settings-save");button.disabled=true;
+    try{
+      let latest=settingsData;
+      for(const it of settingsData.groups.flatMap(g=>g.items)){
+        const el=document.querySelector(`[data-setting="${it.key}"]`); if(!el) continue;
+        let value=el.value;
+        if(it.type==="bool") value=Boolean(el.checked);
+        else if(it.type==="routes"){value={};for(const row of el.querySelectorAll(".settings-route")){const [f,t]=row.querySelectorAll("select");if(value[f.value])throw new Error("Each From engine may appear only once");value[f.value]=t.value;}}
+        else if(it.type==="mapping")value=JSON.parse(value);
+        else if(it.type==="order")value=value.split(/\s*(?:→|,)\s*/).filter(Boolean);
+        else if(["int","number"].includes(it.type))value=Number(value);
+        if(JSON.stringify(value)!==JSON.stringify(it.value)){ latest=await post("/api/run-settings",{key:it.key,value}); it.value=value; }
+      }
+      if(latest&&latest.groups){
+        settingsData=latest;
+        for(const it of latest.groups.flatMap(g=>g.items)){
+          const el=document.querySelector(`[data-setting="${it.key}"]`); if(!el) continue;
+          if(it.type==="bool") el.checked=Boolean(it.value);
+          else if(it.type==="order") el.value=Array.isArray(it.value)?it.value.join(" → "):String(it.value||"");
+          else if(it.type==="mapping") el.value=JSON.stringify(it.value,null,2);
+          else if(it.type!=="routes") el.value=String(it.value??"");
+        }
+        renderDecisionSettings();
+      }
+      const d=await post("/api/policy",{never_touch:settingsRules}); if(d.policy)whoPol=d.policy;
+      $("settings-status").textContent="Settings saved";
+    }catch(e){$("settings-status").textContent="Save stopped: "+e.message+". Earlier changes may be saved.";}finally{button.disabled=false;}
+  });
 
   // ---- "who decides" (settings menu): the user's policy, shown and changed in a dialog. GET /api/policy describes it;
   // POST /api/policy saves one change and answers with the new description. The page's own words: "who decides" for a
@@ -979,7 +1391,7 @@
       +`<p class="who-note">The orchestrator decides every waiting thread again under these rules. Threads that really need you stay with you.</p>`
       +(look?`<p class="who-looked${look.err?" err":""}">${esc(look.text)}</p>`:"")+`</div>`
       +`<p class="who-note">${tiers.filter(t=>WHO_ABOUT[t]).map(t=>`<b>${esc(WHO[t])}</b> ${esc(WHO_ABOUT[t])}`).join(" · ")}</p>`
-      +`<h3 class="who-h">starting point</h3><p class="who-note">a ready answer for every kind of step. pick one, then change single lines below.</p>`
+      +`<h3 class="who-h">starting point</h3><p class="who-note">Authority rules only: a ready answer for every kind of step (leaves auto-accept and delays unchanged). Pick one, then change single lines below.</p>`
       +`<div class="who-presets">${(p.presets||[]).map(x=>`<button class="who-preset" data-who-preset="${esc(x.id)}" data-k="p:${esc(x.id)}" aria-pressed="${x.id===p.preset}"><b>${esc(x.id)}</b>${x.id===p.preset?"<i>in use</i>":""}<span>${esc(x.about)}</span></button>`).join("")}</div>`
       +(ask&&ask!==p.preset?whoAskHtml(p,ask):"")
       +(p.groups||[]).map(g=>`<h3 class="who-h">${esc(g.name)}</h3>${(g.classes||[]).map(c=>whoRow(c,tiers)).join("")}`).join("")
@@ -992,13 +1404,31 @@
   const whoErr=e=>e instanceof TypeError ? "no board connection" : (e&&e.message)||"failed";
   // the policy as the server describes it. a server older than this page has no /api/policy (404): the menu says so
   async function whoLoad(){
-    let r; try{ r=await fetch("/api/policy",{cache:"no-store"}); }catch(e){ throw new Error("no board connection."); }
+    const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),15000);
+    let r;
+    try{ r=await fetch("/api/policy",{cache:"no-store",signal:ac.signal}); }
+    catch(e){ if(ac.signal.aborted) throw Object.assign(new Error("no answer in time"),{timeout:true}); throw new Error("no board connection."); }
+    finally{ clearTimeout(timer); }
     if(r.status===401) throw new Error(SIGNED_OUT);
     const j=r.ok ? await r.json().catch(()=>null) : null;
     if(!j||!Array.isArray(j.groups)||!j.limits) throw new Error(OLD_SERVER);   // a 404: this server knows no policy yet
     return j; }
+  async function syncDecisionPresetHighlight(){
+    if(typeof $!=="function"||typeof fetchWithin!=="function") return;
+    const box=$("decisions-presets"); if(!box) return;
+    try{
+      const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);
+      if(!r.ok) return;
+      const d=await r.json();
+      if(d&&Array.isArray(d.groups)){
+        settingsData=d;
+        const active=d.decision_preset||"";
+        box.querySelectorAll("[data-decision-preset]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.decisionPreset===active)));
+      }
+    }catch{ /* ignore transient refresh errors */ }
+  }
   async function whoOpen(){ const dlg=$("who"), body=$("who-body"); if(!dlg||!body) return;
-    whoPol=await whoLoad(); whoAsk=null; whoLooked=null; whoNote={again:[]};
+    whoPol=await settingsOpen(); whoAsk=null; whoLooked=null; whoNote={again:[]};
     body.innerHTML=""; whoDraw(); if(!dlg.open) dlg.showModal(); body.scrollTop=0; }
   // the line at the bottom always says whether what you see is saved: a request on its way, a change the server
   // refused, a number or a name typed and not entered yet, or everything saved (with the time of the last save)
@@ -1006,7 +1436,10 @@
     : note.at ? ["ok","saved ✓ "+hm(note.at)] : ["","saved · every change here saves at once"];
   function whoFoot(){ const f=$("who-foot"), body=$("who-body"); if(!f||!body) return;
     const [cls,line]=whoState(whoSaving,whoNote,!!body.querySelector("[data-dirty]")), again=whoSaving?"":whoAgain(whoNote.again);
-    f.className="who-foot"+(cls?" "+cls:""); f.innerHTML=`<span>${esc(line)}</span>`+(again?`<span class="who-again">${esc(again)}</span>`:""); }
+    if($("tab-decisions").getAttribute("aria-selected")==="true"){
+      $("settings-status").textContent=line; $("settings-status").classList.toggle("err",cls==="err");
+    }
+    f.className="who-foot"; f.innerHTML=again?`<span class="who-again">${esc(again)}</span>`:""; }
   // drawn from the server's description every time; what you were typing and where you were (data-k) stay
   function whoDraw(key){ const p=whoPol, body=$("who-body"); if(!p||!body) return;
     const act=document.activeElement, cur=act&&body.contains(act)&&act.dataset.k, typed=[...body.querySelectorAll("[data-dirty]")].map(i=>[i.dataset.k,i.value]);
@@ -1024,7 +1457,8 @@
     whoLooked=null; whoFoot();
     whoRun(async()=>{
       try{ const j=await post(url||"/api/policy",make(whoPol)); if(j.policy&&Array.isArray(j.policy.groups)) whoPol=j.policy;
-        whoNote.at=Date.now(); (j.redeciding||[]).forEach(id=>{ if(!whoNote.again.includes(id)) whoNote.again.push(id); }); if(then) then(); }
+        whoNote.at=Date.now(); (j.redeciding||[]).forEach(id=>{ if(!whoNote.again.includes(id)) whoNote.again.push(id); }); if(then) then();
+        if(typeof syncDecisionPresetHighlight==="function") await syncDecisionPresetHighlight(); }
       catch(e){ whoNote.err=whoNote.err||whoErr(e); }
       whoSaving--; },key); }
   // "look again at everything that waits": the orchestrator decides every waiting thread again (an older server: 404)
@@ -1090,22 +1524,33 @@
   const OUT_KEY="board.outbox"; let outbox=[];
   try{ outbox=JSON.parse(localStorage.getItem(OUT_KEY)||"[]"); }catch(e){}
   function saveOut(){ try{ localStorage.setItem(OUT_KEY,JSON.stringify(outbox)); }catch(e){} }
-  function queueOffline(tid,text,items){ outbox.push({tid,text,at:new Date().toISOString()}); saveOut(); if(sel===tid){ $("msg").value=""; delete drafts[tid]; saveDrafts(); } clearAttachments(tid,items); status("",false); renderPanel(); }
+  function queueOffline(tid,text,items,request_id,typed){
+    const waiting=outbox.length;
+    outbox.push({tid,text,request_id,at:new Date().toISOString()}); saveOut();
+    if(sel===tid&&draftFor===tid&&$("msg").value===typed){ $("msg").value=""; delete drafts[tid]; saveDrafts(); }
+    clearAttachments(tid,items); status("",false); renderPanel();
+    if(connected&&!waiting) setTimeout(flushOutbox,15000);
+  }
   let flushing=false;
   async function flushOutbox(){
     if(flushing||!outbox.length||!connected) return; flushing=true;
     try{ while(outbox.length&&connected){ const o=outbox[0];
-        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you"}); }
-        catch(e){ if(e instanceof TypeError) break; status(o.tid+": "+e.message,true); }   // refused: drop it, say why
+        if(!o.request_id){ o.request_id=crypto.getRandomValues(new Uint32Array(4)).join("-"); saveOut(); }
+        try{ await post("/api/send",{thread:o.tid,text:o.text,by:"you",via:"typed",request_id:o.request_id}); }
+        catch(e){ if(e instanceof TypeError||e.timeout||e.status>=500){ setTimeout(flushOutbox,15000); break; }
+          status(o.tid+": "+e.message,true); }   // refused: drop it, say why
         outbox.shift(); saveOut(); }
     } finally{ flushing=false; renderPanel(); }
   }
   // attachments
   function attUrl(path){ const i=path.replace(/\\/g,"/").lastIndexOf("/uploads/"); return i<0?null:path.replace(/\\/g,"/").slice(i); }
   function withAtt(text){
-    return esc(text).replace(/\[attached: ([^\]\n]+)\]/g,(m,p)=>{ const raw=p.replace(/&amp;/g,"&"), u=attUrl(raw); if(!u) return m;
-      const name=raw.split(/[\\/]/).pop().replace(/^\d{8}-\d{6}_/,""); const img=/\.(png|jpe?g|gif|webp)$/i.test(raw);
-      return `<a class="att" href="${esc(u)}" target="_blank" rel="noopener">${img?`<img src="${esc(u)}" alt="">`:"📎"} ${esc(name)}</a>`; });
+    return String(text||"").split(/(\[attached: [^\]\n]+\])/g).map((part,i)=>{
+      if(i%2===0) return mdb(part);
+      const raw=part.slice(11,-1), u=attUrl(raw); if(!u) return mdb(part);
+      const name=raw.split(/[\\/]/).pop().replace(/^\d{8}-\d{6}_/,""), img=/\.(png|jpe?g|gif|webp)$/i.test(raw);
+      return `<a class="att" href="${esc(u)}" target="_blank" rel="noopener">${img?`<img src="${esc(u)}" alt="">`:"📎"} ${esc(name)}</a>`;
+    }).join("");
   }
   // pending attachments per thread, shown as thumbnails above the box until the message is sent
   const pendingAtt={};
@@ -1150,10 +1595,24 @@
   // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
   // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
   // or no answer says why under the panel's title and the button can be clicked again
+  function applySent(tid,j){
+    if(!j||typeof j!=="object") return;
+    if(j.message&&j.message.id){
+      const idx=S.messages.findIndex(m=>m.id===j.message.id);
+      if(idx>=0) S.messages[idx]=j.message; else S.messages.push(j.message);
+      const cached=typeof fetched!=="undefined"&&fetched[tid];
+      if(cached&&Array.isArray(cached.messages)){
+        const fidx=cached.messages.findIndex(m=>m.id===j.message.id);
+        if(fidx>=0) cached.messages[fidx]=j.message; else cached.messages.push(j.message);
+      }
+    }
+    if(j.thread&&S.threads[tid]) Object.assign(S.threads[tid],j.thread);
+  }
   async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
     optOnWay.set(k,Date.now()); render();
-    try{ const j=await post("/api/send",{thread:tid,text,by:"you"});
+    try{ const j=await scrPost(tid,"/api/send",{thread:tid,text,by:"you",via:"button"});
+      applySent(tid,j);
       status(j.queued?tid+": queued. it starts when the current run ends.":j.held?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
     catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
     finally{ optOnWay.delete(k); render(); } }
@@ -1167,21 +1626,24 @@
     const sentAtts=atts.length;
     if(sentAtts) text=(text?text+"\n":"")+atts.map(a=>"[attached: "+a.path+"]").join("\n");
     if(!text){ const ta=$("msg"), ph=ta.placeholder; ta.placeholder="type a message first"; ta.classList.add("need-text"); ta.focus({preventScroll:true}); setTimeout(()=>{ ta.placeholder=ph; ta.classList.remove("need-text"); },2500); return; }
-    if(!connected){ queueOffline(sel,text,atts); return; }
+    // Keep the same admission key if the reply is lost after the server saves the message.
+    const request_id=crypto.getRandomValues(new Uint32Array(4)).join("-");
+    if(!connected||outbox.some(o=>o.tid===sel)){ queueOffline(sel,text,atts,request_id,typed); return; }
     const tid=sel, backToOrch=view!=="screens"&&scrNeeds(S.threads[tid]);   // answered from needs you: the thread works on its own now (the deck moves on by itself)
     sending=true; $("orb").dataset.state="sending"; renderPanel(); status("sending…");
     try{
       let j;
-      try{ j=await post("/api/send",{thread:tid,text,by:"you"}); }
-      catch(e){ if(e instanceof TypeError){ queueOffline(tid,text,atts); return; } throw e; }   // network failure, not a refusal
+      try{ j=await post("/api/send",{thread:tid,text,by:"you",via:"typed",request_id}); }
+      catch(e){ if(e instanceof TypeError||e.timeout){ queueOffline(tid,text,atts,request_id,typed); return; } throw e; }   // network failure, not a refusal
+      applySent(tid,j);
       // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
       // way stay (11 Dec: they were wiped)
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
       if(sentAtts) clearAttachments(tid,atts); $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       scrWritten(tid,text);
-      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
+      render();
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
-      status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
+      status(j.steered ? "sent into the running turn." : j.intake ? "taken by parallel intake." : (j.queued && S.threads[tid]?.run==="running") ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
     }catch(e){ $("orb").dataset.state="idle"; status(e.message,true); }
     finally{ sending=false; renderPanel(); }
@@ -1189,22 +1651,19 @@
 
   // right-click on selected text (or a whole message) -> new orchestrator thread from it
   let editing=null;
-  // the thread's earlier conversation (before the board drove it), fetched once a minute at most
-  const hist={}, histOpen={};
-  function hmd(iso){ const d=new Date(iso); return isNaN(d)?"":d.toLocaleDateString([], {day:"numeric",month:"short"})+" "+d.toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}); }
-  function loadHist(t){
-    const h=hist[t.id]; if(!t.ccid || (h && (h.loading || Date.now()-h.at<60000))) return;
-    hist[t.id]={items:h?h.items:[], at:Date.now(), loading:true};
-    fetch("/api/history?thread="+encodeURIComponent(t.id)).then(r=>r.ok?r.json():{items:[]}).then(j=>{
-      const changed=JSON.stringify(j.items||[])!==JSON.stringify(hist[t.id].items);
-      hist[t.id]={items:j.items||[], at:Date.now(), loading:false}; if(changed && sel===t.id) renderPanel();
-    }).catch(()=>{ hist[t.id].loading=false; });
-  }
-  document.addEventListener("toggle",e=>{ const d=e.target; if(d.matches&&d.matches("details[data-hist]")) histOpen[d.dataset.hist]=d.open; },true);
-  let ctx=null, convPending=false, convDrawn="", convTimer=null, userScrollAt=0; const seenAns={};
+  let ctx=null, convPending=false, convDrawn="", convTimer=null, userScrollAt=0, pressed=false, heldEvs=[], heldTimer=null;
   // the chat shows the last PAGE messages; scrolling to the top loads PAGE more. convSel: the thread the chat shows now
-  const PAGE=20; let convSel=null, convFirst=null, convMore=false, convGrow=false, jumpAt=0;
-  $("conv").addEventListener("scroll",()=>{ if($("conv").scrollTop<80) older(); },{passive:true});
+  const PAGE=20; let convSel=null, convFirst=null, convMore=false, convGrow=false, readingChat=false, chatTop=0;
+  $("conv").addEventListener("scroll",()=>{
+    if(view!=="chat"||convSel!==sel) return;
+    const c=$("conv"), up=c.scrollTop<chatTop;
+    chatTop=c.scrollTop;
+    if(c.scrollHeight-c.clientHeight-chatTop<=1) readingChat=false;
+    else if(up){ readingChat=true; if(chatTop<80) older(); }
+  },{passive:true});
+  let touchY=0;
+  $("conv").addEventListener("touchstart",e=>{ touchY=e.touches[0].clientY; },{passive:true});
+  $("conv").addEventListener("touchmove",e=>{ const y=e.touches[0].clientY; if(y>touchY&&$("conv").scrollTop<80) older(); touchY=y; },{passive:true});
   $("conv").addEventListener("wheel",e=>{ if(e.deltaY<0 && $("conv").scrollTop<80) older(); },{passive:true});   // already at the very top: no scroll event
   // your own scrolling in the chat (wheel, touch, scrollbar drag, keys) holds back redraws for a moment
   ["wheel","touchmove","pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,e=>{ const c=$("conv"); if(!c||!c.contains(e.target)) return; if(ev==="keydown"&&!/^(Arrow|Page|Home|End| )/.test(e.key)) return; if(ev==="pointerdown"&&!(e.target===c&&e.clientX>c.getBoundingClientRect().left+c.clientWidth)) return; userScrollAt=Date.now(); },{passive:true,capture:true}));
@@ -1223,7 +1682,7 @@
   const lastFolder=()=>{ try{ return localStorage.getItem(NT_FOLDER)||""; }catch{ return ""; } };
   const startFolder=(info,last)=>last&&(info.folders||[]).includes(last)?last:(info.default||"");
   // the form's fields as the body of POST /api/threads/new: the message trimmed, the folder only when given
-  function newThreadBody(f){ const b={first_message:String(f.first_message||"").trim()};
+  function newThreadBody(f){ const b={via:"typed",first_message:String(f.first_message||"").trim()};
     const cwd=String(f.cwd||"").trim(); if(cwd) b.cwd=cwd;
     if(f.runs==="local"){ b.cloud=false; b.local_why="you picked this pc in the form"; }   // empty: the board's default
     else if(f.runs){ b.cloud=true; if(f.runs==="codex"||f.runs==="antigravity"){ b.engine=String(f.runs); } else if(f.runs!=="cloud"){ b.engine="claude"; b.cloud_model=String(f.runs); } // an explicit cloud engine or named Claude model
@@ -1255,6 +1714,27 @@
     const others=t.kind==="probe"||t.run==="running"?[]:["claude","codex","pi","antigravity"].filter(x=>x!==t.engine);
     const where=t.kind==="probe"||t.run==="running"?"":t.cloud?`<button role="menuitem" data-cloud="0">run on this PC</button>`:["claude","codex","antigravity"].includes(t.engine||"claude")?`<button role="menuitem" data-cloud="1">run in the cloud</button>`:"";
     ctx.innerHTML=`<button role="menuitem" data-rename>rename</button>`+others.map(x=>`<button role="menuitem" data-engine="${x}">run on ${x}</button>`).join("")+where;
+    if(t.cloud&&(t.cloudProvider||t.engine)==="codex"&&t.run!=="running"&&t.status!=="done"&&!t.held){
+      const menu=ctx;
+      fetch("/api/threads/cloud-request?thread="+encodeURIComponent(tid),{cache:"no-store"}).then(r=>r.ok?r.json():null).then(info=>{
+        if(ctx!==menu||!info||!info.available) return;
+        const b=document.createElement("button"); b.setAttribute("role","menuitem"); b.dataset.cloudAbandon="";
+        b.textContent="abandon local cloud wait";
+        b.onclick=async()=>{ closeCtx();
+          try{
+            const r=await fetch("/api/threads/cloud-request?thread="+encodeURIComponent(tid),{cache:"no-store"});
+            const fresh=await r.json(); if(!r.ok||!fresh.can_abandon) throw new Error(fresh.error||"No unresolved local request");
+            const reason=prompt(tid+": abandon local result collection. Remote work may still be running. Queued work will stop and the thread will stay on hold. Reason:","");
+            if(reason===null) return; if(!reason.trim()) throw new Error("A reason is required");
+            if(!confirm("Abandon this local wait? This does not cancel remote work. Old messages cannot be retried; fresh work requires separately releasing the hold.")) return;
+            await post("/api/threads/cloud-request/abandon",{thread:tid,run:fresh.run,version:fresh.version,reason:reason.trim(),acknowledge_remote_unknown:true},SLOW_WAIT);
+            status(tid+": local wait abandoned; remote status unknown; thread held",false);
+          }catch(err){ status(err.message,true); }
+        };
+        menu.appendChild(b);
+        const r=menu.getBoundingClientRect(); menu.style.top=Math.min(e.clientY,innerHeight-r.height-8)+"px";
+      }).catch(()=>{});
+    }
     ctx.querySelectorAll("[data-cloud]").forEach(b=>b.onclick=async()=>{ closeCtx(); const on=b.dataset.cloud==="1";
       let repos, model;
       if(on){ const got=prompt(tid+" runs through its provider's cloud subscription with its folder's GitHub repository. Other repositories it needs (owner/repo, comma-separated), or leave empty:", (t.cloudRepos||[]).map(u=>u.replace("https://github.com/","")).join(", "));
@@ -1304,6 +1784,7 @@
   window.addEventListener("resize",closeCtx);
   document.addEventListener("selectionchange",()=>{ if(convPending&&!ctx&&!selInConv()) renderPanel(); });
   function selectThread(tid){ sel=tid;
+    history.replaceState(null,"","#"+tid);
     if(view==="screens"){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; }
     render(); }
   function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ selectThread(h); } }
@@ -1313,20 +1794,20 @@
   document.addEventListener("click",async e=>{
     if(ctx&&!e.target.closest(".ctx")) closeCtx();
     const cp=e.target.closest("[data-copy]"); if(cp){ e.stopPropagation(); const m=msgById(cp.dataset.copy); if(!m) return;
-      const txt = cp.dataset.kind==="a" ? (stripSummary(m.answer)||m.answer||"") : (m.text||"");
+      const txt = cp.dataset.kind==="a" ? answerBy(S.threads[m.thread],m)+": "+(stripSummary(m.answer)||m.answer||"") : sender(m)+": "+(m.text||"");
       if(await copyText(txt)){ cp.textContent="copied ✓"; cp.classList.add("done"); setTimeout(()=>{ cp.textContent="copy"; cp.classList.remove("done"); },1500); } else status("couldn't copy",true);
       return; }
     const wm=e.target.closest("[data-why-more]"); if(wm){ e.stopPropagation(); const id=wm.dataset.whyMore; moreWhy.has(id)?moreWhy.delete(id):moreWhy.add(id); renderTable(); return; }
     const wy=e.target.closest("[data-why]"); if(wy){ e.stopPropagation(); const id=wy.dataset.why; if(openWhy.has(id)){ openWhy.delete(id); moreWhy.delete(id); } else openWhy.set(id,wy.dataset.dec); renderTable(); return; }
     const pn=e.target.closest("[data-pin]"); if(pn){ e.stopPropagation(); try{ await post("/api/pin",{thread:pn.dataset.pin,on:pn.dataset.on==="1"}); }catch(err){ status(err.message,true); } return; }
     const so=e.target.closest("[data-snooze-open]"); if(so){ e.stopPropagation(); snoozeOpen = snoozeOpen===so.dataset.snoozeOpen ? null : so.dataset.snoozeOpen; renderTable(); scrRender(true); return; }
-    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); if(Number(sz.dataset.snooze)>0) scrLeave(sz.dataset.thread); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ status(err.message,true); } return; }
+    const sz=e.target.closest("[data-snooze]"); if(sz){ e.stopPropagation(); snoozeOpen=null; if(Number(sz.dataset.snooze)>0){ scrSnoozedAway.add(sz.dataset.thread); if(scrPin===sz.dataset.thread) scrPin=null; } else scrSnoozedAway.delete(sz.dataset.thread); renderTable(); scrRender(true); try{ await post("/api/snooze",{thread:sz.dataset.thread,hours:Number(sz.dataset.snooze)}); }catch(err){ scrSnoozedAway.delete(sz.dataset.thread); scrRender(true); status(err.message,true); } return; }
     if(snoozeOpen){ snoozeOpen=null; renderTable(); }
-    const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await post("/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
-    const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await post("/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
+    const as=e.target.closest("[data-act-status]"); if(as){ e.stopPropagation(); as.disabled=true; try{ await scrPost(as.dataset.thread,"/api/status",{thread:as.dataset.thread,status:as.dataset.actStatus,by:"you"}); }catch(err){ as.disabled=false; status(err.message,true); } return; }
+    const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await scrPost(ac.dataset.actCont,"/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
     const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; stopAsked.set(tid,Date.now()); renderTable();
-      try{ await post("/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
-    const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await post("/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
+      try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
+    const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ ap.disabled=false; status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
       if(sel!==t.id){ selectThread(t.id); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
@@ -1338,9 +1819,9 @@
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
-    const tab=e.target.closest(".tab"); if(tab){ filter=tab.dataset.f; render(); return; }
-    const row=e.target.closest("tbody tr[data-t]"); if(row){ sel=row.dataset.t; status(""); render(); if(isOrch(S.threads[sel])&&view!=="screens") setView("screens");   // the orchestrator's row: its deck
-      if(view==="screens") scrPick(sel); else if(!$("msg").disabled) $("msg").focus({preventScroll:true});
+    const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; scrPin=null; scrFresh=true; render(); return; }
+    const row=e.target.closest("tbody tr[data-t]"); if(row){ status(""); selectThread(row.dataset.t);
+      if(view==="chat"&&!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
       return; }
     const qb=e.target.closest(".quick .button"); if(qb&&(qb.dataset.i!=null||qb.dataset.oi!=null)){ const t=S.threads[sel]; if(!t) return;
@@ -1354,11 +1835,11 @@
     const qe=e.target.closest("[data-qedit]"); if(qe){ editing=qe.dataset.qedit; renderPanel(); const ta=$("q-edit"); if(ta){ ta.focus({preventScroll:true}); ta.setSelectionRange(ta.value.length,ta.value.length); } return; }
     if(e.target.closest("[data-qcancel]")){ editing=null; renderPanel(); return; }
     const qs=e.target.closest("[data-qsave]"); if(qs){ const ta=$("q-edit"); try{ await post("/api/edit",{id:qs.dataset.qsave,text:ta?ta.value:""}); editing=null; renderPanel(); }catch(err){ status(err.message,true); } return; }
-    const qn=e.target.closest("[data-qnow]"); if(qn){ qn.disabled=true; try{ await post("/api/send-now",{id:qn.dataset.qnow}); }catch(err){ status(err.message,true); } return; }
+    const qn=e.target.closest("[data-qnow]"); if(qn){ qn.disabled=true; try{ await post("/api/send-now",{id:qn.dataset.qnow}); }catch(err){ qn.disabled=false; status(err.message,true); } return; }
     const rvc=e.target.closest("[data-revoke-class]"); if(rvc){ try{ await post("/api/revoke",{thread:sel,class:rvc.dataset.revokeClass}); status("it will ask again for this."); }catch(err){ status(err.message,true); } return; }
     const rva=e.target.closest("[data-revoke-all]"); if(rva){ try{ await post("/api/revoke",{scope:"all",[rva.dataset.kind==="class"?"class":"tool"]:rva.dataset.revokeAll}); status("every thread will ask again for this."); }catch(err){ status(err.message,true); } return; }
     const rv=e.target.closest("[data-revoke]"); if(rv){ try{ await post("/api/revoke",{thread:sel,tool:rv.dataset.revoke}); status("it will ask again for this."); }catch(err){ status(err.message,true); } return; }
-    const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1",...(pb.dataset.scope?{scope:pb.dataset.scope}:{})}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ status(err.message,true); } return; }
+    const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1",...(pb.dataset.scope?{scope:pb.dataset.scope}:{})}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ pb.disabled=false; status(err.message,true); } return; }
     // in the screens the keys act on the card in view, also right after a swipe that has not settled yet; the last
     // card names no thread, so there they do nothing
     if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
@@ -1442,7 +1923,7 @@
   // swiping sideways, the arrow keys or the ‹ › buttons move one card; a long card scrolls up and down inside itself.
   // a choice grays the card's buttons out and moves on to the next card that still needs you. the switch in the tab
   // bar turns the panel from the chat to the screens and back; the table stays the table. the choice is kept here
-  const VIEW_KEY="board.view", SCR_KEEP=30;
+  const VIEW_KEY="board.view";
   // a thread's latest message, and its latest answer (what its card shows)
   const scrLastMsg=tid=>{ for(let i=S.messages.length-1;i>=0;i--){ const m=S.messages[i]; if(m.thread===tid&&m.state!=="deleted") return m; } return null; };
   // the board's own placeholders ("the quality review runs independently in T287 …", "compacted: …") are no answer:
@@ -1451,28 +1932,26 @@
   // one still runs, so the earlier one (listed first) is answered last, and its answer is the newest (13 Dec: the card kept
   // the later-listed, older answer under the thread's newer subtitle and buttons)
   const scrLast=tid=>{
-    const t=S.threads[tid], lazy=t?.status==="done"&&t.olderCount;
-    if(lazy&&view==="screens"&&(scrPin===tid||sel===tid)&&!fetched[tid]&&!olderAutoTried.has(tid)){
+    const t=S.threads[tid];
+    if(t&&view==="screens"&&(scrPin===tid||sel===tid)&&!fetched[tid]&&!olderAutoTried.has(tid)){
       olderAutoTried.add(tid); loadOlder(tid);
     }
-    let best=null; for(const m of lazy?threadMsgs(tid):S.messages){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
+    let best=null; for(const m of threadMsgs(tid)){ if(m.thread!==tid||!m.answer||m.state==="deleted"||m.compact||(m.review&&!m.title)) continue;
     if(!best||String(m.answeredAt||m.at||"")>=String(best.answeredAt||best.at||"")) best=m; } return best; };
-  // the summary's body as the card's lines: at most three, each cut at about n characters
-  const scrBody=(s,n=240)=>String(s||"").split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3)
-    .map(l=>l.length>n ? l.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : l);
+  // Keep block structure intact; the card viewport bounds previews, full answer stays available.
+  const scrBody=(s,n=240)=>{ const text=String(s||"");
+    if(/^(?: {0,3}(?:#{1,4}\s|[-*+]\s|\d+[.)]\s|>|`{3,}|~{3,}|\|)|\s*[-*_]{3,}\s*$)/m.test(text)) return [text.slice(0,n*12)];
+    return text.split(/\n+/).map(l=>l.replace(/\s+/g," ").trim()).filter(Boolean).slice(0,3).map(l=>l.length>n?l.slice(0,n-1).replace(/\s+\S*$/,"")+"…":l);
+  };
   // the board's fixed "the goal looks reached: accept as done" is no news: the tag and the accept button say it
   const FIXED_NEED=/^the goal looks reached\b/i;
   // a message that deletes or removes something (the same list as DESTRUCTIVE in board/buttons.py)
   const DESTRUCTIVE=/\b(delet\w*|remov\w*|clean(?:s|ed|ing)?[\s-]*up|cleanup|purg\w*|drop(?:s|ped|ping)?|wip(?:e|es|ed|ing)|prun\w*|eras\w*|destroy\w*|discard\w*|truncat\w*|rm\s+\S+|rmdir|del\s+\/\w*|unlink\w*|uninstall\w*|overwrit\w*|revert\w*|roll(?:s|ed|ing)?[\s-]*back|rollback|reset\w*|git\s+clean|branch\s+-D|tag\s+-d|push\s+--delete|\s--force\w*|force[\s-]*push\w*|get(?:s|ting)?\s+rid\s+of|throw(?:s|ing|n)?\s+(?:away|out)|clear(?:s|ed|ing)?\s+(?:out|all|the|every)|empty(?:ing)?\s+the|tear(?:s|ing)?\s+down|teardown|deprovision\w*|decommission\w*|nuk(?:e|es|ed|ing)|trash\w*|kill\w*|archiv\w*|revok\w*|deactivat\w*|disabl\w*|unpublish\w*|close\s+(?:the\s+)?(?:pr|pull\s+requests?|issues?)|tags?|(?:branch(?:es)?|worktrees?|folders?|threads?|work)\s+of\s+other\s+threads)\b/i;
-  // a thread needs you: it is under the "needs you" tab (a permission card waits, or it waits for you; not snoozed)
-  // a thread on hold is no card: it waits for what its hold says, not for an answer of yours (heldByYou)
-  // a snoozed thread that waits for you (a permission card, or it waits for your answer) has a card too: after the
-  // others, marked as snoozed (the table lists it under "working" until the snooze ends)
-  // ...but not one you just snoozed here (T298): that thread leaves the deck at once, as you asked. a snooze that ends or
-  // is lifted ("wake now") takes it off this list again
+  // a thread needs you: it is under the "needs you" tab (including non-done holds, outages, brakes and parked threads; not snoozed)
+  // Optimistically hide a thread as soon as its snooze is requested.
   const scrSnoozedAway=new Set();
-  const scrSnoozedWait=t=>snoozed(t)&&!scrSnoozedAway.has(t.id)&&(waitingPerms(t.id).length>0||(t.status==="need"&&!busy(t)));
-  const scrNeeds=t=>!!t&&!isOrch(t)&&!onHold(t)&&(tabOf(t)==="need"||scrSnoozedWait(t));
+  const scrHidden=t=>snoozed(t)||scrSnoozedAway.has(t.id);
+  const scrNeeds=t=>!!t&&!isOrch(t)&&!scrHidden(t)&&tabOf(t)==="need";
   // one sentence: the first one of a text, cut at about n characters
   const scrLine=(s,n=180)=>{ s=String(s||"").replace(/\s+/g," ").trim(); if(!s) return ""; const f=s.match(/^.+?[.!?](?=\s|$)/); s=f?f[0]:s;
     return s.length>n ? s.slice(0,n-1).replace(/\s+\S*$/,"")+"…" : s; };
@@ -1506,7 +1985,11 @@
     const lines=[held ? (heldByYou(t) ? "Nothing starts it until you write to it or press continue here." : "Nothing is needed from you: the orchestrator lifts the hold.") : "",
                  ...(note.length ? note : [scrLine(doing ? "Now: "+doing : t.done||t.now||t.goal),
                                            nothing(t.left)?"":scrLine("Left: "+t.left)])].filter(Boolean);
-    if(!base.orch&&t.followups&&!running){ const fs=followSum(t); if(fs) lines.push(fs.charAt(0).toUpperCase()+fs.slice(1)+"."); }
+    if(!base.orch&&t.followups&&!running){ const f=t.followups, fs=followSum(t);
+      if(f.found) lines.push(scrLine("Found: "+f.found));
+      if(f.recommends) lines.push(scrLine("Recommends: "+f.recommends));
+      if(f.costs) lines.push(scrLine("Costs: "+f.costs));
+      if(fs) lines.push(fs.charAt(0).toUpperCase()+fs.slice(1)+"."); }
     const acts=[], warn=[];
     if(running) acts.push({label:"stop", quiet:true, path:"/api/stop", body:{thread:t.id}});
     else if(t.status==="done"&&!base.orch) acts.push({label:"reopen", quiet:true, path:"/api/status", body:{thread:t.id,status:"need",by:"you"}});
@@ -1517,74 +2000,87 @@
         (String(m.answer||"").match(/\bT\d{1,4}\b/g)||[]).forEach(id=>{ const r=S.threads[id];
           if(seen.has(id)||seen.size>=3||!r||isOrch(r)||r.status==="done"||!r.complete||r.run==="running") return; seen.add(id);
           const nm=String(r.title||id).replace(/\s+/g," ").trim(), short=nm.length>34?nm.slice(0,33).replace(/\s+\S*$/,"")+"…":nm;
-          acts.push({label:"accept “"+short+"”", title:"accept "+id+" as done: "+nm, primary:seen.size===1, path:"/api/status", body:{thread:id,status:"done",by:"you"}}); }); }
-      if(t.complete&&!base.orch) acts.push({label:"accept as done", primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
+          acts.push({accept:true, label:"accept “"+short+"”", title:"accept "+id+" as done: "+nm, primary:seen.size===1, path:"/api/status", body:{thread:id,status:"done",by:"you"}}); }); }
+      if(t.complete&&!base.orch) acts.push({label:"accept", accept:true, primary:true, path:"/api/status", body:{thread:t.id,status:"done",by:"you"}});
       const hide=base.orch?dupOpts(t.options):new Set();
       // a button the summary writer made (gen), and one whose message deletes or removes something, shows its whole
       // message on the card and is never preselected: its short label alone could hide what it sends
       (t.options||[]).forEach((o,i)=>{ if(dropOpt(t,o)||hide.has(i)) return; const mk=optMark(t.id,o.text||o.label);
         const risky=DESTRUCTIVE.test((o.label||"")+" "+(o.text||"")); if((risky||o.gen)&&!mk) warn.push(`“${o.label}” sends: ${o.text||o.label}`);
-        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you"}}); });
+        acts.push({grants:o.grants, label:(mk?mk+" ":"")+o.label, title:o.text||o.label, primary:!!o.rec&&!t.complete&&!mk&&!risky&&!o.gen, off:!onBoard||!!mk, path:"/api/send", body:{thread:t.id,text:o.text||o.label,by:"you",via:"button"}}); });
       if(!acts.length&&onBoard&&!base.orch) acts.push({label:"continue", primary:true, path:"/api/continue", body:{thread:t.id}}); }
     // "open the chat" only when the card has no other button: the thread's id at the card's top already opens it
-    const out=acts.length ? acts.slice(0,4) : [chat];
+    const out=acts.length ? acts.slice(0,6) : [chat];
     // at most one preselected: the recommended button (or the board's own accept or continue), else the lone chat;
     // a step nobody recommended is never one enter away
     let pre=out.findIndex(a=>a.primary&&!a.off); if(pre<0&&out.length===1&&out[0]===chat) pre=0;
     out.forEach((a,i)=>{ a.primary=i===pre; });
     return {...base, key:t.id+"|m:"+(lm?lm.id:t.updated||""), at:(lm&&(lm.answeredAt||lm.at))||t.updated||"", kind:"ask",
-      tag, title:head, sub, lines, warn, code:"", full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
-  // the cards: the orchestrator's and the opened thread's in front (head), then the open requests, and those answered or
-  // seen here that are open no longer (grayed out), newest first. done: key -> the card as it was when you answered it
-  // (chosen: its button, -1 for your own words); seen: key -> the card as last seen open. the oldest closed cards go,
-  // but never keep (the one you are looking at). pin: the thread opened from the table, or none
-  function scrFeed(list,done,seen,keep,pin){
-    const live=new Set();
-    list.filter(scrNeeds).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
-    const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
-      .sort((a,b)=>(!!a.zz-!!b.zz)||String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));   // snoozed ones last
-    let n=0;
-    const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
-    const head=[], o=list.find(isOrch), p=pin&&!isOrch(pin)&&!snoozed(pin)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
-    [o,p].forEach(t=>{ if(!t) return; const s=scrOf(t); head.push(done.has(s.key)?{...done.get(s.key),head:true,state:"answered"}:{...s,head:true,state:"open"}); });
-    return head.concat(needs).filter((c,i,all)=>all.findIndex(x=>x.key===c.key)===i); }   // one card per key
-  // the next card that still needs you after index i (then from the top), or -1: nothing does. the cards in front
-  // (the orchestrator's, the opened thread's) are not waited for
-  const scrNext=(feed,i)=>{ const ok=k=>feed[k].state==="open"&&!feed[k].head; for(let k=i+1;k<feed.length;k++) if(ok(k)) return k; for(let k=0;k<i&&k<feed.length;k++) if(ok(k)) return k; return -1; };
+      tag, author:m&&!broke&&!base.orch?answerBy(t,m):"", title:head, sub, lines, warn, code:"", fullId:m&&!broke?m.id:null, full:m&&!broke?stripSummary(m.answer)||m.answer:"", fullHead:m&&!broke?m.title||"":"", acts:out}; }
+  // The caller supplies the table's grouped, unfolded rows. An explicit link
+  // outside the tab gets its own card without displacing any visible row.
+  function scrFeed(list,done,pin,tab="need"){
+    list.forEach(t=>{ if(snoozed(t)) scrSnoozedAway.delete(t.id); });
+    const rows=list.filter(t=>isOrch(t)||(tab==="need"?scrNeeds(t):!scrSnoozedAway.has(t.id)));
+    if(pin&&!rows.some(t=>t.id===pin.id)) rows.push(pin);
+    const cards=rows.map(t=>{
+      const s=scrOf(t), choice=done.get(s.key);
+      const head=isOrch(t)||t===pin&&!list.includes(t);
+      return choice?{...choice,head,state:"answered"}:{...s,head,state:"open"}; });
+    const keys=new Set(cards.map(s=>s.key));
+    for(const key of done.keys()) if(!keys.has(key)) done.delete(key);
+    return cards; }
+  // Capture the following thread IDs before a request can change the table.
+  const scrNext=(feed,i)=>feed.slice(i+1).filter(s=>s.state==="open"&&!s.head).map(s=>s.tid);
   // a card's content; its text box is drawn once beside it and kept, so live updates never wipe what you type
   // your own messages to a card's thread that wait or run: said on the thread's newest card, outside its gray, so a
   // message you sent is never shown nowhere (13 Dec: sent from the deck while the thread ran, it was on no card at all)
-  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
+  const scrMineSt=m=>m.state==="queued"?"waits for the current run":m.state==="merged"?"merged into the running request":m.state==="intake"?"a second run is answering it now":m.state==="running"?"running now":m.state==="steering"?"passing it into the running turn…":"sent into the running turn · waiting for its reply";
   // what still waits for an answer: queued, taken by the intake run, running, being steered in. a message steered into a
   // run that gave no reply counts only while that run goes (or within the last 5 minutes): an old one whose run is long over has no answer
   // coming (13 Dec: seven such messages, days old, stood on their threads' cards for good)
-  const scrMine=tid=>{ const t=S.threads[tid]||{}; return S.messages.filter(m=>m.thread===tid&&!m.from_agent&&!m.by_orch&&!m.review&&!m.compact
-    &&(m.state==="queued"||m.state==="running"||m.state==="intake"||m.state==="steering"||(m.state==="steered"&&!m.reply&&!m.noReply&&(t.run==="running"||Date.now()-(Date.parse(m.steeredAt||m.at)||0)<300000)
+  const scrMine=tid=>{ const t=S.threads[tid]||{}; return S.messages.filter(m=>m.thread===tid&&m.principal==="user"&&!m.review&&!m.compact
+    &&(m.state==="queued"||m.state==="running"||m.state==="intake"||m.state==="steering"
+      ||(m.state==="merged"&&m.mergedInto&&S.messages.some(x=>x.id===m.mergedInto&&["queued","running","intake","steering"].includes(x.state)))
+      ||(m.state==="steered"&&!m.reply&&!m.noReply&&(t.run==="running"||Date.now()-(Date.parse(m.steeredAt||m.at)||0)<300000)
       &&!S.messages.some(x=>x!==m&&x.thread===tid&&x.answer&&(x.answeredAt||"")>(m.steeredAt||m.at||""))))); };
   // under the answer, set off from it: a box of its own that says these wait, so they never read as part of the answer
-  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">you · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
-  function scrHtml(s,i,n,err,icons,open,mine){
-    const off=s.state!=="open", sent=s.state==="answered", pick=sent?s.chosen:-2;
-    const btns=s.acts.map((a,k)=>`<button class="scr-b${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}${a.grants&&a.grants.length?` <span class="grants">· ${esc(a.grants.join(", "))}</span>`:""}</button>`).join("");
+  const scrMineHtml=ms=>ms.length?`<div class="scr-mine" role="status"><div class="scr-mine-h">${ms.length>1?"your "+ms.length+" messages wait":"your message waits"} for an answer</div>${ms.map(m=>`<p><span class="scr-mine-who">${esc(sender(m))} · ${esc(hm(m.at))}</span> ${esc(clip(String(m.text||"").replace(/\s+/g," "),90))} <span class="scr-mine-st">· ${esc(scrMineSt(m))}</span></p>`).join("")}</div>`:"";
+  function scrButtons(s){
+    const off=s.state!=="open", pick=s.state==="answered"?s.chosen:-2, keys=typeof OPT_KEYS!=="undefined"?OPT_KEYS:["A","S","D","Y/Z","X","C"];
+    let slot=0;
+    return s.acts.map((a,k)=>{
+      const bind=!off&&s.kind!=="perm"&&!a.local&&!a.quiet&&slot<keys.length, idx=bind?slot++:-1, hint=idx>=0&&!a.off?keys[idx]:"";
+      return `<button class="scr-b${a.accept?" accept-button":""}${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${idx>=0?` data-kbd-idx="${idx}" data-kbd="${esc(keys[idx])}"`:""}${(off&&!a.local)||a.off?" disabled":""}>${hint?`<kbd class="kbd-hint" aria-hidden="true">${esc(hint)}</kbd>`:""}${pick===k?"✓ ":""}${esc(a.label)}${a.grants&&a.grants.length?` <span class="grants">· ${esc(a.grants.join(", "))}</span>`:""}</button>`;
+    }).join("");
+  }
+  function scrHtml(s,i,n,err,icons,open,mine,histOpen){
+    const sent=s.state==="answered", pick=sent?s.chosen:-2;
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
-    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
-      +`<div class="scr-scroll"><h2 class="scr-h">${esc(s.title)}</h2>`
+    return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${s.author?esc(s.author)+" · ":""}${esc(s.tag)}</span>`:""}</div>`
+      +`<div class="scr-scroll" data-tid="${esc(s.tid)}"><h2 class="scr-h">${esc(s.title)}</h2>`
       +(s.sub?`<p class="scr-sub">${inl(s.sub)}</p>`:"")
-      +(s.lines.length?`<div class="scr-body">${s.lines.map(x=>`<p>${inl(x)}</p>`).join("")}</div>`:"")
+      +(s.lines.length?`<div class="scr-body">${mdb(s.lines.join("\n"))}</div>`:"")
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
       +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
+      // earlier messages on a card: omit internal decision-engine/orchestrator/board coordination prompts
+      +(()=>{ const hist=threadMsgs(s.tid), hk="scr-hist:"+s.tid;
+        const hidePrompt=m=>!s.orch&&(!!m.by_orch||!!boardSent(m)||(!!m.from_agent&&(m.decider==="orchestrator"||m.decider==="intake")));
+        const items=hist.slice().reverse().map(m=>{
+          const showQ=m.text&&!hidePrompt(m), showA=m.answer&&m.id!==s.fullId, showR=!!m.reply;
+          if(!showQ&&!showA&&!showR) return "";
+          return `<div class="message" data-history-id="${esc(m.id)}">${showQ?`<div class="user"><span class="who">${esc(sender(m))} · ${esc(hm(m.at))}</span>${mdb(m.text)}</div>`:""}${showA?`<span class="who">${esc(answerBy(S.threads[s.tid],m))}</span>${mdb(m.answer)}`:""}${showR?`<span class="who">${esc(answerBy(S.threads[s.tid],m))}</span>${mdb(m.reply)}`:""}</div>`;
+        }).filter(Boolean);
+        if(!items.length) return "";
+        return `<details class="scr-earlier" data-full="${esc(hk)}"${histOpen?" open":""}><summary>earlier messages (${items.length})</summary>`
+          +`<div class="scr-history" data-history="${esc(s.tid)}">${items.join("")}</div></details>`; })()
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
-      +scrMineHtml(mine||[])
-      +(btns?`<div class="scr-acts">${btns}</div>`:""); }
-  // past the last card the deck ends: no card says so, the panel drops back to the orchestrator's chat (13 Dec: "it
-  // should just go back to the orchestrator"). the space behind the last card is only where a swipe lands on its way
-  // there; while the board is still loading it says so instead
-  const scrEndHtml=loaded=>`<div class="scr-end"><p>${loaded?"orchestrator →":"loading…"}</p></div>`;
+      +scrMineHtml(mine||[]); }
   let view="screens", scrList=[], scrTimer=null, scrScrollAt=0, scrFresh=true, scrPin=null;
-  const scrDone=new Map(), scrSeen=new Map(), scrErr=new Map();
+  const scrDone=new Map(), scrPending=new Set(), scrFollowing=new Map();
   // the panel opens as the deck: the orchestrator's panel is where every thread that waits for you shows. the chat
   // only when you chose it
   try{ if(localStorage.getItem(VIEW_KEY)==="chat") view="chat"; }catch(e){}
@@ -1607,11 +2103,13 @@
     feed.addEventListener("touchstart",()=>{ scrTouch=true; },{passive:true});
     ["touchend","touchcancel"].forEach(ev=>feed.addEventListener(ev,()=>{ scrTouch=false; setTimeout(scrAlign,400); },{passive:true}));
     setInterval(()=>scrAlign(),1000); }   // whatever else moved it is put back within a second, while nothing is being swiped
-  // the text box under the cards writes to the thread of the card in view; the end card keeps the last one
-  function scrFollow(i){ if(view!=="screens") return; const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ sel=s.tid; markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
-  function scrGo(i,smooth){ if(dataAt&&i>=scrList.length) return scrDrop();   // past the last card
+  // the text box under the cards writes to the thread of the card in view
+  function scrTop(i){ const c=$("scr-feed").children[i]?.firstElementChild;
+    if(c){ scrReadAt.delete(c); c.querySelector(".scr-scroll").scrollTop=0; } }
+  function scrFollow(i){ if(view!=="screens") return; const s=scrList[i]; if(s&&s.tid!==sel&&S.threads[s.tid]){ scrTop(i); sel=s.tid; history.replaceState(null,"","#"+sel); markSel(); renderPanel(); } }   // the table redraws no row (markSel); the panel swaps the draft: what is typed goes to this thread
+  function scrGo(i,smooth){ i=Math.max(0,Math.min(scrList.length-1,i));
     const f=$("scr-feed"), el=f&&f.children[Math.max(0,Math.min(f.children.length-1,i))]; if(!el) return;
-    scrFollow(Math.max(0,Math.min(f.children.length-1,i)));
+    scrFollow(i); scrActions(i);
     f.scrollTo({left:el.offsetLeft,behavior:smooth&&!matchMedia("(prefers-reduced-motion:reduce)").matches?"smooth":"auto"}); }
   // the card a fresh look starts at: the open thread's (its open request first), else the first
   const scrStart=(feed,tid)=>{ let i=feed.findIndex(s=>s.tid===tid&&s.state==="open"); if(i<0) i=feed.findIndex(s=>s.tid===tid); return Math.max(0,i); };
@@ -1623,92 +2121,105 @@
   function scrKeepPlace(c){ const sc=c.querySelector(".scr-scroll"), top=scrReadAt.get(c)||0; if(sc&&top) sc.scrollTop=top; }
   function scrRender(force){
     const box=$("screens"), feed=$("scr-feed"); if(!box||!feed) return;
-    const on=view==="screens"; box.hidden=!on; document.body.classList.toggle("in-screens",on);
+    const on=view==="screens"; box.hidden=!on; $("scr-actions").hidden=!on; document.body.classList.toggle("in-screens",on);
     // the panel's own key: an icon, always called "screens"; pressed while the screens show
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
+    for(const id of scrSnoozedAway) if(snoozed(S.threads[id])) scrSnoozedAway.delete(id);
     if(!on) return;
-    if(!force&&!scrFresh&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
-    const anchor=feed.children[scrIndex()], aKey=anchor&&anchor.dataset.key, aOff=anchor?feed.scrollLeft-anchor.offsetLeft:0;
-    // the threads as they are now, never the table's list from its last redraw: with that, a message that came in the
-    // same update met its thread still needing you, and the deck drew one more card that stayed gray (13 Dec)
-    // a card that is answered, snoozed or otherwise closed leaves the deck as soon as you are not looking at it
-    scrList=scrFeed(Object.values(S.threads).filter(t=>t&&t.id),scrDone,scrSeen,aKey,scrPin&&S.threads[scrPin]).filter(s=>s.state==="open"||s.key===aKey);
-    const open=scrList.filter(s=>s.state==="open"&&!s.head).length, n=scrList.length;
-    const mineOn=new Set();   // your waiting or running messages go on the first (newest) card of their thread only
-    const want=scrList.map((s,i)=>{ const mine=mineOn.has(s.tid)?[]:(mineOn.add(s.tid),scrMine(s.tid));
-      return {key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key),mine)}; });
-    want.push({key:"", cls:"scr end", html:scrEndHtml(!!dataAt)});
+    if(!force&&!scrFresh&&scrTouch&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
+    const at=scrIndex(), anchor=scrList[at], aKey=anchor?.key;
+    const following=scrFollowing.get(anchor?.tid)||scrNext(scrList,at);
+    // Use current state even when a history response precedes the next table redraw.
+    const rows=groupRows(visibleThreads()).filter(t=>t.id).map(t=>S.threads[t.id]).filter(Boolean);
+    if(!scrFresh&&scrPin&&(scrPin!==sel||scrList.some(s=>s.tid===scrPin&&!s.head))) scrPin=null;
+    const pin=scrPin&&S.threads[scrPin];
+    scrList=scrFeed(rows,scrDone,pin,filter);
+    // Reload must not turn a dismissed card back into an explicit selection.
+    if(!scrFresh&&location.hash==="#"+sel&&!scrList.some(s=>s.tid===sel&&s.state==="open"))
+      history.replaceState(null,"",location.pathname+location.search);
+    const n=scrList.length;
+    const want=scrList.map((s,i)=>{ const mine=scrMine(s.tid);
+      return {key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,"","",openFull.has("scr:"+s.key),mine,openFull.has("scr-hist:"+s.tid))}; });
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
       if(el) have.delete(w.key);
       else { el=document.createElement("section"); el.dataset.key=w.key; el.innerHTML=`<div class="scr-c"></div>`; }
       if(el.className!==w.cls) el.className=w.cls;
       const c=el.firstElementChild; if(c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
+      fileHydrate(c);
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
     if(scrFresh&&scrPin&&!S.threads[scrPin]) return;   // the create response can arrive before its SSE update
-    if(dataAt&&!n) return scrDrop();   // no cards at all: straight to the orchestrator
-    if(scrFresh&&dataAt){ scrFresh=false; scrGo(scrStart(scrList,sel),false); }   // scrGo also points the text box at that card's thread
-    else if(aKey!=null){ const a=[...feed.children].find(x=>x.dataset.key===aKey), keep=(scrTouch||Date.now()-scrScrollAt<500)?aOff:0;   // a leftover offset is never carried over
-      if(a&&Math.abs(feed.scrollLeft-(a.offsetLeft+keep))>1) feed.scrollLeft=a.offsetLeft+keep; }
-    scrPos(); scrAlign(); }
-  // where you are in the deck, and how many cards still need you (matching the "needs you" tab; snoozed shown separately)
-  const scrPosText=(i,n,open,snz)=>!n?"":Math.min(i+1,n)+" / "+n+(open==null?"":" · "+(open?open+" need"+(open===1?"s":"")+" you":"none needs you")+(snz?` (+${snz} snoozed)`:""));
-  function scrPos(){ const el=$("scr-pos"); if(el){ const open=scrList.filter(s=>s.state==="open"&&!s.head&&!s.zz).length, snz=scrList.filter(s=>s.state==="open"&&!s.head&&!!s.zz).length; el.textContent=scrPosText(scrIndex(),scrList.length,open,snz); } }
-  // a choice (k: a button, -1: your own words): gray the card out at once, move on, then send it. a refused send
-  // opens the card again and says why, on the card and in the panel's line
-  // stay: words written in the text box. the card stays in view with what you sent on it (past the last card the
-  // deck goes back to the orchestrator's chat, where your message to this thread would show nowhere)
-  function scrMark(s,k,text,stay){ const key=s.key;
-    scrErr.delete(key); scrDone.set(key,{...s,chosen:k,said:k<0?text:""});
-    if(s.head&&!s.orch&&scrPin===s.tid) scrPin=null;   // the opened thread's card leaves once you answered it
-    scrRender(true);
-    if(stay) return;
-    setTimeout(()=>{ const at=scrList.findIndex(x=>x.key===key), i=scrNext(scrList,at); if(at>=0&&scrIndex()===at) scrGo(i<0?scrList.length:i,true); setTimeout(()=>scrRender(true),600); },450); }
-  // a thread left the deck's needs-you list on your word (snoozed, or a message sent): move off its closed card, then
-  // drop it. soft: only when there is a next card to go to (past the last card the deck ends in the orchestrator's chat,
-  // where a message to this thread would show nowhere, so that card stays in view with what you sent)
-  function scrLeave(tid,soft){ setTimeout(()=>{ const at=scrList.findIndex(x=>x.tid===tid&&x.state!=="open"&&!x.head), i=scrNext(scrList,at);
-    if(at<0||(soft&&i<0)) return;
-    if(scrIndex()===at) scrGo(i<0?scrList.length:i,true);
-    let tries=0; const t=setInterval(()=>{ if(scrIndex()!==at||++tries>20){ clearInterval(t); scrRender(true); } },100); },450); }
+    if(scrFresh&&dataAt){ scrFresh=false; const i=scrStart(scrList,sel); scrTop(i); scrGo(i,false); }   // scrGo also points the text box at that card's thread
+    else if(anchor&&scrList.length){
+      let i=scrList.findIndex(s=>s.key===aKey);
+      if(i<0) i=scrList.findIndex(s=>s.tid===anchor.tid);
+      if(i<0) i=scrSuccessor(following);
+      // A reordered deck can snap to a different element while nodes move.
+      // Settle on the old thread, even when its newest message changed its key.
+      scrGo(i<0?Math.min(at,scrList.length-1):i,false);
+    }
+    scrActions(scrIndex()); scrAlign(); }
+  // The active card's actions stay outside the horizontally scrolling feed.
+  function scrActions(i){ const dock=$("scr-actions"), s=scrList[i]; if(!dock) return;
+    const html=s?scrButtons(scrPending.has(s.key)?{...s,state:"pending"}:s):"";
+    dock.dataset.key=s?s.key:"";
+    if(dock._h!==html){ dock.innerHTML=html; dock._h=html; } }
+  function scrSuccessor(ids){
+    const positions=new Map(scrList.map((s,i)=>[s.tid,i]));
+    for(const id of ids){ const i=positions.get(id); if(i!=null&&scrList[i].state==="open") return i; }
+    return -1; }
+  // Navigation belongs to the successful action. A later selection wins, and
+  // neither a delayed response nor an SSE reorder can redirect it by index.
+  async function scrPost(tid,path,body,wait){
+    const at=scrIndex(), active=view==="screens"&&scrList[at]?.tid===tid;
+    const following=active?scrNext(scrList,at):[];
+    if(active) scrFollowing.set(tid,following);
+    let result;
+    try{ result=await post(path,body,wait); }
+    finally{ if(scrFollowing.get(tid)===following) scrFollowing.delete(tid); }
+    if(active&&view==="screens"&&scrList[scrIndex()]?.tid===tid){
+      const i=scrSuccessor(following);
+      if(i>=0) scrGo(i,false);
+    }
+    return result; }
+  function scrMark(s,k,text){
+    scrDone.set(s.key,{...s,chosen:k,said:k<0?text:""});
+    if(scrPin===s.tid) scrPin=null;
+    scrRender(true); }
   // words written in the panel's own text box answer the open request of that thread, as a card's own-words answer did
-  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text,true); }
+  function scrWritten(tid,text){ if(view!=="screens") return; const s=scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="open")||scrList.find(x=>x.tid===tid&&x.kind==="ask"&&x.state==="gone"&&!x.head); if(s) scrMark(s,-1,text); }
   async function scrSend(key,k,text){
     const s=scrList.find(x=>x.key===key); if(!s) return false;
-    const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you"}}; if(!a||a.off) return false;
-    if(a.local==="chat"){ scrOpen(s.tid); return true; }
+    const a=k>=0 ? s.acts[k] : {path:"/api/send",body:{thread:s.tid,text,by:"you",via:"typed"}}; if(!a||a.off) return false;
+    if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
     if(s.state!=="open") return false;
-    scrMark(s,k,text);
-    try{ await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
-    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
+    if(scrPending.has(key)) return false;
+    scrPending.add(key); scrActions(scrIndex());
+    try{ const j=await scrPost(s.tid,a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); applySent(s.tid,j); render(); return true; }
+    catch(err){ const why=err instanceof TypeError?"no board connection":err.message; status(s.tid+": not sent: "+why,true); return false; }
+    finally{ scrPending.delete(key); scrActions(scrIndex()); } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
     else { scrRender(true); convSel=null; renderPanel(); } }   // back in the chat: it opens at the latest answer
-  // the deck ended: the orchestrator's chat, its text box ready (on a touch screen the keyboard is not pushed up: the
-  // panel shows, the box is one tap away)
-  function scrDrop(){ if(view!=="screens") return; if(S.threads.ORCH) sel="ORCH"; setView("chat"); render();
-    const m=$("msg"); if(m&&!m.disabled&&!matchMedia("(pointer:coarse)").matches) m.focus({preventScroll:true});
-    const p=document.querySelector(".panel"); if(p&&p.getBoundingClientRect().top<0) p.scrollIntoView({block:"start"}); }
-  // a card's thread, in the chat
-  function scrOpen(tid){ if(!S.threads[tid]) return; sel=tid; setView("chat"); render(); }
-  // a thread picked in the table while the panel shows cards: its card
-  function scrPick(tid){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; scrRender(true); }
-  // left and right: one card (right on the last: the orchestrator's chat); home and end: the first and the last card;
+  // left and right: one card, clamped to the deck; home and end: the first and the last card;
   // enter: the preselected button
-  function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; const i=scrIndex();
-    if(key==="Home") return scrGo(0,true); if(key==="End") return scrGo(scrList.length-1,true);
-    if(key==="Enter"){ const b=f.children[i]&&f.children[i].querySelector('.scr-b[aria-current="true"]:not(:disabled)'); if(b) b.click(); return; }
-    scrGo(i+d,false); }   // a step lands at once: no run-out to wait for (13 Dec: switching between cards felt slow)
+  function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; scrActions(scrIndex());
+    if(key==="Home") return scrGo(0,false); if(key==="End") return scrGo(scrList.length-1,false);
+    if(key==="Enter"){ const b=$("scr-actions").querySelector('.scr-b[aria-current="true"]:not(:disabled)'); if(b) b.click(); return; }
+    scrGo(scrIndex()+d,false); }   // a step lands at once: no run-out to wait for (13 Dec: switching between cards felt slow)
   { const box=$("screens"), feed=$("scr-feed");
     if(box&&feed){
       // the card in view after a swipe is the open thread: the table marks its row
       let settle=null;
       // scrolling inside a card counts as reading: its place is kept, and updates wait until you stop for a moment
       feed.addEventListener("scroll",e=>{ const sc=e.target!==feed&&e.target.closest&&e.target.closest(".scr-scroll"); if(!sc) return;
-        scrScrollAt=Date.now(); const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
-      feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrPos(); clearTimeout(settle);
-        settle=setTimeout(()=>{ if(view!=="screens") return; const i=scrIndex(); if(dataAt&&i>=scrList.length) scrDrop(); else { scrFollow(i); scrAlign(); } },250); },{passive:true});
+        scrScrollAt=Date.now();
+        const h=sc.querySelector("[data-history]");
+        if(h&&h.closest("details[open]")&&sc.scrollTop+sc.clientHeight>=sc.scrollHeight-100) loadOlder(h.dataset.history);
+        const c=sc.closest(".scr-c"); if(c) scrReadAt.set(c,sc.scrollTop); },{passive:true,capture:true});
+      feed.addEventListener("scroll",()=>{ scrScrollAt=Date.now(); scrActions(scrIndex()); clearTimeout(settle);
+        settle=setTimeout(()=>{ if(view!=="screens") return; const i=scrIndex(); scrFollow(i); scrActions(i); scrAlign(); },250); },{passive:true});
       scrWatch(feed);
       // the mouse wheel or a trackpad over the deck: one turn (one swipe, with its run-out) moves one card; a card
       // whose text is longer than the panel scrolls inside itself first
@@ -1717,11 +2228,10 @@
         const in_=!dx&&e.target.closest&&e.target.closest(".scr-scroll");
         if(in_&&(v>0 ? in_.scrollTop+in_.clientHeight<in_.scrollHeight-2 : in_.scrollTop>2)) return;
         e.preventDefault(); const now=Date.now(), quiet=now-wheelAt>450; wheelAt=now;
-        if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),true); },{passive:false});
-      box.addEventListener("click",e=>{
-        const st=e.target.closest("[data-scr-step]"); if(st){ scrGo(scrIndex()+(+st.dataset.scrStep),false); return; }
-        const b=e.target.closest("[data-scr-act]"); if(b){ scrSend(b.closest("section").dataset.key,+b.dataset.scrAct); return; }
-        const o=e.target.closest("[data-scr-open]"); if(o) scrOpen(o.dataset.scrOpen); });
+        if(quiet&&Math.abs(v)>=4) scrGo(scrIndex()+(v>0?1:-1),false); },{passive:false});
+      document.addEventListener("click",e=>{
+        const b=e.target.closest("[data-scr-act]"); if(b){ scrSend($("scr-actions").dataset.key,+b.dataset.scrAct); return; }
+        const o=e.target.closest("[data-scr-open]"); if(o&&S.threads[o.dataset.scrOpen]) selectThread(o.dataset.scrOpen); });
     }
     document.addEventListener("click",e=>{ const v=e.target.closest("[data-view]"); if(v){ e.preventDefault(); setView(v.dataset.view); } });
     document.addEventListener("keydown",e=>{ if(view!=="screens"||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey) return;
@@ -1729,11 +2239,25 @@
       if(e.key==="Enter"&&e.target!==$("scr-feed")) return;   // enter on a button is that button
       const d={ArrowRight:1,PageDown:1,l:1,ArrowLeft:-1,PageUp:-1,h:-1}[e.key]||0; if(!d&&!["Home","End","Enter"].includes(e.key)) return;
       e.preventDefault(); scrStep(d,e.key); });
+    function triageShortcutButton(idx){
+      if(idx<0) return null;
+      if(view==="screens"){ scrActions(scrIndex()); return $("scr-actions")?.querySelector(`.scr-b[data-kbd-idx="${idx}"]:not(:disabled)`)||null; }
+      return $("conv")?.querySelector(`#quick .button[data-kbd-idx="${idx}"]:not(:disabled)`)||null;
+    }
+    document.addEventListener("keydown",e=>{
+      if(e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey||e.isComposing||e.repeat) return;
+      if(isTypingTarget(e.target)||isTypingTarget(document.activeElement)) return;
+      if(ctx||snoozeOpen||(document.querySelector&&document.querySelector("dialog[open]"))) return;
+      const bm=$("board-menu"); if(bm&&!bm.hidden) return;
+      const idx=optKeyIndex(e.key); if(idx<0) return;
+      const btn=triageShortcutButton(idx); if(!btn) return;
+      e.preventDefault(); btn.click();
+    });
     scrRender(true); }
 
   // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
   // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
-  const CUT=".scr-name,.scr-full>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.scr-h,.scr-sub";
+  const CUT=".scr-name,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.scr-h,.scr-sub";
   function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
     if(el.title&&!el.dataset.cutTitle) return;
     const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
@@ -1747,14 +2271,15 @@
   // click still sees the board it was pressed on), or after 3 s when the release never reaches the page
   // updates carry only what changed (board/payload.py), so none may be dropped: every update that came in while the
   // button was down lands, in order, after the click
-  let pressed=false, heldEvs=[], heldTimer=null;
   function holdWhilePressed(ev,land){ if(!pressed) return land(ev); heldEvs.push(ev);
     if(!heldTimer) heldTimer=setTimeout(()=>{ pressed=false; letGo(land); },3000); }
-  function letGo(land){ clearTimeout(heldTimer); heldTimer=null; const evs=heldEvs; heldEvs=[]; evs.forEach(ev=>land(ev)); }
+  function letGo(land){ clearTimeout(heldTimer); heldTimer=null; const evs=heldEvs; heldEvs=[]; evs.forEach(ev=>land(ev));
+    if(convPending&&!ctx&&!selInConv()) renderPanel(); }
   function pressGuard(land){
-    document.addEventListener("pointerdown",()=>{ pressed=true; },true);
-    const up=()=>{ if(!pressed) return; pressed=false; setTimeout(()=>{ if(!pressed) letGo(land); },0); };   // after the click
-    ["pointerup","pointercancel"].forEach(x=>document.addEventListener(x,up,true)); window.addEventListener("blur",up); }
+    document.addEventListener("pointerdown",()=>{ pressed=true; clearTimeout(heldTimer); heldTimer=setTimeout(()=>{ pressed=false; letGo(land); },3000); },true);
+    const up=e=>{ if(!pressed) return; pressed=false; setTimeout(()=>{ if(!pressed) letGo(land); },e&&e.pointerType==="touch"?50:0); };   // after the click
+    ["pointerup","pointercancel"].forEach(x=>document.addEventListener(x,up,true)); window.addEventListener("blur",up);
+    document.addEventListener("click",()=>{ if(!pressed&&(heldEvs.length||convPending)) setTimeout(()=>{ if(!pressed) letGo(land); },0); },true); }
 
   // a live update (board/payload.py, Feed) applied to the page's state: the whole page state ({full:true}), or only
   // what changed: threads set or gone, messages and permissions set (by id) and, when entries went or moved, their order
@@ -1787,7 +2312,7 @@
       const first=!dataAt;
       if(d.full){ loadingOlder.clear(); olderAutoTried.clear(); for(const id of Object.keys(fetched)) delete fetched[id]; }
       S=applyPush(S,d); dataAt=Date.now();
-      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; history.replaceState(null,"",location.pathname); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
+      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first) render(); else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;
@@ -1802,7 +2327,7 @@
   // ---- stats: threads per day, their size, the decisions that reached the user, and agent runs (GET /api/stats). read-only. it takes the
   // table's place until a tab is clicked or "stats" is clicked again
   const DASH_DIMS=[["engine","agent"],["model","model"],["effort","effort"],["repo","repository"],["where","local / cloud"],["kind","kind"]];
-  const DASH_COLORS=["#3b5948","#ad5c3a","#8aa07a","#c9a54a","#5a7d9a","#8f6f9e","#b98a6e","#74776d"];
+  const DASH_COLORS=["var(--chart-1,#3b5948)","var(--chart-2,#ad5c3a)","var(--chart-3,#8aa07a)","var(--chart-4,#c9a54a)","var(--chart-5,#5a7d9a)","var(--chart-6,#8f6f9e)","var(--chart-7,#b98a6e)","var(--chart-8,#74776d)"];
   const DASH_MAX=7;   // more values than this stack as "other"
   function dashUrl(q){ const p=new URLSearchParams({period:q.period,by:q.by}); for(const [k,v] of Object.entries(q.f||{})) if(v) p.append(k,v); return "/api/stats?"+p.toString(); }
   function dashSeries(d){ const s=d.series||[]; if(s.length<=DASH_MAX) return s;
@@ -1855,8 +2380,69 @@ ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.revi
 ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")||"no account ran out")}
 </div>
 <div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
+  function usageHtml(d){ return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span>${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":"Tokens unknown"} · ${(r.spend_runs||r.measured_calls)?"$"+Number(r.estimated_spend).toFixed(2)+" estimated":"Spend unknown"}</span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured${r.measured_calls?` · ${r.measured_calls} paid helper calls measured`:""}</small></div>`).join("")}</article>`; }
+  function quietScorecard(d,q,per,filt){
+    const c=d.scorecard, now=c.current, metrics=now.metrics, ref=c.reference?.metrics||{};
+    const date=t=>new Date(t*1000).toISOString().slice(0,16).replace("T"," ");
+    const num=x=>x==null?"—":Number(x).toLocaleString("en",{maximumFractionDigits:2});
+    const fmt=(v,u)=>v==null?"—":u==="fraction"?num(100*v)+"%":u==="USD"?(v<0?"-$":"$")+Math.abs(v).toFixed(2):u==="ms"&&Math.abs(v)>=60000?num(v/60000)+" min":num(v)+" "+u;
+    const duration=v=>v==null?"—":num(v/60)+" min";
+    const labels={costPerCleanMergedPR:"Cost per clean merged PR",firstPassGreenRate:"First-pass green",decisionsPerThread:"Decisions per thread",reworkShare:"Rework share",
+      mutationKillRate:"Mutation kill rate",realVsMockTestRatio:"Real-boundary tests",reviewMustFixCatchRate:"Reviews finding must-fix issues",uiScopeCreepRejectionRate:"UI scope rejections",visualRegressionFailRate:"Visual regressions",coldLoadMs:"Cold load · p50",ssePayloadKB:"SSE payload · mean",statsLatencyMs:"Warm Stats · p50",
+      ciRedMinutes:"CI red time",revertOrHotfix24hRate:"Revert or hotfix · 24h",escapedDefectRate:"Escaped defects · 7 days",dispatchWaitMs:"Dispatch wait",creationToFirstPRMs:"Creation → first PR",prToMergeMs:"First PR → merge",creationToAcceptedDoneMs:"Creation → accepted done",acceptanceLagMs:"Ready → acceptance",mergeToAcceptanceMs:"Merge → acceptance",firstGreenMs:"First PR → green",reviewTurnaroundMs:"Board review turnaround",reviewExecutionMs:"Board review execution",githubReviewMs:"GitHub review turnaround",githubReviewExecutionMs:"GitHub review execution",reworkTimeShare:"Active rework time",activeShare:"Active time",mergedPerDay:"PRs merged",acceptedPerDay:"Threads accepted",mergeGap:"Time between merges",completionShare:"Creation cohort completed"};
+    const definitions=["All allocated API-equivalent work, review and helper costs through merge, including impacted PRs, divided by clean merges after 24 hours.",
+      "First reviewable heads passing every required check on the first completed attempt. Reruns do not replace failures.",
+      "User-facing decisions on active work threads divided by distinct active work threads.",
+      "Active work threads with a must-fix verdict or reopened findings divided by all active work threads."];
+    const keys=Object.keys(labels);
+    const delta=k=>{const a=metrics[k],b=ref[k]; if(!c.comparable) return "Not comparable";
+      if(a?.value==null||b?.value==null||a.status!=="measured"||b.status!=="measured") return a?.value==null?"Not measured":"No comparable observation";
+      const v=a.value-b.value;
+      return (v>0?"+":"")+(a.unit==="fraction"?num(v*100)+" pp":fmt(v,a.unit))+" vs "+(q.baseline?"baseline":"previous");};
+    const extras={p90:"p90",p95:"p95",pending:"pending",censored:"censored",closed:"closed",verifiedFixed:"verified fixes",knownUSD:"known USD",unassignedWeight:"unassigned weight"};
+    const detail=m=>m?`<p>${esc(m.sourceVersion)} · ${esc(m.status)} · n = ${num(m.samples)}${m.denominator!=null?` · ${num(m.numerator)} / ${num(m.denominator)}`:""} · missing ${num(m.coverage.missing)}
+      ${Object.keys(extras).filter(x=>m[x]!=null).map(x=>` · ${extras[x]} ${x.startsWith("p9")?fmt(m[x],m.unit):x==="knownUSD"?fmt(m[x],"USD"):num(m[x])}` ).join("")}
+      ${Object.entries(m.excluded||{}).map(([k,v])=>` · excluded ${esc(k)} ${num(v)}`).join("")}
+      ${m.observedAt?" · observed "+date(m.observedAt)+" UTC":""}
+      ${m.daily?"<br>Daily UTC counts · "+Object.values(m.daily).map(num).join(" / "):""}
+      <br>${date(m.from)} – ${date(m.to)} UTC · ${esc(m.generationScope.map(x=>x.slice(0,8)).join(", ")||"generation unknown")}</p>`:"";
+    const section=(id,title,html)=>`<details data-evidence="${id}"${q.open?.[id]?" open":""}><summary>${title}</summary>${html}</details>`;
+    const table=(headers,rows)=>`<div class="sc-scroll"><table><thead><tr>${headers.map(x=>`<th>${x}</th>` ).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>`<td>${x}</td>` ).join("")}</tr>` ).join("")}</tbody></table></div>`;
+    const group=(list,source=metrics,base=ref)=>table(["Measure","Current","Reference","Change"],list.map(k=>{
+      const a=source[k], b=base[k]; return [section((source===metrics?"row":"reopen")+k,labels[k],detail(a)+detail(b)),fmt(a.value,a.unit),fmt(b?.value,a.unit),source===metrics?delta(k):"—"]; }));
+    const cards=keys.slice(0,4).map((k,i)=>section(k,`<span>${labels[k]}</span><strong>${fmt(metrics[k].value,metrics[k].unit)}</strong><small>${delta(k)}</small>`,`<p>${definitions[i]}</p>${detail(metrics[k])}${detail(ref[k])}`)).join("");
+    const tokens=c.tokens.map(t=>`<h4>${t.label} · ${num(t.totals.tokens)} tokens</h4>
+        <p>${t.runsWithoutFigures} runs without figures · ${t.helpersWithoutFigures} helpers without matched figures</p>`
+        +table(["Engine / model","Input","Writes","Output","Reads","API USD"],[...t.rows,...t.helpers,{...t.totals,engine:"Total"}].map(r=>[esc([r.kind,r.engine,r.model].filter(Boolean).join(" · ")),num(r.new),num(r.cacheWrite),num(r.output),num(r.cacheRead),fmt(r.spend,"USD")]))).join("");
+    const displayName=s=>({ci:"CI",pr:"PR",api:"API",sse:"SSE",usd:"USD",github:"GitHub"}[s]||s);
+    const eta=e=>`<span>${esc(e.status)} · ${duration(e.p50)} / ${duration(e.p90)}</span><br>${esc((e.dimensions||[]).join(" · "))} ${esc(e.tier||"")} · cohort ${num(e.samples)} · ${num(e.events)} endpoints · ${num(e.atRisk)} at risk · ${num(e.censored)} censored · ${num(e.competing)} competing`;
+    const quotaCell=pools=>pools?.map(p=>{
+      const label=esc([p.pool,p.family].filter(Boolean).join(" · "));
+      const rate=p.burn==null?"Unavailable":num(p.burn)+" pp/day";
+      return `<p>${label} · ${rate}<br>${fmt(p.used,"fraction")} used · ${num(p.pace)}% expected · observed ${date(p.observedAt)} UTC`
+        +`<br>Projected exhaustion at observed rate ${p.exhaustion?date(p.exhaustion)+" UTC":"—"} · reset ${date(p.reset)} UTC</p>`;
+    }).join("")||"Unavailable";
+    const quota=table(["Provider","Current",q.baseline?"Baseline":"Previous","Current vs weekly target"],
+      Object.entries(c.quota).map(([name,pools])=>[esc(name),quotaCell(pools),quotaCell(c.reference?.quota?.[name]),
+        pools.map(p=>p.target==null||p.burn==null?"—":`${num(p.burn-p.target)} pp/day vs ${num(p.target)}`).join("<br>")||"—"]));
+    const cycle=group(keys.slice(15))+section("states","Time in state",table(["Primary state","Current","Reference"],Object.keys({...c.reference?.seconds,...now.seconds}).map(k=>[esc(displayName(k)),duration(now.seconds[k]),duration(c.reference?.seconds[k])]))+"<p>Elapsed time summed across threads. Paused, human, upstream, review and CI waits take precedence over running and idle.</p>")
+      +section("reopened","Reopened episodes",group(keys.slice(15,20),now.reopened.metrics,c.reference?.reopened.metrics||{}))
+      +section("wip","Work in progress & estimates",`<p>All open work at ${date(c.asOf)} UTC · experimental remaining p50 / p90, based on the last 60 days. Human acceptance depends on the user.</p>`+table(["Thread","Age","Last progress","To first PR","To accepted done"],c.wip.map(w=>[esc(w.thread)+" · "+esc(displayName(w.phase)),duration(w.age)+" · "+esc(w.bucket),duration(w.stalledAge)+(w.stalledAge>=3600?" · stalled":""),eta(w.eta.pr),eta(w.eta.done)])))
+      +section("calibration","ETA backtests",c.calibration.length?table(["Cohort","Endpoint","Quantile","Observed","Coverage","Mean absolute error"],c.calibration.map(r=>[esc(r.dimensions.join(" · ")),esc(displayName(r.endpoint)),esc(r.quantile),num(r.n),fmt(r.coverage,"fraction"),duration(r.maeSeconds)])):"<p>No eligible historical predictions at the five-minute landmark.</p>")
+      +section("quota","Subscription quota pacing",quota);
+    return `<div class="sc"><div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>
+      <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>
+      <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
+      <div class="sc-grid">${cards}</div>
+      ${section("leading","Leading quality · 9 measures",group([keys[1],...keys.slice(4,12)]))}
+      ${section("delivery","Delivery · 6 measures",group([...keys.slice(12,15),keys[2],keys[3],keys[0]]))}
+      ${section("cycle","Time-based cycle & velocity",cycle)}
+      ${section("tokens","Tokens & generation","<p>All runs · filters do not apply. Cache reads are separate. Spend is API equivalent.</p>"+tokens+now.generations.map(g=>section("gen"+esc(g.gen),esc(g.gen.slice(0,8))+" · "+g.runs+" runs",`<p>${esc(g.gen)} · ${esc(JSON.stringify(g.details)||"Unknown generation")}</p>`)).join(""))}
+      ${section("method","How the numbers are counted",`<p>UTC windows include the start and exclude the end. Rates use counts. Changes in rates are percentage points. Missing observations are shown as —. Duration rows report p50, with p90 in the evidence. Runtime generations can change with policy or prompts.</p><p>Replies · ${now.via.button||0} button · ${now.via.typed||0} typed. Older messages without provenance are excluded.</p>`)}
+      ${section("filters","Filter work",`<div class="dash-filters">${filt}</div>`)}</div>`; }
+
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
-    const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
+    const per=[["day","24 hours"],["week","7 days"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;
     const filt=DASH_DIMS.map(([k,l])=>{ const opts=(d.options||{})[k]||[], cur=(q.f||{})[k]||"";
       if(cur&&!opts.includes(cur)) opts.push(cur);
@@ -1865,14 +2451,15 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
     const rows=(d.breakdown||[]), maxr=Math.max(1,...rows.map(r=>r.runs));
     const table=rows.length?`<table class="dash-tab"><thead><tr><th>${esc(label(d.by))}</th><th>runs</th><th>threads</th><th>runs per thread</th></tr></thead><tbody>${rows.map(r=>`<tr data-dash-pick="${esc(r.value)}" title="show only ${esc(r.value)}"><td><span class="dash-bar" style="width:${(100*r.runs/maxr).toFixed(1)}%"></span><span class="dash-v">${esc(r.value)}</span></td><td>${r.runs}</td><td>${r.threads}</td><td>${r.threads?(r.runs/r.threads).toFixed(1):"0"}</td></tr>`).join("")}</tbody></table>`:"";
     const note=t.backfilled?`<p class="dash-note">${t.backfilled} of these runs are from before the board kept a run ledger: their times come from the log files, and their model, effort or folder may be the thread's current one.</p>`:"";
-    return `<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
+    const heading=d.scorecard?quietScorecard(d,q,per,filt)+`<details class="sc-runs" data-evidence="runs"${q.open?.runs?" open":""}><summary>Run breakdown & custom comparisons</summary>`:`<div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div></div>
 <p class="dash-note st-how">each number is its average over the 7 days up to now; the period above sets how far back its curve and the runs chart go</p>
-<div class="dash-filters">${filt}</div>
+<div class="dash-filters">${filt}</div>`;
+    return heading+usageHtml(d.usage||{engines:[]})+`
 ${statsHtml(d.metrics)}
 <div id="cmp-body" class="cmp"></div>
 <div class="dash-head st-runs"><div class="st-label">agent runs: ${t.runs||0} in ${t.threads||0} threads, ${t.perThread||0} per thread</div>${by}</div>
 ${t.runs?dashChart(d)+`<div class="dash-legend">${legend}</div>`+table:`<div class="empty"><strong>no agent runs</strong><p>nothing ran in this period${Object.values(q.f||{}).some(Boolean)?" with these filters":""}.</p></div>`}
-${note}`; }
+${note}${d.scorecard?"</details>":""}`; }
   // ---- compare periods (board/periods.py): any span of days, by model and effort, against a recorded baseline
   // (data/baselines). GET /api/stats/period, /api/stats/compare, /api/stats/baselines; POST /api/stats/baseline
   const CMP_ROWS=[["spendPerDay","spend per day","$"],["spendPerThread","spend per work thread","$"],["spendPerFinished","spend per finished thread","$"],
@@ -1929,7 +2516,7 @@ ${note}`; }
     catch(e){ alert("couldn't record the baseline: "+(e.message||e)); }
     cmpLoad(); }
   let dashOn=false, dashSeq=0;
-  const dashQ={period:"week",by:"engine",f:{}};
+  const dashQ={period:"week",by:"engine",f:{},open:{},baseline:""};
   // the page reloads itself when the board's files change (checkPage below): the stats stay open across it, with their
   // period, breakdown and filters (13 Dec: "until I clicked on it once again, it did nothing")
   const DASH_KEY="board-stats";
@@ -1938,10 +2525,17 @@ ${note}`; }
   async function dashLoad(){ const box=$("dash-body"); if(!box) return; const seq=++dashSeq; dashKeep();
     if(!box.firstChild) box.innerHTML=`<div class="empty"><strong>counting the runs</strong><p>the first time, the board reads its older run logs once; that takes a few seconds.</p></div>`;
     box.setAttribute("aria-busy","true");
-    try{ const r=await fetch(dashUrl(dashQ),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
+    try{ const r=await fetch(dashUrl(dashQ)+"&scorecard=1&baseline="+encodeURIComponent(dashQ.baseline),{cache:"no-store"}); const j=await r.json().catch(()=>({}));
       if(seq!==dashSeq) return;
       if(!r.ok) throw new Error(r.status===404?"this board doesn't count runs yet: restart it from the menu":(j.error||"no answer"));
-      box.innerHTML=dashHtml(j,dashQ); cmpLoad(); }
+      if(j.building){
+        if(j.progress?.error) throw new Error(j.progress.error);
+        setTimeout(()=>{if(seq===dashSeq&&dashOn) dashLoad();},700); return;
+      }
+      const focus=document.activeElement, key=["data-dash-period","data-dash-f","data-sc-baseline"].find(k=>focus.hasAttribute(k));
+      box.innerHTML=dashHtml(j,dashQ);
+      if(key) Array.from(box.querySelectorAll("["+key+"]")).find(x=>x.getAttribute(key)===focus.getAttribute(key))?.focus({preventScroll:true});
+      if(dashQ.open.runs||!j.scorecard) cmpLoad(); }
     catch(e){ if(seq===dashSeq) box.innerHTML=`<div class="empty"><strong>couldn't load the numbers</strong><p>${esc(e.message||String(e))}</p></div>`; }
     finally{ if(seq===dashSeq) box.removeAttribute("aria-busy"); } }
   function dashShow(on){ dashOn=!!on; const s=$("dash"), b=$("dash-open"); if(!s) return;
@@ -1954,14 +2548,20 @@ ${note}`; }
     if(b) b.addEventListener("click",()=>dashShow(!dashOn));
     const kept=dashKept();
     if(kept&&kept.on){ const q=kept.q||{};
-      if(["day","week","month"].includes(q.period)) dashQ.period=q.period;
+      dashQ.open=q.open||{}; dashQ.baseline=q.baseline||"";
+      if(["day","week"].includes(q.period)) dashQ.period=q.period;
       if(DASH_DIMS.some(d=>d[0]===q.by)) dashQ.by=q.by;
       for(const [k] of DASH_DIMS) if(q.f&&typeof q.f[k]==="string") dashQ.f[k]=q.f[k];
       dashShow(true); }
-    const tabs=document.querySelector(".tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
-    if(s){ s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
+    const tabs=document.querySelector(".toolbar .tabs"); if(tabs) tabs.addEventListener("click",e=>{ if(dashOn&&e.target.closest(".tab")) dashShow(false); },true);
+    if(s){ s.addEventListener("toggle",e=>{
+        const id=e.target.dataset.evidence; if(!id||!e.target.isConnected) return;
+        dashQ.open[id]=e.target.open; dashKeep(); if(id==="runs"&&e.target.open) cmpLoad();
+      },true);
+      s.addEventListener("click",e=>{ if(e.target.closest("[data-cmp-record]")){ cmpRecord(); return; } const p=e.target.closest("[data-dash-period]"); if(p){ dashQ.period=p.dataset.dashPeriod; dashLoad(); return; }
         const r=e.target.closest("[data-dash-pick]"); if(r){ dashQ.f[dashQ.by]=r.dataset.dashPick; dashLoad(); } });
       s.addEventListener("change",e=>{ const c=e.target.closest("[data-cmp]"); if(c){ if(c.dataset.cmp==="baseline"||c.value) cmpQ[c.dataset.cmp]=c.value; cmpLoad(); return; }
+        if(e.target.matches("[data-sc-baseline]")){ dashQ.baseline=e.target.value; dashLoad(); return; }
         const by=e.target.closest("[data-dash-by]"); if(by){ dashQ.by=by.value; dashLoad(); return; }
         const f=e.target.closest("[data-dash-f]"); if(f){ dashQ.f[f.dataset.dashF]=f.value; dashLoad(); } }); } }
   // the board page reloads itself when static/index.html, board.js or board.css changes, so an open tab never runs old code.

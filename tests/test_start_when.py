@@ -31,6 +31,9 @@ def stamp(ago_s=0):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, cookie=True, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
@@ -63,12 +66,17 @@ def orch_call(path, body):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # These tests disable snapshots. Give each fresh in-memory board its own durable inbox too.
+        data = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.addCleanup(setattr, config, "STATE_FILE", config.STATE_FILE)
+        config.STATE_FILE = data / "state.json"
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
         decisions._engine_busy.clear()
         if store.DECISIONS_LOG.exists():
             store.DECISIONS_LOG.unlink()
+        self.real_save_and_push = store.save_and_push
         self.started, self.gh, self.checks, self.runs = [], {}, {}, {}
         self.gh_calls = []
 
@@ -222,17 +230,17 @@ class Fires(Base):
         tid, _ = self.new([{"user_message": "ORCH", "contains": "phase 2 ok"}])
         store.state["messages"].append({"id": "o1", "thread": "ORCH", "text": "phase 2 ok", "at": stamp(-1),
                                         "state": "answered", "by_orch": True})   # not the user's
-        store.state["messages"].append({"id": "u0", "thread": "ORCH", "text": "something else", "at": stamp(-1),
+        store.state["messages"].append({"principal": "user", "id": "u0", "thread": "ORCH", "text": "something else", "at": stamp(-1),
                                         "state": "answered"})
         startwhen.due()
         self.assertEqual(self.started, [])
-        store.state["messages"].append({"id": "u1", "thread": "ORCH", "text": "Yes, Phase 2 OK, go", "at": stamp(-2),
+        store.state["messages"].append({"principal": "user", "id": "u1", "thread": "ORCH", "text": "Yes, Phase 2 OK, go", "at": stamp(-2),
                                         "state": "answered"})
         startwhen.due()
         self.assert_fires_once(tid)
 
     def test_user_message_before_condition_does_not_count(self):
-        store.state["messages"].append({"id": "u1", "thread": "T03", "text": "earlier", "at": stamp(600),
+        store.state["messages"].append({"principal": "user", "id": "u1", "thread": "T03", "text": "earlier", "at": stamp(600),
                                         "state": "answered"})
         self.new([{"user_message": "T03"}])
         startwhen.due()
@@ -890,6 +898,317 @@ class Branches(Base):
         self.assertEqual(call("/api/threads/start-when", {"thread": y, "action": "start"})[0], 200)
         startwhen.due()
         self.assertNotIn("blocked", store.state["threads"][z]["startWhen"])   # Y runs: Z waits for it again
+
+
+class TypedConditions(Base):
+    def test_legacy_falsey_is_defaults_survive_all_three_apis(self):
+        for selector, ref, expected in (("thread", "T02", {"thread": "T02", "is": "done"}),
+                                         ("pr", "a/b#1", {"pr": "a/b#1"})):
+            for empty in (None, "", False, 0, 0.0, [], {}):
+                with self.subTest(selector=selector, is_value=empty):
+                    condition = {selector: ref, "is": empty}
+                    tid, _ = self.new(condition)
+                    self.assertEqual(store.state["threads"][tid]["startWhen"]["conds"], [expected])
+                    code, out = orch_call("/api/threads/start-when", {
+                        "thread": tid, "action": "change", "start_when": condition})
+                    self.assertEqual(code, 200, out)
+                    self.assertEqual(store.state["threads"][tid]["startWhen"]["conds"], [expected])
+                    code, out = orch_call("/api/threads/wait", {"thread": "T03", "until": condition})
+                    self.assertEqual(code, 200, out)
+                    self.assertEqual(store.state["threads"]["T03"]["waitFor"]["conds"], [expected])
+        for selector, ref in (("thread", "T02"), ("pr", "a/b#1")):
+            for invalid in (True, 1, 1.0, ["done"], {"state": "done"}):
+                with self.subTest(selector=selector, invalid=invalid):
+                    self.assertTrue(startwhen.check({selector: ref, "is": invalid})[1])
+
+    def test_explicit_timezones_and_roundtrip(self):
+        from board.startwhen_models import TimeCondition, condition_dict, parse_condition
+        for wall, zone, expected in (
+            ("2026-01-12T09:00", "Europe/Berlin", "2026-01-12T08:00:00Z"),
+            ("2026-07-12T09:00", "Europe/Berlin", "2026-07-12T07:00:00Z"),
+            ("2026-07-12T09:00", "America/New_York", "2026-07-12T13:00:00Z"),
+            ("2026-07-12T09:00+01:00", "Europe/Berlin", "2026-07-12T08:00:00Z"),
+            ("2026-07-12T09:00Z", "UTC", "2026-07-12T09:00:00Z"),
+            ("2026-10-25T02:30", "Europe/Berlin", "2026-10-25T00:30:00Z"),
+            ("2026-10-25T02:30+01:00", "Europe/Berlin", "2026-10-25T01:30:00Z"),
+        ):
+            with self.subTest(wall=wall, zone=zone):
+                c = TimeCondition(at=wall, tz=zone)
+                self.assertEqual(c.at, expected)
+                self.assertEqual(condition_dict(parse_condition(json.loads(c.model_dump_json()))), c.model_dump())
+                self.assertIn(zone, startwhen.words(c.model_dump()))
+
+    def test_board_default_and_bad_zones(self):
+        settings = TMP / "timezone-settings.json"
+        settings.write_text(json.dumps({"timezone": "Europe/Berlin"}), encoding="utf-8")
+        old = config.SETTINGS_FILE
+        self.addCleanup(setattr, config, "SETTINGS_FILE", old)
+        config.SETTINGS_FILE = settings
+        out, err = startwhen.check({"at": "2026-07-12T09:00"})
+        self.assertEqual(err, "")
+        self.assertEqual(out, [{"at": "2026-07-12T07:00:00Z", "tz": "Europe/Berlin"}])
+        for bad in ({"at": "2026-07-12T09:00", "tz": "Mars/Olympus"},
+                    {"at": "2026-03-29T02:30", "tz": "Europe/Berlin"},
+                    {"at": 123}, {"user_message": 123}, {"thread": "T02", "pr": "a/b#1"},
+                    {"thread": "T02", "outcome": {"any_of": []}},
+                    {"thread": "T02", "outcome": {"typo": "A"}}):
+            self.assertTrue(startwhen.check(bad)[1], bad)
+
+    def test_composable_branches_discard_only_after_terminal_result(self):
+        from board.startwhen_models import parse_outcome
+        report = 'OUTCOME: {"kind":"build","label":"A","pr":"a/b#1","verdict":"pass","artifacts":["report.txt"],"data":{"count":2}}'
+        self.assertEqual(parse_outcome(report).data, {"count": 2})
+        self.assertEqual(parse_outcome('OUTCOME: kind=build label="branch A" verdict=pass').label, "branch A")
+        self.assertIsNone(parse_outcome('OUTCOME: {broken'))
+        self.assertIsNone(parse_outcome('OUTCOME: typo=A'))
+        self.assertIsNone(parse_outcome('OUTCOME: {}'))
+        predicate = {"all_of": [{"kind": "build"}, {"any_of": [{"label": "A"}, {"label": "C"}]},
+                                  {"not": {"verdict": "fail"}}, {"data": {"count": 2}}]}
+        a, _ = self.new({"thread": "T02", "outcome": predicate})
+        b, _ = self.new({"thread": "T02", "outcome": "B"})
+        for tid in (a, b):
+            self.assertEqual(orch_call("/api/threads/start-when", {
+                "thread": tid, "action": "change", "start_when": store.state["threads"][tid]["startWhen"]["conds"],
+                "otherwise": "discard"})[0], 200)
+        startwhen.due()
+        self.assertFalse(self.started)
+        self.assertNotIn("discarded", store.state["threads"][b])
+        store.state["messages"].append({"thread": "T02", "answer": report, "state": "answered"})
+        store.state["threads"]["T02"].update(status="done", complete=False)
+        self.assertEqual(startwhen.due(), [a])
+        self.assertTrue(store.state["threads"][b]["discarded"])
+        self.assertFalse(self.runs_of(b))
+
+    def test_wait_api_uses_typed_predicates_and_timezones(self):
+        code, out = orch_call("/api/threads/wait", {"thread": "T03", "until": [
+            {"thread": "T02", "is": "answered", "outcome": {"verdict": "pass"}},
+            {"at": "2020-07-12T09:00", "tz": "Europe/Berlin"}], "then": "inspect the result"})
+        self.assertEqual(code, 200, out)
+        conds = store.state["threads"]["T03"]["waitFor"]["conds"]
+        self.assertEqual(conds[1], {"at": "2020-07-12T07:00:00Z", "tz": "Europe/Berlin"})
+        self.assertFalse(startwhen._met_now(conds[0], "", time.time()))
+        store.state["messages"].append({"thread": "T02", "state": "answered", "answer": "OUTCOME: verdict=pass"})
+        self.assertTrue(startwhen._met_now(conds[0], "", time.time()))
+        self.assertEqual(orch_call("/api/threads/wait", {"thread": "T03", "until": {
+            "at": "2026-07-12", "tz": "Invalid/Zone"}})[0], 400)
+
+    def test_legacy_state_roundtrip_and_wire_shapes(self):
+        legacy = [{"thread": "T02", "is": "done"}, {"pr": "a/b#1"}, {"run": "a/b/123"},
+                  {"at": "2020-01-01T00:00:00Z"}, {"user_message": "ORCH"}]
+        for c in legacy:
+            out, err = startwhen.check(c)
+            self.assertEqual(err, "")
+            self.assertEqual(out, [{**c, "tz": "Z"}] if "at" in c else [c])
+        tid, _ = self.new({"at": "2020-01-01T00:00:00Z"})
+        store.state["threads"][tid]["startWhen"]["conds"][0].pop("tz")
+        # The old state format has no discriminator or timezone. Reload it from disk unchanged.
+        path = TMP / "legacy-state.json"
+        path.write_text(json.dumps(store.state), encoding="utf-8")
+        store.state.clear()
+        store.state.update(json.loads(path.read_text(encoding="utf-8")))
+        self.assertEqual(startwhen.due(), [tid])
+
+
+class OutcomeReadiness(Base):
+    def test_outcome_text_survives_real_persistence_and_drives_branches(self):
+        # Only the external launch boundary is recorded by Base. Parsing, API validation,
+        # scheduling, save_and_push, state.json writes and restart loading are real.
+        folder = tempfile.TemporaryDirectory(prefix="outcome-persistence-", dir=TMP)
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(setattr, config, "STATE_FILE", config.STATE_FILE)
+        config.STATE_FILE = pathlib.Path(folder.name) / "state.json"
+        store.save_and_push = self.real_save_and_push
+        initial = json.dumps(store.state)
+        for report in ('OUTCOME: {"kind":"build","label":"A","verdict":"pass","data":{"count":2}}',
+                       'OUTCOME: kind=build label=A verdict=pass data=\'{"count":2}\''):
+            with self.subTest(report=report):
+                store.state.clear()
+                store.state.update(json.loads(initial))
+                self.started.clear()
+                a, _ = self.new({"thread": "T02", "outcome": {
+                    "all_of": [{"kind": "build"}, {"label": "A"}, {"data": {"count": 2}}]}})
+                b, _ = self.new({"thread": "T02", "outcome": "B"})
+                for tid in (a, b):
+                    code, response = orch_call("/api/threads/start-when", {
+                        "thread": tid, "action": "change", "otherwise": "discard",
+                        "start_when": store.state["threads"][tid]["startWhen"]["conds"]})
+                    self.assertEqual(code, 200, response)
+                self.assertEqual(startwhen.due(), [])
+                # Persist raw report text, not a pre-parsed OutcomeResult or branch decision.
+                store.state["messages"].append({"thread": "T02", "answer": report, "state": "answered"})
+                store.state["threads"]["T02"].update(status="done", complete=False)
+                store.save_and_push()
+                disk = store.load()
+                self.assertEqual(disk["messages"][-1]["answer"], report)
+                store.state.clear()
+                store.state.update(disk)
+                self.assertEqual(startwhen.last_report("T02"), report)
+                # due() itself parses the reloaded text and evaluates typed predicates.
+                self.assertEqual(startwhen.due(), [a])
+                self.assertEqual([tid for tid, _ in self.started], [a])
+                self.assertIn(report, next(m for m in store.state["messages"] if m["thread"] == a)["startFacts"])
+                disk = store.load()
+                self.assertNotIn("startWhen", disk["threads"][a])
+                self.assertTrue(disk["threads"][b]["discarded"])
+                self.assertEqual(disk["threads"][b]["status"], "done")
+                self.assertEqual(next(m for m in disk["messages"] if m["thread"] == b)["state"], "deleted")
+                store.state.clear()
+                store.state.update(store.load())
+                self.assertEqual(startwhen.due(), [])
+                self.assertEqual([tid for tid, _ in self.started], [a])
+                self.assertTrue(store.state["threads"][b]["discarded"])
+
+    def test_self_closing_review_and_probe_outcomes_start_discard_or_block(self):
+        for kind in ("review", "probe"):
+            with self.subTest(kind=kind):
+                store.state["threads"]["T02"].update(kind=kind, status="done", complete=True)
+                store.state["messages"].append({"thread": "T02", "state": "answered", "answer": "OUTCOME: A"})
+                accepted, _ = self.new({"thread": "T02", "outcome": "A"})
+                discarded, _ = self.new({"thread": "T02", "outcome": "B"})
+                blocked, _ = self.new({"thread": "T02", "outcome": "C"})
+                code, out = orch_call("/api/threads/start-when", {
+                    "thread": discarded, "action": "change", "start_when": {"thread": "T02", "outcome": "B"},
+                    "otherwise": "discard"})
+                self.assertEqual(code, 200, out)
+                self.assertEqual(startwhen.due(), [accepted])
+                self.assertTrue(store.state["threads"][discarded]["discarded"])
+                self.assertFalse(self.runs_of(discarded))
+                self.assertIn("different outcome", store.state["threads"][blocked]["startWhen"]["blocked"])
+                self.assertFalse(self.runs_of(blocked))
+                # Settle the ask branch before the next kind is exercised.
+                self.assertTrue(startwhen.discard(blocked, "user"))
+
+    def test_ordinary_work_still_requires_acceptance_before_discard(self):
+        store.state["threads"]["T02"].update(kind="work", status="done", complete=True)
+        store.state["messages"].append({"thread": "T02", "state": "answered", "answer": "OUTCOME: A"})
+        tid, _ = self.new({"thread": "T02", "outcome": "B"})
+        code, out = orch_call("/api/threads/start-when", {
+            "thread": tid, "action": "change", "start_when": {"thread": "T02", "outcome": "B"},
+            "otherwise": "discard"})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(startwhen.due(), [])
+        self.assertIn("startWhen", store.state["threads"][tid])
+        self.assertNotIn("discarded", store.state["threads"][tid])
+        store.state["threads"]["T02"]["complete"] = False
+        self.assertEqual(startwhen.due(), [])
+        self.assertTrue(store.state["threads"][tid]["discarded"])
+
+    def test_row_and_wait_text_show_the_outcome_predicate_and_changes(self):
+        tid, out = self.new({"thread": "T02", "outcome": "A"})
+        self.assertEqual(out["waiting"], 'T02 is done with outcome {"label": "A"}')
+        code, out = orch_call("/api/threads/start-when", {
+            "thread": tid, "action": "change", "start_when": {"thread": "T02", "outcome": "B"}})
+        self.assertEqual(code, 200, out)
+        self.assertEqual(out["waiting"], 'T02 is done with outcome {"label": "B"}')
+        self.assertEqual(store.state["threads"][tid]["startWhen"]["text"], out["waiting"])
+        code, out = orch_call("/api/threads/wait", {"thread": "T03", "until": {
+            "thread": "T02", "outcome": {"all_of": [{"label": "A"}, {"not": {"verdict": "fail"}}]}}})
+        self.assertEqual(code, 200, out)
+        self.assertIn('"all_of"', out["waiting"])
+        self.assertIn('"label": "A"', out["waiting"])
+        self.assertIn('"not": {"verdict": "fail"}', out["waiting"])
+
+    def test_every_legacy_selector_reaches_its_strict_typed_condition(self):
+        for wire in ({"thread": "T02"}, {"pr": "a/b#1"}, {"run": "a/b/123"},
+                     {"at": "2026-07-12T09:00Z"}, {"user_message": "ORCH"}):
+            with self.subTest(condition=wire):
+                tid, _ = self.new(wire)
+                self.assertIn("startWhen", store.state["threads"][tid])
+        for invalid in ({"thread": "T02", "pr": "a/b#1"}, {"pr": 123}, {"run": 123},
+                        {"thread": "T02", "is": "invalid"}):
+            self.assertTrue(startwhen.check(invalid)[1])
+
+
+class TimeCompatibility(Base):
+    def setUp(self):
+        super().setUp()
+        folder = tempfile.TemporaryDirectory(prefix="time-compat-", dir=TMP)
+        self.addCleanup(folder.cleanup)
+        root = pathlib.Path(folder.name)
+        for name, path in (("SETTINGS_FILE", root / "settings.json"), ("STATE_FILE", root / "state.json")):
+            self.addCleanup(setattr, config, name, getattr(config, name))
+            setattr(config, name, path)
+        config.SETTINGS_FILE.write_text(json.dumps({"timezone": "Europe/Berlin"}), encoding="utf-8")
+
+    def persisted(self):
+        snapshot = json.loads(json.dumps(store.state))
+        config.STATE_FILE.write_text(json.dumps(snapshot), encoding="utf-8")
+        loaded = store.load()
+        self.assertEqual(loaded, snapshot)
+        store.state.clear()
+        store.state.update(loaded)
+
+    def set_through_apis(self, condition):
+        tid, created = self.new(condition)
+        code, changed = orch_call("/api/threads/start-when", {
+            "thread": tid, "action": "change", "start_when": condition})
+        self.assertEqual(code, 200, changed)
+        code, waited = orch_call("/api/threads/wait", {"thread": "T03", "until": condition, "then": "inspect"})
+        self.assertEqual(code, 200, waited)
+        return tid, (created, changed, waited)
+
+    def test_numeric_date_api_validation_persistence_and_utc_scheduling(self):
+        from board.startwhen_models import condition_dict, parse_condition
+        tid, _ = self.set_through_apis({"at": 20260101})
+        expected = {"at": "2025-12-31T23:00:00Z", "tz": "Europe/Berlin"}
+        self.assertEqual(startwhen.parse_at(20260101), expected["at"])
+        self.persisted()
+        for t, key in ((tid, "startWhen"), ("T03", "waitFor")):
+            stored = store.state["threads"][t][key]["conds"][0]
+            self.assertEqual(stored, expected)
+            self.assertEqual(condition_dict(parse_condition(json.loads(json.dumps(stored)))), expected)
+        boundary = store.ts(expected["at"])
+        self.assertEqual(startwhen.due(boundary - 1), [])
+        self.assertEqual(startwhen.due(boundary), [tid])
+
+    def test_numeric_date_host_fallback_matches_legacy_string(self):
+        config.SETTINGS_FILE.write_text(json.dumps({"timezone": ""}), encoding="utf-8")
+        tid, _ = self.set_through_apis({"at": 20260712})
+        self.persisted()
+        conds, error = startwhen.check({"at": "20260712"})
+        self.assertEqual(error, "")
+        self.assertEqual(store.state["threads"][tid]["startWhen"]["conds"], conds)
+        self.assertEqual(startwhen.parse_at(20260712), startwhen.parse_at("20260712"))
+
+    def test_invalid_numeric_dates_remain_400s(self):
+        for bad in (0, 123, -20260101, 20260230, 20260101.0, True, None, [], {}):
+            with self.subTest(at=bad):
+                condition = {"at": bad}
+                code, _ = orch_call("/api/threads/new", {
+                    "cwd": str(TMP), "first_message": "x", "start_when": condition})
+                self.assertEqual(code, 400)
+                code, _ = orch_call("/api/threads/wait", {"thread": "T03", "until": condition})
+                self.assertEqual(code, 400)
+                tid, _ = self.new({"at": "2030-01-01T00:00Z"})
+                code, _ = orch_call("/api/threads/start-when", {
+                    "thread": tid, "action": "change", "start_when": condition})
+                self.assertEqual(code, 400)
+
+    def test_zero_offsets_survive_apis_disk_and_berlin_display(self):
+        from board import waits
+        from board.startwhen_models import condition_dict, parse_condition
+        for condition, display in (({"at": "2026-07-12T09:00Z"}, "Z"),
+                                   ({"at": "2026-07-12T09:00+00:00"}, "+00:00"),
+                                   ({"at": "2026-07-12T09:00", "tz": "Z"}, "Z"),
+                                   ({"at": "2026-07-12T09:00", "tz": "+00:00"}, "+00:00")):
+            with self.subTest(condition=condition):
+                tid, responses = self.set_through_apis(condition)
+                expected = {"at": "2026-07-12T09:00:00Z", "tz": display}
+                for response in responses:
+                    self.assertIn(f"09:00 ({display})", response["waiting"])
+                self.persisted()
+                for t, key in ((tid, "startWhen"), ("T03", "waitFor")):
+                    stored = store.state["threads"][t][key]["conds"][0]
+                    self.assertEqual(stored, expected)
+                    self.assertEqual(condition_dict(parse_condition(json.loads(json.dumps(stored)))), expected)
+                    self.assertIn(f"09:00 ({display})", startwhen.words(stored))
+                    self.assertIn(f"09:00 ({display})", waits._fact(stored))
+                boundary = store.ts(expected["at"])
+                self.assertEqual(startwhen.due(boundary - 1), [])
+                self.assertEqual(startwhen.due(boundary), [tid])
+        default, error = startwhen.check({"at": "2026-07-12T09:00"})
+        self.assertEqual(error, "")
+        self.assertEqual(default, [{"at": "2026-07-12T07:00:00Z", "tz": "Europe/Berlin"}])
 
 
 if __name__ == "__main__":

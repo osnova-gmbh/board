@@ -8,6 +8,7 @@ data/
 uv.lock
 *.bak
 # the user's own copies (the repository ships *.example versions, copied on first start)
+.env
 authority.md
 board-settings.json
 policy.json
@@ -17,3 +18,8 @@ prompts/decision-engine-REPORT.md
 .worktrees/
 .cloud-clients/
 .scratch/
+# local host-installed skill copies (source lives in board-skills/plugins/board/skills/)
+/.agents/skills/
+/.claude/skills/
+node_modules/
+uat-artifacts/

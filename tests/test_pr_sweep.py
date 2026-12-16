@@ -1,0 +1,368 @@
+"""Run Board in an isolated process. Only the gh executable connects to a fixture server."""
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+REPO = "osnova-gmbh/board"
+OTHER = "osnova-gmbh/other"
+GH = '''import json, os, pathlib, sys, urllib.request
+args = sys.argv[1:]
+cfg = pathlib.Path(".git/config")
+if cfg.is_file() and "osnova-gmbh/other.git" in cfg.read_text(encoding="utf-8"):
+
+    args.append("fixture-other")
+with urllib.request.urlopen(os.environ["FIXTURES"], json.dumps(args).encode(), timeout=5) as response:
+    if "-i" in args:
+        print("HTTP/2.0 200 OK\\nETag: test\\n")
+    print(response.read().decode())
+'''
+
+
+def pull(n, **fields):
+    return {"number": n, "state": "OPEN", "headRefOid": str(n)*40, "headRefName": f"feature/{n}", "baseRefName": "main",
+            "isDraft": False, "isCrossRepository": False, "mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE",
+            "updatedAt": "2025-01-01T00:00:00Z", "url": f"https://github.com/{REPO}/pull/{n}", "comments": [],
+            "files": [{"path": "README.md", "additions": 1, "deletions": 0}], "additions": 1, "deletions": 0,
+            "statusCheckRollup": [{"__typename": "CheckRun", "name": "tests", "conclusion": "SUCCESS"}], **fields}
+
+
+def test_standing_sweep(tmp_path):
+    calls = []
+    pulls = [pull(1, statusCheckRollup=[{"__typename": "CheckRun", "name": "lint", "conclusion": "FAILURE",
+                                        "detailsUrl": f"https://github.com/{REPO}/actions/runs/99/job/7"}]),
+             pull(2, mergeStateStatus="DIRTY"), pull(3, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"), pull(4, isDraft=True), pull(5, headRefName="exp/test"),
+             pull(6, isCrossRepository=True), pull(7, statusCheckRollup=[]), pull(8, reviewDecision="CHANGES_REQUESTED"),
+             pull(9, statusCheckRollup=[{"name": "trunk-merge", "conclusion": "FAILURE"}])]
+
+    class GitHub(BaseHTTPRequestHandler):
+        def do_POST(self):
+            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append(args)
+            data = {}
+            other = OTHER in args or "fixture-other" in args
+            direct = pull(3, url=f"https://github.com/{OTHER}/pull/3", mergeCommit={"oid": "c" * 40})
+            if args[:2] == ["pr", "list"]:
+                data = [direct] if other else pulls if REPO in args else []
+            elif args[:2] == ["pr", "view"]:
+                data = direct if other else pulls[int(args[2])-1]
+            elif args[:2] == ["pr", "diff"]:
+                data = "diff --git a/README.md b/README.md\n+++ b/README.md\n@@ -1 +1 @@\n+docs"
+            elif args[:2] == ["pr", "comment"]:
+                data = f"https://github.com/{REPO}/pull/3#issuecomment-42"
+            elif args[0] == "run":
+                data = "FAILED tests/test_lint.py" if "--log-failed" in args else {"jobs": [{"name": "lint", "conclusion": "failure"}]}
+            elif f"repos/{OTHER}/branches/main" in args:
+                data = {"protected": False}
+            elif f"repos/{REPO}" in args or f"repos/{OTHER}" in args:
+                data = {"default_branch": "main"}
+            elif "/compare/" in str(args):
+                data = {"behind_by": 0}
+            elif "/files?" in str(args):
+                data = [{"filename": "board/conflict.py"}]
+            elif "/actions/runs?" in str(args):
+                data = {"workflow_runs": []}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write((data if isinstance(data, str) else json.dumps(data)).encode())
+
+    server = HTTPServer(("127.0.0.1", 0), GitHub)
+    worker = threading.Thread(target=server.serve_forever)
+    worker.start()
+    try:
+        gh = tmp_path / "gh"
+        gh.write_text("#!/usr/bin/env python\n" + GH)
+        gh.chmod(0o755)
+        (tmp_path / "gh.cmd").write_text(f'@"{sys.executable}" "{gh}" %*\n')
+        policy = tmp_path / "policy.json"
+        policy.write_text(json.dumps({"own_orgs": ["osnova-gmbh"], "repo_rules": [{"repo": REPO, "allow": ["admin-merge"]}]}))
+        env = dict(os.environ, BOARD_POLICY=str(policy), BOARD_DATA=str(tmp_path / "data"), BOARD_SETTINGS=str(tmp_path / "settings"),
+                   EXCLUDED_CLIENT_REPOS="osnova-gmbh/client", FIXTURES=f"http://127.0.0.1:{server.server_port}",
+                   PATH=str(tmp_path) + os.pathsep + os.environ["PATH"])
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
+    assert {a[a.index("-R")+1] for a in calls if a[:2] == ["pr", "list"]} == {
+        REPO, OTHER, "osnova-gmbh/recent", "osnova-gmbh/active", "osnova-gmbh/recent-cloud"}
+    for forbidden in ("client", "opera", "expired", "expired-cloud", "unused"):
+        assert not any(f"osnova-gmbh/{forbidden}" in str(a) for a in calls)
+    assert not any(a[0] == "api" and "orgs/" in str(a) for a in calls)
+    assert [a for a in calls if a[:2] == ["pr", "comment"]] == [["pr", "comment", "3", "-R", REPO, "--body", "/trunk merge --direct"]]
+    assert [a for a in calls if a[:2] == ["pr", "merge"]] == [
+        ["pr", "merge", "3", "-R", OTHER, "--merge", "--match-head-commit", "3"*40, "fixture-other"]]
+    decisions = [
+        json.loads(line)
+        for line in (tmp_path / "data" / "decisions.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    land_entries = [d for d in decisions if d.get("decision") in ("cloud-merge", "cloud-merge-queued")]
+    assert land_entries and all(d.get("thread") == "BOARD" for d in land_entries), land_entries
+
+
+def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
+    calls = []
+    protected_other = "osnova-gmbh/protected-other"
+    pulls_by_repo = {
+        REPO: [
+            pull(11, headRefName="feat/idle-need", headRefOid="a" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"),
+            pull(12, headRefName="feat/asking-user", headRefOid="b" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"),
+            pull(13, headRefName="feat/done-thread", headRefOid="c" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"),
+            pull(14, headRefName="feat/parked-outside", headRefOid="d" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"),
+            pull(15, headRefName="feat/parked-user", headRefOid="e" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"),
+            pull(16, headRefName="feat/parked-conflict", headRefOid="f" * 40, mergeable="CONFLICTING", mergeStateStatus="DIRTY"),
+            pull(17, headRefName="feat/checks-required-green", headRefOid="1" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"),
+            pull(18, headRefName="feat/checks-required-skipped", headRefOid="2" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED",
+                 statusCheckRollup=[{"__typename": "CheckRun", "name": "tests", "conclusion": "SKIPPED"}]),
+            pull(91, headRefName="feat/claimed-skip", headRefOid="4" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"),
+            pull(92, headRefName="feat/unclaimed-ok", headRefOid="5" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"),
+        ],
+        protected_other: [
+            pull(21, url=f"https://github.com/{protected_other}/pull/21", headRefName="feat/direct-admin",
+                 headRefOid="3" * 40, reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED",
+                 mergeCommit={"oid": "9" * 40}),
+        ],
+    }
+
+    class GitHub(BaseHTTPRequestHandler):
+        def do_POST(self):
+            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            calls.append(args)
+            repo = args[args.index("-R") + 1] if "-R" in args else (protected_other if "fixture-other" in args else REPO)
+            data = {}
+            if args[:2] == ["pr", "list"]:
+                data = [p for p in pulls_by_repo.get(repo, []) if p["number"] < 90]
+            elif args[:2] == ["pr", "view"]:
+                num = int(args[2])
+                data = next(p for p in pulls_by_repo[repo] if p["number"] == num)
+            elif args[:2] == ["pr", "diff"]:
+                data = "diff --git a/README.md b/README.md\n+++ b/README.md\n@@ -1 +1 @@\n+docs"
+            elif args[:2] == ["pr", "comment"]:
+                data = f"https://github.com/{repo}/pull/{args[2]}#issuecomment-77"
+            elif args[:2] == ["pr", "merge"]:
+                data = "merged"
+            elif f"repos/{protected_other}/branches/main" in args:
+                data = {"protected": True}
+            elif f"repos/{REPO}/branches/main" in args:
+                data = {"protected": True}
+            elif f"repos/{REPO}" in args or f"repos/{protected_other}" in args:
+                data = {"default_branch": "main"}
+            elif "/compare/" in str(args):
+                data = {"behind_by": 0}
+            elif "/commits/main/check-runs" in str(args):
+                data = {"total_count": 1, "check_runs": [{"name": "lint", "head_sha": "8" * 40, "conclusion": "success"}]}
+            elif "/actions/runs?" in str(args):
+                data = {"workflow_runs": []}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write((data if isinstance(data, str) else json.dumps(data)).encode())
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), GitHub)
+    worker = threading.Thread(target=server.serve_forever)
+    worker.start()
+    try:
+        gh = tmp_path / "gh"
+        gh.write_text("#!/usr/bin/env python\n" + GH)
+        gh.chmod(0o755)
+        (tmp_path / "gh.cmd").write_text(f'@"{sys.executable}" "{gh}" %*\n')
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text(json.dumps({
+            "own_orgs": ["osnova-gmbh"],
+            "repo_rules": [
+                {"repo": REPO, "allow": ["admin-merge"]},
+                {"repo": protected_other, "allow": ["admin-merge"]},
+            ],
+        }))
+        env = dict(
+            os.environ,
+            BOARD_POLICY=str(policy_file),
+            BOARD_DATA=str(tmp_path / "data"),
+            BOARD_SETTINGS=str(tmp_path / "settings"),
+            FIXTURES=f"http://127.0.0.1:{server.server_port}",
+            PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+            SWEEP_SCENARIO="owned_and_modes",
+        )
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
+
+    comments = [(a[2], a[4], a[-1]) for a in calls if a[:2] == ["pr", "comment"]]
+    # Explicit merge_queue config for REPO ("trunk") posts `/trunk merge` (not `--direct`).
+    # Queued PRs: #11 (idle need), #14 (parked outside), #17 (checks_required resolved by live green CI),
+    # and #92 (unclaimed PR queued after #91 was skipped by claimed_elsewhere without consuming budget=1).
+    # Skipped PRs: #12 (asks_user), #13 (done), #15 (parked on user), #16 (parked conflict), #18 (skipped-only checks), #91 (claimed elsewhere).
+    assert sorted(comments) == [
+        ("11", REPO, "/trunk merge"),
+        ("14", REPO, "/trunk merge"),
+        ("17", REPO, "/trunk merge"),
+        ("92", REPO, "/trunk merge"),
+    ], comments
+    merges = [a for a in calls if a[:2] == ["pr", "merge"]]
+    assert merges == [
+        ["pr", "merge", "21", "-R", protected_other, "--admin", "--merge", "--match-head-commit", "3" * 40]
+    ], merges
+
+
+def _run_owned_and_modes_scenario():
+    from board import ciwatch, config, ownbranches, pr_recovery, pr_sweep, quiet, reviewgate, store
+    quiet.RESTARTING.set()
+    protected_other = "osnova-gmbh/protected-other"
+    board_dir = pathlib.Path.cwd() / "board-repo"
+    other_dir = pathlib.Path.cwd() / "protected-other"
+    for folder, repo in ((board_dir, REPO), (other_dir, protected_other)):
+        folder.mkdir(parents=True)
+        subprocess.run(["git", *config.GIT_SAFE, "init", "-q"], cwd=folder, check=True)
+        subprocess.run(["git", *config.GIT_SAFE, "remote", "add", "origin", f"https://github.com/{repo}.git"],
+                       cwd=folder, check=True)
+    # Explicit merge_queue mode "trunk" for REPO overrides BOARD_REPO's default "trunk-direct".
+    config.SETTINGS_FILE.write_text(json.dumps({
+        "ci_watch": True,
+        "merge_queue": {"default": "direct", "repos": {REPO: "trunk"}},
+    }))
+    now_iso = store.now()
+    store.state.update(
+        threads={
+            "ORCH": {"id": "ORCH", "run": "idle"},
+            "T_IDLE": {"id": "T_IDLE", "cwd": str(board_dir), "status": "need", "run": "idle"},
+            "T_ASK": {
+                "id": "T_ASK", "cwd": str(board_dir), "status": "need", "run": "idle",
+                "needs": "Should I ship this?",
+                "lastDecision": {"kind": "ask-user", "at": now_iso, "run": "m_ask"},
+            },
+            "T_DONE": {"id": "T_DONE", "cwd": str(board_dir), "status": "done", "run": "idle", "updated": now_iso},
+            "T_PARK_OUT": {
+                "id": "T_PARK_OUT", "cwd": str(board_dir), "status": "need", "run": "idle",
+                "parked": {"on": "outside", "why": "waiting for Trunk Merge Queue"},
+            },
+            "T_PARK_USER": {
+                "id": "T_PARK_USER", "cwd": str(board_dir), "status": "need", "run": "idle",
+                "parked": {"on": "user", "why": "waiting on user confirmation"},
+            },
+            "T_PARK_CONFLICT": {
+                "id": "T_PARK_CONFLICT", "cwd": str(board_dir), "status": "need", "run": "idle",
+                "adoptedPr": f"{REPO}#16", "cloud": True, "cloudProvider": "codex",
+                "parked": {"on": "outside", "why": "waiting for Trunk Merge Queue"},
+            },
+            "T_CHECKS_OK": {"id": "T_CHECKS_OK", "cwd": str(board_dir), "status": "need", "run": "idle"},
+            "T_CHECKS_SKIP": {"id": "T_CHECKS_SKIP", "cwd": str(board_dir), "status": "need", "run": "idle"},
+            "T_DIRECT": {"id": "T_DIRECT", "cwd": str(other_dir), "status": "need", "run": "idle"},
+        },
+        messages=[
+            {"id": "m_ask", "thread": "T_ASK", "state": "answered", "answeredAt": now_iso, "answer": "Question"},
+            {"id": "m_ok", "thread": "T_CHECKS_OK", "state": "answered", "answeredAt": now_iso,
+             "answer": "Pushed docs update. Checks are still running."},
+            {"id": "m_skip", "thread": "T_CHECKS_SKIP", "state": "answered", "answeredAt": now_iso,
+             "answer": "Pushed docs update. Checks are still running."},
+        ],
+    )
+    for tid, branch in (
+        ("T_IDLE", "feat/idle-need"),
+        ("T_ASK", "feat/asking-user"),
+        ("T_DONE", "feat/done-thread"),
+        ("T_PARK_OUT", "feat/parked-outside"),
+        ("T_PARK_USER", "feat/parked-user"),
+        ("T_PARK_CONFLICT", "feat/parked-conflict"),
+        ("T_CHECKS_OK", "feat/checks-required-green"),
+        ("T_CHECKS_SKIP", "feat/checks-required-skipped"),
+        ("T_DIRECT", "feat/direct-admin"),
+    ):
+        ownbranches.record(tid, f"git checkout -b {branch}")
+    # Claim feat/claimed-skip under an unreferenced thread so claimed_elsewhere skips PR #91.
+    ownbranches.record("T_OTHER_CLAIM", "git checkout -b feat/claimed-skip")
+
+    # Confirm real reviewgate.gate() returns checks_required (no reviews due) before sweep runs.
+    assert "checks_required" in reviewgate.gate("T_CHECKS_OK", store.state["threads"]["T_CHECKS_OK"])
+    assert "checks_required" in reviewgate.gate("T_CHECKS_SKIP", store.state["threads"]["T_CHECKS_SKIP"])
+
+    # Limit sweep to PRs 11..18 and 21 first via real ciwatch.run_watch (91/92 tested below with budget=1).
+    orig_batch = pr_recovery.BATCH
+    ciwatch.run_watch(force=True)
+
+    # Verify parked conflicting thread was NOT auto-enqueued (allow_parked=False for repairs).
+    assert not any(m["thread"] == "T_PARK_CONFLICT" for m in store.state["messages"]), store.state["messages"]
+
+    # Now verify sweep budget=1 is NOT consumed when PR #91 is skipped via claimed_elsewhere, so PR #92 still queues.
+    store.state["ciWatch"]["landed"].pop(f"{REPO}#92", None)
+    pr_recovery.BATCH = 1
+    try:
+        prs = [
+            {
+                "number": 91, "branch": "feat/claimed-skip", "head": "4" * 40,
+                "fork": False, "draft": False,
+                "raw": pull(91, headRefName="feat/claimed-skip", headRefOid="4" * 40),
+            },
+            {
+                "number": 92, "branch": "feat/unclaimed-ok", "head": "5" * 40,
+                "fork": False, "draft": False,
+                "raw": pull(92, headRefName="feat/unclaimed-ok", headRefOid="5" * 40),
+            },
+        ]
+        w = {"cwd": str(board_dir), "branches": {}, "prs": {}, "sweep": True}
+        pr_sweep.sweep(REPO, w, prs, store.ts("2025-01-02T00:00:00Z"))
+    finally:
+        pr_recovery.BATCH = orig_batch
+    assert store.state["ciWatch"]["landed"].get(f"{REPO}#92") == "5" * 40
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    if os.environ.get("SWEEP_SCENARIO") == "owned_and_modes":
+        _run_owned_and_modes_scenario()
+        sys.exit(0)
+    from board import ciwatch, config, quiet, store
+    quiet.RESTARTING.set()  # Real admission, with external agent launches paused during restart.
+    orch = {"id": "ORCH", "run": "idle"}
+    store.state.update(threads={"ORCH": orch}, messages=[])
+    for name in ("active", "client", "opera", "recent", "expired", "unused"):
+        folder = pathlib.Path.cwd() / name
+        folder.mkdir(parents=True)
+        subprocess.run(["git", *config.GIT_SAFE, "init", "-q"], cwd=folder, check=True)
+        subprocess.run(["git", *config.GIT_SAFE, "remote", "add", "origin", f"https://github.com/osnova-gmbh/{name}.git"],
+                       cwd=folder, check=True)
+        if name == "unused":
+            orch["cwd"] = str(folder)
+            continue
+        t = {"cwd": str(folder), "status": "working"}
+        if name == "active":
+            t["cloudRepos"] = [f"https://github.com/{OTHER}.git", "osnova-gmbh/client", "osnova-gmbh/opera"]
+        if name in ("recent", "expired"):
+            t.update(status="done", updated=store.now() if name == "recent" else "2020-01-01T00:00:00Z",
+                     cloudRepos=[f"osnova-gmbh/{name}-cloud"])
+        store.state["threads"][name] = t
+    assert set(ciwatch.watched(store.ts(store.now()) + 8*86400)) == {REPO, OTHER, "osnova-gmbh/active"}
+    config.SETTINGS_FILE.write_text('{"ci_watch":false}')
+    ciwatch.run_watch(force=True)
+    config.SETTINGS_FILE.write_text(json.dumps({"default_folder": orch["cwd"]}))
+    orch["hold"] = {"by": "user"}
+    ciwatch.run_watch(force=True)
+    assert not store.state["messages"]
+    del orch["hold"]
+    ciwatch.run_watch(force=True)
+    ciwatch.run_watch(force=True)
+    messages = store.state["messages"]
+    assert len(messages) == 4, messages
+    assert "lint" in messages[0]["text"] and "FAILED tests/test_lint.py" in messages[0]["text"]
+    assert "rebase" in messages[1]["text"] and "board/conflict.py" in messages[1]["text"]
+    assert "stale" in messages[2]["text"] and "Trunk ejection" in messages[3]["text"]
+    for msg in messages:
+        t = store.state["threads"][msg["thread"]]
+        assert t["cloud"] and t["cloudProvider"] == t["engine"] == "codex"
+        assert "MERGE REQUEST:" in msg["text"]
+    assert all("inactive" in item["line"] for item in ciwatch.open_items())
+    # Stale local "queued" record without live Trunk check stops hiding ejection after pr_unqueued_minutes.
+    stale_pr = pull(10, updatedAt="2025-01-01T00:00:00Z", statusCheckRollup=[
+        {"__typename": "CheckRun", "name": "tests", "conclusion": "FAILURE", "startedAt": "2025-01-01T00:00:00Z"},
+        {"__typename": "CheckRun", "name": "tests", "conclusion": "SUCCESS", "startedAt": "2025-01-01T00:05:00Z"},
+    ])
+    from board import pr_sweep
+    reason, _ = pr_sweep.classify(stale_pr, store.ts("2025-01-01T00:20:00Z"), {"head": "10"*40, "state": "queued"})
+    assert reason == "green and unqueued", reason

@@ -33,9 +33,12 @@ class StepsAreLight(unittest.TestCase):
         self.assertNotIn('aria-selected="${', table, "a row's html does not depend on the selection: the table keeps its html")
         self.assertIn("markSel();", table)
 
-    def test_steps_by_button_and_key_land_at_once(self):
-        self.assertIn("scrGo(scrIndex()+(+st.dataset.scrStep),false)", PAGE)
-        self.assertIn("scrGo(i+d,false)", func("scrStep"))
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_steps_by_key_land_at_once(self):
+        got = run("const $=()=>({}), scrIndex=()=>2, scrActions=()=>{}, steps=[];"
+                  "const scrList=Array(4), scrGo=(i,smooth)=>steps.push([i,smooth]);" + func("scrStep") +
+                  "scrStep(1,'ArrowRight'); scrStep(-1,'ArrowLeft'); scrStep(0,'Home'); scrStep(0,'End'); console.log(JSON.stringify(steps));")
+        self.assertEqual(got, [[3, False], [1, False], [0, False], [3, False]])
 
     @unittest.skipUnless(NODE, "node is not installed")
     def test_markSel_changes_two_rows_only(self):
@@ -90,7 +93,7 @@ location.reload=()=>{{ reloaded++; }};
 
 @unittest.skipUnless(NODE, "node is not installed")
 class TheCardAndWhatWaits(unittest.TestCase):
-    HELP = "\n".join([const("scrLast"), const("scrMineSt"), const("scrMine"), const("scrMineHtml")])
+    HELP = "\n".join(["const fetched={};", func("threadMsgs"), func("principalLabel"), const("sender"), const("scrLast"), const("scrMineSt"), const("scrMine"), const("scrMineHtml")])
 
     def test_the_card_shows_the_newest_answer_by_when_it_was_answered(self):
         # the earlier message (listed first) is answered last: its answer is the newest, not the later-listed one
@@ -107,23 +110,23 @@ S.threads={json.dumps(threads or {})}; S.messages={json.dumps(messages)};
 const ms=scrMine("ORCH"); console.log(JSON.stringify({{ids:ms.map(m=>m.id), html:scrMineHtml(ms)}}));""")
 
     def test_a_message_the_intake_run_took_is_listed_and_says_so(self):
-        got = self.mine([{"id": "a", "thread": "ORCH", "state": "intake", "text": "what do you mean", "at": "2026-12-13T17:21:21Z"}])
+        got = self.mine([{"principal": "user", "id": "a", "thread": "ORCH", "state": "intake", "text": "what do you mean", "at": "2026-12-13T17:21:21Z"}])
         self.assertEqual(got["ids"], ["a"])
         self.assertIn("a second run is answering it now", got["html"])
 
     def test_an_answered_message_is_never_listed(self):
-        got = self.mine([{"id": "a", "thread": "ORCH", "state": "answered", "text": "x", "answer": "y", "at": "2026-12-13T17:21:21Z"},
-                         {"id": "b", "thread": "ORCH", "state": "merged", "mergedInto": "a", "text": "z", "at": "2026-12-13T17:21:22Z"},
-                         {"id": "c", "thread": "ORCH", "state": "stopped", "text": "z", "at": "2026-12-13T17:21:22Z"}])
+        got = self.mine([{"principal": "user", "id": "a", "thread": "ORCH", "state": "answered", "text": "x", "answer": "y", "at": "2026-12-13T17:21:21Z"},
+                         {"principal": "user", "id": "b", "thread": "ORCH", "state": "merged", "mergedInto": "a", "text": "z", "at": "2026-12-13T17:21:22Z"},
+                         {"principal": "user", "id": "c", "thread": "ORCH", "state": "stopped", "text": "z", "at": "2026-12-13T17:21:22Z"}])
         self.assertEqual((got["ids"], got["html"]), ([], ""))
 
     def test_a_steered_message_with_no_reply_and_no_run_is_not_waiting_for_good(self):
-        old = {"id": "s", "thread": "T7", "state": "steered", "text": "what is ECB", "at": "2026-12-08T14:29:19Z"}
+        old = {"principal": "user", "id": "s", "thread": "T7", "state": "steered", "text": "what is ECB", "at": "2026-12-08T14:29:19Z"}
         run_over = {"T7": {"id": "T7", "run": "idle"}}
         got = run(self.HELP + f"S.threads={json.dumps(run_over)}; S.messages={json.dumps([old])}; console.log(JSON.stringify(scrMine('T7').map(m=>m.id)));")
         self.assertEqual(got, [], "days old, the run is over: no reply is coming")
         running = {"T7": {"id": "T7", "run": "running"}}
-        later = [old, {"id": "r", "thread": "T7", "state": "answered", "answer": "ECB is ...", "answeredAt": "2026-12-08T15:00:00Z", "at": "2026-12-08T14:50:00Z"}]
+        later = [old, {"principal": "user", "id": "r", "thread": "T7", "state": "answered", "answer": "ECB is ...", "answeredAt": "2026-12-08T15:00:00Z", "at": "2026-12-08T14:50:00Z"}]
         got = run(self.HELP + f"S.threads={json.dumps(running)}; S.messages={json.dumps(later)}; console.log(JSON.stringify(scrMine('T7').map(m=>m.id)));")
         self.assertEqual(got, [], "an answer came after it: the thread went on")
         fresh = dict(old, at="2999-01-01T00:00:00Z", steeredAt="2999-01-01T00:00:00Z")
@@ -131,12 +134,12 @@ const ms=scrMine("ORCH"); console.log(JSON.stringify({{ids:ms.map(m=>m.id), html
         self.assertEqual(got, ["s"], "steered into a running turn a moment ago: still waiting for its reply")
 
     def test_what_waits_is_a_box_of_its_own_with_a_heading(self):
-        got = self.mine([{"id": "a", "thread": "ORCH", "state": "running", "text": "review all", "at": "2026-12-13T17:15:54Z"},
-                         {"id": "b", "thread": "ORCH", "state": "queued", "text": "what github limits", "at": "2026-12-13T17:21:21Z"}])
+        got = self.mine([{"principal": "user", "id": "a", "thread": "ORCH", "state": "running", "text": "review all", "at": "2026-12-13T17:15:54Z"},
+                         {"principal": "user", "id": "b", "thread": "ORCH", "state": "queued", "text": "what github limits", "at": "2026-12-13T17:21:21Z"}])
         self.assertIn("your 2 messages wait for an answer", got["html"])
         self.assertIn("running now", got["html"])
         self.assertIn("waits for the current run", got["html"])
-        one = self.mine([{"id": "a", "thread": "ORCH", "state": "queued", "text": "x", "at": "2026-12-13T17:21:21Z"}])["html"]
+        one = self.mine([{"principal": "user", "id": "a", "thread": "ORCH", "state": "queued", "text": "x", "at": "2026-12-13T17:21:21Z"}])["html"]
         self.assertIn("your message waits for an answer", one)
         css = re.search(r"\.scr-mine\{[^}]*\}", CSS).group(0)
         self.assertIn("border", css)

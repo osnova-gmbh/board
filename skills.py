@@ -36,7 +36,7 @@ def _from_app_server(codex, cwd, timeout=40):
             for line in p_out:
                 try:
                     m = json.loads(line)
-                except Exception:
+                except ValueError:
                     continue
                 if m.get("id") == i and "method" not in m:
                     return m
@@ -59,7 +59,7 @@ def _from_app_server(codex, cwd, timeout=40):
         killer.cancel()
         try:
             p.kill()
-        except Exception:
+        except OSError:
             pass
 
 
@@ -83,7 +83,7 @@ def _from_folders(cwd):
         for f in sorted(root.glob("*/SKILL.md")):
             try:
                 head = f.read_text(encoding="utf-8", errors="replace")[:4000]
-            except Exception:
+            except OSError:
                 continue
             fm = re.match(r"(?s)^---\s*\n(.*?)\n---", head)
             meta = dict(re.findall(r"(?m)^(name|description):\s*(.+)$", fm.group(1))) if fm else {}

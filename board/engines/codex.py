@@ -75,7 +75,8 @@ class Codex:
             return False
         from ..runs import kill_tree
         with subprocess.Popen([exe, "app-server"], cwd=config.HERE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, start_new_session=os.name != "nt") as server:
+                              stderr=subprocess.DEVNULL, env=config.clean_env(strip_session=True),
+                              start_new_session=os.name != "nt") as server:
             timer = threading.Timer(20, kill_tree, args=(server,))
             timer.start()
             try:
@@ -134,10 +135,9 @@ class Codex:
         args = [agents.find_codex(), "exec", "--json", *(["-m", model] if model else []), "-c", f"model_reasoning_effort={agents.codex_effort(effort)}", "-c", "service_tier=ultrafast",
                 "--skip-git-repo-check", "-s", "read-only", "-C", cwd, "--ephemeral", "-"]
         facts: dict[str, Any] = dict(usage.facts_of(args))
-        env = dict(os.environ)
-        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-            env.pop(k, None)
+        env = config.clean_env(strip_session=True)
         final, info, t0 = "", {}, time.time()
+        spent = usage.TokenCount(fresh=True)               # what the call used, for the run ledger
         try:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
@@ -146,13 +146,14 @@ class Codex:
             for line in r.stdout.splitlines():
                 try:
                     ev = json.loads(line)
-                except Exception:
+                except ValueError:
                     continue
                 it = ev.get("item") or {}
                 if ev.get("type") == "item.completed" and it.get("type") == "agent_message" and it.get("text"):
                     final = it["text"]
                 if ev.get("type") == "turn.completed" and isinstance(ev.get("usage"), dict):
                     info["usage"] = ev["usage"]
+                    spent.see(ev)
                 if ev.get("type") == "result" and ev.get("total_cost_usd") is not None:
                     info["cost_usd"] = ev["total_cost_usd"]
                 if ev.get("type") == "thread.started" and ev.get("thread_id"):
@@ -168,7 +169,9 @@ class Codex:
                     info["error"] = f"codex exited with code {r.returncode}"
         except Exception as e:
             info["error"] = type(e).__name__
-        usage.record_call("summary" if summary_thread is not None else "decider", facts, cwd, summary_thread or "")
+        kind = "summary" if summary_thread is not None else "decider"
+        call_id = usage.record_call(kind, facts, cwd, summary_thread or "")
+        usage.record_call_use(kind, facts, spent, summary_thread or "", call_id)
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 

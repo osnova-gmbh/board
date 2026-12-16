@@ -4,7 +4,8 @@ message or an explicit release lifts it. The hold is set by POST /api/threads/ho
 user's order, or the page), or by an orchestrator's /api/send that carries stop_order: true: the board holds the thread
 before the message is queued, so the thread's reply to it is never answered with a continue (11 Dec: threads told to
 stop and move to the cloud were sent "resume" right after their reply, and kept running here). No message text is read
-to guess an order: only the explicit call or flag sets a hold."""
+to guess an order: only the explicit call or flag sets a hold. Non-done held threads surface in "needs you" unless
+actively snoozed, so stuck holds remain visible to the operator."""
 from typing import Any
 from . import store
 from .shapes import Message, Thread
@@ -24,6 +25,7 @@ def put(tid: str, t: Thread, why: str, by: str, stop: bool = False) -> int:
     orchestrator's, an agent's, the board's) go away, and the user's stay queued until the hold ends. Returns how many
     went. Under the lock."""
     why = " ".join(str(why or "").split())[:200] or "on hold"
+    store.invalidate_decision(t)
     t["hold"] = {"why": why, "by": by, "at": store.now(), "stop": bool(stop)}
     t.pop("deciding", None)
     dropped = 0
@@ -52,7 +54,7 @@ def lift(t: Thread, by: str) -> dict[str, Any] | None:
 
 def user_message(m: Message | dict[str, Any]) -> bool:
     """A message the user wrote themselves (not the orchestrator's, an agent's or the board's)."""
-    return not (m.get("by_orch") or m.get("from_agent") or m.get("auto") or m.get("review") or m.get("event"))
+    return m.get("principal") == "user" and not (m.get("by_orch") or m.get("from_agent") or m.get("auto") or m.get("review") or m.get("event"))
 
 
 def log(tid: str, decision: str, h: dict[str, Any] | None, source: str, **extra: Any) -> None:

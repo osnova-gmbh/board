@@ -1,0 +1,160 @@
+{
+  "revision": "a628a3b644009502b1e85f96748e29347f22a6f7",
+  "command": "BOARD_CHROMIUM=/usr/bin/chromium python /tmp/t669-pkph3w7n/verify.py",
+  "python": "3.12.14",
+  "server": "real python -I server.py on isolated free localhost ports",
+  "results": [
+    {
+      "trial": "settings_edit_save_reload_restart",
+      "width": 1440,
+      "result": "pass",
+      "seconds": 17.93,
+      "board_data": "/tmp/t669-pkph3w7n/data-1440"
+    },
+    {
+      "trial": "settings_edit_save_reload_restart",
+      "width": 390,
+      "result": "pass",
+      "seconds": 16.88,
+      "board_data": "/tmp/t669-pkph3w7n/data-390"
+    },
+    {
+      "trial": "paid_cap_real_http_sqlite_restart",
+      "cap": "per_thread",
+      "result": "pass",
+      "seconds": 7.48,
+      "board_data": "/tmp/t669-pkph3w7n/cap-per_thread"
+    },
+    {
+      "trial": "paid_cap_real_http_sqlite_restart",
+      "cap": "per_day",
+      "result": "pass",
+      "seconds": 7.1,
+      "board_data": "/tmp/t669-pkph3w7n/cap-per_day"
+    }
+  ],
+  "exclusion_checks": [
+    {
+      "capture": "settings-1440-repository-error.png",
+      "label": "Settings: visible repository error",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-1440-repository.png",
+      "label": "Settings: repository controls",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-1440-runs.png",
+      "label": "Settings: Runs",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-1440-reviews.png",
+      "label": "Settings: Reviews",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-1440-limits.png",
+      "label": "Settings: Limits & Safety",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-1440-paths.png",
+      "label": "Settings: Never Touch Paths",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-1440-decisions.png",
+      "label": "Settings: Decisions",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-390-repository-error.png",
+      "label": "Settings: visible repository error",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-390-repository.png",
+      "label": "Settings: repository controls",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-390-runs.png",
+      "label": "Settings: Runs",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-390-reviews.png",
+      "label": "Settings: Reviews",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-390-limits.png",
+      "label": "Settings: Limits & Safety",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-390-paths.png",
+      "label": "Settings: Never Touch Paths",
+      "rejected_sections_absent": true
+    },
+    {
+      "capture": "settings-390-decisions.png",
+      "label": "Settings: Decisions",
+      "rejected_sections_absent": true
+    }
+  ],
+  "mocked_http_or_persistence": false,
+  "owner_board_changed": false,
+  "native_provider_launch_attempted": false,
+  "visual_review": {
+    "result": "pass for captured Settings flows",
+    "screenshots_opened": 14,
+    "video_review": "One frame per second across both complete recordings: mobile 10.8s, desktop 11.6s. Unused tile cells are black.",
+    "findings": "No observed sheet/repository horizontal overflow; all four tabs readable; validation visible in fixed footer; warm light typography retained."
+  },
+  "cap_observations": [
+    {
+      "cap": "per_thread",
+      "message_state": "failed",
+      "answer": "pi reached its cost cap per thread (USD 5.00 of 5.00)",
+      "thread_run": "idle",
+      "pid": null,
+      "runs_directory_exists": false
+    },
+    {
+      "cap": "per_day",
+      "message_state": "failed",
+      "answer": "pi reached its cost cap per day (USD 20.00 of 20.00)",
+      "thread_run": "idle",
+      "pid": null,
+      "runs_directory_exists": false
+    }
+  ],
+  "browser_errors": {
+    "1440": [],
+    "390": []
+  },
+  "evidence_sha256": {
+    "settings-1440-decisions.png": "6753bf00a6a21bbb1e81e82fbdf979c2dc2aae3ad2c0de271610d107a51ac74c",
+    "settings-1440-runs.png": "e40524a852aec40c85ab168fc77a09864b54f0a997ac66052569ebcbdd9befc3",
+    "settings-390-paths.png": "344c34bee91d83bbef990e3aceeaa17967c474cdd941159b493c063f22dbb2c1",
+    "settings-1440-reviews.png": "0cf622b4db41fb076d3272010c079438718b25b94b22639dc8fea011d4290bd4",
+    "settings-390-reviews.png": "8b363ddcac0b9a6561e6588b26810c57d636f889199e59e2073ffd87a7b6f280",
+    "settings-1440-limits.png": "800bf764d450c097a43b3ba6be7baed1c8d92e85acd8ec973b6f5a4e7e0f9bd2",
+    "settings-390-decisions.png": "36e0abd17634dfa650d321802530bb2721308fc7b9b0969d4c1b7b6fae65bd77",
+    "settings-390-repository-error.png": "8cf141907b86d4af3da40d600ad28d8f025f4017bb01420557b94228cd717580",
+    "settings-390-repository.png": "d3e82ad9b42831e847c2e62d18ca3e98341804729eb35ab43d3f8463bb4cb3fc",
+    "video-review-0.png": "43d490491033f4cc8d6bf59d47c5e5cc7eaf8abb3528a04db086c99d180664cf",
+    "settings-390-runs.png": "9f330d7d1e66555f7c68797ab19a0b52ac8ff00b1332efdacbbe3089a78a62d2",
+    "settings-390-limits.png": "a93ec298a1eac0d00b5115c5e93d17ef134973a56aeac9436fc7dd2eabef25f1",
+    "settings-1440-paths.png": "782e9b19783759c0590ee392554a01e2100b79a7f7260ec7f58b5d94f6a7ee7e",
+    "settings-1440-repository.png": "dea8ef17f5e1d93c46cee1dfd8a21e6c7f6238260b8bed2fbf5bead37c9414cb",
+    "video-review-1.png": "01fc4ccd818fbe9d49b030667127f862b0f80bb748b0b8b3624d16d84b2e2cfd",
+    "settings-1440-repository-error.png": "c32e3dfb2986f6aada97e6f2291bf08ecdad324489852da7113b19712f7ceb5d",
+    "settings-videos/page@691fb68af91944c38a6dacbdc9aa3899.webm": "9d2d232b26f576274347338ffc3ac2fc1deab3cb90bef57e3ab42f0839112f05",
+    "settings-videos/page@cf5a3d22e6545eea28d7155ed3a9d1e7.webm": "3d594e14d51e8162bfec5da158fda11153dd9b73198166a2f105cc30cf2a1b0f"
+  },
+  "packaging_note": "An initial supplemental raw-SQL lookup assumed the public message ID was the DB primary key. Corrected to use the persistence adapter, which maps internal UUIDs to public message IDs. The live trials themselves exited 0."
+}

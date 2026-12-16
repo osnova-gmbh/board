@@ -1,0 +1,6 @@
+{
+ "engine": "antigravity",
+ "kind": "limit",
+ "source": "real: Antigravity Cloud ACP agent_message_chunk closing with is_error=false (T692-ceed32c4, T705, T706, T707, T685, T680, T713, 15 Dec 2026)",
+ "text": "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits.\n"
+}

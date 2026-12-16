@@ -3,7 +3,6 @@ prompt, and the board's gate as an extension (pi_gate.ts), because Pi itself ask
 import json
 import time
 import subprocess
-import os
 import pathlib
 import shutil
 import sys
@@ -57,6 +56,10 @@ class Pi:
         return agents.takeover(tid, thread, "pi")
 
     def _runner(self, tid: str, t: dict[str, Any], run_id: str, text: str, **more: Any) -> tuple[RunPlan, pathlib.Path]:
+        from .. import continuity
+        why = continuity.over_cap("pi", str(t.get("reviewOf") or tid))
+        if why:
+            raise RuntimeError(why)
         rdir = config.DATA / "runs" / f"{tid}-{run_id}"
         (rdir / "steer").mkdir(parents=True, exist_ok=True)
         argv = args(tid, t, run_id)
@@ -87,6 +90,10 @@ class Pi:
         """One read-only call (the decision engine's; DeepSeek through OpenRouter by default): one print-mode run, no
         saved session, read-only tools, no extensions or skills from the folder. The prompt goes on stdin."""
         from .. import usage      # (here: these import the board's runs, which import the drivers)
+        from .. import continuity
+        why = continuity.over_cap("pi", summary_thread or "")
+        if why:
+            return "", {"error": why, "secs": 0.0}
         cmd = config.pi_command()
         info: dict[str, Any] = {}
         t0 = time.time()
@@ -97,10 +104,9 @@ class Pi:
         if summary_thread is not None:
             args[args.index("--tools")] = "--no-tools"
             args.remove(PI_READ_TOOLS)
-        usage.record_call("summary" if summary_thread is not None else "decider", usage.facts_of(args), cwd, summary_thread or "")
-        env = dict(os.environ)
-        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-            env.pop(k, None)
+        kind = "summary" if summary_thread is not None else "decider"
+        call_id = usage.record_call(kind, usage.facts_of(args), cwd, summary_thread or "")
+        env = config.clean_env(strip_session=True)
         final = ""
         try:
             if config.refused_exe(args[0]):
@@ -108,10 +114,20 @@ class Pi:
             r = subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                timeout=180 if summary_thread is not None else 900, env=env, input=prompt)
             final, info = reply(r.stdout)
+            spent = usage.TokenCount(fresh=True)           # what the call used, for the run ledger
+            for line in (r.stdout or "").splitlines():
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(ev, dict):
+                    spent.see(ev)
+            usage.record_call_use(kind, usage.facts_of(args), spent, summary_thread or "", call_id)
             if not final and not info.get("error"):
                 info["error"] = f"pi exited with code {r.returncode}" if r.returncode else "pi gave no answer"
         except Exception as e:
             info["error"] = type(e).__name__
+        usage.record_call_cost(call_id, info.get("cost_usd"), "pi", summary_thread or "")
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 

@@ -1,0 +1,24 @@
+SOURCE: 6f02bb3b008290206ee9bd85a956219e1a41315b
+
+COMMAND: BOARD_POLICY=strict python -m pytest tests --ignore=tests/browser --basetemp=/tmp/t722-reg-short -q -p no:cacheprovider -ra -n 4 --dist loadfile --no-loadscope-reorder
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_continuity.py:942: Windows access lists
+SKIPPED [1] tests/test_save_when_state_is_held.py:98: Windows file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:68: Windows only: native process jobs and profile file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:83: Windows only: native process jobs and profile file sharing
+SKIPPED [2] tests/test_windows_browser_profile_lifecycle.py:128: Windows only: native process jobs and profile file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:153: Windows only: native process jobs and profile file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:168: Windows only: native process jobs and profile file sharing
+SKIPPED [1] tests/test_windows_browser_profile_lifecycle.py:186: Windows only: native process jobs and profile file sharing
+SKIPPED [3] tests/test_windows_browser_profile_lifecycle.py:263: Windows only: native process jobs and profile file sharing
+XFAIL tests/test_policy.py::KnownGaps::test_gap_a_push_to_a_path
+XFAIL tests/test_policy.py::KnownGaps::test_gap_a_push_to_a_url
+XFAIL tests/test_policy.py::KnownGaps::test_gap_an_rsync_download_from_production
+XFAIL tests/test_policy.py::KnownGaps::test_gap_an_scp_download_from_production
+XFAIL tests/test_policy.py::KnownGaps::test_gap_post_to_a_host_without_a_scheme
+XFAIL tests/test_policy.py::KnownGaps::test_gap_rsync_between_two_local_folders
+3869 passed, 12 skipped, 6 xfailed, 5 warnings, 4751 subtests passed in 240.79s (0:04:00)
+
+COMMAND: BOARD_CHROMIUM=/usr/bin/chromium BOARD_UAT_OUT=/tmp/t722-readiness-integrated BOARD_RECORD_UAT=1 python -m pytest tests/browser/ -n 2 --dist worksteal -v --tb=short
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+================== 42 passed, 3 warnings in 195.57s (0:03:15) ==================

@@ -70,7 +70,32 @@ class HookAsksTheBoard(unittest.TestCase):
         self.assertEqual(out["permissionDecision"], "allow")
         self.assertIn("go-ahead", out["permissionDecisionReason"])
         path, body = FakeBoard.seen[0]
+        self.assertEqual(body["cwd"], str(TMP))
         self.assertEqual((path, body["thread"], body["run"], body["tool"], body["input"]["command"]), ("/api/perm/peek", "T1", "r1", "Bash", PROD))
+
+    def test_every_local_gate_preserves_run_and_execution_cwd_in_peek(self):
+        FakeBoard.answer = {"allow": True, "why": "approved for this run"}
+        cwd = "C:\\cogit\\cogit-core\\cogit-foundation"
+        for engine, flag, event in [
+            ("pi", "", {"tool": "bash", "input": {"command": PROD}, "cwd": cwd}),
+            ("agy", "--agy", {"toolCall": {"name": "run_command", "args": {"CommandLine": PROD, "Cwd": cwd}},
+                                "cwd": "C:/other"}),
+            ("codex", "--codex", {"tool_name": "exec_command", "tool_input": {"cmd": PROD, "workdir": cwd},
+                                    "cwd": "C:/other"}),
+        ]:
+            with self.subTest(engine=engine):
+                spec = json.loads(agents.pi_gate("T1", "r1")["BOARD_PI_GATE"])
+                spec["rules"]["port"] = self.server.server_address[1]
+                got = subprocess.run([*spec["argv"], *([flag] if flag else [])], input=json.dumps(event),
+                                     capture_output=True, text=True, timeout=60,
+                                     env=dict(os.environ, BOARD_POLICY=str(self.policy), BOARD_PI_GATE=json.dumps(spec),
+                                              BOARD_THREAD="stale-thread", BOARD_RUN="stale-run"))
+                self.assertEqual(got.returncode, 0, got.stderr)
+                expected = {"pi": '{"block": false}', "agy": '{"decision": "auto_approve"}', "codex": ''}[engine]
+                self.assertEqual(got.stdout.strip(), expected, got.stderr)
+                path, body = FakeBoard.seen[-1]
+                self.assertEqual((path, body["thread"], body["run"], body["cwd"], body["input"]["command"]),
+                                 ("/api/perm/peek", "T1", "r1", cwd, PROD))
 
     def test_a_step_the_board_does_not_approve_still_goes_to_the_board_as_a_question(self):
         self.assertEqual(self.hook(PROD, {"allow": False})["permissionDecision"], "ask")
@@ -121,8 +146,8 @@ class BoardAnswersTheLook(unittest.TestCase):
         grants.run_started(self.t, {"id": "m1"}, "r1")
         self.assertTrue(self.look("gh pr merge 12 --merge")["allow"])
 
-    def test_only_shell_commands_and_never_another_threads_state(self):
-        self.assertEqual(permissions.peek({"thread": "T1", "run": "r1", "tool": "Write", "input": {"file_path": "x"}}), {"allow": False})
+    def test_only_supported_tools_and_never_another_threads_state(self):
+        self.assertEqual(permissions.peek({"thread": "T1", "run": "r1", "tool": "Read", "input": {"file_path": "x"}}), {"allow": False})
         self.assertEqual(permissions.peek({"thread": "T9", "run": "r1", "tool": "Bash", "input": {"command": "ls"}}), {"allow": False})
 
     def test_a_run_that_is_not_the_current_one_gets_no_yes(self):

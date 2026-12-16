@@ -15,6 +15,8 @@ def empty_option(s: str | None) -> bool:
 
 
 LABEL_MAX = 32
+DEFAULT_BUTTONS = 3
+MAX_BUTTONS = 6
 
 
 def button_label(raw: str) -> str:
@@ -73,6 +75,12 @@ def split_closing(text: str | None) -> str:
 
 def parse_summary(text):
     out: dict[str, Any] = {"options": []}
+    seen_labels: set[str] = set()
+    # A paired claim feeds the same verification gates as the usual closing
+    # lines. Preserve explicit contradictions, requests and outstanding work.
+    markers = re.sub(r"(?i)(STATUS: *COMPLETE) +(?:/ +)?(?=REMAINING ORIGINAL WORK:)", r"\1\n", text or "")
+    claims = re.findall(r"(?im)^[ \t*-]*STATUS[ *]*:[ *]*([^\n]+)$", markers)
+    remaining = re.findall(r"(?im)^[ \t*-]*REMAINING ORIGINAL WORK[ *]*:[ *]*([^\n]+)$", markers)
     listing = ""        # a LEFT or NEEDS YOU line with nothing after it: the bullet lines under it are its value
     for line in split_closing(text).splitlines():
         s = line.strip().lstrip("*-").strip()
@@ -104,6 +112,10 @@ def parse_summary(text):
                 continue
             if empty_option(label) or empty_option(msg):
                 continue
+            key = " ".join(label.split()).lower()
+            if key in seen_labels:
+                continue
+            seen_labels.add(key)
             out["options"].append({"label": label, "text": msg, "rec": not out["options"]})
             continue
         if re.fullmatch(r"GOAL REACHED\W*", u):
@@ -116,6 +128,11 @@ def parse_summary(text):
                 out[field] = s[len(key):].strip(" *")
                 # "LEFT:" and then "- tests not run" / "- PR not merged" lists what is left (13 Dec review finding)
                 listing = field if field in ("left", "needs") and not out[field] else ""
+    if (len(claims) == len(remaining) == 1 and claims[0].strip(" *.\r").upper() == "COMPLETE"
+            and remaining[0].strip(" *.\r").upper() == "NONE" and is_none(out.get("needs"))
+            and is_none(out.get("left"))):
+        out.setdefault("goal_reached", "yes")
+        out.setdefault("left", "nothing")
     return out
 
 
@@ -417,6 +434,67 @@ def lines_say_open(answer: str) -> str:
     return ""
 
 
+# Non-standard status labels that explicitly report unfinished/blocked/failed work (never a formatting-only issue).
+NON_COMPLETE_STATUS = re.compile(
+    r"(?im)^[ \t>*_#-]*(?:(?:final|overall|task|thread|current|work)\s+)?(?:status|state|outcome|result|completion|verdict)"
+    r"\s*\*{0,2}\s*:\s*\*{0,2}\s*(?:in\s*progress|incomplete|partial|pending|blocked|failed|error|open|"
+    r"not\s+(?:done|complete|finished|ready)|waiting|paused|stopped)\b"
+)
+# Non-standard completion labels agents substitute for literal DONE / LEFT / GOAL REACHED (e.g. T608: "STATUS: COMPLETE").
+PARAPHRASED_COMPLETE = re.compile(
+    r"(?im)^[ \t>*_#-]*(?:"
+    r"(?:(?:final|overall|task|thread|work|delivery|pr)\s+)?(?:status|state|outcome|result|completion|verdict)"
+    r"\s*\*{0,2}\s*:\s*\*{0,2}\s*(?:complete(?:d)?|done|finished|resolved|ready|passed|pass|green|success(?:ful)?|all\s+done|goal\s+reached)\b"
+    r"|(?:remaining(?:\s+original)?(?:\s+work|\s+items?|\s+tasks?)?|open\s+(?:items?|work|tasks?)|blockers?|follow-?ups?)"
+    r"\s*\*{0,2}\s*:\s*\*{0,2}\s*(?:none|nothing|n/?a|-|0)\W*$"
+    r")"
+)
+# Complete-looking prose without literal closing lines (strict enough not to match short progress/lookup lines).
+COMPLETE_LOOKING = re.compile(
+    r"(?i)\b(?:"
+    r"all\s+(?:requested\s+|required\s+)?(?:changes|tasks|work|items|steps|fixes|tests|checks)\s+(?:are|have\s+been)\s+(?:now\s+)?(?:complete(?:d)?|done|finished|implemented|verified|passing|passed|green)"
+    r"|(?:implementation|fix|feature|change|update|migration|refactor|patch|pr)\s+is\s+(?:now\s+)?(?:complete(?:d)?|done|finished|verified|ready)"
+    r"|everything\s+is\s+(?:now\s+)?(?:complete(?:d)?|done|finished|implemented|verified|passing|green)"
+    r"|work\s+is\s+(?:now\s+)?(?:complete(?:d)?|done|finished)"
+    r"|task\s+complete(?:d)?|all\s+done|fully\s+(?:complete(?:d)?|implemented|verified)"
+    r")\b"
+)
+
+
+def closing_format_issue(answer: str, summary: str = "") -> str:
+    """Why an otherwise complete-looking answer needs a crisp 1-turn literal closing-line reminder; '' when it is
+    already accepted as finished, or when it actually has open work, a wait, a verification gap, or a user question."""
+    text = (answer or "").strip()
+    if not text or not not_finished(text, summary):
+        return ""
+    if verification_gap(text, summary) or ended_to_wait(text) or WAITS_ON_RUN.search(text[-400:]):
+        return ""
+    lines_err = lines_say_open(text)
+    if lines_err not in ("it doesn't say the goal is reached", "it has no LEFT line"):
+        return ""
+    if NON_COMPLETE_STATUS.search(text):
+        return ""
+    if (says_open(text, asks=False) or self_scoped(text) or asks_in_prose(blocking_part(text))
+            or NOT_YET_DONE.search(blocking_part(text)) or YOURS.search(blocking_part(text))
+            or note_says_open(text, summary)):
+        return ""
+    for line in text.splitlines():
+        if SUMMARY_LINE.match(line):
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            if labelled(sentence) in ("proof", "work", "ask"):
+                return ""
+    summ = parse_summary(text)
+    goal = (summ.get("goal_reached") or "").strip().lower()
+    if PARAPHRASED_COMPLETE.search(text):
+        return "uses a non-standard completion label without literal DONE:/LEFT:/GOAL REACHED: closing lines"
+    if goal.startswith("yes"):
+        return "has GOAL REACHED: yes without a literal LEFT: line"
+    if COMPLETE_LOOKING.search(text):
+        return "looks complete but omits literal DONE:/LEFT:/GOAL REACHED: closing lines"
+    return ""
+
+
 RELEASE_WORDS = re.compile(r"(?i)\b(push|pushed|pushing|merge|merged|deploy|deployed|publish|published|release|released|"
                            r"ship|shipped)\b")
 # a sentence labelled with the bare fact that something is not out yet: "Not pushed yet: …", "Not shipped: …"
@@ -649,6 +727,9 @@ def not_finished(answer: str, summary: str = "") -> str:
     the text is read by the note's writer, who has to name what it leaves undone or unproven (prompts.SUMMARY_PROMPT,
     "open"): a wording rule over a whole answer misfires ("0 failed", "left in place"), a model reading it does not.
     A remainder that is only a board restart is nothing left (only_restart_left)."""
+    gap = verification_gap(answer, summary)
+    if gap:
+        return gap
     found = _open_items(answer, summary)
     return "" if found and not _open_items(without_restart(answer), without_restart(summary)) else found
 
@@ -768,7 +849,7 @@ def is_none(x: str | None) -> bool:
     return bool(re.match(r"(?i)^\s*(nothing|none|no decision|-|$)", x or ""))
 
 
-DECISION_LINE = re.compile(r"(?i)^(DECISION|REASON|MESSAGE|REVIEW|ASK USER|WAITS FOR|WAIT ON|PUT OFF|IMPORTANCE|USER SAID|CLASS|OPTION|"
+DECISION_LINE = re.compile(r"(?i)^(DECISION|REASON|MESSAGE|REVIEW|ASK USER|ASK|WAITS FOR|WAIT ON|PUT OFF|IMPORTANCE|USER SAID|CLASS|OPTION|"
                            r"SPAWN|NOTIFY)\s*\*{0,2}\s*:")
 
 
@@ -777,6 +858,7 @@ def parse_decision(text: str | None) -> Decision:
     a name that stands alone on its line takes the lines of text right under it as its value (REASON: on one line,
     the reason on the next), up to the next name or an empty line."""
     d: dict[str, Any] = {"options": [], "notify": []}     # keys come from the reply's line names; checked by Types tests
+    seen: set[str] = set()
     alone, taken = "", False                              # a name that stood alone, and whether text under it was read
     for line in (text or "").splitlines():
         s = line.strip().lstrip("*-").strip()
@@ -789,6 +871,12 @@ def parse_decision(text: str | None) -> Decision:
                 alone = ""                           # an empty line ends the value
             continue
         key = " ".join(named.group(1).upper().split())
+        if key == "ASK":
+            key = "ASK USER"
+        if key in seen and key not in {"OPTION", "NOTIFY"}:
+            # Never let a later line replace a decision, its instruction or its authorization.
+            return {"options": [], "notify": []}
+        seen.add(key)
         rest = s[named.end():].strip()
         if line.strip().startswith("*"):
             rest = rest.strip("*").strip()           # **REASON:** the text
@@ -819,3 +907,23 @@ def usage_limit_at(text: str) -> str:
     """The 'try again at ...' time from Codex's usage-limit error in text, else ''."""
     m = wording.CODEX_TRY_AGAIN.findall(text or "")
     return m[-1] if m else ""
+
+
+LIVE_VERIFY = re.compile(r"(?i)\b(?:live|end-to-end|e2e|runtime|queue|integration|real)\b[^.!?\n]{0,65}\b(?:tests?|trials?|verification|checks?|runs?|verifying|merging)\b|\blive queue trial\b")
+VERIFY_SKIPPED = re.compile(r"(?i)\b(?:skip(?:ped)?|defer(?:red)?|outside scope|out of scope|not required|not needed|neither|did not|not run|not performed|not executed)\b")
+MOCK_ONLY = re.compile(
+    r"(?i)\b(?:tests?|coverage)\s+(?:(?:are|is|was|were|use|uses|used|rely on|consist of)\s+)?"
+    r"(?:only|solely|pure)\b[^.!?\n]{0,65}\b(?:mocks?|mocked|FakeRequest|stubbed handlers|source-text|regex assertions)\b"
+    r"|\b(?:tests?|coverage) (?:are|is|was|were) mock-only\b")
+
+
+def verification_gap(answer: str, summary: str = "") -> str:
+    """An explicit admission of missing operational proof cannot be scoped away."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", answer + "\n" + summary):
+        if re.search(r"(?i)\b(?:no|neither) (?:live |real )?(?:verification|tests?|checks?|trials?) (?:was |were )?(?:skipped|deferred)\b", sentence):
+            continue
+        if re.search(r"(?i)\bnot (?:skipped|deferred)\b", sentence):
+            continue
+        if (LIVE_VERIFY.search(sentence) and VERIFY_SKIPPED.search(sentence)) or MOCK_ONLY.search(sentence):
+            return short(sentence, 300)
+    return ""

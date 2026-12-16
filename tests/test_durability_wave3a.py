@@ -1,5 +1,7 @@
 """Wave 3A concurrency and persistence regressions on a disposable board."""
+import http.client
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -35,29 +37,17 @@ def test_late_success_cannot_delete_newer_pending(board_state, monkeypatch, tmp_
     monkeypatch.setattr(store, "save_trouble", {})
     monkeypatch.setattr(store, "_retry", [None])
     ready, resume = threading.Event(), threading.Event()
-    real_after, replace, sync = store._after_place, Path.replace, os.fsync
-    synced = []
-
-    def fsync(fd):
-        assert os.fstat(fd).st_size
-        sync(fd)
-        synced.append(board_state["version"])
-
-    def place(path, target):
-        assert synced[-1] == board_state["version"]
-        if target == config.STATE_FILE and board_state["version"] == 2:
-            raise PermissionError
-        return replace(path, target)
+    real_after = store._after_place
+    generations = []
 
     def after(ok, generation):
+        generations.append(generation)
         if ok and board_state["version"] == 1:
             ready.set()
             assert resume.wait(5)
         real_after(ok, generation)
 
     monkeypatch.setattr(store, "_after_place", after)
-    monkeypatch.setattr(os, "fsync", fsync)
-    monkeypatch.setattr(Path, "replace", place)
     with patch.object(threading, "Timer"), ThreadPoolExecutor(1) as pool:
         board_state["version"] = 1
         first = pool.submit(store.save_and_push)
@@ -68,12 +58,19 @@ def test_late_success_cannot_delete_newer_pending(board_state, monkeypatch, tmp_
         finally:
             resume.set()
         first.result()
-        assert json.loads(store.pending_file().read_text())["version"] == 2
-        assert store.save_trouble["fails"] == 1 and store._retry[0]
+        assert store.board_store().read_state()["version"] == 2
+        assert not config.STATE_FILE.exists()
+        assert not store.pending_file().exists()
+        # A stale _after_place generation must not clear newer save_trouble or pending state.
+        store.pending_file().write_text('{"version": 2}', encoding="utf-8")
+        store.save_trouble.update(since="now", since_s=0.0, fails=1, holder="", told=False)
+        real_after(True, generations[0])
+        assert store.pending_file().exists() and store.save_trouble["fails"] == 1
         board_state["version"] = 3
         store.save_and_push()
+        assert store.board_store().read_state()["version"] == 3
         assert not store.pending_file().exists() and not store.save_trouble
-        assert synced == [1, 2, 3]
+        assert not config.STATE_FILE.exists()
 
 
 def test_transcript_and_utc():
@@ -108,14 +105,54 @@ def test_backpressure(board_state, monkeypatch):
     assert slow.full() and slow.maxsize == 2 and feed.listeners == [fast]
 
 
-def test_sse_timeout_and_shutdown():
+@pytest.mark.parametrize("failure,level", [
+    (TimeoutError, logging.DEBUG), (BrokenPipeError, logging.DEBUG),
+    (ConnectionResetError, logging.DEBUG), (ConnectionAbortedError, logging.DEBUG),
+    (RuntimeError, logging.WARNING),
+])
+def test_sse_disconnect_logging_and_shutdown(failure, level, caplog):
     assert app.Server.daemon_threads
-    h = Mock(path="/api/events", headers={"Host": next(iter(web.HOSTS))})
-    h._agent.return_value = ""
-    h.wfile.write.side_effect = TimeoutError
-    web.H.do_GET(h)
-    h.request.settimeout.assert_called_once_with(30)
-    assert not payload.feed.listeners
+    finished = threading.Event()
+    timeouts = []
+
+    class FailingStream(web.H):
+        def end_headers(self):
+            super().end_headers()
+            if self.path == "/api/events":
+                # Inject just the socket write failure after serving real HTTP headers.
+                def fail_write(_data):
+                    timeouts.append(self.request.gettimeout())
+                    raise failure("test stream failure")
+                self.wfile.write = fail_write
+
+        def do_GET(self):
+            try:
+                super().do_GET()
+            finally:
+                finished.set()
+
+    srv = app.Server(("127.0.0.1", 0), FailingStream)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    conn = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+    thread.start()
+    try:
+        with caplog.at_level(logging.DEBUG, logger=web.__name__):
+            conn.request("GET", "/api/events", headers={
+                "Host": next(iter(web.HOSTS)), "Cookie": f"{web.COOKIE}={config.SESSION}"})
+            response = conn.getresponse()
+            assert response.status == 200
+            response.close()
+            assert finished.wait(5)
+        records = [r for r in caplog.records if r.name == web.__name__]
+        assert len(records) == 1
+        assert records[0].levelno == level
+        assert timeouts == [30]
+        assert not payload.feed.listeners
+    finally:
+        conn.close()
+        srv.shutdown()
+        srv.server_close()
+        thread.join(5)
 
 
 def test_startup_order(board_state):

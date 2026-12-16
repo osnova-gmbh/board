@@ -1,5 +1,6 @@
 """Which agent CLI runs, with which arguments: Claude, Codex, Pi and Antigravity command lines, handovers between them,
 skill links."""
+import logging
 import hashlib
 import json
 import os
@@ -91,7 +92,8 @@ def edit_rules(never: bool = True) -> dict[str, list[str]]:
     pfile = os.environ.get("BOARD_POLICY") or ""
     if pfile and pfile not in policy.PRESETS:
         rights.append(pathlib.Path(pfile))
-    live = [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
+    live = [(config.DATA / name, "") for name in ("board.db", "board.db-wal", "board.db-shm", "state.pre-sqlite.json")]
+    live += [(config.STATE_FILE, ""), (config.DATA / "runtime", "/**"), (config.PENDING, "/**"), (config.DECISIONS, "/**"),
             (config.DATA, "/mcp-*.json"), (config.DATA / "runs", "/**")]
     live += [(config.DATA, "/**"), (config.HERE / ".git", "/config"), (config.HERE / ".git", "/hooks/**")]
     deny = [rule(p, tail) for p, tail in live]
@@ -193,6 +195,73 @@ def tier_of(t):
 
 
 _SID: list[str] = []
+_ELEVATED: list[bool] = []
+_OWNER_ACCESS_CACHE: dict[tuple[str, str, bool], tuple[float, bool]] = {}
+_owner_access_lock = threading.Lock()
+OWNER_ACCESS_OK_TTL = 600.0
+OWNER_ACCESS_FAIL_TTL = 60.0
+_ACL_ACE = re.compile(r"([^\r\n:]+):((?:\([^()\r\n]+\))+)\s*$")
+_ACL_DENY = re.compile(r"\((?:N|DENY)\)", re.I)
+_ACL_MODIFY = re.compile(r"\((?:[^()]*,)?(?:F|M)(?:,[^()]*)?\)", re.I)
+_ACL_BROAD_GROUP = re.compile(
+    r"(?:^|[\s\\])(?:"
+    r"Authenticated Users|Authentifizierte Benutzer|S-1-5-11|"
+    r"Everyone|Jeder|S-1-1-0"
+    r")$",
+    re.I,
+)
+_ACL_ADMIN_GROUP = re.compile(
+    r"(?:^|[\s\\])(?:"
+    r"Administrators|Administratoren|S-1-5-32-544"
+    r")$",
+    re.I,
+)
+
+
+def _is_elevated_admin() -> bool:
+    """True when the current Windows process holds an enabled Administrators group (not UAC deny-only)."""
+    if sys.platform != "win32":
+        return False
+    if not _ELEVATED:
+        try:
+            import ctypes
+            _ELEVATED.append(bool(ctypes.windll.shell32.IsUserAnAdmin()))  # type: ignore[attr-defined]
+        except Exception:
+            _ELEVATED.append(False)
+    return _ELEVATED[0]
+
+
+def _acl_grants_access(acl: str, sid: str, username: str, *, admin_enabled: bool | None = None) -> bool:
+    """True when `icacls <folder>` output already grants this user effective modify/full access (directly, via
+    Authenticated Users / Everyone, or via Administrators when elevated) without a matching deny ACE."""
+    elevated = _is_elevated_admin() if admin_enabled is None else bool(admin_enabled)
+    granted = False
+    sid_re = re.compile(rf"(?:^|[\s\\*]){re.escape(sid)}$", re.I) if sid else None
+    user_re = re.compile(rf"(?:^|[\s\\]){re.escape(username)}$", re.I) if username else None
+    for raw in (acl or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = _ACL_ACE.search(line)
+        if not m:
+            continue
+        principal, rights = m.group(1).strip(), m.group(2)
+        is_user = bool((sid_re and sid_re.search(principal)) or (user_re and user_re.search(principal)))
+        is_broad = bool(_ACL_BROAD_GROUP.search(principal))
+        is_admin = bool(_ACL_ADMIN_GROUP.search(principal))
+        if not (is_user or is_broad or is_admin):
+            continue
+        if _ACL_DENY.search(rights):
+            # Under UAC, even an unelevated admin token keeps Administrators as USE_FOR_DENY_ONLY.
+            return False
+        tokens = {part.strip().upper() for grp in re.findall(r"\(([^)]+)\)", rights) for part in grp.split(",")}
+        has_modify = bool(
+            _ACL_MODIFY.search(rights) or "GA" in tokens
+            or {"W", "R"} <= tokens or {"WD", "RD"} <= tokens or {"GW", "GR"} <= tokens
+        )
+        if (is_user or is_broad or (is_admin and elevated)) and has_modify:
+            granted = True
+    return granted
 
 
 def user_sid() -> str:
@@ -210,25 +279,47 @@ def user_sid() -> str:
     return _SID[0]
 
 
-def owner_access(folder: str) -> bool:
+def owner_access(folder: str, *, sid: str = "", admin_enabled: bool | None = None) -> bool:
     """Codex runs its commands as a sandbox user (windows.sandbox = "elevated"): a file it makes belongs to that user,
     and in a folder whose access list names only OWNER RIGHTS (Python's temporary folders, 11 Dec) the board's own
-    user can't even read it. Before a Codex run the folder gets this user's inheritable access when it has none of its
-    own; a folder that already names the user (the usual case) is left as it is. True when the user has it now."""
-    sid = user_sid()
-    if not sid or not folder or not pathlib.Path(folder).is_dir():
+    user can't even read it. Before a Codex run the folder gets this user's inheritable access only when the current
+    user does not already have effective modify/full access (directly, via Authenticated Users / Everyone, or via
+    Administrators when elevated), and checked folders are cached per (resolved_folder, sid, elevated) so launches
+    never block on repeated icacls walks. True when the user has it now."""
+    sid = sid or user_sid()
+    if not sid or not folder:
         return True
+    path = pathlib.Path(folder)
+    if not path.is_dir():
+        return True
+    elevated = _is_elevated_admin() if admin_enabled is None else bool(admin_enabled)
+    try:
+        resolved = os.path.normcase(str(path.resolve()))
+    except OSError:
+        resolved = os.path.normcase(os.path.abspath(folder))
+    key = (resolved, sid, elevated)
+    now = time.monotonic()
+    with _owner_access_lock:
+        cached = _OWNER_ACCESS_CACHE.get(key)
+        if cached is not None and now < cached[0]:
+            return cached[1]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    ok = False
     try:
         acl = subprocess.run(["icacls", folder], capture_output=True, text=True, timeout=15, creationflags=flags).stdout
         name = os.environ.get("USERNAME", "")
-        if sid in acl or (name and re.search(rf"\\{re.escape(name)}:", acl, re.I)):
-            return True
-        r = subprocess.run(["icacls", folder, "/grant", f"*{sid}:(OI)(CI)(M)"], capture_output=True, text=True,
-                           timeout=30, creationflags=flags)
-        return r.returncode == 0
+        if _acl_grants_access(acl, sid, name, admin_enabled=elevated):
+            ok = True
+        else:
+            r = subprocess.run(["icacls", folder, "/grant", f"*{sid}:(OI)(CI)(M)"], capture_output=True, text=True,
+                               timeout=30, creationflags=flags)
+            ok = r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        ok = False
+    ttl = OWNER_ACCESS_OK_TTL if ok else OWNER_ACCESS_FAIL_TTL
+    with _owner_access_lock:
+        _OWNER_ACCESS_CACHE[key] = (time.monotonic() + ttl, ok)
+    return ok
 
 
 WINDOWSAPPS = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WindowsApps"
@@ -257,8 +348,8 @@ def codex_app_exe() -> str:
         exe = pathlib.Path(loc[-1]) / CODEX_APP_EXE if loc else None
         if exe and exe.is_file():
             return str(exe)
-    except Exception:
-        pass
+    except (OSError, subprocess.SubprocessError) as error:
+        logging.getLogger(__name__).debug("Codex desktop discovery unavailable (%s)", type(error).__name__)
     return ""
 
 
@@ -414,7 +505,7 @@ def thread_mode(t) -> str:
 
 def read_only(t) -> bool:
     """The thread only reads, whatever engine runs it: plan mode, or a probe in its parent's folder."""
-    return thread_mode(t) == "plan" or (t.get("kind") == "probe" and not t.get("probeScratch"))
+    return thread_mode(t) == "plan" or t.get("kind") == "review" or (t.get("kind") == "probe" and not t.get("probeScratch"))
 
 
 def codex_read_only(t) -> bool:
@@ -497,7 +588,7 @@ SHELL_WRITES_RAW = r"""\bopen\s*\([^)]*['"][wax]b?\+?['"]|\.write_(text|bytes)\s
 # small, medium; high: large; extra-high: hierarchical). Behind the setting "claude_routing" (false: Opus by default; a
 # thread's own model still wins).
 # A thread with no triage size (one the user made, a probe) and the orchestrator stay on Opus.
-CLAUDE_ROUTES = {"small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": OPUS_PLANS, "hierarchical": CLAUDE_OPUS}
+CLAUDE_ROUTES = {"small": CLAUDE_SONNET, "medium": CLAUDE_SONNET, "large": CLAUDE_OPUS, "hierarchical": CLAUDE_OPUS}
 CLAUDE_PLAN_NOTE = ("(board: this run starts on Opus to plan and goes on on Sonnet from your first file edit. Before "
                     "that edit, write your plan as a message: the files, the steps, how you will test it, so the rest "
                     "of the work follows it.)")
@@ -520,7 +611,11 @@ def claude_route(tid: str, t: dict[str, Any]) -> str:
         return own
     if t.get("kind") in ("review", "probe") or config.setting("claude_routing", True) is False:
         return CLAUDE_OPUS
-    return CLAUDE_ROUTES.get(str(t.get("size") or "").strip().lower(), CLAUDE_OPUS)
+    size = str(t.get("size") or "").strip().lower()
+    size = {"normal": "medium", "complex": "hierarchical"}.get(size, size)
+    models = config.setting("models", {})
+    named = models.get(size) if isinstance(models, dict) else None
+    return claude_spelled(named) or CLAUDE_ROUTES.get(size, CLAUDE_OPUS)
 
 
 def opus_style(tid: str, t: dict[str, Any]) -> bool:
@@ -619,7 +714,7 @@ def codex_session_file(sid):
 
 def skill_refs(t, text):
     """Skills named in a message with /name or $name, as Codex skill inputs ({name, path}). Never fails a send."""
-    if "/" not in (text or "") and "$" not in (text or ""):
+    if not config.skills.REF.search(text or ""):
         return []
     try:
         return config.skills.find_refs(text, config.skills.list_skills(find_codex(), t.get("cwd") or str(config.HERE)))

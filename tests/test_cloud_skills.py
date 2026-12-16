@@ -34,6 +34,9 @@ def thread(tid="T5", **kw):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
@@ -98,7 +101,8 @@ class TheEnvironment(unittest.TestCase):
         log_file = TMP / "T5-env.jsonl"
         log_file.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
         with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in lines)), \
-                mock.patch.object(runs.summaries, "summarize_then_settle"):
+                mock.patch.object(runs.summaries, "summarize_then_settle"), \
+                mock.patch.object(runs.decisions, "decide_next"):
             runs.read_run("T5", msg, 0, log_file)
         self.assertEqual(store.state["threads"]["T5"]["cloudSessionEnv"], ENV)
 

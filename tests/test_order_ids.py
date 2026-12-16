@@ -27,6 +27,9 @@ def stamp(ago_s=0):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, cookie=True, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
@@ -105,12 +108,12 @@ class Ids(unittest.TestCase):
         self.assertFalse(orders.quoted(None, m["ref"]))
         self.assertFalse(orders.quoted("Order abcdefgh: done", ""))
 
-    def test_norm_leaves_out_what_changes_between_two_sends_of_one_message(self):
+    def test_norm_preserves_pr_and_run_ids_but_ignores_sender_and_footer(self):
         a = "Orchestrator: merge PR 12 now (14:02), run 4411223344"
         b = "orchestrator (from T05): Merge PR 13 now (14:09), run 55667788990"
         c = "Decision: Merge PR 14 now (14:11), run 99887766554"
-        self.assertEqual(orders.norm(a), orders.norm(b))
-        self.assertEqual(orders.norm(a), orders.norm(c))
+        self.assertNotEqual(orders.norm(a), orders.norm(b))
+        self.assertNotEqual(orders.norm(a), orders.norm(c))
         self.assertEqual(orders.norm("go on" + orders.footer({"text": "x"})), orders.norm("go on"))
         self.assertNotEqual(orders.norm("merge it"), orders.norm("do not merge it"))
 
@@ -216,9 +219,10 @@ class Send(Base):
 
     def test_the_users_own_message_is_always_sent(self):
         threads.enqueue("T01", "Decision: fix the tests", by_orch=True, orch_kind="continue")
-        code, _out = post("/api/send", {"thread": "T01", "text": "stop and tell me where you are"})
+        code, _out = post("/api/send", {"thread": "T01", "via": "typed", "text": "stop and tell me where you are"})
         self.assertEqual(code, 200)
         self.assertEqual(len(self.open_msgs()), 2)
+        self.assertEqual(self.open_msgs()[-1]["principal"], "user")
 
     def test_a_stop_order_is_never_held(self):
         threads.enqueue("T01", "Decision: fix the tests", by_orch=True, orch_kind="continue")
@@ -252,11 +256,7 @@ class EachSideSeesTheOther(Base):
         for words in ("is an ORDER", "is a DECISION", "open order or an open decision", "refuses it (409)"):
             self.assertIn(words, line)
 
-    def test_the_page_names_them_apart(self):
-        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
-        for words in ('"decision engine":"orchestrator"', '"orchestrator order"', 'm.decider==="engine"?"decision":"order"'):
-            self.assertIn(words, js)
-
+    # The page's order and decision labels are checked in tests/browser/test_senders.py.
 
 class AgentSees(Base):
     def test_the_run_starts_with_the_kind_and_id_under_the_message(self):

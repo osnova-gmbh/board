@@ -1,11 +1,14 @@
-"""One way to pass a message into a running agent, whatever its engine. A message sent while a thread works waits in
-the thread's queue; only the user's "send now" delivers it early: steered into the live run where the engine can take
-input mid-run, otherwise the run is stopped and the message starts (as before). Nothing queued is delivered on its own.
+"""One way to pass a message into a running agent, whatever its engine. A message sent while a work thread works waits in
+the thread's queue until the user clicks "send now" (steered into the live run where the engine can take input mid-run,
+otherwise the run is stopped and the message starts). For ORCH, real user messages sent while ORCH's main run is busy
+are routed immediately — either to parallel intake or auto-steered into ORCH's live turn — while internal machine events
+(Events, Review round) and agent notes stay queued for the main lane.
 
 Every steerable run is a small runner process that owns the agent's input (it outlives a board restart):
-  claude  steer_runner.py  -> `claude -p --input-format stream-json`: read at the next tool boundary, same turn
-  pi      steer_runner.py  -> `pi --mode rpc` "steer": delivered after the current tool calls, before the next model call
-  codex   codex_runner.py  -> `codex app-server` "turn/steer": appended to the running turn
+  claude       steer_runner.py  -> `claude -p --input-format stream-json`: read at the next tool boundary, same turn
+  pi           steer_runner.py  -> `pi --mode rpc` "steer": delivered after the current tool calls, before the next model call
+  antigravity  steer_runner.py  -> `agy --input-format stream-json`: delivered to the running agy process
+  codex        codex_runner.py  -> `codex app-server` "turn/steer": appended to the running turn
 The board hands a message over by writing <steerDir>/<id>.json; the runner answers with a "board.steered" line in the
 run's log (runs.read_run). Runs that can't take input: a plain `codex exec` run, a compaction, a probe.
 
@@ -18,8 +21,9 @@ message still unanswered when the run ends is sent again as the thread's very ne
 import json
 import pathlib
 import re
+from typing import Any
 
-from . import agents, engines, orders, store
+from . import agents, engines, fence, orders, store
 
 
 def engine_of(t) -> str:
@@ -31,6 +35,14 @@ def can_steer(tid, t, m=None) -> bool:
     return (tid in store.procs and bool(t.get("runner")) and bool(t.get("steerDir"))
             and t.get("runnerEngine", "codex") == engine_of(t) and not (m or {}).get("review")
             and not (m or {}).get("compact"))          # a "/compact" item is never text for the agent
+
+
+def is_user_message(m: dict[str, Any] | None) -> bool:
+    """A real user message (typed on the page or relayed for the user): never an internal event or agent message."""
+    if not isinstance(m, dict):
+        return False
+    return not any(m.get(k) for k in ("by_orch", "event", "orch_kind", "from_agent", "from_thread",
+                                      "compact", "review", "auto", "stop_order"))
 
 
 REPLY_MARK = "To your message"
@@ -53,9 +65,10 @@ def steered_text(text: str, while_working: bool = True, mid: str = "", relay: st
     the agent took it for context and went on waiting. Then "what is route-5" started a run of its own, but the
     resumed session first reported its stopped background wait, and the agent re-armed the wait and wrote its report
     without answering. Both times the user got no answer.) while_working=False: the message starts the run.
-    relay: who relayed it (the user's own assistant session, board/relay.py): said so, still the user's words."""
-    how = (f"sent word for word by their own assistant session ({relay}), which the board checked: these are the "
-           "user's words, with their authority") if relay else "sent from the board, word for word"
+    relay: who relayed it (the user's own assistant session, board/relay.py): identified separately."""
+    if relay:
+        return f"Supervisor ({relay}), no user consent:\n\n{text}"
+    how = "sent from the board, word for word"
     if not while_working:
         return (f"The user wrote to you ({how}):\n\n"
                 f"{text}\n\n"
@@ -74,9 +87,9 @@ def steered_text(text: str, while_working: bool = True, mid: str = "", relay: st
 
 def nudge_text(text: str, mid: str = "") -> str:
     """The reminder for an agent that went on working without replying to a steered message."""
-    return ("Reminder from the board: the user's message below is still without your reply, and the user is waiting "
+    return ("Reminder from the board: the message below is still without your reply, and the user is waiting "
             f'for it. Stop and reply now, in a message that starts with "{mark(mid)}", before any other tool call; '
-            "then carry on.\n\nThe user's message, word for word:\n\n" + text)
+            "then carry on.\n\nMessage, word for word:\n\n" + text)
 
 
 # the closing lines of a run's report (DONE / LEFT / NEEDS YOU / ...): they belong to the report, not to a reply
@@ -182,7 +195,14 @@ def steer_into(t, m):
     """Hand a message to the running runner (it picks it up within half a second)."""
     m["state"] = "steering"
     f = pathlib.Path(t["steerDir"]) / f"{m['id']}.json"
-    f.write_text(json.dumps({"id": m["id"], "text": steered_text(m["text"], mid=orders.ensure(m), relay=str(m.get("relay") or "")),
+    ref = orders.ensure(m)
+    principal = m.get("principal") or "unknown"
+    if principal == "user":
+        text = steered_text(m["text"], mid=ref)
+    else:
+        body = fence.clean(m["text"], fence.new_marker())
+        text = f"From {principal} (no user consent). Reply with {mark(ref)}\n\n{body}"
+    f.write_text(json.dumps({"id": m["id"], "text": text,
                              "skills": agents.skill_refs(t, m["text"])}), encoding="utf-8")
 
 
@@ -193,3 +213,18 @@ def send_now(tid, t, m) -> bool:
         steer_into(t, m)
         return True
     return False
+
+
+def auto_steer_orch(t: dict[str, Any], m: dict[str, Any]) -> bool:
+    """Auto-steer a real user message into ORCH's live run immediately (call with store.lock held).
+    Never steers internal machine events (Events, Review round) or agent/thread notes."""
+    if m.get("thread") != "ORCH" or m.get("state") != "queued" or not is_user_message(m):
+        return False
+    if not can_steer("ORCH", t, m):
+        return False
+    try:
+        steer_into(t, m)
+    except OSError:
+        m["state"] = "queued"
+        return False
+    return m.get("state") == "steering"

@@ -1,4 +1,4 @@
-"""The board's check on every shell command an agent wants to run (a Claude Code PreToolUse hook).
+"""The board's check on shell commands and file mutations an agent wants to run (a Claude Code PreToolUse hook).
 
 It reads the hook's JSON on stdin, sorts the command into the action classes of the user's policy (board/policy.py,
 loaded by its path: this runs with `python -I`, once per command, so it stays small and needs nothing installed) and
@@ -21,12 +21,15 @@ is killed) is blocked by Claude Code itself: the board registers it with "onFail
 A board that does not answer the look at what it approves (board_approves) changes nothing: the step goes to it as a question.
 An error leaves one line in the board's data/logs/policy-hook-errors.log (when that folder exists), so a hook
 that has stopped checking does not go unnoticed."""
+import logging
 import hashlib
 import http.client
 import importlib.util
 import json
 import os
 import pathlib
+import re
+import shlex
 import sys
 import threading
 import time
@@ -75,7 +78,7 @@ def load_policy(source: bytes | None = None) -> ModuleType:
         spec.loader.exec_module(mod)
     else:
         exec(compile(source, str(POLICY_PY), "exec"), mod.__dict__)  # noqa: S102 -- the bytes just checked
-    mod.GHCALLS_SHA = EXPECT_GHCALLS
+    mod.__dict__["GHCALLS_SHA"] = EXPECT_GHCALLS
     return mod
 
 
@@ -87,7 +90,14 @@ def board_approves(event: dict, command: str) -> str:
     port = os.environ.get("BOARD_PORT", "")
     if not (thread and run and port.isdigit()):
         return ""
-    body = json.dumps({"thread": thread, "run": run, "tool": event.get("tool_name"), "input": {"command": command},
+    tool = event.get("tool_name")
+    inp: dict[str, object] = {"command": command}
+    context = {"cwd": str(event.get("cwd") or "")}
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        key = "notebook_path" if tool == "NotebookEdit" else "file_path"
+        raw = event.get("tool_input")
+        inp = {key: raw.get(key) if isinstance(raw, dict) else None}
+    body = json.dumps({"thread": thread, "run": run, "tool": tool, "input": inp, **context,
                        "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}).encode("utf-8")
     end = time.monotonic() + PEEK_WAIT
     for _attempt in range(2):
@@ -112,12 +122,231 @@ def board_approves(event: dict, command: str) -> str:
     return str(ans.get("why") or "it has a go-ahead") if isinstance(ans, dict) and ans.get("allow") is True else ""
 
 
+CLI_PROGRAMS = {"git", "gh", "docker", "ssh", "scp", "curl", "az", "aws", "gcloud", "kubectl", "terraform", "pulumi", "helm"}
+
+
+CLI_WRAPPERS = {"env", "watch", "doas", "su", "runuser", "builtin"}
+WRAPPER_VALUES = {"env": {"-u", "--unset", "-C", "--chdir", "-a", "--argv0"}, "watch": {"-n", "--interval"},
+                  "doas": {"-u", "-C"}, "runuser": {"-u", "--user", "-g", "--group", "-G", "--supp-group"}}
+
+
+def unwrap_cli(policy: ModuleType, words: list[str]) -> list[str]:
+    """Read the command argument of common launchers; never execute the wrapper or its payload."""
+    program = policy._prog(words)
+    if program not in CLI_WRAPPERS:
+        return []
+    if program in {"su", "runuser"}:
+        for i, word in enumerate(words[1:], 1):
+            if word in {"-c", "--command", "--session-command"}:
+                return shlex.split(words[i + 1]) if i + 1 < len(words) else []
+            if word.startswith(("--command=", "--session-command=")):
+                return shlex.split(word.split("=", 1)[1])
+            if word.startswith("-c") and len(word) > 2:
+                return shlex.split(word[2:])
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word == "--":
+            return words[i + 1:]
+        if program == "env" and word in {"-S", "--split-string"}:
+            return shlex.split(words[i + 1]) + words[i + 2:] if i + 1 < len(words) else []
+        if program == "env" and word.startswith("--split-string="):
+            return shlex.split(word.split("=", 1)[1]) + words[i + 1:]
+        if program == "env" and word.startswith("-S") and len(word) > 2:
+            return shlex.split(word[2:]) + words[i + 1:]
+        if word in WRAPPER_VALUES.get(program, set()):
+            i += 2
+        elif word.startswith("-") or (program == "env" and re.match(r"^[A-Za-z_]\w*=", word)):
+            i += 1
+        else:
+            return words[i:]
+    return []
+
+
+CLI_SHELLS = {"sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "csh", "tcsh", "pwsh", "powershell", "cmd"}
+CLI_ARGUMENT_DATA_TOOLS = {"echo", "printf", "write-output", "write-host", "rg", "grep", "egrep", "fgrep", "cat", "type",
+                           "head", "tail", "wc", "less", "more", "select-string", "sls", "get-content", "gc", "ls", "dir",
+                           "get-childitem", "gci", "pwd", "which", "where", "stat", "test-path"}
+PARALLEL_VALUE_OPTIONS = {"-j", "--jobs", "-S", "--sshlogin", "--env", "-a", "--arg-file", "--joblog", "--colsep",
+                          "--tagstring", "--results"}
+
+
+def launcher_payload(policy: ModuleType, words: list[str]) -> str | None:
+    """The shell text a launcher executes, kept intact so chained commands are read again."""
+    program = policy._prog(words)
+    if program not in CLI_SHELLS | {"su", "runuser"}:
+        return None
+    for i, word in enumerate(words[1:], 1):
+        low = word.lower()
+        if low in {"-c", "--command", "--session-command", "-command", "/c"} or (
+                program in CLI_SHELLS and re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", word)):
+            if i + 1 >= len(words):
+                return ""
+            return " ".join(words[i + 1:]) if program in {"pwsh", "powershell", "cmd"} else words[i + 1]
+        if low.startswith(("--command=", "--session-command=")):
+            return word.split("=", 1)[1]
+        if program in {"su", "runuser"} and word.startswith("-c") and len(word) > 2:
+            return word[2:]
+    return None
+
+
+def cli_programs(policy: ModuleType, command: str) -> set[str]:
+    """Read executable arguments and recursively re-read shell payloads without running them."""
+    programs: set[str] = set()
+    seen_text: set[str] = set()
+    seen_words: set[tuple[str, ...]] = set()
+
+    def budget(depth: int) -> None:
+        if depth > 12 or len(seen_text) + len(seen_words) > 256:
+            raise ValueError("command launcher nesting exceeds the policy check limit")
+
+    def read_words(words: list[str], depth: int) -> None:
+        budget(depth)
+        key = tuple(words)
+        if not words or key in seen_words:
+            return
+        seen_words.add(key)
+        program = policy._prog(words)
+        programs.add(program)
+        payload = launcher_payload(policy, words)
+        if payload is not None:
+            read_text(payload, depth + 1)
+            return
+        if program == "busybox" and len(words) > 1:
+            read_words(words[1:], depth + 1)
+            return
+        if program == "rg":
+            for i, word in enumerate(words[1:], 1):
+                if word == "--pre" and i + 1 < len(words):
+                    read_text(words[i + 1], depth + 1)
+                elif word.startswith("--pre="):
+                    read_text(word.split("=", 1)[1], depth + 1)
+        if program == "find":
+            for i, word in enumerate(words):
+                if word in {"-exec", "-execdir", "-ok", "-okdir"}:
+                    end = next((j for j in range(i + 1, len(words)) if words[j] in {";", "+", "\\;"}), len(words))
+                    read_words(words[i + 1:end], depth + 1)
+            return
+        if program == "parallel":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] in PARALLEL_VALUE_OPTIONS else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            end = next((j for j in range(i, len(words)) if words[j] in {":::", "::::"}), len(words))
+            read_text(" ".join(words[i:end]), depth + 1)
+            return
+        unwrapped = unwrap_cli(policy, words)
+        if unwrapped:
+            read_text(shlex.join(unwrapped), depth + 1)
+            return
+        rendered = shlex.join(words)
+        bare = policy._bare(rendered, wide=True)
+        if bare != rendered:
+            read_text(bare, depth + 1)
+        if program not in CLI_PROGRAMS | CLI_ARGUMENT_DATA_TOOLS:
+            # An unknown launcher cannot establish that a literal CLI argument is harmless data.
+            # Known text/read tools retain their normal path; their nested commands are read separately.
+            for argument in words[1:]:
+                candidate = policy._prog(policy._words(argument.split("=", 1)[-1]))
+                if candidate in CLI_PROGRAMS:
+                    programs.add(candidate)
+
+    def read_text(text: str, depth: int) -> None:
+        budget(depth)
+        if text in seen_text:
+            return
+        seen_text.add(text)
+        for spelled in policy.spelled_commands(text):
+            read_text(spelled, depth + 1)
+        for part in set(policy._started(text)):
+            bare = policy._bare(part, wide=True)
+            read_words(policy._words(part), depth)
+            read_words(policy._words(bare), depth)
+            for form in {part, bare}:
+                try:
+                    words = shlex.split(form)
+                except ValueError:
+                    continue                    # the policy spelling still sees an unterminated CLI command
+                read_words(words, depth)
+
+    read_text(command, 0)
+    return programs
+
+
+def sensitive_cli(policy: ModuleType, command: str) -> bool:
+    if not hasattr(policy, "_started"):
+        # Older policy copies can still leave unrelated tools alone; a named CLI cannot bypass the check.
+        return bool(re.search(r"(?i)(?<![\w-])(?:git|gh|docker|ssh|scp|curl|az|aws|gcloud|kubectl|terraform|pulumi|helm)(?:\.(?:exe|cmd|bat|ps1|com))?(?![\w.-])", command))
+    return bool(cli_programs(policy, command) & CLI_PROGRAMS)
+
+
+
+def additional_read(policy: ModuleType, command: str) -> bool:
+    """A few plain read-only forms absent from the policy's existing harmless-glue table."""
+    if re.search(r"[;$`%|&<>(){}\n\r]", command) or policy.names_keys(command):
+        return False
+    words = shlex.split(command)
+    if not words:
+        return False
+    program = policy._prog(words)
+    if program == "git":
+        if words[1:3] == ["worktree", "list"]:
+            return all(w in {"--porcelain", "-z", "--verbose", "-v"} for w in words[3:])
+        if words[1:2] == ["grep"]:
+            return not any(w.startswith("-O") or (w.startswith("--") and len(w.split("=", 1)[0]) > 2 and
+                           any(bad.startswith(w.split("=", 1)[0]) for bad in ("--open-files-in-pager", "--textconv")))
+                           for w in words[2:])
+    if program == "gh" and words[1:3] == ["issue", "view"]:
+        return not any(w.split("=", 1)[0] in {"-w", "--web"} for w in words[3:])
+    if program == "curl":
+        head = False
+        for word in words[1:]:
+            if word == "--head":
+                head = True
+            elif re.fullmatch(r"-[sSIL]+", word):
+                head |= "I" in word
+            elif word in {"--silent", "--show-error", "--location"}:
+                continue
+            elif not re.fullmatch(r"https?://[^\s@]+", word):
+                return False
+        return head
+    return False
+
+
+def cli_understood(policy: ModuleType, command: str, cwd: str) -> bool:
+    """Existing clean local work and plain Docker reads need no fallback question."""
+    try:
+        shlex.split(command)
+        shlex.split(command, posix=False)
+    except ValueError:
+        return False
+    words = policy._words(command)
+    program = policy._prog(words)
+    if program in CLI_PROGRAMS and (words[1:] == ["--version"] or (program, tuple(words[1:])) in {
+            ("ssh", ("-V",)), ("terraform", ("version",)), ("pulumi", ("version",)),
+            ("helm", ("version",)), ("gcloud", ("version",)), ("az", ("version",)),
+            ("kubectl", ("version", "--client")), ("kubectl", ("version", "--client=true"))}):
+        return True
+    if additional_read(policy, command):
+        return True
+    if cli_programs(policy, command) & (CLI_PROGRAMS - {"git", "gh", "docker"}):
+        return False
+    if policy.clean(command, [], cwd=cwd) and all(policy._glue(policy._bare(part)) for part in policy.segments(command)):
+        return True
+    if re.search(r"[;$`%|&<>(){}\n\r]", command):
+        return False
+    words = policy._words(command)
+    return bool(words and policy._prog(words) == "docker" and policy._docker_read(words))
+
+
 def decide(event: dict, expect: str = "") -> dict | None:
     """The hook's answer for one event, or None for 'nothing to say'."""
-    if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell"):
+    if event.get("hook_event_name") not in (None, "PreToolUse") or event.get("tool_name") not in ("Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit"):
         return None
+    file_tool = event.get("tool_name") in ("Write", "Edit", "MultiEdit", "NotebookEdit")
     command = (event.get("tool_input") or {}).get("command")
-    if not isinstance(command, str) or not command.strip():
+    if not file_tool and (not isinstance(command, str) or not command.strip()):
         return None
     source = POLICY_PY.read_bytes()
     if expect and hashlib.sha256(source).hexdigest() != expect:
@@ -126,10 +355,17 @@ def decide(event: dict, expect: str = "") -> dict | None:
                                        "permissionDecisionReason": "the board's policy code changed since it started: "
                                                                    "the board decides this command"}}
     policy = load_policy(source if expect else None)
-    verdict = policy.command_verdict(command, str(event.get("cwd") or ""))
+    cwd = str(event.get("cwd") or "")
+    if file_tool:
+        verdict = policy.file_verdict(event["tool_name"], event.get("tool_input"), cwd)
+    else:
+        cmd = str(command or "")
+        verdict = policy.command_verdict(cmd, cwd)
+        if verdict.action in SILENT and sensitive_cli(policy, cmd) and not cli_understood(policy, cmd, cwd):
+            return failed("the rule parser cannot fully classify this network or CLI command")
     if verdict.action == "allow":
         answer, why = "allow", verdict.why
-    elif verdict.action in ("orchestrator", "user", "pass") and (approved := board_approves(event, command)):
+    elif verdict.action in ("orchestrator", "user", "pass") and (approved := board_approves(event, command or "")):
         answer, why = "allow", approved
     elif verdict.action in ("orchestrator", "user", "refuse"):     # the board says no to a refused merge itself
         answer, why = "ask", verdict.why
@@ -182,8 +418,9 @@ def log_error(error: BaseException) -> None:
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         with open(log, "a", encoding="utf-8", newline="\n") as f:
             f.write(f"{stamp} {type(error).__name__}: {what}{where}\n")
-    except Exception:
-        pass                                   # a log that can't be written is no reason to be in the way either
+    except Exception as error:
+        logging.getLogger(__name__).warning("log_error failed (%s)", type(error).__name__)
+        # a log that can't be written is no reason to be in the way either
 
 
 def failed(error: str) -> dict:
@@ -222,6 +459,8 @@ class Answer:
             except BaseException as e:                     # no answer at all must still block
                 log_error(e)
                 try:
+                    if sys.__stderr__ is None:
+                        raise OSError("stderr unavailable")
                     sys.__stderr__.write(f"the board's command check could not answer ({type(e).__name__}): blocked\n")
                     sys.__stderr__.flush()
                 finally:

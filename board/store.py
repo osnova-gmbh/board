@@ -1,5 +1,7 @@
-"""The shared state: state.json loaded once at import (with its start-up clean-ups), the lock around it, saving it
+"""The shared state: SQLite loaded once at import (with its start-up clean-ups), the lock around it, saving it
 and pushing it to the page (server-sent events), and the decisions log. Every module changes store.state in place."""
+import atexit
+import copy
 import calendar
 import collections
 from contextvars import ContextVar
@@ -11,8 +13,11 @@ import re
 import sys
 import threading
 import time
+import uuid
 from typing import Any
-from . import config, orders, payload as page_payload, peers, quiet
+from . import config, orders, payload as page_payload, peers, quiet, senders
+from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
+                 canonical, message_content, message_finished, verify_parity)
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -28,10 +33,127 @@ def pending_file() -> pathlib.Path:
     return config.STATE_FILE.with_name("state.pending.json")
 
 
+def _journal():
+    return config.STATE_FILE.parent / "send-queue"
+
+
+_checkpoint_threads: set[str] = set()
+
+
+def record_send(repository: BoardStore, seq: int, msg, before, thread, receipt):
+    """Commit the admission receipt and restart patch in one transaction."""
+    data = {"message": msg, "set": {k: v for k, v in thread.items() if k not in before or v != before[k]},
+            "remove": list(before.keys() - thread.keys())}
+    if msg["thread"] not in _checkpoint_threads:
+        # A newly created thread may itself still be waiting for its first snapshot.
+        data["newThread"] = thread
+    repository.enqueue(seq, data, receipt)
+
+
+def _recover(got):
+    seen = {m.get("id") for m in got["messages"] if isinstance(m, dict)}
+    # Phase 1 journals precede every inbox admission.
+    entries = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(_journal().glob("*.json"))]
+    for entry in entries + board_store().recover_queue():
+        msg = entry["message"]
+        if msg["id"] in seen:
+            continue
+        if "newThread" in entry:
+            got["threads"].setdefault(msg["thread"], entry["newThread"])
+        if msg["thread"] not in got["threads"]:
+            continue
+        thread = got["threads"][msg["thread"]]
+        thread.update(entry["set"])
+        for key in entry["remove"]:
+            thread.pop(key, None)
+        got["messages"].append(msg)
+        seen.add(msg["id"])
+    for message in got["messages"]:
+        if not message.get("principal"):
+            message["principal"] = senders.legacy(message)
+    return got
+
+
+def board_store() -> BoardStore:
+    """Select the persistence backend once; callers depend only on BoardStore."""
+    return SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
+
+
+def preserve_finished(msg, *, carry_authority=False):
+    """Keep committed history when an explicit retry/review delivery continues it.
+
+    Existing callers retain their live object; it gets a fresh identity, while
+    the previous record remains in history. This does not submit any agent turn.
+    """
+    with lock:
+        if not message_finished(msg):
+            return
+        index = next((i for i, item in enumerate(state["messages"]) if item is msg), None)
+        if index is None:
+            return  # detached planning inputs are not persisted message identities
+        previous = copy.deepcopy(msg)
+        msg["id"] = uuid.uuid4().hex
+        msg["supersedes"] = previous["id"]
+        msg["principal"] = "board"
+        msg["auto"] = True  # a continuation is not another message or approval from the user
+        if carry_authority:
+            previous["retried"] = msg["id"]  # old failures must not offer a second automatic retry
+        state["messages"].insert(index, previous)
+        if carry_authority:
+            from . import grants
+            grants.continue_message(state["threads"][msg["thread"]], previous["id"], msg["id"])
+
+
+_committed_finished_ids: set[str] = set()
+
+
+def _record_committed_finished(data: dict[str, Any], prior_messages: Any = None) -> None:
+    msgs = data.get("messages") or ()
+    if prior_messages is not None and msgs is prior_messages:
+        return
+    if (isinstance(msgs, SnapshotRows) and prior_messages is not None
+            and msgs.base is not None and msgs.base is getattr(prior_messages, "token", None)
+            and msgs.dirty is not None and len(msgs) >= len(prior_messages)):
+        can_update = True
+        for i in msgs.dirty:
+            if i < len(prior_messages):
+                old_m = prior_messages[i]
+                new_m = msgs[i]
+                if isinstance(old_m, dict) and message_finished(old_m):
+                    if not (isinstance(new_m, dict) and message_finished(new_m) and new_m.get("id") == old_m.get("id")):
+                        can_update = False
+                        break
+        if can_update:
+            for i in msgs.dirty:
+                m = msgs[i]
+                if isinstance(m, dict) and m.get("id") is not None and message_finished(m):
+                    _committed_finished_ids.add(str(m["id"]))
+            return
+    _committed_finished_ids.clear()
+    for m in msgs:
+        if isinstance(m, dict) and m.get("id") is not None and message_finished(m):
+            _committed_finished_ids.add(str(m["id"]))
+
+
+def is_committed_finished(msg: dict[str, Any]) -> bool:
+    """True when msg's current identity is already committed as a finished row in board.db."""
+    if not message_finished(msg):
+        return False
+    mid = msg.get("id")
+    return mid is not None and str(mid) in _committed_finished_ids
+
+
 def load() -> dict[str, Any]:
-    """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
-    open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
-    A copy that doesn't parse (cut off mid-write) is passed over."""
+    """Load persisted state from board.db, falling back to legacy state.json/state.pending.json only before migration."""
+    repository = board_store()
+    if isinstance(repository, SqliteBoardStore):
+        from . import cloudturns
+        cloudturns.migrate_legacy(repository.path.parent)
+        repository.backfill_principals()
+    saved = repository.read_state()
+    if saved is not None:
+        _record_committed_finished(saved)
+        return _recover(saved)
     found = []
     for f in (config.STATE_FILE, pending_file(), config.STATE_FILE.with_suffix(".tmp")):
         try:
@@ -46,10 +168,12 @@ def load() -> dict[str, Any]:
         if isinstance(got, dict) and isinstance(got.get("threads"), dict):
             if f != config.STATE_FILE:
                 print(f"state: loaded {f.name}, newer than state.json (a save could not replace it)", flush=True)
+            if got.get("boardStore") == "sqlite-v1":
+                raise RuntimeError("Compact state.json requires board.db; restore the database or import a full export")
             got.setdefault("messages", [])
             got.setdefault("permissions", [])
-            return got
-    return {"threads": {}, "messages": [], "permissions": [], "alwaysAllowed": {}}
+            return _recover(got)
+    return _recover({"threads": {}, "messages": [], "permissions": [], "alwaysAllowed": {}})
 
 
 CANARY = os.environ.get("BOARD_CANARY") == "1"
@@ -157,7 +281,7 @@ REATTACH = []
 _known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
-        m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
+        m = next((m for m in reversed(state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
         if m and not t.get("pid"):
             # its start was under way when the board stopped: its process id was never saved. A process of it that
             # runs is found by its mark (board/adopt.py) and re-attached; never continued beside it as cut off
@@ -166,8 +290,11 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
                 t["pid"], t["log"], t["runId"] = got
                 t["pidStarted"] = peers.started(got[0])
                 _known.add(got[0])
-        if m and t.get("pid") and t.get("log") and not gone(t):
-            REATTACH.append((tid, m, t["pid"], t["log"]))
+        _pid = t.get("pid")
+        _log_dead = (isinstance(_pid, int) and bool(t.get("log"))
+                     and not pathlib.Path(str(t["log"])).is_file() and _alive(_pid) is False)
+        if m and _pid and t.get("log") and not gone(t) and not _log_dead:
+            REATTACH.append((tid, m, _pid, t["log"]))
         else:
             t["run"] = "idle"
             if m:                                # its process ended while no board was there to read it: the board
@@ -266,13 +393,15 @@ _save_generation = 0
 _live_only = ContextVar("live_only", default=False)
 
 
-@quiet.doing("save", "state.json")
+@quiet.doing("save", "board.db")
 def save_and_push():
     if CANARY:
         return
-    global _save_generation
     with lock:
         expired = clear_expired_snoozes()
+        if not _live_only.get() or expired:
+            from . import cycle
+            cycle.transition(state)
         keep_orch_buttons()
         drop_old_live()
         # Retire unsafe global grants inherited from an older board on the next save.
@@ -281,19 +410,408 @@ def save_and_push():
             from . import grants
             for name in grants.NO_ALWAYS:
                 allowed["classes"].pop(name, None)
-        # serialized once, compact: the same text goes to disk and to every open page. Before, it was written twice
-        # (once indented) under this lock on every change, and at 9.7 MB every click on the page waited for it (11 Dec)
-        payload = json.dumps(state)
-        tmp = config.STATE_FILE.with_suffix(".tmp")
-        with tmp.open("w", encoding="utf-8") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-        placed = _place(tmp)
+        page_payload.feed.publish(state, live_only=_live_only.get() and not expired)
+    persist()
+
+
+# The server coalesces saves. Startup, offline tools and final shutdown save synchronously.
+background = False
+_dirty = threading.Event()
+_disk = threading.Lock()
+
+
+def persist():
+    if background:
+        _dirty.set()
+    else:
+        flush(cache=False)
+
+
+CACHE_INTERVAL = 60.0
+_cache_at = 0.0
+_writer_id = uuid.uuid4().hex
+_committed: dict[str, Any] = {}
+_database: pathlib.Path | None = None
+
+
+_MISSING = object()
+
+
+def _same(value, old):
+    # JSON distinguishes true, 1 and 1.0, unlike Python container equality.
+    if value is old:
+        return True
+    if type(value) is not type(old):
+        return False
+    if isinstance(value, dict):
+        if len(value) != len(old):
+            return False
+        for k, v in value.items():
+            ov = old.get(k, _MISSING)
+            if ov is _MISSING:
+                return False
+            if v is ov:
+                continue
+            if type(v) is not type(ov):
+                return False
+            if isinstance(v, (dict, list)):
+                if not _same(v, ov):
+                    return False
+            elif v != ov:
+                return False
+        return True
+    if isinstance(value, list):
+        if len(value) != len(old):
+            return False
+        for a, b in zip(value, old, strict=True):
+            if a is b:
+                continue
+            if type(a) is not type(b):
+                return False
+            if isinstance(a, (dict, list)):
+                if not _same(a, b):
+                    return False
+            elif a != b:
+                return False
+        return True
+    return value == old
+
+
+def _snapshot(current, previous):
+    """Callers mutate plain nested dicts through retained aliases. Compare in
+    memory under lock, copying only dirty rows. Published snapshots are immutable."""
+    def freeze(row, old):
+        return old if _same(row, old) else copy.deepcopy(row)
+
+    snap: dict[str, Any] = {}
+    for key, value in current.items():
+        if key == "threads":
+            prior = previous.get(key, {})
+            snap[key] = {tid: freeze(t, prior.get(tid)) for tid, t in value.items()}
+        elif key in ("messages", "permissions"):
+            rows = previous.get(key, [])
+            dirty = [i for i, m in enumerate(value) if i >= len(rows) or not _same(m, rows[i])]
+            if not dirty and len(rows) == len(value) and isinstance(rows, SnapshotRows):
+                snap[key] = rows
+            else:
+                updated = SnapshotRows(rows[:len(value)], rows, dirty)
+                for i in dirty:
+                    # Only startup migration may infer authorship from historical text.
+                    if key == "messages" and not value[i].get("principal"):
+                        value[i]["principal"] = "unknown"
+                    updated[i:i + 1] = [copy.deepcopy(value[i])]
+                snap[key] = updated
+        else:
+            snap[key] = freeze(value, previous.get(key))
+    return snap
+
+
+WRITER_BACKOFF_BASE = 1.0
+WRITER_BACKOFF_MAX = 30.0
+MAX_CONFLICT_ISOLATIONS = 64
+save_fault: dict[str, Any] = {}         # visible board.db writer/conflict fault status (under lock)
+_isolated_conflicts: dict[str, dict[str, Any]] = {}   # row_id -> isolated committed content & metadata (under _disk)
+_writer_stop = threading.Event()
+
+
+def _message_row_ids(rows: list[Any]) -> list[str]:
+    counts: dict[str, int] = {}
+    out: list[str] = []
+    for item in rows:
+        identity = SnapshotRows.identity(item)
+        occ = counts.get(identity, 0)
+        counts[identity] = occ + 1
+        out.append(str(uuid.uuid5(uuid.NAMESPACE_URL, canonical(["messages", identity, occ]))))
+    return out
+
+
+def _sync_save_fault(*, transient: dict[str, Any] | None = None, clear_transient: bool = False) -> None:
+    """Mirror isolated conflict metadata and/or transient writer errors into save_fault under lock."""
+    isolated = [
+        {k: entry[k] for k in ("rowKey", "messageId", "thread", "fields", "error", "since", "at", "count")}
+        for entry in _isolated_conflicts.values()
+    ]
+    cleared_summary = ""
+    with lock:
+        prev_had = bool(save_fault)
+        if transient is not None:
+            since = str(save_fault.get("since") or transient["at"])
+            count = int(save_fault.get("count") or 0) + 1
+            save_fault.clear()
+            save_fault.update(
+                kind=transient["kind"],
+                since=since,
+                at=transient["at"],
+                count=count,
+                error=transient["error"],
+                backoffSec=transient["backoffSec"],
+                isolated=isolated,
+            )
+            return
+        if not clear_transient and save_fault and save_fault.get("kind") != "finished_message_conflict":
+            save_fault["isolated"] = isolated
+            return
+        if isolated:
+            latest = isolated[-1]
+            since = min(str(e["since"]) for e in isolated)
+            total = sum(int(e["count"]) for e in isolated)
+            save_fault.clear()
+            save_fault.update(
+                kind="finished_message_conflict",
+                since=since,
+                at=latest["at"],
+                count=total,
+                error=latest["error"],
+                messageId=latest["messageId"],
+                thread=latest["thread"],
+                fields=list(latest["fields"]),
+                isolated=isolated,
+            )
+        elif prev_had:
+            cleared_summary = str(save_fault.get("error") or save_fault.get("kind") or "save fault")
+            save_fault.clear()
+    if cleared_summary:
+        print(f"board.db save fault cleared ({cleared_summary})", flush=True)
+        log_decision({"thread": "ORCH", "decision": "save-fault-cleared", "source": "rule",
+                      "reason": f"board.db save fault cleared: {cleared_summary}"})
+
+
+def _record_writer_fault(exc: Exception, backoff: float) -> None:
+    _sync_save_fault(transient={
+        "kind": type(exc).__name__,
+        "at": now(),
+        "error": str(exc)[:400],
+        "backoffSec": round(backoff, 2),
+    })
+
+
+def _apply_isolated_conflicts(snap: dict[str, Any], prior_rows: list[Any]) -> None:
+    """Substitute committed content for previously isolated finished-message conflicts so healthy writes succeed."""
+    if not _isolated_conflicts:
+        return
+    rows = snap.get("messages")
+    if not isinstance(rows, list):
+        return
+    rids = _message_row_ids(rows)
+    by_rid = {rid: idx for idx, rid in enumerate(rids)}
+    changed = False
+    healed: list[str] = []
+    updated_rows = list(rows)
+    for rid, entry in list(_isolated_conflicts.items()):
+        idx = by_rid.get(rid)
+        if idx is None:
+            healed.append(rid)
+            continue
+        item = updated_rows[idx]
+        if not isinstance(item, dict):
+            healed.append(rid)
+            continue
+        current_fp = canonical(message_content(item))
+        if current_fp == entry["committedFingerprint"]:
+            healed.append(rid)
+            continue
+        if current_fp != entry["fingerprint"]:
+            # A different mutation occurred on this row; let the DB check validate/re-isolate it cleanly.
+            healed.append(rid)
+            continue
+        sanitized = {**entry["content"], **{k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}}
+        if idx < len(prior_rows) and _same(sanitized, prior_rows[idx]):
+            updated_rows[idx] = prior_rows[idx]
+        else:
+            updated_rows[idx] = sanitized
+        changed = True
+    for rid in healed:
+        _isolated_conflicts.pop(rid, None)
+    if changed:
+        snap["messages"] = SnapshotRows(updated_rows)
+    if healed:
+        _sync_save_fault(clear_transient=False)
+
+
+def _isolate_conflict(repository: SqliteBoardStore, snap: dict[str, Any], exc: FinishedMessageConflict) -> bool:
+    """Replace one illegally mutated finished message in snap with its committed DB content and record save_fault."""
+    rows = snap.get("messages")
+    if not exc.row_id or not isinstance(rows, list):
+        return False
+    rids = _message_row_ids(rows)
+    idx = next((i for i, rid in enumerate(rids) if rid == exc.row_id), None)
+    if idx is None:
+        return False
+    prior_item = repository.read_message_row(exc.row_id)
+    if not isinstance(prior_item, dict):
+        return False
+    dirty_item = rows[idx]
+    if not isinstance(dirty_item, dict):
+        return False
+    prior_content = message_content(prior_item)
+    fingerprint = canonical(message_content(dirty_item))
+    committed_fp = canonical(prior_content)
+    stamp = now()
+    existing = _isolated_conflicts.get(exc.row_id)
+    is_new = existing is None or existing.get("fingerprint") != fingerprint
+    _isolated_conflicts[exc.row_id] = {
+        "rowKey": exc.row_id,
+        "messageId": exc.message_id or str(dirty_item.get("id") or exc.row_id),
+        "thread": exc.thread_id or str(dirty_item.get("thread") or prior_item.get("thread") or ""),
+        "fields": list(exc.fields),
+        "error": str(exc)[:400],
+        "since": existing["since"] if existing else stamp,
+        "at": stamp,
+        "count": (int(existing["count"]) + 1) if existing else 1,
+        "fingerprint": fingerprint,
+        "committedFingerprint": committed_fp,
+        "content": prior_content,
+    }
+    sanitized = {**prior_content, **{k: v for k, v in dirty_item.items() if k in MESSAGE_VIEW_FIELDS}}
+    new_rows = list(rows)
+    new_rows[idx] = sanitized
+    snap["messages"] = SnapshotRows(new_rows)
+    _sync_save_fault(clear_transient=True)
+    if is_new:
+        entry = _isolated_conflicts[exc.row_id]
+        print(f"snapshot conflict isolated ({entry['thread'] or '?'} / {entry['messageId']}): {exc}", flush=True)
+        log_decision({
+            "thread": entry["thread"] or "ORCH",
+            "decision": "save-fault",
+            "source": "rule",
+            "kind": "finished_message_conflict",
+            "messageId": entry["messageId"],
+            "fields": entry["fields"],
+            "reason": str(exc),
+        })
+    return True
+
+
+def save_fault_view() -> dict[str, Any]:
+    """Snapshot of any active board.db writer/conflict fault for status endpoints, or {}."""
+    with lock:
+        return copy.deepcopy(save_fault) if save_fault else {}
+
+
+_flush_repository: ContextVar[BoardStore | None] = ContextVar("flush_repository", default=None)
+
+
+def flush(*, cache=True, isolate_conflicts=False):
+    global _save_generation, _checkpoint_threads
+    with lock:
+        _dirty.clear()
+        snap = _snapshot(state, _committed)
+        entries = list(_journal().glob("*.json"))
         _save_generation += 1
         generation = _save_generation
-        page_payload.feed.publish(state, live_only=_live_only.get() and not expired)       # to the open pages: only what changed of what they show (board/payload.py)
+    with _disk:
+        if generation < _save_generation:
+            return
+        repository = board_store()
+        path = repository.path if isinstance(repository, SqliteBoardStore) else None
+        if path != _database:
+            _isolated_conflicts.clear()
+        if isolate_conflicts:
+            prior_rows = _committed.get("messages", []) if path == _database else []
+            _apply_isolated_conflicts(snap, prior_rows if isinstance(prior_rows, list) else [])
+        placed = False
+        token = _flush_repository.set(repository)
+        try:
+            for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
+                try:
+                    placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
+                    break
+                except FinishedMessageConflict as exc:
+                    if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
+                            and isinstance(repository, SqliteBoardStore)
+                            and _isolate_conflict(repository, snap, exc)):
+                        continue
+                    raise
+        finally:
+            _flush_repository.reset(token)
+        _sync_save_fault(clear_transient=True)
+        if placed:
+            _checkpoint_threads = set(snap["threads"])
+            for entry_path in entries:
+                entry_path.unlink(missing_ok=True)
     _after_place(placed, generation)
+
+
+def _write_snapshot(snap, cache=True, repository=None):
+    global _committed, _database
+    del cache  # board.db owns persistence; state.json is legacy migration input / explicit export only.
+    repository = repository or _flush_repository.get() or board_store()
+    path = repository.path if isinstance(repository, SqliteBoardStore) else None
+    if path != _database:
+        backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
+        if not backup.exists():
+            has_snapshot = (
+                repository.has_snapshot()
+                if isinstance(repository, SqliteBoardStore)
+                else (repository.read_state() is not None)
+            )
+            if not has_snapshot:
+                # Preserve the complete recovered state before the first DB transaction.
+                backup_tmp = backup.with_suffix(".tmp")
+                with backup_tmp.open("w", encoding="utf-8") as f:
+                    json.dump(snap, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                backup_tmp.replace(backup)
+    # Compare against the actual commit under _disk, even when another
+    # generation finished while this snapshot was being taken.
+    prior_messages = _committed.get("messages") if path == _database else None
+    if isinstance(repository, SqliteBoardStore):
+        repository.write_changes(snap, _committed if path == _database else None, _writer_id)
+    else:
+        repository.write_state(snap)
+    _committed, _database = snap, path
+    _record_committed_finished(snap, prior_messages)
+    if os.environ.get("BOARD_STORE_SHADOW") == "1":
+        verify_parity(repository, snap)
+    return True
+
+
+def _writer():
+    backoff = 0.0
+    while not _writer_stop.is_set() and _dirty.wait():
+        if _writer_stop.is_set():
+            break
+        try:
+            flush(cache=False, isolate_conflicts=True)
+            backoff = 0.0
+        except Exception as exc:
+            backoff = WRITER_BACKOFF_BASE if backoff <= 0 else min(WRITER_BACKOFF_MAX, backoff * 2)
+            _record_writer_fault(exc, backoff)
+            print(f"snapshot failed (retry in {backoff:.1f}s):", exc, flush=True)
+            _dirty.set()
+            _writer_stop.wait(backoff)
+
+
+def _shutdown_flush():
+    flush(cache=True, isolate_conflicts=True)
+
+
+def start_writer():
+    global background
+    background = True
+    _writer_stop.clear()
+    threading.Thread(target=_writer, daemon=True, name="state-writer").start()
+    atexit.register(_shutdown_flush)
+
+
+def stop_writer() -> None:
+    """Stop deferred timers and flush the final SQLite + compatibility cache before exit/restart."""
+    global background
+    with _soon_lock:
+        soon = _soon[0]
+        _soon[0] = None
+    if soon is not None:
+        soon.cancel()
+    with lock:
+        retry = _retry[0]
+        _retry[0] = None
+    if retry is not None:
+        retry.cancel()
+    _writer_stop.set()
+    _dirty.set()
+    flush(cache=True, isolate_conflicts=True)
+    background = False
 
 
 # Windows: replacing state.json fails while another program has it open without sharing delete (a virus scanner or
@@ -362,11 +880,21 @@ def save_problem() -> str:
     """The line the page's header and the orchestrator's notes show while saves fail, or ''."""
     with lock:
         tr = save_trouble.copy()
-    if not tr or not tr.get("told"):
-        return ""
-    held = f" {tr['holder']} holds it open." if tr.get("holder") else " Another program holds it open."
-    return (f"state.json not saved since {tr['since']}:{held} The board keeps everything in memory and in "
-            f"{pending_file().name}, and keeps trying; stop that program to end it.")
+        fault = copy.deepcopy(save_fault) if save_fault else {}
+    parts: list[str] = []
+    if tr and tr.get("told"):
+        held = f" {tr['holder']} holds it open." if tr.get("holder") else " Another program holds it open."
+        parts.append(f"state.json not saved since {tr['since']}:{held} The board keeps everything in memory and in "
+                     f"{pending_file().name}, and keeps trying; stop that program to end it.")
+    if fault:
+        if fault.get("kind") == "finished_message_conflict":
+            n = len(fault.get("isolated") or []) or 1
+            parts.append(f"board.db isolated {n} conflicting finished message(s) since {fault['since']} "
+                         f"({fault.get('thread') or '?'} / {fault.get('messageId') or '?'}): {fault.get('error')}. "
+                         "Healthy threads continue saving.")
+        else:
+            parts.append(f"board.db save failed since {fault['since']} ({fault.get('kind')}): {fault.get('error')}")
+    return " ".join(parts)
 
 
 def _after_place(placed: bool, generation: int) -> None:
@@ -547,8 +1075,26 @@ def _ready() -> None:
         _load_index()
 
 
+def invalidate_decision(t: dict[str, Any]) -> None:
+    """Invalidate outstanding engine and child requests, even after release/reopen. Under lock."""
+    t["decisionRevision"] = t.get("decisionRevision", 0) + 1
+
+
+def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, Any]:
+    """When timestamps tie, the last appended user message begins the current turn."""
+    return max((m for m in reversed(msgs) if m.get("thread") == tid and m.get("state") != "deleted"
+                and m.get("principal") == "user"),
+               key=lambda m: m.get("at") or "", default={})
+
+
 def log_decision(entry: dict[str, Any]) -> None:
     entry["at"] = now()
+    thread = entry.get("thread")
+    if entry.get("decision") in ("continue", "approve", "answer", "review", "ask-user", "complete", "park", "pause", "spawn"):
+        with lock:
+            entry["userMessageId"] = last_user_message(thread, state["messages"]).get("id")
+            if entry["decision"] not in ("approve", "answer"):
+                state["threads"].get(thread, {}).pop("decisionRests", None)
     with _dec_lock:
         _ready()
         if entry["at"][:7] != _month[0]:

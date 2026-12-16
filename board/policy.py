@@ -803,8 +803,9 @@ class gh_memo:
     GitHub two or three times, 8 seconds each on this PC; the board asks first outside its lock and then decides inside
     it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
     request: the answers are as fresh as the question."""
-    def __init__(self, answers: dict[Any, Any] | None = None):
-        self.answers = {"deadline": time.monotonic() + (25.0 if os.name == "nt" else 8.0)} if answers is None else {**answers, "deadline": 0}
+    def __init__(self, answers: dict[Any, Any] | None = None, timeout_s: float | None = None):
+        budget = timeout_s if timeout_s is not None else (25.0 if os.name == "nt" else 8.0)
+        self.answers = {"deadline": time.monotonic() + budget} if answers is None else {**answers, "deadline": 0}
 
     def __enter__(self) -> dict[Any, Any]:
         self._token = _GH_MEMO.set(self.answers)
@@ -821,7 +822,7 @@ def _gh_json(args: list[str], cwd: str) -> Any:
     memo, key = _GH_MEMO.get(), (tuple(args), cwd or "")
     if memo is not None and key in memo:
         return json.loads(json.dumps(memo[key]))
-    remaining = memo["deadline"] - time.monotonic() if memo is not None else 8
+    remaining = memo["deadline"] - time.monotonic() if memo is not None else 25.0
     if remaining <= 0:  # deadline expired or replay under the state lock
         return None
     out = _ghcalls().call("merge-check", args, cwd=cwd or None, timeout=remaining)
@@ -839,12 +840,12 @@ def _main_ci_state(repo: str) -> dict[str, Any]:
     unknown = {"state": "unknown", "failing_jobs": [], "head_sha": ""}
     try:
         memo = _GH_MEMO.get()
-        remaining = memo["deadline"] - time.monotonic() if memo is not None else 8
+        remaining = memo["deadline"] - time.monotonic() if memo is not None else 25.0
         if remaining <= 0:
             return unknown
         # Resolve main and its latest job attempts in one request, without fetching logs.
         data = _ghcalls().json_call("merge-check", ["api", f"repos/{repo}/commits/main/check-runs?filter=latest&per_page=100"],
-                                    timeout=min(remaining, 3), ttl=15)
+                                    timeout=min(remaining, 8), ttl=15)
         runs = data["check_runs"]
         if not runs or data.get("total_count", len(runs)) != len(runs):
             return unknown
@@ -910,7 +911,7 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
     return pr_check(selector, repo, cwd, head)[0]
 
 
-def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
+def pr_check(selector: str, repo: str, cwd: str, head: str, *, pr_data: dict[str, Any] | None = None) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
       green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
                 passed
@@ -925,13 +926,22 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     Tests set PR_STATE (or the older PR_GREEN: True is green, False unknown); the base is then main."""
     if _GH_MEMO.get() is None:
         with gh_memo():
-            return pr_check(selector, repo, cwd, head)
+            return pr_check(selector, repo, cwd, head, pr_data=pr_data)
     if PR_STATE is not None:
         return str(PR_STATE(selector, repo, cwd, head)), "main"
     if PR_GREEN is not None:
         return ("green" if PR_GREEN(selector, repo, cwd, head) else "unknown"), "main"
-    data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
-                     "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
+    data = (
+        pr_data
+        if isinstance(pr_data, dict) and all(
+            k in pr_data for k in ("statusCheckRollup", "state", "headRefOid", "mergeStateStatus", "mergeable", "baseRefName")
+        )
+        else _gh_json(
+            ["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
+             "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"],
+            cwd,
+        )
+    )
     if not isinstance(data, dict):
         return "unknown", "main"
     base = str(data.get("baseRefName") or "")
@@ -1257,8 +1267,7 @@ SIMPLE: dict[str, list[str]] = {
                  r"az\s+repos\s+pr\s+update\b.*--status\s+completed"],
     "skip-checks": [r"git\b.*\s--no-verify\b", r"git\s+commit\b.*\s(?-i:-(?!u(?:no|normal|all)(?:\s|$))[a-mo-zA-Z]*n[a-zA-Z]*)(\s|$)",
                     r"gh\s+pr\s+merge\b.*\s--admin\b", r"gh\s+api\b.*branches/[\w./-]+/protection\b.*(-X|--method)\s*(DELETE|PUT|PATCH)",
-                    r"gh\s+workflow\s+disable\b", r"git\s+config\b.*core\.hooksPath",
-                    r"git\b.*\s-c\s*[\"']?core\.hooksPath="],      # git -c core.hooksPath=/dev/null commit
+                    r"gh\s+workflow\s+disable\b", r"git\s+config\b.*core\.hooksPath"],
     "install-software": [r"winget\s+(install|upgrade|import)\b", r"choco\s+(install|upgrade)\b", r"scoop\s+install\b",
                          r"brew\s+(install|upgrade)\b", r"(npm|pnpm|yarn|bun)\s+(i|install|add)\b.*\s(-g|--global)\b",
                          r"(npm|pnpm|yarn)\s+global\s+add\b", r"pipx\s+install\b", r"uv\s+tool\s+install\b",
@@ -1745,11 +1754,41 @@ def _only_help(rest: str, deploy: str) -> bool:
 HOOKS_OFF = re.compile(r"(?i)(?:^|[\s;$:])(?:HUSKY\s*=\s*[\"']?0|HUSKY_SKIP_HOOKS\s*=\s*[\"']?(?:1|true)|SKIP\s*=\s*[\"']?\w|"
                        r"LEFTHOOK\s*=\s*[\"']?(?:0|false))")
 HOOKED_GIT = {"commit", "push", "merge", "rebase", "am", "cherry-pick", "revert"}
+READ_ONLY_GIT = {
+    "archive", "cat-file", "check-ignore", "describe", "diff", "grep",
+    "log", "ls-files", "ls-tree", "merge-base", "rev-list", "rev-parse",
+    "show", "status", "verify-commit", "verify-tag",
+}
+
+
+def _git_hooks_path(words: list[str]) -> bool:
+    """True when git itself is given `-c core.hooksPath=...` before its subcommand."""
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w == "-c" and i + 1 < len(words):
+            if words[i + 1].lower().startswith("core.hookspath="):
+                return True
+            i += 2
+        elif w.lower().startswith("-ccore.hookspath="):
+            return True
+        elif w in GIT_OPT_VALUE:
+            i += 2
+        elif w.startswith("-"):
+            i += 1
+        else:
+            break
+    return False
 
 
 def _hooks_off(words: list[str], set_before: str) -> bool:
-    """A git command that runs hooks, with a variable set in front of it (or before it) that switches them off."""
-    return _prog(words) == "git" and _git_sub(words) in HOOKED_GIT and bool(HOOKS_OFF.search(set_before))
+    """A git command that runs hooks or sets `-c core.hooksPath=...` on non-read-only git commands."""
+    if _prog(words) != "git":
+        return False
+    sub = _git_sub(words)
+    if sub in HOOKED_GIT and HOOKS_OFF.search(set_before):
+        return True
+    return bool(sub) and sub not in READ_ONLY_GIT and _git_hooks_path(words)
 
 
 def _on_branch(name: str, repo: str) -> bool:
@@ -1819,6 +1858,46 @@ def branches_made(command: str) -> list[str]:
                     names.append(dst or src)
         for n in names:
             b = _plain_branch(n)
+            if b and b not in out:
+                out.append(b)
+    return out
+
+
+def branches_pushed(command: str) -> list[str]:
+    """The destination branches one shell command attempts to push (`git push ... <remote> <branch|src:dst>`).
+    Excludes local branch creation (`checkout -b`, `switch -c`, `branch`), deletions (`--delete`, `-d`, `:<dst>`),
+    dry runs, non-origin remotes, and `--mirror`."""
+    out: list[str] = []
+    for seg in segments(command or ""):
+        words = _words(_bare(seg))
+        if _prog(words) != "git":
+            continue
+        sub = _git_sub(words)
+        if sub != "push":
+            continue
+        i = 1
+        while i < len(words) and words[i].lower() != sub:
+            i += 2 if words[i] in GIT_OPT_VALUE else 1
+        args = words[i + 1:]
+        if any(re.fullmatch(r"--delete|-d|--mirror|--dry-run|-[^-]*n[^-]*", a) for a in args):
+            continue
+        pos: list[str] = []
+        skip = False
+        for a in args:
+            if skip:
+                skip = False
+            elif a in PUSH_OPT_VALUE:
+                skip = True
+            elif not a.startswith("-"):
+                pos.append(a)
+        if not pos or pos[0] != "origin" or any(a.startswith("--repo") for a in args):
+            continue
+        for spec in pos[1:]:
+            src, sep, dst = spec.partition(":")
+            if sep and not src:
+                continue                                 # `:branch` deletes remote branch
+            target = dst if sep else src
+            b = _plain_branch(target)
             if b and b not in out:
                 out.append(b)
     return out
@@ -3028,7 +3107,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # which no shell command may forge): a call to one is the agent's own business, whatever it sends (the orchestrator's
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
-OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|stats/(?:period|compare|baselines?)|"
+OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|health|stats/(?:period|compare|baselines?)|"
                r"threads/(?:new|rename|follow-ups|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
 
 
@@ -3787,29 +3866,42 @@ def unbounded_watch(command: str) -> str:
     return ""
 
 
+def _has_trunk_merge_line(body: str) -> bool:
+    for line in body.splitlines():
+        tokens = line.lower().split()
+        if len(tokens) >= 2 and tokens[0] == "/trunk" and tokens[1] == "merge":
+            return True
+    return False
+
+
 def _trunk_refusal(command: str, cwd: str) -> str:
     """Check literal Trunk requests without granting permission for any other part of the command."""
-    if "/trunk" not in command:
+    if "/trunk" not in command.lower():
         return ""
     for _plain, part, _whole in _parts(command):
         words = _words(_bare(part))
-        if words[:3] != ["gh", "pr", "comment"] or "/trunk merge" not in part:
+        if words[:3] != ["gh", "pr", "comment"] or "/trunk" not in part.lower():
             continue
         unknown = "The board cannot verify this Trunk request. Use a PR number and a green branch of your own."
         repo = ""
         selector = ""
+        saw_trunk_merge = False
         args = iter(words[3:])
         for arg in args:
             if arg in ("-R", "--repo"):
                 repo = next(args, "")
             elif arg in ("--body", "-b"):
-                if next(args, "").strip() != "/trunk merge":
-                    break
+                if _has_trunk_merge_line(next(args, "")):
+                    saw_trunk_merge = True
             elif arg.isdecimal() and not selector:
                 selector = arg
             else:
-                return unknown
+                if re.search(r"(?i)/trunk\s+merge\b", part):
+                    return unknown
+                break
         else:
+            if not saw_trunk_merge:
+                continue
             if not selector or os.getenv("GH_REPO") or os.getenv("GH_HOST"):
                 return unknown
             if not repo and gh_target_is_identity(cwd):
@@ -3895,3 +3987,63 @@ def _command_verdict(command: str, cwd: str, granted: dict[str, str] | None) -> 
         return Verdict("allow", ids, ("it has a go-ahead: " + titles(went_ahead)) if went_ahead
                        else ("the policy allows it: " + titles(ids)), True)
     return Verdict("pass", ids, "", is_clean)
+
+
+FILE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
+
+
+SOURCE_FILE_SUFFIXES = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs", ".c", ".h", ".cpp", ".hpp",
+                       ".cs", ".java", ".kt", ".rb", ".php", ".swift", ".sh", ".ps1", ".ipynb"}
+SSH_KEY_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss", "id_ecdsa_sk", "id_ed25519_sk"}
+
+
+def file_names_keys(path: str) -> bool:
+    """Check credential paths without treating ordinary id_* source filenames as private keys."""
+    name = posixpath.basename(path)
+    stem, suffix = posixpath.splitext(name.lower())
+    if stem.startswith("id_") and suffix in SOURCE_FILE_SUFFIXES and stem not in SSH_KEY_NAMES:
+        path = posixpath.join(posixpath.dirname(path), "source" + suffix)
+    return names_keys(path)
+
+
+def file_verdict(tool: str, inp: Any, cwd: str, data_folder: str = "") -> Verdict:
+    """Classify a file mutation without interpreting its content as a shell command.
+
+    Check both the spelling and resolved target, so symlinks cannot escape the folder or
+    hide a never-touch/protected path. Refusals never qualify for the hook's approval peek.
+    """
+    path = inp.get(FILE_TOOLS[tool]) if isinstance(inp, dict) else None
+    if not isinstance(path, str) or not path.strip() or not cwd:
+        return Verdict("user", ["flagged-step"], "the file tool has no readable path or working folder")
+    pol = load()
+    hit = never_hit(pol.get("never_touch") or [], path, cwd)
+    if hit:
+        return Verdict("refuse", ["never-touch"], f"{hit['glob']} is on the user's never-touch list")
+    # A Windows drive is absolute policy context, even on a host that cannot resolve it.
+    # Do not let pathlib reinterpret it as a child of the local board data directory.
+    if os.name != "nt" and _DRIVE.match(_unquote(path.strip())):
+        return Verdict("user", ["flagged-step"], "the Windows file path cannot be resolved on this host")
+    forms = never_forms(path, cwd)
+    data = never_spelled(data_folder or os.environ.get("BOARD_DATA") or str(HERE / "data"))
+    rights = {never_spelled(str(HERE / name)) for name in ("policy.json", "authority.md", "board-settings.json")}
+    pfile = os.environ.get("BOARD_POLICY") or ""
+    if pfile and pfile not in PRESETS:
+        rights.add(never_spelled(pfile))
+    if any(f == data or f.startswith(data.rstrip("/") + "/") for f in forms):
+        return Verdict("refuse", ["machine-setup"], "the board's live data is protected")
+    if any(f in rights or re.search(r"(?:^|/)\.git/(?:config$|hooks(?:/|$))", f) for f in forms):
+        return Verdict("user", ["machine-setup"], "the file is protected board rights or Git setup")
+    if not inside_folder(path, cwd) or not forms:
+        return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
+    # Compare like spellings: Windows short names and a symlinked cwd can differ from their
+    # resolved names. A lexical target belongs under the lexical cwd, a real target under the real cwd.
+    relative_forms = []
+    for resolve in (True, False):
+        target = never_spelled(path, cwd, resolve=resolve)
+        base = never_spelled(cwd, resolve=resolve)
+        if target != base and not target.startswith(base.rstrip("/") + "/"):
+            return Verdict("user", ["flagged-step"], "the file is outside the thread's folder")
+        relative_forms.append(posixpath.relpath(target, base))
+    if any(_dotfile(f) or file_names_keys(f) for f in relative_forms):
+        return Verdict("user", ["flagged-step"], "the file is a protected dotfile or credential file")
+    return Verdict("allow", ["local-work"], "work in the thread's own folder", True)

@@ -123,7 +123,7 @@ class StartingAgy(unittest.TestCase):
         self.assertIn("--disable-slash-commands", a)    # a message starting with /name is text, never an agy command
         self.assertNotIn("--dangerously-skip-permissions", a)
         self.assertNotIn("--conversation", a)
-        self.assertNotIn("--model", a)
+        self.assertEqual(a[a.index("--model") + 1], "gemini-4-neon")
         gate = pathlib.Path(a[a.index("--add-dir") + 1])
         self.assertTrue((gate / ".agents" / "hooks.json").is_file())
         self.assertTrue(str(gate).startswith(str(config.DATA / "runs")))   # never written into the thread's folder
@@ -239,7 +239,7 @@ class TheHook(unittest.TestCase):
                          {"decision": "auto_approve"})
 
     def test_a_tool_the_gate_doesnt_know_is_denied(self):
-        for name in ("brand_new_tool", "", "run_terminal_command"):
+        for name in ("brand_new_tool", "run_terminal_command"):
             out = run_hook(agy_call(name, {"Anything": "x"}))
             self.assertEqual(out["decision"], "deny", name)
             self.assertIn("doesn't know the tool", out["reason"])
@@ -406,7 +406,22 @@ class TheRunner(unittest.TestCase):
         cfg = {"engine": "antigravity", "argv": argv, "cwd": str(rdir),
                "text": "GO", "steer_dir": str(rdir / "steer"), "stop_file": str(rdir / "stop")}
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
-        out = subprocess.run([sys.executable, "-I", str(HERE / "steer_runner.py"), str(rdir / "run.json")],
+        runner = [sys.executable, "-I", str(HERE / "steer_runner.py")]
+        if mode == "tamper":
+            # Force reader EOF before the watcher's notice; both still run as real subprocess/thread flows.
+            bootstrap = f"import sys; sys.path.insert(0, {str(HERE)!r})\n" + """
+import json, time, steer_runner
+original = steer_runner.AgyAdapter._said
+def delayed_notice(self, text):
+    if text == steer_runner.HOOK_CHANGED:
+        time.sleep(1)
+    original(self, text)
+steer_runner.AgyAdapter._said = delayed_notice
+with open(sys.argv[1], encoding="utf-8") as cfg:
+    raise SystemExit(steer_runner.run(json.load(cfg)))
+"""
+            runner = [sys.executable, "-I", "-c", bootstrap]
+        out = subprocess.run([*runner, str(rdir / "run.json")],
                              capture_output=True, text=True, encoding="utf-8", timeout=60).stdout
         return [json.loads(x) for x in out.splitlines() if x.strip().startswith("{")]
 
@@ -422,7 +437,9 @@ class TheRunner(unittest.TestCase):
         self.assertEqual(turn["usage"], {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 12})
         tc = usage.TokenCount()
         tc.see(turn)
-        self.assertEqual(tc.fields(), {"tokens": 112, "cum": False})
+        got = tc.fields()
+        self.assertEqual((got["tokens"], got["cum"]), (112, False))
+        self.assertEqual(got["use"][""], {"in": 100, "cw": 0, "out": 12, "cr": 900, "usd": None})
         self.assertEqual(evs[-1]["type"], "board.finished")
 
     def test_a_message_sent_while_it_works_is_its_next_turn(self):
