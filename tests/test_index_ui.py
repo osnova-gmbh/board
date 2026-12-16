@@ -1964,6 +1964,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
             "const $=()=>el; let sel='T1', sending=false, connected=true; const outbox=[], pendingAtt={};",
             "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
+            func("applySent"),
             f"const view='{view}';",
             "const setTimeout=()=>{};",
             "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",

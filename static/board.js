@@ -1543,10 +1543,24 @@
   // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
   // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
   // or no answer says why under the panel's title and the button can be clicked again
+  function applySent(tid,j){
+    if(!j||typeof j!=="object") return;
+    if(j.message&&j.message.id){
+      const idx=S.messages.findIndex(m=>m.id===j.message.id);
+      if(idx>=0) S.messages[idx]=j.message; else S.messages.push(j.message);
+      const cached=typeof fetched!=="undefined"&&fetched[tid];
+      if(cached&&Array.isArray(cached.messages)){
+        const fidx=cached.messages.findIndex(m=>m.id===j.message.id);
+        if(fidx>=0) cached.messages[fidx]=j.message; else cached.messages.push(j.message);
+      }
+    }
+    if(j.thread&&S.threads[tid]) Object.assign(S.threads[tid],j.thread);
+  }
   async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
     optOnWay.set(k,Date.now()); render();
     try{ const j=await post("/api/send",{thread:tid,text,by:"you",via:"button"});
+      applySent(tid,j);
       status(j.queued?tid+": queued. it starts when the current run ends.":j.held?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
     catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
     finally{ optOnWay.delete(k); render(); } }
@@ -1569,12 +1583,14 @@
       let j;
       try{ j=await post("/api/send",{thread:tid,text,by:"you",via:"typed",request_id}); }
       catch(e){ if(e instanceof TypeError||e.timeout){ queueOffline(tid,text,atts,request_id,typed); return; } throw e; }   // network failure, not a refusal
+      applySent(tid,j);
       // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
       // way stay (11 Dec: they were wiped)
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
       if(sentAtts) clearAttachments(tid,atts); $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       scrWritten(tid,text);
-      if(view==="screens"){ if(scrPin===tid) scrPin=null; scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
+      if(view==="screens"){ if(scrPin===tid) scrPin=null; render(); scrRender(true); scrLeave(tid,true); }   // answered: the opened thread's card leaves the deck
+      else render();
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.queued ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
@@ -2120,7 +2136,7 @@
     if(a.local==="chat"){ selectThread(s.tid); setView("chat"); return true; }
     if(s.state!=="open") return false;
     scrMark(s,k,text);
-    try{ await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
+    try{ const j=await post(a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); applySent(s.tid,j); render(); return true; }
     catch(err){ const why=err instanceof TypeError?"no board connection":err.message; scrDone.delete(key); scrErr.set(key,why); status(s.tid+": not sent: "+why,true); scrRender(true); return false; } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;
     if(view==="screens"){ scrPin=sel&&!isOrch(S.threads[sel])?sel:null; scrRender(true); const f=$("scr-feed"); if(f) f.focus({preventScroll:true}); }
