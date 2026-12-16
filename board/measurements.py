@@ -7,6 +7,8 @@ import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 from . import generations, quality
@@ -49,16 +51,36 @@ def event(metric: str, event_id: str, at: float, source: str, **fields: Any) -> 
     }
 
 
-def append(path, row: Row) -> None:
+def append(path: Path, row: Row) -> None:
     with quality._lock, path.open("a", encoding="utf-8") as out:
         out.write(json.dumps(row, allow_nan=False) + "\n")
 
 
-def _write():
+# Keep each live observation, but only for the two rolling weeks. These
+# high-volume samples are read on the normal refresh, never a cache trigger.
+LIVE = ("statsLatencyMs", "ssePayloadKB")
+
+
+def live_files(ledger: Path, now: float) -> list[Path]:
+    today = int(now // DAY)
+    return [ledger.parent / "stats-live" / f"{day}.jsonl" for day in range(today - 14, today + 1)]
+
+
+def _write() -> None:
     global lost
+    active: Path | None = None
     while True:
         path, row = _pending.get()
         try:
+            if row["metric"] in LIVE:
+                day = int(row["at"] // DAY)
+                path = path.parent / "stats-live" / f"{day}.jsonl"
+                if active != path:
+                    path.parent.mkdir(exist_ok=True)
+                    for old in path.parent.glob("*.jsonl"):
+                        if old.stem.isdecimal() and int(old.stem) < day - 14:
+                            old.unlink(missing_ok=True)
+                    active = path
             append(path, row)
         except (ValueError, OSError, TypeError):
             lost += 1
@@ -95,19 +117,19 @@ def unique(rows: list[Row]) -> list[Row]:
     return sorted(latest.values(), key=lambda r: r["at"])
 
 
-def percentile(values, p):
+def percentile(values: list[float], p: float) -> float | None:
     return sorted(values)[math.ceil(len(values) * p) - 1] if values else None
 
 
-def union(spans):
-    end = total = 0
+def union(spans: Iterable[tuple[float, float]]) -> float:
+    end = total = 0.0
     for a, b in sorted(spans):
         total += max(0, b - max(a, end))
         end = max(end, b)
     return total
 
 
-def metric(lo, hi, unit, source, n, value, numerator=None, denominator=None, missing=0, **extra):
+def metric(lo: float, hi: float, unit: str, source: str, n: float, value: float | None, numerator: float | None = None, denominator: float | None = None, missing: float = 0, **extra: Any) -> Row:
     return {
         "from": lo,
         "to": hi,
@@ -123,11 +145,11 @@ def metric(lo, hi, unit, source, n, value, numerator=None, denominator=None, mis
     }
 
 
-def rate(lo, hi, source, num, den, missing=0, unit="fraction", **extra):
+def rate(lo: float, hi: float, source: str, num: float, den: float, missing: float = 0, unit: str = "fraction", **extra: Any) -> Row:
     return metric(lo, hi, unit, source, den, num / den if den else None, num, den, missing, **extra)
 
 
-def audit(rows, lo, hi):
+def audit(rows: list[Row], lo: float, hi: float) -> dict[str, Row]:
     result = {}
     for key in (*RATES, *SAMPLES):
         batch = [r for r in rows if r["metric"] == key and lo <= r["at"] < hi]
@@ -162,14 +184,20 @@ def audit(rows, lo, hi):
         m["sources"] = sorted({r["source"] for r in batch})
         m["observedAt"] = max((r["observedAt"] for r in batch), default=None)
         result[key] = m
-    spans = [
-        (max(lo, r["at"]), min(hi, r.get("end") or r.get("lastObserved", r["observedAt"])))
-        for r in rows
-        if r["metric"] == "ciRedMinutes"
-        and number(r.get("end") or r.get("lastObserved", r["observedAt"]))
-        and r["at"] < hi
-        and (r.get("end") or r.get("lastObserved", r["observedAt"])) >= lo
-    ]
+    spans = []
+    gaps = 0
+    for r in rows:
+        if r["metric"] != "ciRedMinutes":
+            continue
+        end = r.get("end")
+        if end is None:
+            end = r.get("lastObserved", r["observedAt"])
+        if end is None or not number(end):
+            continue
+        a, b = max(lo, r["at"]), min(hi, end)
+        if a < b:
+            spans.append((a, b))
+            gaps += int(r.get("gap") is True)
     result["ciRedMinutes"] = metric(
         lo,
         hi,
@@ -177,12 +205,12 @@ def audit(rows, lo, hi):
         "required checks",
         len(spans),
         union(spans) / 60 if spans else None,
-        missing=sum(r.get("gap", False) is True for r in rows if r["metric"] == "ciRedMinutes"),
+        missing=gaps,
     )
     return result
 
 
-def delivery(rows, lo, hi, now):
+def delivery(rows: list[Row], lo: float, hi: float, now: float) -> dict[str, Row]:
     """Impact is attributed to the original merge. A complete observation horizon is explicit."""
     result = {}
     merges = {
@@ -208,8 +236,8 @@ def delivery(rows, lo, hi, now):
     costs = [r for r in rows if r["metric"] == "allocation"]
     weights: Counter[str] = Counter()
     for r in costs:
-        if number(r.get("weight")):
-            weights[r.get("callId")] += r["weight"]
+        if r.get("callId") and number(r.get("weight")):
+            weights[r["callId"]] += r["weight"]
     known = 0.0
     missing = len(mature) - len(covered)
     for k, m in mature.items():

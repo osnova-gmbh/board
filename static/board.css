@@ -636,7 +636,7 @@ button.act.accept-button{padding-inline:8px}
 @media(max-width:600px){.who-rules>.who-add{display:flex;width:100%;flex-direction:column;align-items:stretch}.who-rules>.who-add input{width:100%;flex:none}.who-rules>.who-add .button{align-self:flex-start}}
 /* T627 A · quiet scorecard */
 .sc,.sc-runs{max-width:950px;margin:auto;font-size:14px;line-height:1.55;color:var(--ink);overflow-wrap:anywhere}
-.sc{padding:10px 0 0}
+.sc{padding:10px 0 0;text-transform:none}
 .sc .dash-title{font:400 34px/1.1 Newsreader,Georgia,serif;margin-right:auto}
 .sc select{max-width:220px;background:var(--table);color:inherit;border:1px solid var(--rule);padding:6px;border-radius:6px}
 .sc p{color:var(--muted);font-size:13px;margin:6px 0 14px}

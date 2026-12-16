@@ -213,6 +213,16 @@ def slot_text(n) -> str:
     return f"waits for a free local slot ({n} running)"
 
 
+def capacity(tid, t) -> tuple[str, int, int]:
+    if not t.get("cloud"):
+        return "local", local_cap() if counts_locally(tid, t) else 0, local_running(but=tid)
+    provider = cloud.provider(t)
+    caps = config.setting("cloud_runs_max", {})
+    cap = caps.get(provider) if isinstance(caps, dict) else None
+    active = (store.state["threads"].get(x) or {} for x in store.procs.keys() | _reserved if x != tid)
+    return provider, cap if type(cap) is int else 0, sum(1 for other in active if other.get("cloud") and cloud.provider(other) == provider)
+
+
 def waits_for_slot(tid, msg) -> bool:
     """True when this run must wait for a free local slot: the message stays queued, the thread's row says so, and
     free_slots starts it when a local run ends. Otherwise the thread's wait (if any) ends and the run may start."""
@@ -220,22 +230,21 @@ def waits_for_slot(tid, msg) -> bool:
     if t is None:
         return False
     with store.lock:
-        cap = local_cap()
-        n = local_running(but=tid)
-        if not counts_locally(tid, t) or cap <= 0 or n < cap:
+        pool, cap, n = capacity(tid, t)
+        if cap <= 0 or n < cap:
             if tid in _starting:
                 _reserved.add(tid)
             t.pop("slotWait", None)
             return False
         first = not t.get("slotWait")
         t["slotWait"] = {"since": (t.get("slotWait") or {}).get("since") or store.now(), "msg": msg.get("id"),
-                         "text": slot_text(n)}
+                         "text": slot_text(n).replace("local", pool)}
         if msg.get("state") in (None, "failed"):
             msg["state"] = "queued"
         t["status"] = "working" if t.get("status") != "done" else t["status"]
     if first:
         store.log_decision({"thread": tid, "decision": "slot-wait", "source": "rule",
-                            "reason": f"{slot_text(n)}: at most {cap} local runs at once (setting local_runs_max)"})
+                            "reason": f"waits for a free {pool} slot: at most {cap} runs at once"})
     store.save_and_push()
     return True
 
@@ -245,14 +254,21 @@ def free_slots() -> list[str]:
     started: list[str] = []
     for _ in range(len(store.state["threads"]) + 1):
         with store.lock:
-            cap = local_cap()
-            if cap > 0 and local_running() >= cap:
-                break
             waiting = sorted((str(t["slotWait"].get("since") or ""), tid) for tid, t in store.state["threads"].items()
                              if isinstance(t.get("slotWait"), dict) and tid not in store.procs and tid not in _starting)
             if not waiting:
                 break
-            tid = waiting[0][1]
+            blocked: set[str] = set()
+            for _, tid in waiting:
+                candidate = store.state["threads"][tid]
+                if (cloud.provider(candidate) if candidate.get("cloud") else "local") in blocked:
+                    continue
+                pool, cap, n = capacity(tid, candidate)
+                if cap <= 0 or n < cap:
+                    break
+                blocked.add(pool)
+            else:
+                break
             t = store.state["threads"][tid]
             want = t["slotWait"].get("msg")
             queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
@@ -985,7 +1001,7 @@ def _size(path):
 def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
-    call_id = ""
+    call_id = call_kind = ""
     run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
@@ -1006,6 +1022,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             errored, told = bool(carry.get("errored")), bool(carry.get("told"))
             codex_sid, agy_sid = str(carry.get("sessionA") or ""), str(carry.get("sessionB") or "")
             refused = _seen_of(carry)
+            call_id = str(carry.get("helperCallId") or "")
+            call_kind = str(carry.get("helperCallKind") or "")
         except (KeyError, TypeError, ValueError, AttributeError):
             start, carry, tokens, act.tools, watch.pending, watch.in_report = 0, None, usage.TokenCount(), set(), {}, set()
     # re-attached with no place saved (a board before this one kept none, or it doesn't fit): the part of the log that
@@ -1019,6 +1037,8 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
         if off is not None:
             snapshot = _carry(run_id, off, final, live, cost, errored, told, codex_sid, agy_sid, refused,
                               tokens, act, watch)
+            if call_id:
+                snapshot.update(helperCallId=call_id, helperCallKind=call_kind)
             if expected:
                 snapshot["skills"] = {"called": sorted(turn.called), "ids": sorted(turn.ids),
                                       "failed": turn.failed, "ended": turn.ended}
@@ -1129,10 +1149,17 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 helper = usage.TokenCount(fresh=True)
                 helper.see({"type": "result", "modelUsage": ev["modelUsage"]})
                 usage.record_call_use(str(ev["kind"]), {"engine": usage.engine_of(store.state["threads"].get(tid) or {}),
-                                      "model": next(iter(ev["modelUsage"]), "")}, helper, tid, call_id)
+                                      "model": next(iter(ev["modelUsage"]), "")}, helper, tid, call_id if call_kind == ev["kind"] else "")
+                if call_kind == ev["kind"]:
+                    call_id = call_kind = ""
+                with store.lock:
+                    keep_place()
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
             if not quiet:
-                call_id = usage.record_call(str(ev.get("kind") or "call"), ev["facts"], thread=tid)
+                call_kind = str(ev.get("kind") or "call")
+                call_id = usage.record_call(call_kind, ev["facts"], thread=tid)
+                with store.lock:
+                    keep_place()
         elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
             if not quiet:
                 usage.seen(run_id, ev)
@@ -1337,6 +1364,9 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 sm.update(state="queued", resent=True)
             else:
                 sm["noReply"] = True          # the run was stopped or broke off: the user decides what comes next
+        if msg.get("repairPr") and not t.get("cloud"):
+            from . import pr_recovery
+            pr_recovery.judgement(tid, msg)
         if t.get("cloud") and msg.get("answer") and msg.get("state") == "answered" and not msg.get("review"):
             cloudmerge.handle(tid, msg)          # "MERGE REQUEST: owner/repo#n sha": the board merges it from this PC
         if msg.get("answer") and msg.get("state") == "answered":

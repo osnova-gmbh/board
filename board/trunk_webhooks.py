@@ -1016,6 +1016,10 @@ def process_event(
                     escalate_why = f"owning thread has {turns} turns (limit {limit}); open a fresh fix thread"
                     tq["escalated"] = True
 
+        from . import pr_recovery
+        if owner and pr_recovery.ejection(repo, pr, owner, head_sha):
+            store.save_and_push()
+            return {"ok": True, "action": "removed", "thread": owner, "scheduled": True, "woke": False, "escalated": False}
         woke = False
         msg_id = ""
         if not escalate_why and owner:
