@@ -1,0 +1,3 @@
+Documented discovery target: http://127.0.0.1:7820
+T793 /api/send inaccessible: session acquisition failed: URLError <urlopen error [Errno 111] Connection refused>
+ORCH /api/send inaccessible at same documented Board target; no alternate route attempted.

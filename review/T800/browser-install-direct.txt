@@ -1,0 +1,36 @@
+Downloading Chrome for Testing 160.0.8195.19 (playwright chromium v1259)[2m from https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip[22m
+Error: Download failed: server returned code 403 body 'Domain forbidden'. URL: https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip
+    at IncomingMessage.handleError (/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/driver/package/lib/coreBundle.js:34785:23)
+    at IncomingMessage.emit (node:events:526:24)
+    at endReadableNT (node:internal/streams/readable:1783:12)
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)
+Downloading Chrome for Testing 160.0.8195.19 (playwright chromium v1259)[2m from https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip[22m
+Error: Download failed: server returned code 403 body 'Domain forbidden'. URL: https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip
+    at IncomingMessage.handleError (/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/driver/package/lib/coreBundle.js:34785:23)
+    at IncomingMessage.emit (node:events:526:24)
+    at endReadableNT (node:internal/streams/readable:1783:12)
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)
+Downloading Chrome for Testing 160.0.8195.19 (playwright chromium v1259)[2m from https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip[22m
+Error: Download failed: server returned code 403 body 'Domain forbidden'. URL: https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip
+    at IncomingMessage.handleError (/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/driver/package/lib/coreBundle.js:34785:23)
+    at IncomingMessage.emit (node:events:526:24)
+    at endReadableNT (node:internal/streams/readable:1783:12)
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)
+Downloading Chrome for Testing 160.0.8195.19 (playwright chromium v1259)[2m from https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip[22m
+Error: Download failed: server returned code 403 body 'Domain forbidden'. URL: https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip
+    at IncomingMessage.handleError (/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/driver/package/lib/coreBundle.js:34785:23)
+    at IncomingMessage.emit (node:events:526:24)
+    at endReadableNT (node:internal/streams/readable:1783:12)
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)
+Downloading Chrome for Testing 160.0.8195.19 (playwright chromium v1259)[2m from https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip[22m
+Error: Download failed: server returned code 403 body 'Domain forbidden'. URL: https://cdn.playwright.dev/builds/cft/160.0.8195.19/linux64/chrome-linux64.zip
+    at IncomingMessage.handleError (/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/driver/package/lib/coreBundle.js:34785:23)
+    at IncomingMessage.emit (node:events:526:24)
+    at endReadableNT (node:internal/streams/readable:1783:12)
+    at process.processTicksAndRejections (node:internal/process/task_queues:90:21)
+Failed to install browsers
+Error: Failed to download Chrome for Testing 160.0.8195.19 (playwright chromium v1259), caused by
+Error: Download failure, code=1
+    at ChildProcess.<anonymous> (/tmp/t800-review-venv/lib/python3.12/site-packages/playwright/driver/package/lib/coreBundle.js:34662:32)
+    at ChildProcess.emit (node:events:514:28)
+    at ChildProcess._handle.onexit (node:internal/child_process:324:12)
