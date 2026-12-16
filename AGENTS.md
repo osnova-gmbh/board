@@ -2,13 +2,13 @@
 
 Claude, Codex, Antigravity and Pi should follow these rules.
 
-- Start at `server.py`. Keep new application modules flat in `board/`. Only introduce subpackages when explicitly specified. Browser assets live in `static/`, agent instructions in `prompts/`.
-- Keep the UI minimal (no unrequested chrome, buttons or banners). Exercise Playwright in `tests/browser/`, put scale assertions and new-tab/view `capture(...)` calls in `tests/browser/test_ui_e2e.py`, and directly inspect rendered desktop/phone screenshots with your own vision before reporting any UI work complete—never rely solely on DOM checks or text summaries.
-- Test observable behavior via live HTTP, disk, real processes or Playwright (including concurrency/steering when touching runner/orchestrator paths). Name tests by domain, never ticket IDs (`test_t...`), isolate state with temporary `BOARD_DATA`, avoid full mocks or skipped failures, and confirm with observed evidence.
-- Release `store.lock` before subprocess or network I/O. Use `["git", *config.GIT_SAFE, ...]` for Git commands. Keep review engines read-only. Sanitize untrusted external text with `board/fence.py` before it enters prompts.
-- Formulate dispatch prompts using [issue-template](~/.agents/skills/issue-template/SKILL.md).
-- See [merge queue setup and red-main recovery](docs/merge-queue.md) before changing how PRs land.
-- Enable `.githooks` and run `scripts/pre_pr_check.py` before any push or PR (runs lint, pinned mypy, encoding/test-quality gates, strict telemetry, and all affected tests). Install Playwright Chromium for `tests/browser/`.
+- Start at `server.py`. Keep new modules flat in `board/` unless told otherwise. Browser assets live in `static/`, prompts in `prompts/`.
+- Keep UI minimal (no unrequested chrome/banners). Exercise Playwright in `tests/browser/` (scale checks and `capture(...)` in `tests/browser/test_ui_e2e.py`) and inspect rendered screenshots with your vision whenever touching UI or UI-capable repos—never rely solely on DOM checks.
+- Test real behavior (live HTTP, disk, real processes, Playwright, concurrency/steering) and confirm with observed evidence. Name tests by domain, never ticket IDs (`test_t...`), isolate `BOARD_DATA`, avoid mocks.
+- Release `store.lock` before subprocess or network I/O. Use `["git", *config.GIT_SAFE, ...]` for Git. Keep reviews read-only. Sanitize untrusted input with `board/fence.py`.
+- Dispatch with [issue-template](~/.agents/skills/issue-template/SKILL.md). Require independent review for `large`/`hierarchical` tiers. See [docs/merge-queue.md](docs/merge-queue.md) before altering merges.
+- Enable `.githooks` and run `scripts/pre_pr_check.py` before pushing/PRs; run sibling Main (`7820`, `manual`) and Staging (`../board-staging`, `7821`, `auto`) via [scripts/board_env.py](scripts/board_env.py) (no hardcoded user paths).
+- Windows fixes in Linux cloud VMs: pass lint/mypy/Linux tests, push branch and emit `stop` so a local Staging (`../board-staging`) helper verifies Windows tests before PRs.
 
 ```sh
 git config core.hooksPath .githooks

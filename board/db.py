@@ -625,6 +625,70 @@ class SqliteBoardStore:
             row = con.execute("SELECT body_json FROM messages WHERE id=?", (row_id,)).fetchone()
             return json.loads(row[0]) if row else None
 
+    def read_recent_messages(
+        self, limits_by_thread: dict[str, int], *, active_states: tuple[str, ...] = ()
+    ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, int]]:
+        """Read non-deleted message counts and up to N recent (+ active) messages per thread on one connection."""
+        by_tid: dict[str, list[dict[str, Any]]] = {}
+        counts: dict[str, int] = {}
+        with self._connection() as con:
+            for tid, cnt in con.execute(
+                "SELECT thread_id, COUNT(*) FROM messages WHERE thread_id IS NOT NULL "
+                "AND (state IS NULL OR state != 'deleted') GROUP BY thread_id"
+            ):
+                counts[str(tid)] = int(cnt)
+            want = [(tid, lim) for tid, lim in limits_by_thread.items() if lim > 0]
+            if not want:
+                return by_tid, counts
+            legacy_row = con.execute("SELECT value_json FROM kv WHERE key='@message_views'").fetchone()
+            legacy_proj = json.loads(legacy_row[0]) if legacy_row else None
+            legacy_meta = legacy_proj.get("metadata") or {} if isinstance(legacy_proj, dict) else {}
+            legacy_order = {rid: idx for idx, rid in enumerate(legacy_proj.get("order") or [])} if isinstance(legacy_proj, dict) else {}
+            active_sql = (
+                "SELECT id, seq, body_json FROM messages WHERE thread_id=? AND state IN ("  # noqa: S608
+                + ",".join("?" for _ in active_states) + ")"
+            ) if active_states else ""
+            raw_by_tid: dict[str, dict[str, tuple[int, dict[str, Any]]]] = {}
+            all_rids: list[str] = []
+            for tid, lim in want:
+                rows_map: dict[str, tuple[int, dict[str, Any]]] = {}
+                for rid, seq, body in con.execute(
+                    "SELECT id, seq, body_json FROM messages WHERE thread_id=? "
+                    "AND (state IS NULL OR state != 'deleted') ORDER BY seq DESC LIMIT ?",
+                    (tid, lim),
+                ):
+                    rows_map[str(rid)] = (int(seq), json.loads(body))
+                if active_sql:
+                    for rid, seq, body in con.execute(active_sql, (tid, *active_states)):
+                        if str(rid) not in rows_map:
+                            rows_map[str(rid)] = (int(seq), json.loads(body))
+                if rows_map:
+                    raw_by_tid[tid] = rows_map
+                    all_rids.extend(rows_map.keys())
+            view_overrides: dict[str, tuple[int, dict[str, Any]]] = {}
+            for i in range(0, len(all_rids), 400):
+                chunk = all_rids[i:i + 400]
+                keys = [f"@view:{rid}" for rid in chunk]
+                placeholders = ",".join("?" for _ in keys)
+                for key, value in con.execute(
+                    f"SELECT key, value_json FROM kv WHERE key IN ({placeholders})", keys  # noqa: S608
+                ):
+                    vseq, meta = json.loads(value)
+                    view_overrides[key.removeprefix("@view:")] = (int(vseq), meta)
+            for tid, rows_map in raw_by_tid.items():
+                merged: list[tuple[int, dict[str, Any]]] = []
+                for rid, (seq, item) in rows_map.items():
+                    if rid in legacy_meta:
+                        item = {**message_content(item), **legacy_meta[rid]}
+                        seq = legacy_order.get(rid, seq)
+                    if rid in view_overrides:
+                        seq, meta = view_overrides[rid]
+                        item = {**message_content(item), **meta}
+                    merged.append((seq, item))
+                merged.sort(key=lambda pair: pair[0])
+                by_tid[tid] = [item for _, item in merged]
+        return by_tid, counts
+
     def put_thread(self, thread_id: str, body: dict[str, Any], expected_rev: int) -> int:
         encoded = canonical(body)
         with self._transaction() as con:
