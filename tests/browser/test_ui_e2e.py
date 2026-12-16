@@ -3,11 +3,12 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import statistics
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -1537,7 +1538,8 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
 
 
 @pytest.mark.parametrize("width", [1440, 390])
-def test_snoozed_screens(tmp_path, width):
+@pytest.mark.parametrize("save_blocked", [False, True], ids=["normal-save", "contended-save"])
+def test_snoozed_screens(tmp_path, width, save_blocked):
     build(tmp_path)
     OUT.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as pw:
@@ -1555,7 +1557,7 @@ def test_snoozed_screens(tmp_path, width):
             expect(page.locator("#scr-feed")).to_be_visible()
 
         try:
-            with server(tmp_path) as (url, _):
+            with server(tmp_path) as (url, _), closing(sqlite3.connect(tmp_path / "board.db")) as blocker:
                 page.goto(url + "/#ORCH")
                 screens()
                 feed = page.locator("#scr-feed")
@@ -1567,9 +1569,15 @@ def test_snoozed_screens(tmp_path, width):
                 table.goto(url)
                 table.locator('[data-f="need"]').click()
                 table.locator(f'[data-snooze-open="{tid}"]').click()
+                database = SqliteBoardStore(tmp_path / "board.db")
+                if save_blocked:
+                    blocker.execute("BEGIN IMMEDIATE")
                 with table.expect_response("**/api/snooze") as response:
                     table.locator(f'[data-snooze][data-thread="{tid}"]').first.click()
-                assert response.value.json()["until"]
+                assert response.value.status == 200
+                until = response.value.json()["until"]
+                assert until
+                assert page.request.get(url + "/api/state").json()["threads"][tid]["snoozeUntil"] == until
                 table.close()
                 expect(card).to_have_count(0)
                 page.reload()
@@ -1583,17 +1591,33 @@ def test_snoozed_screens(tmp_path, width):
                 expect(page.locator("#scr-actions")).to_have_attribute("data-key", last_key)
                 expect(feed.locator(f'[data-key="{last_key}"]')).to_be_in_viewport(ratio=0.95)
                 expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
-                capture(page, [], f"snooze-{width}.png", "screens")
+                capture(page, [], f"snooze-{width}{'-contended' if save_blocked else ''}.png", "screens")
+                if save_blocked:
+                    saved = database.get_thread(tid)
+                    assert saved is not None and "snoozeUntil" not in saved[0]
+                    blocker.rollback()
+                # HTTP/SSE confirm memory; the coalescing writer commits separately.
+                # Observe that commit before the fixture terminates the process.
+                deadline = time.monotonic() + 10
+                while True:
+                    saved = database.get_thread(tid)
+                    assert saved is not None
+                    if saved[0].get("snoozeUntil") == until or time.monotonic() >= deadline:
+                        break
+                    time.sleep(.05)
+                assert saved[0]["snoozeUntil"] == until
             with server(tmp_path, reset=False) as (url, _):
                 page.goto(url + "/#ORCH")
                 screens()
-                assert page.request.get(url + "/api/state").json()["threads"][tid]["snoozeUntil"]
+                assert page.request.get(url + "/api/state").json()["threads"][tid]["snoozeUntil"] == until
                 expect(card).to_have_count(0)
                 table = ctx.new_page()
                 table.goto(url)
                 table.locator('[data-f="waiting"]').click()
                 table.locator(f'[data-snooze-open="{tid}"]').click()
-                table.locator(f'[data-snooze="0"][data-thread="{tid}"]').click()
+                with table.expect_response("**/api/snooze") as response:
+                    table.locator(f'[data-snooze="0"][data-thread="{tid}"]').click()
+                assert response.value.status == 200 and response.value.json()["until"] is None
                 expect(card).to_have_count(1)
         finally:
             ctx.close()
