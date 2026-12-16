@@ -77,8 +77,9 @@ def _from_logs(tid: str) -> list[str]:
     for log in sorted(config.LOGS.glob(f"{tid}-*.jsonl"), key=lambda p: p.stat().st_mtime):
         for cmd in commands_in_log(log):
             for b in policy.branches_made(cmd):
-                if b not in names:
-                    names.append(b)
+                if b in names:
+                    names.remove(b)
+                names.append(b)
     return names
 
 
@@ -110,16 +111,16 @@ def newest(tid: str, n: int = 3) -> list[str]:
 def record(tid: str, command: str) -> None:
     """Note the branches one command of the thread's agent creates or pushes. Never raises."""
     try:
-        names = policy.branches_made(command)
+        names = list(dict.fromkeys(policy.branches_made(command)))
         f = _file(tid)
         if not names or f is None:
             return
         have = of(tid)
         with _lock:
             now = _read(f) if f.exists() else sorted(have)
-            new = [b for b in names if b not in now]
-            if new:
-                _write(f, now + new)
+            updated = [b for b in now if b not in names] + names
+            if updated != now:
+                _write(f, updated)
     except Exception as error:
         logging.getLogger(__name__).warning("record failed (%s)", type(error).__name__)
 
@@ -157,9 +158,7 @@ def verify_cloud(tid: str, thread: dict, repo: str, pr: int, info: dict, login: 
     with _lock:
         if any(branch in _read(other) for other in _folder().glob("*.json") if other != f):
             return False
-        names = _read(f)
-        if branch not in names:
-            names.append(branch)
+        names = [b for b in _read(f) if b != branch] + [branch]
         f.parent.mkdir(parents=True, exist_ok=True)
         try:
             old = json.loads(f.read_text(encoding="utf-8"))

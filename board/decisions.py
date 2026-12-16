@@ -1082,27 +1082,89 @@ def held_question(held: dict[str, Any], t: Thread) -> Decision:
                     *own]})
 
 
+_VERIF_TARGET = (
+    r"(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
+    r"npm\s+(?:run\s+)?(?:test|build|check|lint)|pnpm\s+(?:run\s+)?(?:test|build|check|lint)|node\s+--check|"
+    r"ci|checks?|tests?|suite|browser\s+tests?|e2e|end-to-end|live\s+(?:server|verification|check|checks|test|tests)|"
+    r"real\s+server|server|verification|build|lint)"
+)
 VERIFICATION_PROOF = re.compile(
     r"(?i)(?:"
+    r"\b[1-9]\d*\s+(?:tests?|checks?|assertions?|specs?|items?)\s+passed\b"
+    r"|\b[1-9]\d*\s*/\s*[1-9]\d*\s+(?:tests?|checks?|specs?|passed|passing|green)\b"
+    r"|\ball\s+(?:[1-9]\d*\s+)?(?:tests?|checks?|suites?|ci\s+checks?|jobs?)\s+(?:pass|passed|passing|green|succeeded)\b"
+    r"|\bno\s+issues\s+found\b"
+    r"|\b(?:verified|confirmed|observed|got|received|returned|responded(?:\s+with)?|live\s+check|curl)\b"
+    r"[^\n;]{0,60}\b(?:http|status)\s+20[0-4]\b"
+    r"|\b(?:http|status)\s+20[0-4]\b[^\n;]{0,40}\b(?:on|from)\s+(?:a\s+|the\s+)?(?:real|live|local)\s+(?:server|endpoint|board)\b"
+    r"|\bexited\s+(?:with\s+)?(?:code|status)?\s*0\b"
+    r"|\bexit\s+(?:code|status)\s*[:=]\s*0\b"
+    r"|\b(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
+    r"npm\s+(?:run\s+)?(?:test|build|check|lint)|pnpm\s+(?:run\s+)?(?:test|build|check|lint)|node\s+--check|"
+    r"ci|checks?|tests?|suite|browser\s+tests?)\b[^\n;]{0,80}"
+    r"\b(?:passed|passing|succeeded|green|ok|clean|(?:0|zero)\s+failed|(?:0|zero)\s+errors?|no\s+issues|no\s+errors)\b"
+    r"|\b(?:passed|passing|succeeded|green|verified|confirmed)\b[^\n;]{0,60}"
     r"\b(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
-    r"npm\s+(?:run\s+)?(?:test|build|check)|pnpm\s+(?:run\s+)?(?:test|build|check)|node\s+--check|"
-    r"curl\s+|http\s+200|status\s+200|exit\s+(?:code\s+)?0)\b"
-    r"|\b\d+\s+(?:tests?|checks?|assertions?|specs?)\s+passed\b"
-    r"|\ball\s+(?:\d+\s+)?(?:tests?|checks?|suites?|ci\s+checks?)\s+(?:pass|passed|passing|green)\b"
-    r"|\b0\s+failed\b"
-    r"|\b(?:ci|checks?)\s+(?:is|are|went|turned|all)?\s*green\b"
-    r"|\b(?:verified|tested|confirmed|validated)\s+(?:live|with|via|by|against|in\s+browser|end-to-end|e2e|on\s+a\s+real)\b"
-    r"|\bran\s+(?:the\s+)?(?:live|real|e2e|end-to-end|browser|playwright|unit|integration|full|local)?\s*(?:test|tests|suite|server|check|checks|verification|command)\b"
-    r"|\b(?:live|end-to-end|e2e|browser)\s+(?:verification|test|tests|run|check|checks|suite)\s+(?:passed|succeeded|verified|confirmed|ok|green)\b"
-    r"|\bstarted\s+(?:a\s+|the\s+)?(?:real\s+|live\s+)?server\b"
+    r"live\s+server|real\s+server|browser|e2e|end-to-end)\b"
+    r"|\b(?:ran|executed|started)\s+(?:a\s+|the\s+)?(?:real\s+|live\s+)?(?:server|browser|playwright|e2e|end-to-end)\b"
+    r"[^\n;]{0,80}\b(?:verified|confirmed|passed|200|ok|persisted|responded|succeeded|green)\b"
+    r"|\b(?:verified|tested|confirmed|validated)\s+(?:live|end-to-end|e2e|in\s+(?:a\s+|the\s+)?browser|"
+    r"with\s+playwright|against\s+(?:a\s+|the\s+)?(?:real|live)\s+server|on\s+(?:a\s+|the\s+)?(?:real|live)\s+server)\b"
     r"|\breproduced\s+and\s+verified\b"
-    r"|\bpr\s+#?\d+\s+(?:is\s+)?merged\s+and\s+green\b"
     r")"
 )
 VERIFICATION_NEGATED = re.compile(
-    r"(?i)\b(?:did\s+not|didn't|never|not|unable\s+to|could\s+not|couldn't|failed\s+to|skip(?:ped)?|defer(?:red)?|without)\s+"
-    r"(?:run|running|execute|executing|verify|verifying|test|testing|pass|passing)\b"
+    r"(?i)(?:"
+    r"\b(?:did\s+not|didn't|haven't|hasn't|never|not\s+yet|not|unable\s+to|could\s+not|couldn't|"
+    r"failed\s+to|skip(?:ped|ping)?|defer(?:red|ring)?|without|will|should|needs?\s+to|plan(?:s|ning)?\s+to|"
+    r"would|please|todo:?|tbd:?)\s+"
+    r"(?:run|running|execute|executing|verify|verifying|test|testing|pass|passing|check|checking)\b"
+    r"|\b(?:not\s+(?:yet\s+)?(?:run|tested|verified|executed|checked)|was\s+not\s+(?:run|tested|verified|executed)|"
+    r"were\s+not\s+(?:run|tested|verified|executed)|untested|unverified|mock-only|only\s+mocked|source\s+grep)\b"
+    r")"
 )
+VERIFICATION_NON_EXECUTION = re.compile(
+    r"(?i)(?:"
+    r"\b(?:if|assuming|expect(?:s|ed|ing)?|should|would|will|must|needs?\s+to|supposed\s+to|designed\s+to|to)\s+"
+    r"(?:return|exit|pass|succeed|be\s+green|verify|run)\b"
+    r"|\b(?:handler|endpoint|route|script|function|method|code|change|patch|fix|goal)\s+(?:now\s+)?(?:is\s+to\s+|returns?|exits?)\b"
+    r"|\b(?:added|wrote|updated|edited|created|changed)\s+(?:a\s+|an\s+|the\s+)?(?:test|tests|spec|specs|assertion|assertions|"
+    r"check|checks|handler|endpoint|route|script)\b"
+    r")"
+)
+VERIFICATION_NEGATED_REPORT = re.compile(
+    rf"(?i)(?:"
+    rf"(?:did\s+not|didn't|haven't|hasn't|never|unable\s+to|could\s+not|couldn't|failed\s+to|skip(?:ped|ping)?|"
+    rf"defer(?:red|ring)?|without)\s+(?:run|running|execute|executing|verify|verifying|test|testing|check|checking)\b"
+    rf"[^\n;]{{0,60}}\b{_VERIF_TARGET}\b"
+    rf"|\b{_VERIF_TARGET}\b[^\n;]{{0,40}}\b(?:was|were|is|are)?\s*(?:not\s+(?:yet\s+)?(?:run|tested|verified|executed|checked)|"
+    rf"skipped|deferred|unverified|untested)\b"
+    rf"|\b(?:skip(?:ped|ping)?|defer(?:red|ring)?)\s+(?:the\s+|live\s+|real\s+|browser\s+|e2e\s+)?{_VERIF_TARGET}\b"
+    rf"|\b(?:mock-only|only\s+mocked|source\s+grep)\b"
+    rf")"
+)
+VERIFICATION_HARD_FAILURE = re.compile(
+    r"(?i)(?:"
+    r"\b[1-9]\d*\s+(?:(?:tests?|checks?|specs?|assertions?|jobs?)\s+)?(?:failed|failing|errors?)\b"
+    r"|\bexit(?:ed)?\s+(?:with\s+)?(?:code|status)\s+[1-9]\d*\b"
+    r"|\b(?:0|zero)\s+(?:tests?|checks?|specs?|assertions?)?\s*passed\b"
+    r"|\b(?:no\s+tests\s+ran|collected\s+0\s+items)\b"
+    r"|\b(?:traceback|assertionerror)\b"
+    r")"
+)
+VERIFICATION_FAILURE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:pytest|unittest|vitest|jest|playwright|ruff|mypy|eslint|tsc|cargo\s+test|go\s+test|"
+    r"tests?|checks?|ci|build|suite)\s+(?:is\s+|are\s+|was\s+|were\s+)?"
+    r"(?:failing|failed|errored|broken|timed\s+out|red)\b"
+    r")"
+)
+VERIFICATION_FAILURE_RESOLVED = re.compile(
+    r"(?i)\b(?:previously|earlier|formerly|before\s+the\s+fix|"
+    r"(?:fixed|resolved|repaired)\s+(?:the\s+|a\s+|an\s+|earlier\s+|this\s+)?(?:failing|failed|broken|red|error|failure))\b"
+)
+VERIFICATION_FRACTION = re.compile(r"(?i)\b(\d+)\s*/\s*(\d+)\s+(?:tests?|checks?|specs?|passed|passing|green)\b")
+VERIFICATION_CLAUSE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n+|;\s*|,\s+(?:but|however|though|yet|while|except)\b|\s+(?:but|however)\s+", re.I)
 UNMERGED_OR_RED_PR = re.compile(
     r"(?i)(?:"
     r"\b(?:pr|pull\s+request)\s*(?:#\d+\s+)?(?:is\s+|remains\s+|still\s+)?(?:open|unmerged|draft|failing|red|pending)\b"
@@ -1115,6 +1177,8 @@ UNMERGED_PR_NEGATED = re.compile(
     r"(?i)\b(?:no|zero|0|not|neither|without|resolved|fixed|formerly|previously)\s+"
     r"(?:unmerged|open|failing|red|broken|pending)\b"
 )
+EMPTY_LEFT_PLACEHOLDER = re.compile(r"(?i)^(?:n/?a|-+|—+|–+)$")
+PR_HISTORICAL_PREFIX = re.compile(r"(?i)\b(?:on\s+top\s+of|from|since|after|superseded|replaced)\s+$")
 
 
 def auto_accept_delay_seconds() -> int | None:
@@ -1138,36 +1202,93 @@ def auto_accept_delay_seconds() -> int | None:
 
 def _non_empty_left_value(val: Any) -> str:
     text = " ".join(str(val or "").split()).strip()
-    if not text or textrules.is_none(text) or textrules.NOTHING_LEFT.match(text):
+    if not text or EMPTY_LEFT_PLACEHOLDER.fullmatch(text) or textrules.NOTHING_LEFT.match(text):
         return ""
     return text
 
 
 def has_non_empty_left(t: Thread, answer: str, summ: Summary | None = None) -> str:
     """Hard guard 1: return remaining LEFT text, or '' only when LEFT is empty/nothing."""
-    parsed = summ if summ is not None else textrules.parse_summary(answer or "")
-    left = _non_empty_left_value(parsed.get("left"))
-    if left:
-        return left
-    return _non_empty_left_value(t.get("left"))
+    parsed = textrules.parse_summary(answer or "")
+    for candidate in (parsed.get("left"), (summ or {}).get("left"), t.get("left")):
+        left = _non_empty_left_value(candidate)
+        if left:
+            return left
+    return ""
 
 
-def has_live_verification_proof(answer: str, note: str = "") -> bool:
-    """Hard guard 2a: True only when the report provides concrete execution/verification proof with no gap."""
-    if textrules.verification_gap(answer, note) or textrules.unrun_check(answer, note):
-        return False
-    combined = f"{answer or ''}\n{note or ''}"
-    for sentence in re.split(r"(?<=[.!?])\s+|\n", combined):
-        s = sentence.strip()
-        if not s:
-            continue
-        if VERIFICATION_PROOF.search(s) and not VERIFICATION_NEGATED.search(s):
+def active_probes_of(tid: str, t: Thread | None = None) -> list[str]:
+    """Open probe threads for tid that have not finished/handed back yet. Called under store.lock."""
+    found = [pid for pid in probes.open_probes(tid)
+             if (store.state["threads"].get(pid) or {}).get("status") != "done"]
+    wp = str((t or {}).get("waitingProbe") or "")
+    if wp and wp not in found:
+        pt = store.state["threads"].get(wp)
+        if pt and pt.get("kind") == "probe" and not pt.get("probeDone") and pt.get("status") != "done":
+            found.append(wp)
+    return found
+
+
+def _has_incomplete_fraction(clause: str) -> bool:
+    for m in VERIFICATION_FRACTION.finditer(clause):
+        passed, total = int(m.group(1)), int(m.group(2))
+        if passed <= 0 or total <= 0 or passed < total:
             return True
     return False
 
 
+def has_live_verification_proof(answer: str, note: str = "") -> bool:
+    """Hard guard 2a: True only when the report provides concrete execution/verification proof with no failure or gap."""
+    if textrules.verification_gap(answer, note) or textrules.unrun_check(answer, note):
+        return False
+    combined = f"{answer or ''}\n{note or ''}"
+    clauses = [c.strip() for c in VERIFICATION_CLAUSE_SPLIT.split(combined) if c.strip()]
+    for clause in clauses:
+        if VERIFICATION_HARD_FAILURE.search(clause) or _has_incomplete_fraction(clause):
+            return False
+        if VERIFICATION_FAILURE.search(clause) and not VERIFICATION_FAILURE_RESOLVED.search(clause):
+            return False
+        if VERIFICATION_NEGATED_REPORT.search(clause):
+            return False
+    for clause in clauses:
+        if (VERIFICATION_PROOF.search(clause)
+                and not VERIFICATION_NEGATED.search(clause)
+                and not VERIFICATION_NON_EXECUTION.search(clause)):
+            return True
+    return False
+
+
+def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
+    """Return (resolved owner/repo#num refs, unresolved bare PR #num refs) mentioned in text."""
+    resolved: list[str] = []
+    unresolved: list[str] = []
+    for m in thread_waits.PR_IN_TEXT.finditer(text or ""):
+        prefix = (text or "")[max(0, m.start() - 24):m.start()]
+        if m.group(1):
+            ref = f"{m.group(1)}#{m.group(2)}"
+            if ref not in resolved:
+                resolved.append(ref)
+        elif m.group(3):
+            ref = f"{m.group(3)}#{m.group(4)}"
+            if ref not in resolved:
+                resolved.append(ref)
+        else:
+            num = m.group(5) or m.group(6) or ""
+            if not num:
+                continue
+            if repo:
+                ref = f"{repo}#{num}"
+                if ref not in resolved:
+                    resolved.append(ref)
+            elif not PR_HISTORICAL_PREFIX.search(prefix):
+                bare = f"#{num}"
+                if bare not in unresolved:
+                    unresolved.append(bare)
+    return resolved, unresolved
+
+
 def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tuple[str, str]:
-    """Hard guard 2b: detect an unmerged or red PR for tid. Never hold store.lock while calling this."""
+    """Hard guard 2b: detect an unmerged, red, or unverifiable PR for tid. Never hold store.lock while calling this."""
     with store.lock:
         ci_open = (store.state.get("ciWatch") or {}).get("open")
         ci_entries = list(ci_open.values()) if isinstance(ci_open, dict) else []
@@ -1177,17 +1298,24 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tupl
             label = str(entry.get("pr") or entry.get("repo") or tid)
             return "pr_red", f"CI watch reports red/failing checks on {label}"
     repo = policy.repo_identity(cwd) if cwd else ""
-    ref = thread_waits.pr_ref(f"{answer or ''}\n{note or ''}", repo)
-    if ref:
+    combined = f"{answer or ''}\n{note or ''}"
+    refs, unresolved = _pr_refs_in_text(combined, repo)
+    for ref in refs:
         pr_now = startwhen.pr_info(ref, caller="auto-accept")
-        if pr_now:
-            if pr_now["checks"] == "failed":
-                return "pr_red", f"PR {ref} has failing/red checks"
-            if pr_now["state"] == "OPEN":
-                return "pr_unmerged", f"PR {ref} is still open/unmerged (checks: {pr_now['checks']})"
-            if pr_now["state"] == "CLOSED":
-                return "pr_unmerged", f"PR {ref} was closed without merging"
-    for sentence in re.split(r"(?<=[.!?])\s+|\n", f"{answer or ''}\n{note or ''}"):
+        if not pr_now:
+            return "pr_unknown", f"could not verify PR {ref} state and checks via GitHub"
+        if pr_now.get("checks") == "failed":
+            return "pr_red", f"PR {ref} has failing/red checks"
+        state = str(pr_now.get("state") or "").upper()
+        if state == "OPEN":
+            return "pr_unmerged", f"PR {ref} is still open/unmerged (checks: {pr_now.get('checks', 'unknown')})"
+        if state == "CLOSED":
+            return "pr_unmerged", f"PR {ref} was closed without merging"
+        if state != "MERGED":
+            return "pr_unknown", f"PR {ref} has unexpected state {state or 'unknown'}"
+    if unresolved:
+        return "pr_unknown", f"PR {unresolved[0]} repository could not be resolved to verify merge/check status"
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", combined):
         s = sentence.strip()
         if not s or UNMERGED_PR_NEGATED.search(s):
             continue
@@ -1199,7 +1327,11 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tupl
 
 def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = "",
                                 summ: Summary | None = None) -> tuple[str, str]:
-    """Check both non-negotiable hard guards before guarded auto-accept. Returns ('', '') when safe to accept."""
+    """Check all non-negotiable hard guards before guarded auto-accept. Returns ('', '') when safe to accept."""
+    with store.lock:
+        open_p = active_probes_of(tid, t)
+    if open_p:
+        return "active_probe", f"active probe(s) still open: {', '.join(open_p)}"
     left = has_non_empty_left(t, answer, summ)
     if left:
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
@@ -1427,9 +1559,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         d["unparked"], d["options"] = True, []
     if kind == "complete" and auto_delay is not None:
         # Guarded auto-accept hard guards: immediately classify and bounce unverified / unmerged-PR / non-empty-LEFT
-        # completions back to continue BEFORE ORCH wastes time on them.
+        # completions back to continue BEFORE ORCH wastes time on them. Active probes defer auto-accept without bouncing.
         guard_code, guard_why = auto_accept_guard_violation(tid, t, answer, note, summ)
-        if guard_code:
+        if guard_code and guard_code != "active_probe":
             kind = "continue"
             reason = f"guarded auto-accept refused ({guard_code}): {guard_why}"
             message = auto_accept_bounce_message(guard_why, stamp)
@@ -1684,8 +1816,9 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 opts[0]["rec"] = True
             t["options"] = opts if kind == "complete" else opts[:4]
             auto_accepted = False
-            if kind == "complete" and auto_delay == 0 and t.get("kind") not in ("probe", "review"):
-                # Immediate guarded auto-accept (e.g. YOLO preset): both hard guards and reviewgate already passed.
+            if (kind == "complete" and auto_delay == 0 and t.get("kind") not in ("probe", "review")
+                    and not active_probes_of(tid, t) and not status.waiting_review(t)):
+                # Immediate guarded auto-accept (e.g. YOLO preset): hard guards, probes, and reviewgate all passed.
                 t["status"], t["complete"], t["updated"] = "done", False, store.now()
                 t["needs"] = ""
                 t["autoAccepted"] = {"at": t["updated"], "after_minutes": 0}
@@ -1977,7 +2110,7 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                     or not t.get("complete") or tid in busy or tid in store.procs or t.get("run") == "running"
                     or status.deciding(t) or tid in _engine_busy or tid in _again
                     or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
-                    or status.waiting_review(t) or status.asks_user(tid, t)):
+                    or status.waiting_review(t) or active_probes_of(tid, t) or status.asks_user(tid, t)):
                 continue
             completed_at = (store.ts(t.get("completedAt"))
                             or store.ts((t.get("lastDecision") or {}).get("at"))
@@ -1998,12 +2131,15 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         note = textrules.note_of(last_msg) if last_msg else ""
         summ = textrules.parse_summary(answer)
         guard_code, guard_why = auto_accept_guard_violation(tid, t_snap, answer, note, summ)
+        if guard_code == "active_probe":
+            continue
         if guard_code:
             with store.lock:
                 cur = store.state["threads"].get(tid)
                 if (not cur or cur.get("status") != "need" or not cur.get("complete")
                         or str(cur.get("updated") or "") != expected_updated
-                        or tid in store.procs or cur.get("run") == "running"):
+                        or tid in store.procs or cur.get("run") == "running"
+                        or active_probes_of(tid, cur)):
                     continue
                 cur["complete"] = False
                 cur.pop("completedAt", None)
@@ -2021,7 +2157,8 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
             cur = store.state["threads"].get(tid)
             if (not cur or cur.get("status") != "need" or not cur.get("complete")
                     or str(cur.get("updated") or "") != expected_updated
-                    or tid in store.procs or cur.get("run") == "running"):
+                    or tid in store.procs or cur.get("run") == "running"
+                    or status.waiting_review(cur) or active_probes_of(tid, cur)):
                 continue
             closed_at = store.now()
             cur.update(status="done", complete=False, needs="", updated=closed_at)

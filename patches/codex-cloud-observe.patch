@@ -1,0 +1,88 @@
+--- a/codex-rs/exec/src/main.rs
++++ b/codex-rs/exec/src/main.rs
+@@ -51,6 +51,15 @@
+ fn main() -> anyhow::Result<()> {
+     arg0_dispatch_or_else(|arg0_paths: Arg0DispatchPaths| async move {
+-        let inner = parse_cli(std::env::args_os())?;
++        let inner = if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--board-observe")) {
++            if std::env::args_os().len() == 2 {
++                println!("board-history-v1");
++                return Ok(());
++            }
++            // Parse the configuration as Cloud exec, but never feed a resume or prompt to run_turn.
++            parse_cli(["codex-exec", "--cloud", "--json", "observe"])?
++        } else {
++            parse_cli(std::env::args_os())?
++        };
+         run_main(inner, arg0_paths).await?;
+         Ok(())
+     })
+--- a/codex-rs/exec/src/remote.rs
++++ b/codex-rs/exec/src/remote.rs
+@@ -135,6 +135,46 @@
+     )
+     .await
+     .map_err(|err| anyhow::anyhow!("{err}"))?;
++    // Observation returns before thread creation, activation, interrupts, or turn/start.
++    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--board-observe")) {
++        use codex_app_server_protocol as protocol;
++        let id = std::env::args().nth(2).context("missing thread")?;
++        Uuid::parse_str(&id)?;
++        let mut ids = RequestIdSequencer::new();
++        let turns: protocol::ThreadTurnsListResponse = client.request_typed(
++            ClientRequest::ThreadTurnsList {
++                request_id: ids.next(),
++                params: protocol::ThreadTurnsListParams {
++                    thread_id: id.clone(),
++                    cursor: None,
++                    limit: Some(5),
++                    sort_direction: Some(protocol::SortDirection::Desc),
++                    items_view: Some(protocol::TurnItemsView::NotLoaded),
++                },
++            },
++        ).await?;
++        let mut history = Vec::new();
++        for entry in turns.data {
++            let turn = serde_json::to_value(entry)?;
++            let turn_id = turn["id"].as_str().context("missing turn id")?;
++            if let Some(expected) = std::env::args().nth(3) {
++                if expected != turn_id {
++                    continue;
++                }
++            }
++            let items: protocol::ThreadItemsListResponse = client.request_typed(
++                ClientRequest::ThreadItemsList {
++                    request_id: ids.next(),
++                    params: serde_json::from_value(serde_json::json!({
++                        "threadId": id, "turnId": turn_id, "limit": 50, "sortDirection": "desc"
++                    }))?,
++                },
++            ).await?;
++            history.push(serde_json::json!({"turn": turn, "items": items.data}));
++        }
++        println!("{}", serde_json::json!({"session": id, "history": history}));
++        return Ok(());
++    }
+     let environment = match saved_environment {
+         Some(id) => Some(EnvironmentSelection::Saved(id)),
+         None if turn.session_id.is_none() => {
+@@ -304,6 +344,9 @@
+         }
+     });
+     let message_id = is_cloud.then(|| ThreadId::new().to_string());
++    if is_cloud && std::env::var_os("BOARD_NATIVE_RECEIPTS").is_some() {
++        processor.output().stdout(serde_json::json!({"type": "board.submitting", "session": thread.id, "client_message": message_id}).to_string());
++    }
+     let response = client
+         .request_typed(ClientRequest::TurnStart {
+             request_id: ids.next(),
+@@ -333,6 +376,9 @@
+         })?,
+         None => response?,
+     };
++    if is_cloud && std::env::var_os("BOARD_NATIVE_RECEIPTS").is_some() {
++        processor.output().stdout(serde_json::json!({"type": "board.submitted", "session": thread.id, "turn": response.turn.id}).to_string());
++    }
+     finish_turn(
+         client,
+         ids,

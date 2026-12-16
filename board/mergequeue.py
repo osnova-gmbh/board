@@ -374,6 +374,8 @@ def land(repo: str, pr: int, sha: str, cwd: str, *, run: Callable, view: Callabl
                 )
     elif mode in ("github", "direct"):
         flags = ["--auto", "--squash"] if mode == "github" else ["--admin", "--merge"]
+        if mode == "direct" and pr_info and pr_info.get("ordinary"):
+            flags = ["--merge"]
         rc, out = run(["pr", "merge", *target, *flags, "--match-head-commit", sha], cwd)
     else:
         return {**result, "reason": "Unknown merge queue"}

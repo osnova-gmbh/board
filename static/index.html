@@ -1,6 +1,17 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>board</title>
+<meta name="theme-color" content="#f4f2eb">
+<script>
+// Academy's synchronous query override / saved preference pattern, before styles or first paint.
+(function(){
+  var theme=new URLSearchParams(location.search).get("theme");
+  if(theme!=="dark"&&theme!=="light") theme=null;
+  try{if(theme) localStorage.setItem("theme",theme);else theme=localStorage.getItem("theme");}catch(e){}
+  if(theme==="dark") document.documentElement.classList.add("dark");
+  document.querySelector('meta[name="theme-color"]').content=theme==="dark"?"#090b09":"#f4f2eb";
+})();
+</script>
 <link rel="icon" href="/static/favicon.ico" sizes="16x16 32x32 48x48">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14.7' fill='%23fbfaf5'/%3E%3Ccircle cx='16' cy='16' r='11.2' fill='%233b5948'/%3E%3Cg fill='%23ecefdf'%3E%3Ccircle cx='16' cy='16' r='4.8'/%3E%3Ccircle cx='16' cy='7.7' r='2'/%3E%3Ccircle cx='23.19' cy='20.15' r='2'/%3E%3Ccircle cx='8.81' cy='20.15' r='2'/%3E%3C/g%3E%3C/svg%3E">
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -15,11 +26,11 @@
     <!-- screens: the panel as small cards, one at a time, in place of the chat (static/board.js, "screens") -->
     <section class="screens" id="screens" hidden aria-label="the panel as cards, one at a time">
       <div class="scr-feed" id="scr-feed" tabindex="0" aria-label="cards: swipe sideways or use the arrow keys; enter picks the marked button"></div>
-      <div class="scr-nav"><button class="qb" data-scr-step="-1" aria-label="previous card" title="previous card (left arrow)">‹</button><span class="scr-pos" id="scr-pos" aria-live="polite"></span><button class="qb" data-scr-step="1" aria-label="next card" title="next card (right arrow)">›</button></div>
     </section>
     <div class="panel-foot" id="panel-foot">
     <div class="dock" id="dock" hidden aria-label="questions waiting for you"></div>
     <div class="att-tray" id="att-tray" hidden></div>
+    <div class="scr-acts" id="scr-actions" aria-label="active card actions" hidden></div>
     <div class="composer" id="composer">
       <div class="skill-pick" id="skill-pick" role="listbox" aria-label="skills" hidden></div>
       <label for="msg" class="mono" style="position:absolute;left:-9999px">message</label>
@@ -45,6 +56,10 @@
       </div>
       <div class="board-menu">
         <span class="upd-note" id="upd-note" hidden></span>
+        <button id="theme-toggle" type="button" aria-label="Switch to dark version" title="Switch to dark version">
+          <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.44.402.784a6.25 6.25 0 0 0 8.268 8.268c.344-.215.806-.004.803.42"/></svg>
+          <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg>
+        </button>
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
         <div role="menu" id="board-menu" hidden>
           <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
@@ -85,6 +100,8 @@
     <section id="settings-reviews" role="tabpanel" aria-labelledby="tab-reviews" hidden></section>
     <section id="settings-limits" role="tabpanel" aria-labelledby="tab-limits" hidden></section>
     <section id="settings-decisions" role="tabpanel" aria-labelledby="tab-decisions" hidden>
+      <h3 class="who-h">Quick mode (policy + auto-accept + delays)</h3>
+      <p class="who-note">Sets who decides steps, guarded auto-accept, and notification delays together. Edit any setting below to customize.</p>
       <div id="decisions-presets" class="decisions-presets" role="group" aria-label="Decision presets"></div>
       <div id="settings-events"></div>
       <p class="who-sum" id="who-sum"></p>

@@ -11,10 +11,10 @@ SKIP_DIRS = frozenset({"browser", "fixtures", "__pycache__"})
 
 # Measured slow test files (seconds) so heavy files start first and split across shards.
 WEIGHTS: dict[str, int] = {
-    "tests/test_policy_hook.py": 90,
+    "tests/test_followups_http.py": 65,
+    "tests/test_policy_hook.py": 56,
     "tests/test_restart_keeps_timers.py": 55,
-    "tests/test_followups_http.py": 42,
-    "tests/test_status_and_routing.py": 38,
+    "tests/test_status_and_routing.py": 45,
     "tests/test_decision_engine.py": 35,
     "tests/test_reattach_offset.py": 18,
     "tests/test_selfupdate_canary_wave4a.py": 11,
@@ -41,6 +41,7 @@ WINDOWS_SMOKE_FILES: tuple[str, ...] = (
     "tests/test_self_cleanup.py",
     "tests/test_processes_skills_wave3b.py",
     "tests/test_save_when_state_is_held.py",
+    "tests/test_board_db.py",
     "tests/test_durability_wave3a.py",
     "tests/test_cloud_transport_encoding.py",
     "tests/test_hook_runtime_imports.py",
@@ -49,6 +50,7 @@ WINDOWS_SMOKE_FILES: tuple[str, ...] = (
     "tests/test_feature_branch_and_cleanup.py",
     "tests/test_real_http_lifecycle.py",
     "tests/test_real_state_persistence.py",
+    "tests/test_decisions_presets_and_env.py",
     "tests/test_cloud_reviews_t625.py",
     "tests/test_trunk_mergequeue_wave6b.py",
 )

@@ -58,9 +58,10 @@ def source(folder: pathlib.Path) -> pathlib.Path:
                 target.write_bytes(bundle.read(item))
     project = folder / ("codex-" + COMMIT)
     env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(folder.resolve())}
-    patch = ROOT / "patches" / "codex-cloud-updater-policy.patch"
-    subprocess.run(["git", "apply", "--check", str(patch)], cwd=project, env=env, check=True)
-    subprocess.run(["git", "apply", str(patch)], cwd=project, env=env, check=True)
+    for name in ("codex-cloud-updater-policy.patch", "codex-cloud-observe.patch"):
+        patch = ROOT / "patches" / name
+        subprocess.run(["git", "apply", "--check", str(patch)], cwd=project, env=env, check=True)
+        subprocess.run(["git", "apply", str(patch)], cwd=project, env=env, check=True)
     rust = project / "codex-rs"
     normalize_workspace_versions(rust)
     return rust

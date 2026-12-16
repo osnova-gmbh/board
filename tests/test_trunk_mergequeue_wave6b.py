@@ -116,7 +116,7 @@ class Queue(unittest.TestCase):
             return self.info
         if "/compare/" in args[1]:
             return {"behind_by": 0}
-        return {"default_branch": "main"}
+        return {"default_branch": "main", "protected": True}
 
     def gh_run(self, args: list[str], cwd: str) -> tuple[int, str]:
         self.calls.append(args)
@@ -189,6 +189,10 @@ class Queue(unittest.TestCase):
         self.assertIn("--dist loadfile", win_smoke_cmd)
         self.assertIn("--no-loadscope-reorder", win_smoke_cmd)
 
+        ui_gate_cmd = "\n".join(str(step.get("run", "")) for step in doc["jobs"]["ui-gate"]["steps"])
+        self.assertIn("pytest-xdist", ui_gate_cmd)
+        self.assertIn("-n auto", ui_gate_cmd)
+
         # Real shard script partitions every non-browser test file disjointly in LPT order and lists valid smoke files.
         import subprocess
         expected_files = sorted(
@@ -198,10 +202,10 @@ class Queue(unittest.TestCase):
             and (p.name.startswith("test_") or p.name.endswith("_test.py"))
         )
         for total, expected_heads in (
-            (2, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py"]),
-            (3, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py", "tests/test_followups_http.py"]),
-            (4, ["tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py",
-                 "tests/test_followups_http.py", "tests/test_status_and_routing.py"]),
+            (2, ["tests/test_followups_http.py", "tests/test_policy_hook.py"]),
+            (3, ["tests/test_followups_http.py", "tests/test_policy_hook.py", "tests/test_restart_keeps_timers.py"]),
+            (4, ["tests/test_followups_http.py", "tests/test_policy_hook.py",
+                 "tests/test_restart_keeps_timers.py", "tests/test_status_and_routing.py"]),
         ):
             shards = []
             for idx in range(1, total + 1):

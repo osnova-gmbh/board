@@ -1,5 +1,8 @@
 {
   "local_worktree": false,
+ "cloud_runs_max": {},
+ "_cloud_runs_max": "Positive per-provider slot limits, e.g. {codex: 4, antigravity: 2, claude: 4}. Omitted providers have no cap.",
+ "github_webhook_secret": "",
  "_about": "Board settings. Copied from board-settings.example.json on first start; edit this copy freely (it stays out of git). The board reads it fresh for every decision. The texts here are filled into the decision engine's prompt.",
  "timezone": "",
  "_timezone": "IANA timezone for deferred wall times, e.g. Europe/Berlin. Empty uses host local time. Explicit ISO offsets take precedence. DST gaps are rejected; ambiguous fall-back times use the first occurrence (use an offset for the second).",

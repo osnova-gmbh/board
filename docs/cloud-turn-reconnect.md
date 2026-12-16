@@ -1,4 +1,25 @@
-# Native Codex Cloud unresolved turns (T635)
+# Read-only native Cloud recovery
+
+Rebuild the pinned standalone client with `python tools/build_codex_cloud_client.py`. Check that
+`codex-exec --board-observe` prints `board-history-v1`. The unmodified exec client lacks this capability.
+The relay records the client user-message ID immediately before submission and the turn ID after acknowledgement.
+Neither event includes prompt text.
+
+After a watcher exits, Board checks up to eight eligible sessions per pass, at least 30 seconds apart.
+The observer calls only `thread/turns/list` and `thread/items/list` using the subscription login. It examines the
+latest five turns and at most 50 recent items per turn. It never uses exec resume to inspect state.
+It accepts one terminal final answer bound to the saved session and exact turn ID, or to the client message
+ID when acknowledgement was lost. Board persists the recovered answer before retiring the submission guard.
+User holds, stopped messages, changed runs and closed threads stay untouched.
+
+An active-turn refusal can refer to **someone else's submission**. With no trustworthy ID, Board can observe
+activity but cannot assign the result to the rejected request. Missing history, unsupported clients, ambiguous
+or failed results and interrupted reviews retain the guard. Use the existing abandonment flow only after
+checking remote status. No timed resubmission is authorized.
+
+## Baseline guard and unmodified client investigation
+
+### Native Codex Cloud unresolved turns (T635)
 
 This change is code, not a prompt workaround. Board refuses another native submission while the previous
 request is active or uncertain. It does not implement a private HTTP client or change the native Rust client.

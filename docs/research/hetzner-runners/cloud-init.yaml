@@ -63,13 +63,42 @@ write_files:
         local expected_fpr="$2"
         local dest="$3"
         local raw="${TMPDIR_KEYS}/key.raw"
+        local gnupg_home="${TMPDIR_KEYS}/gnupg"
+        local raw_out imported_out
+        local -a raw_pubs imported_pubs
+
+        rm -rf "${gnupg_home}"
+        install -m 0700 -d "${gnupg_home}"
 
         curl -fsSL --proto '=https' --tlsv1.2 "${url}" -o "${raw}"
-        mapfile -t fprs < <(gpg --show-keys --with-colons "${raw}" | awk -F: '$1 == "fpr" { print $10 }')
-        if [[ "${#fprs[@]}" -lt 1 || "${fprs[0]}" != "${expected_fpr}" ]]; then
-          echo "ERROR: GPG fingerprint mismatch for ${url}: got '${fprs[0]:-none}', expected '${expected_fpr}'" >&2
+
+        # Parse raw keyring packets: require exactly 1 primary 'pub' key whose fingerprint equals expected_fpr.
+        raw_out="$(gpg --homedir "${gnupg_home}" --show-keys --with-colons "${raw}")"
+        mapfile -t raw_pubs < <(awk -F: '
+          $1 == "pub" { pub_count++; want_fpr = 1; next }
+          $1 == "sub" { want_fpr = 0; next }
+          $1 == "fpr" && want_fpr { print $10; want_fpr = 0 }
+          END { if (pub_count != 1) print "BAD_PUB_COUNT:" pub_count }
+        ' <<< "${raw_out}")
+        if [[ "${#raw_pubs[@]}" -ne 1 || "${raw_pubs[0]}" != "${expected_fpr}" ]]; then
+          echo "ERROR: GPG keyring for ${url} must contain exactly 1 primary key matching '${expected_fpr}' (got: '${raw_pubs[*]:-none}')" >&2
           exit 1
         fi
+
+        # Import into an isolated GNUPGHOME to verify self-signatures and reject additional signing keys.
+        gpg --homedir "${gnupg_home}" --batch --quiet --import "${raw}"
+        imported_out="$(gpg --homedir "${gnupg_home}" --list-keys --with-colons)"
+        mapfile -t imported_pubs < <(awk -F: '
+          $1 == "pub" { pub_count++; want_fpr = 1; next }
+          $1 == "sub" { want_fpr = 0; next }
+          $1 == "fpr" && want_fpr { print $10; want_fpr = 0 }
+          END { if (pub_count != 1) print "BAD_PUB_COUNT:" pub_count }
+        ' <<< "${imported_out}")
+        if [[ "${#imported_pubs[@]}" -ne 1 || "${imported_pubs[0]}" != "${expected_fpr}" ]]; then
+          echo "ERROR: Imported GPG keyring for ${url} failed single-key verification for '${expected_fpr}' (got: '${imported_pubs[*]:-none}')" >&2
+          exit 1
+        fi
+
         install -m 0644 "${raw}" "${dest}"
       }
 
@@ -125,15 +154,56 @@ write_files:
 
       # Max concurrent runner slots prepared with dedicated isolated per-slot /29 bridge networks.
       MAX_SLOTS="${MAX_SLOTS:-12}"
+      if ! [[ "${MAX_SLOTS}" =~ ^([1-9]|1[0-2])$ ]]; then
+        echo "ERROR: MAX_SLOTS '${MAX_SLOTS}' must be a canonical integer 1..12." >&2
+        exit 1
+      fi
 
-      modprobe br_netfilter || true
-      sysctl --system >/dev/null 2>&1 || true
+      modprobe br_netfilter
+      sysctl --system >/dev/null
+      if [[ "$(sysctl -n net.bridge.bridge-nf-call-iptables)" != "1" ]]; then
+        echo "ERROR: net.bridge.bridge-nf-call-iptables is not enabled (expected 1)." >&2
+        exit 1
+      fi
 
-      ensure_rule() {
+      ensure_top_rule() {
         local tool="$1"
-        shift
-        if ! "${tool}" -C "$@" 2>/dev/null; then
-          "${tool}" -I "$@"
+        local chain="$2"
+        shift 2
+        if ! "${tool}" -C "${chain}" "$@" 2>/dev/null; then
+          "${tool}" -I "${chain}" 1 "$@"
+        fi
+      }
+
+      ensure_drop_rule() {
+        local tool="$1"
+        local chain="$2"
+        shift 2
+        if ! "${tool}" -C "${chain}" "$@" 2>/dev/null; then
+          "${tool}" -I "${chain}" 2 "$@"
+        fi
+      }
+
+      verify_slot_network() {
+        local net="$1"
+        local br="$2"
+        local subnet="$3"
+        local slot="$4"
+        local net_json
+        net_json="$(docker network inspect "${net}")"
+        if ! jq -e \
+          --arg br "${br}" \
+          --arg subnet "${subnet}" \
+          --arg slot "${slot}" \
+          '.[0]
+           | .Driver == "bridge"
+           and .Options["com.docker.network.bridge.name"] == $br
+           and .Options["com.docker.network.bridge.enable_icc"] == "false"
+           and ((.IPAM.Config // []) | any(.Subnet == $subnet))
+           and .Labels["managed-by"] == "osnova-gha-runner"
+           and .Labels["osnova.slot"] == $slot' <<< "${net_json}" >/dev/null; then
+          echo "ERROR: Existing Docker network '${net}' fails isolation validation (expected bridge=${br}, enable_icc=false, subnet=${subnet}, managed-by=osnova-gha-runner, osnova.slot=${slot})." >&2
+          exit 1
         fi
       }
 
@@ -141,6 +211,7 @@ write_files:
 
       # Create one dedicated bridge per slot (br-gha1 .. br-ghaN, subnet 172.30.<slot>.0/29)
       # with enable_icc=false so concurrent jobs share neither an L2 bridge nor an L3 subnet.
+      # Always validate existing networks fail-closed so drifted/unowned bridges are never silently reused.
       for slot in $(seq 1 "${MAX_SLOTS}"); do
         net="gha-slot-${slot}"
         br="br-gha${slot}"
@@ -155,27 +226,28 @@ write_files:
             -o "com.docker.network.bridge.enable_icc=false" \
             "${net}" >/dev/null
         fi
+        verify_slot_network "${net}" "${br}" "${subnet}" "${slot}"
       done
 
       # 1. Block container FORWARD egress from any br-gha+ interface to Tailscale CGNAT,
       #    Hetzner metadata, and RFC1918 private networks (including all other runner slot subnets).
+      ensure_top_rule iptables DOCKER-USER -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
       for cidr in 100.64.0.0/10 169.254.169.254/32 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
-        ensure_rule iptables DOCKER-USER -i "br-gha+" -d "${cidr}" -j DROP
+        ensure_drop_rule iptables DOCKER-USER -i "br-gha+" -d "${cidr}" -j DROP
       done
-      ensure_rule iptables DOCKER-USER -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
 
       # 2. Block container INPUT directly to host-bound services (host Tailscale IP, bridge GW, etc.)
-      ensure_rule iptables INPUT -i "br-gha+" -j DROP
-      ensure_rule iptables INPUT -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+      ensure_top_rule iptables INPUT -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+      ensure_drop_rule iptables INPUT -i "br-gha+" -j DROP
 
       # 3. IPv6 defense-in-depth (Tailscale ULA fd7a:115c:a1e0::/48, RFC4193 ULA, link-local)
       if command -v ip6tables >/dev/null 2>&1 && ip6tables -L DOCKER-USER -n >/dev/null 2>&1; then
+        ensure_top_rule ip6tables DOCKER-USER -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
         for cidr6 in fd7a:115c:a1e0::/48 fc00::/7 fe80::/10; do
-          ensure_rule ip6tables DOCKER-USER -i "br-gha+" -d "${cidr6}" -j DROP
+          ensure_drop_rule ip6tables DOCKER-USER -i "br-gha+" -d "${cidr6}" -j DROP
         done
-        ensure_rule ip6tables DOCKER-USER -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-        ensure_rule ip6tables INPUT -i "br-gha+" -j DROP
-        ensure_rule ip6tables INPUT -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        ensure_top_rule ip6tables INPUT -i "br-gha+" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+        ensure_drop_rule ip6tables INPUT -i "br-gha+" -j DROP
       fi
 
   - path: /etc/systemd/system/gha-runner-net.service
@@ -194,6 +266,33 @@ write_files:
       [Install]
       WantedBy=multi-user.target
 
+  - path: /usr/local/sbin/gha-runner-rm-owned.sh
+    permissions: "0750"
+    owner: root:root
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      SLOT="${1:?missing slot number}"
+      if ! [[ "${SLOT}" =~ ^([1-9]|1[0-2])$ ]]; then
+        echo "ERROR: slot '${SLOT}' must be a canonical integer 1..12 (no leading zeros)." >&2
+        exit 1
+      fi
+
+      CONTAINER_NAME="gha-slot-${SLOT}"
+      if ! CID_JSON="$(docker container inspect "${CONTAINER_NAME}" 2>/dev/null)"; then
+        exit 0
+      fi
+
+      if ! jq -e --arg slot "${SLOT}" \
+        '.[0].Config.Labels["managed-by"] == "osnova-gha-runner" and .[0].Config.Labels["osnova.slot"] == $slot' \
+        <<< "${CID_JSON}" >/dev/null; then
+        echo "ERROR: refusing to remove container '${CONTAINER_NAME}': missing expected ownership labels (managed-by=osnova-gha-runner, osnova.slot=${SLOT})." >&2
+        exit 1
+      fi
+
+      docker rm -f "${CONTAINER_NAME}" >/dev/null
+
   - path: /usr/local/sbin/gha-jit-runner.sh
     permissions: "0750"
     owner: root:root
@@ -202,8 +301,8 @@ write_files:
       set -euo pipefail
 
       SLOT="${1:?missing slot number}"
-      if ! [[ "${SLOT}" =~ ^[0-9]+$ ]] || [[ "${SLOT}" -lt 1 || "${SLOT}" -gt 12 ]]; then
-        echo "ERROR: slot '${SLOT}' out of allowed range 1..12." >&2
+      if ! [[ "${SLOT}" =~ ^([1-9]|1[0-2])$ ]]; then
+        echo "ERROR: slot '${SLOT}' must be a canonical integer 1..12 (no leading zeros)." >&2
         exit 1
       fi
 
@@ -242,8 +341,28 @@ write_files:
       RUNNER_CPUS="${RUNNER_CPUS:-2}"
       CONTAINER_NAME="gha-slot-${SLOT}"
       SLOT_NET="gha-slot-${SLOT}"
+      SLOT_BR="br-gha${SLOT}"
+      SLOT_SUBNET="172.30.${SLOT}.0/29"
 
-      docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+      # Fail closed if the target slot network drifted from expected per-slot isolation.
+      NET_JSON="$(docker network inspect "${SLOT_NET}")"
+      if ! jq -e \
+        --arg br "${SLOT_BR}" \
+        --arg subnet "${SLOT_SUBNET}" \
+        --arg slot "${SLOT}" \
+        '.[0]
+         | .Driver == "bridge"
+         and .Options["com.docker.network.bridge.name"] == $br
+         and .Options["com.docker.network.bridge.enable_icc"] == "false"
+         and ((.IPAM.Config // []) | any(.Subnet == $subnet))
+         and .Labels["managed-by"] == "osnova-gha-runner"
+         and .Labels["osnova.slot"] == $slot' <<< "${NET_JSON}" >/dev/null; then
+        echo "ERROR: Slot network '${SLOT_NET}' failed isolation check before launch." >&2
+        exit 1
+      fi
+
+      # Ownership-verified container cleanup: never delete an unrelated container sharing the slot name.
+      /usr/local/sbin/gha-runner-rm-owned.sh "${SLOT}"
 
       # Broker-side policy enforcement: runner host sends ONLY slot + hostname.
       # Keyhole pins org, runner_group_id, labels, and verifies allows_public_repositories == false server-side.
@@ -295,7 +414,7 @@ write_files:
       Type=simple
       User=root
       ExecStart=/usr/local/sbin/gha-jit-runner.sh %i
-      ExecStopPost=-/usr/bin/docker rm -f gha-slot-%i
+      ExecStopPost=-/usr/local/sbin/gha-runner-rm-owned.sh %i
       Restart=always
       RestartSec=5
       TimeoutStopSec=900

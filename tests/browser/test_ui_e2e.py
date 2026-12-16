@@ -23,6 +23,41 @@ from scale_state_500 import INTERNAL, PARENT, build
 OUT = Path(os.getenv("BOARD_UAT_OUT", "uat-artifacts"))
 
 
+def _update_manifest(updater):
+    """Cross-process locked, atomic read-modify-write for OUT/manifest.json under pytest-xdist."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    lock_path = OUT / ".manifest.lock"
+    manifest_path = OUT / "manifest.json"
+    with lock_path.open("a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+            updater(manifest)
+            tmp = OUT / f"manifest.{os.getpid()}.tmp"
+            tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            os.replace(tmp, manifest_path)
+            return manifest
+        finally:
+            if os.name == "nt":
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+def _merge_manifest_media(manifest, screenshots=(), videos=()):
+    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
+    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
+    if videos:
+        manifest["videos"] = sorted(set([*manifest.get("videos", []), *videos]))
+
+
 @contextmanager
 def server(data, reset=True, *, settings=None, overrides=None, claude=None):
     with socket.socket() as sock:
@@ -195,16 +230,14 @@ def check_threads(page, zombie, screenshots):
         toggle.click()
     expect(toggle).to_have_attribute("data-view", "screens")
     toggle.click()
-    pos = page.locator("#scr-pos")
-    expect(pos).to_be_visible()
     feed = page.locator("#scr-feed")
     feed.press("Home")
-    expect(pos).to_have_text(re.compile("^1 /"))
+    expect(page.locator("#scr-actions")).to_have_attribute("data-key", feed.locator(".scr").first.get_attribute("data-key"))
     feed.press("ArrowRight")
-    expect(pos).to_have_text(re.compile("^2 /"))
+    expect(page.locator("#scr-actions")).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
     capture(page, screenshots, "02_desktop_1440_screens.png", "screens")
     feed.press("ArrowLeft")
-    expect(pos).to_have_text(re.compile("^1 /"))
+    expect(page.locator("#scr-actions")).to_have_attribute("data-key", feed.locator(".scr").first.get_attribute("data-key"))
     toggle.click()
     page.locator('[data-f="done"]').click()
     rows = page.locator("#rows")
@@ -241,23 +274,40 @@ def check_controls(page, screenshots):
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
     cards.first.locator("summary").press("Enter")
     expect(cards.first.locator("p").first).to_contain_text("API-equivalent")
+    expect(cards.first).to_contain_text("known USD $2.00", use_inner_text=True)
+    expect(cards.first.locator("summary")).to_contain_text("merged PR", use_inner_text=True)
+    expect(cards.first.locator("small")).to_have_text("-$3.00 vs previous")
     page.locator('[data-dash-period="day"]').click()
     expect(page.locator('[data-dash-period="day"]')).to_have_attribute("aria-pressed", "true")
     expect(cards.first).to_have_attribute("open", "")
     page.locator('[data-evidence="leading"] > summary').click()
     expect(page.locator('[data-evidence="leading"] tbody tr')).to_have_count(9)
+    expect(page.locator('[data-evidence="leading"]')).to_contain_text("-2 min vs previous")
     desktop = page.viewport_size
     page.set_viewport_size({"width":390,"height":844})
     page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
     expect(cards.first).to_be_in_viewport()
+    expect(cards.first).to_contain_text("API-equivalent", use_inner_text=True)
     assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
     page.set_viewport_size(desktop)
     expect(cards.nth(1).locator("strong")).to_have_text("70%")
+    page.locator('[data-evidence="cycle"] > summary').click()
+    quota = page.locator('[data-evidence="quota"]')
+    quota.locator("summary").click()
+    cells = quota.locator("tbody tr").first.locator("td")
+    expect(cells.nth(1)).to_contain_text("20 pp/day")
+    expect(cells.nth(2)).to_contain_text("10 pp/day")
+    expect(quota.locator("tbody tr").last).to_contain_text("Unavailable")
+    quota.evaluate("el=>el.scrollIntoView({block:'center',behavior:'instant'})")
+    capture(page, screenshots, "04_desktop_1440_quota.png", "quota comparison")
     page.locator("[data-sc-baseline]").select_option("legacy")
+    expect(cells.nth(2)).to_have_text("Unavailable")
     expect(cards.nth(1)).to_contain_text("Not comparable")
     page.locator('[data-dash-period="week"]').click()
     expect(page.locator('[data-dash-period="week"]')).to_have_attribute("aria-pressed", "true")
+    expect(cells.nth(1)).to_contain_text("16.67 pp/day")
+    page.locator('[data-evidence="cycle"] > summary').click()
     page.locator('[data-evidence="filters"] > summary').click()
     engine = page.locator('[data-dash-f="engine"]')
     engine.select_option(index=1)
@@ -347,6 +397,19 @@ def test_board(tmp_path):
     (tmp_path/"baselines"/"legacy.json").write_text(json.dumps({"name":"Earlier method"}))
     now = time.time()
     with (tmp_path/"quality.jsonl").open("a") as out:
+        for hours, used in ((42, .1), (30, .15), (18, .25), (6, .35)):
+            print(json.dumps(dict(schema=2, eventId=f"quota-{hours}", source="fixture", metric="quota",
+                                  provider="Claude", pool="weekly", used=used, observedAt=now, at=now-hours*3600,
+                                  start=now-3*86400, reset=now+4*86400)), file=out)
+        for i, usd in enumerate((2, 5)):
+            merged = now - (2 + 7*i)*86400
+            common = dict(schema=2, source="fixture", observedAt=now, eligible=True, repo="o/r", pr=i+1)
+            for event in (
+                dict(metric="merge", at=merged, allocationComplete=True, hotfixThrough=merged+86400),
+                dict(metric="allocation", at=merged-1, weight=1, basis="api", priceSource="fixture", callId=str(i), usd=usd),
+                dict(metric="coldLoadMs", at=now-3600-i*86400, value=60000+i*120000),
+            ):
+                print(json.dumps(dict(common, **event, eventId=event["metric"]+str(i))), file=out)
         for i, n in enumerate((7, 9)):
             print(json.dumps(dict(schema=2, eventId=str(i), source="fixture", metric="firstPassGreenRate",
                                   eligible=True, numerator=n, denominator=10, observedAt=now, at=now-3600-i*86400)), file=out)
@@ -440,17 +503,18 @@ def test_board(tmp_path):
     events = [json.loads(line) for line in (tmp_path/"quality.jsonl").read_text().splitlines()]
     accepted = {e["thread"]: e["route"] for e in events if e["metric"] == "thread-accepted-done"}
     assert accepted["T505"] == "single" and "bulk" in accepted.values() and "T509" not in accepted
+    assert not any(e["metric"] in ("statsLatencyMs", "ssePayloadKB") for e in events)
+    events = [json.loads(line) for path in (tmp_path/"stats-live").glob("*.jsonl") for line in path.read_text().splitlines()]
     assert any(e["metric"] == "ssePayloadKB" and e["value"] > 0 for e in events)
     assert any(e["metric"] == "statsLatencyMs" and e["phase"] == "warm" for e in events)
     (OUT / "cold-load.jsonl").write_text("".join(json.dumps(s)+"\n" for s in samples), encoding="utf-8")
-    manifest = {
-        "screenshots": sorted(screenshots, key=lambda shot: shot["path"]),
-        "videos": videos,
-        "timings_ms": {"cold_load_samples": timings, "cold_load_median": median, "stats_warm": warm},
-        "payload_bytes": {"state_gzip": state_size, "initial_sse": size},
-        "errors": errors,
-    }
-    (OUT / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    def _save_board_manifest(manifest):
+        _merge_manifest_media(manifest, screenshots=screenshots, videos=videos)
+        manifest["timings_ms"] = {"cold_load_samples": timings, "cold_load_median": median, "stats_warm": warm}
+        manifest["payload_bytes"] = {"state_gzip": state_size, "initial_sse": size}
+        manifest["errors"] = errors
+
+    _update_manifest(_save_board_manifest)
 
 
 @pytest.mark.parametrize("damage", ["readable", "torn", "empty"])
@@ -651,17 +715,19 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert Path(video).is_file()
         browser.close()
 
-    manifest_path = OUT / "manifest.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
-    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
-    manifest["videos"] = sorted(set([*manifest.get("videos", []), Path(video).relative_to(OUT.resolve()).as_posix()]))
     from board import config
     revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    manifest.setdefault("settings_verification", {})[str(viewport_width)] = {"revision": revision, "url": url,
-        "settings_file": str(tmp_path / "settings.json"), "policy_file": str(tmp_path / "policy.json"),
-        "browser_errors": errors, "video": Path(video).relative_to(OUT.resolve()).as_posix()}
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
+
+    def _save_settings_manifest(manifest):
+        _merge_manifest_media(manifest, screenshots=screenshots, videos=(video_rel,))
+        manifest.setdefault("settings_verification", {})[str(viewport_width)] = {
+            "revision": revision, "url": url,
+            "settings_file": str(tmp_path / "settings.json"), "policy_file": str(tmp_path / "policy.json"),
+            "browser_errors": errors, "video": video_rel,
+        }
+
+    _update_manifest(_save_settings_manifest)
 
     # A fresh Board process must read the same settings and policy from disk.
     with server(tmp_path, reset=False) as (restarted_url, _), sync_playwright() as pw:
@@ -677,8 +743,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         browser.close()
 
-    manifest["settings_verification"][str(viewport_width)]["restart_persistence"] = "pass"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _update_manifest(lambda m: m.setdefault("settings_verification", {}).setdefault(str(viewport_width), {}).update(restart_persistence="pass"))
 
 
 @pytest.mark.parametrize("viewport_width", [1440, 390])
@@ -770,7 +835,10 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
     thread = {"id": tid, "title": "isolated paid admission", "goal": "verify cap", "engine": "pi", "cwd": str(tmp_path),
               "status": "working", "run": "idle", "hold": {"by": "user", "why": "wait for test", "at": stamp}}
     message = {"id": "cap-message", "thread": tid, "text": "do not launch a paid model", "state": "queued", "at": stamp}
-    (tmp_path / "state.json").write_text(json.dumps({"threads": {tid: thread}, "messages": [message], "permissions": [], "alwaysAllowed": {}}))
+    orch = {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
+            "hold": {"by": "user", "why": "isolated paid-cap trial", "stop": True, "at": stamp}}
+    (tmp_path / "state.json").write_text(json.dumps({"threads": {tid: thread, "ORCH": orch}, "messages": [message],
+                                                    "permissions": [], "alwaysAllowed": {}, "orchRounds": {"on": False}}))
     (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False,
         "cost_caps_usd": {"pi": {"per_thread": 5, "per_day": 20}}}}))
     (tmp_path / "usage.jsonl").write_text(json.dumps({"ev": "start", "run": "past-paid-run", "thread": tid if cap_kind == "per_thread" else "Tother",
@@ -789,13 +857,22 @@ def test_paid_cap_http_dispatch_persists_without_launch(tmp_path, cap_kind):
         assert usage == page.request.get(url + "/api/stats").json()["usage"]
         from board.db import SqliteBoardStore
 
-        disk = SqliteBoardStore(tmp_path / "board.db").read_state()
-        assert disk is not None
-        saved = next(m for m in disk["messages"] if m["id"] == "cap-message")
+        # save_and_push publishes immediately but coalesces disk snapshots in the
+        # background. Observe the persisted outcome before checking restart safety.
+        database = SqliteBoardStore(tmp_path / "board.db")
+        deadline = time.monotonic() + 5
+        while True:
+            disk = database.read_state()
+            assert disk is not None
+            saved = next(m for m in disk["messages"] if m["id"] == "cap-message")
+            if saved["state"] == "failed" or time.monotonic() >= deadline:
+                break
+            time.sleep(.05)
         assert saved["state"] == "failed" and cap_kind.replace("_", " ") in saved["answer"]
         assert disk["threads"][tid]["run"] == "idle"
         assert not disk["threads"][tid].get("pid")
-        assert not (tmp_path / "runs").exists()
+        run_folders = tmp_path / "runs"
+        assert not run_folders.exists(), sorted(p.name for p in run_folders.iterdir())
         observed = page.request.get(url + "/api/state").json()["threads"][tid]
         assert "cost cap" in observed["needs"]
         browser.close()
@@ -862,7 +939,8 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
             toggle.click()
         page.locator("#scr-feed").press("Home")
         card = page.locator("#scr-feed .scr").first
-        button = card.locator(".accept-button")
+        expect(page.locator("#scr-actions")).to_have_attribute("data-key", card.get_attribute("data-key"))
+        button = page.locator("#scr-actions .accept-button")
         expect(button).to_have_count(1)
         expect(button).to_contain_text("ReconcileInvoiceTotalsAfterRefunds")
         button.click(trial=True)
@@ -877,11 +955,7 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
         assert response.value.status == 200
         assert page.request.get(url + "/api/state").json()["threads"]["T505"]["status"] == "done"
         browser.close()
-    manifest_path = OUT / "manifest.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
-    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots=screenshots))
 
 
 def test_orch_lost_receipt(tmp_path):
@@ -912,6 +986,284 @@ def test_orch_lost_receipt(tmp_path):
         messages = page.request.get(url + "/api/state").json()["messages"]
         assert [(m["thread"], m["id"], m["state"]) for m in messages] == [("ORCH", retry["id"], "failed")]
         browser.close()
+
+
+def measured_contrast(ink, background):
+    def luminance(rgb):
+        values = [v / 255 for v in rgb]
+        return sum((v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4) * weight
+                   for v, weight in zip(values, (.2126, .7152, .0722), strict=True))
+
+    a, b = sorted((luminance(ink), luminance(background)))
+    return round((b + .05) / (a + .05), 3)
+
+
+def theme_contrast(page, selector, minimum=4.5):
+    """Measure rendered ink against composited ancestor backgrounds, including snoozed opacity."""
+    samples = page.locator(selector).evaluate_all("""nodes => {
+      const rgb=s=>{
+        const c=(s.match(/[\\d.]+/g)||[]).map(Number);
+        return s.startsWith('color(srgb')?c.map((v,i)=>i<3?v*255:v):c;
+      };
+      const blend=(a,b)=>a.slice(0,3).map((v,i)=>v*(a[3]??1)+b[i]*(1-(a[3]??1)));
+      return nodes.filter(el=>el.getClientRects().length&&!el.matches(':disabled')&&!el.closest('[hidden]')).map(el=>{
+        let chain=[],opacity=1;
+        for(let n=el;n;n=n.parentElement) chain.unshift(n);
+        let bg=[9,11,9];
+        for(const n of chain){const s=getComputedStyle(n);bg=blend(rgb(s.backgroundColor),bg);opacity*=+s.opacity;}
+        const color=rgb(getComputedStyle(el).color);color[3]=(color[3]??1)*opacity;
+        return {selector:el.id||el.className,text:(el.innerText||el.value||'').slice(0,70),ink:blend(color,bg),bg};
+      });
+    }""")
+
+    assert samples, selector
+    for sample in samples:
+        sample["ratio"] = measured_contrast(sample["ink"], sample["bg"])
+        assert sample["ratio"] >= minimum, sample
+    return samples
+
+
+@pytest.mark.parametrize("saved,query,blocked,want", [
+    (None, "", False, "light"),
+    ("dark", "", False, "dark"),
+    ("light", "dark", False, "dark"),
+    ("dark", "light", False, "light"),
+    ("dark", "invalid", False, "dark"),
+    (None, "dark", True, "dark"),
+    (None, "", True, "light"),
+])
+def test_theme_before_app_script(tmp_path, saved, query, blocked, want):
+    """The real head bootstrap must work before board.js, including the first sign-in redirect."""
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        ctx = browser.new_context(color_scheme="dark")  # The OS preference must not change the default.
+        ctx.add_init_script("""(() => {
+          const saved=SAVED, blocked=BLOCKED;
+          if(saved) localStorage.setItem('theme',saved);
+          if(blocked) for(const key of ['getItem','setItem']) Object.defineProperty(Storage.prototype,key,{value(){throw new Error('blocked storage')}});
+          window.themeAtStylesheet=null;
+          new MutationObserver(()=>{
+            if(!window.themeAtStylesheet&&document.querySelector('link[rel="stylesheet"]'))
+              window.themeAtStylesheet={dark:document.documentElement.classList.contains('dark'),meta:document.querySelector('meta[name="theme-color"]').content};
+          }).observe(document,{childList:true,subtree:true});
+          requestAnimationFrame(()=>window.firstThemePaint=document.documentElement.classList.contains('dark'));
+        })()""".replace("SAVED", json.dumps(saved)).replace("BLOCKED", json.dumps(blocked)))
+        page = ctx.new_page()
+        page.route("**/static/board.js", lambda route: route.fulfill(content_type="text/javascript", body=""))
+        response = page.goto(url + (f"/?theme={query}" if query else "/"))
+        expect(page.locator("html")).to_have_class("dark" if want == "dark" else "")
+        page.wait_for_function("window.themeAtStylesheet!==null&&window.firstThemePaint!==undefined")
+        assert page.evaluate("themeAtStylesheet") == {"dark": want == "dark", "meta": "#090b09" if want == "dark" else "#f4f2eb"}
+        assert page.evaluate("firstThemePaint") == (want == "dark")
+        if query in {"dark", "light"}:
+            assert response.request.redirected_from.response().headers["location"] == f"/?theme={query}"
+        if not blocked:
+            assert page.evaluate("localStorage.getItem('theme')") == (query if query in {"dark", "light"} else saved)
+        # Release the real application and verify the control still works when storage is denied.
+        page.unroute("**/static/board.js")
+        page.reload()
+        button = page.get_by_role("button", name=f"Switch to {'light' if want == 'dark' else 'dark'} version", exact=True)
+        expect(button).to_have_attribute("title", button.get_attribute("aria-label"))
+        button.focus()
+        button.press("Enter")
+        expect(page.locator("html")).to_have_class("" if want == "dark" else "dark")
+        expect(page.locator('meta[name="theme-color"]')).to_have_attribute("content", "#f4f2eb" if want == "dark" else "#090b09")
+        ctx.close()
+        browser.close()
+
+
+@contextmanager
+def theme_permission_run(data, state):
+    """Keep the seeded permission live with a harmless real process; never contact an agent provider."""
+    log = data / "theme-run.jsonl"
+    log.write_text("", encoding="utf-8")
+    with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as proc:
+        stamp = state["threads"]["T503"]["updated"]
+        state["threads"]["T503"].update(run="running", runId="theme-run", pid=proc.pid, log=str(log))
+        state["messages"].append({"id": "theme-running", "thread": "T503", "state": "running",
+                                  "at": stamp, "startedAt": stamp, "text": "Waiting for permission to inspect the export"})
+        for permission in state["permissions"]:
+            if permission["thread"] == "T503":
+                permission["run"] = "theme-run"
+        (data / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        try:
+            yield
+        finally:
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, height):
+    OUT.mkdir(parents=True, exist_ok=True)
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state["threads"]["T503"]["title"] = "Review customer export permissions"
+    work = tmp_path_factory.mktemp(f"theme-work-{width}")
+    state["threads"]["T503"]["cwd"] = str(work)
+    (work / "theme-notes.md").write_text("# Export review\n\nReady for review.\n\n```python\nprint('verified')\n```\n", encoding="utf-8")
+    state["batches"] = {"theme-batch": {"id": "theme-batch", "topic": "Evening review"}}
+    for tid in ("T507", "T509"):
+        state["threads"][tid]["batch"] = "theme-batch"
+    state["threads"]["T508"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
+    state["messages"].append({"id": "theme-code", "thread": "T503", "state": "answered", "at": state["threads"]["T503"]["updated"],
+                              "answeredAt": state["threads"]["T503"]["updated"],
+                              "text": "Inspect the export", "answer": "Export verified. See `theme-notes.md`.\n\n```python\nprint('ready for review')\n```"})
+    path.write_text(json.dumps(state), encoding="utf-8")
+    screenshots, contrasts, errors = [], [], []
+    with theme_permission_run(tmp_path, state), server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(base_url=url, viewport={"width": width, "height": height},
+                                      record_video_dir=OUT / "theme-videos")
+        page = context.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto("/")
+        expect(page.locator("#rows tr[data-t]").first).to_be_visible()
+        expect(page.locator("html")).not_to_have_class("dark")
+        assert page.locator("body").evaluate("el=>getComputedStyle(el).backgroundColor") == "rgb(244, 242, 235)"
+        assert page.locator(".panel").evaluate("el=>getComputedStyle(el).backgroundColor") == "rgb(251, 250, 245)"
+        for theme in ("light", "dark"):
+            if theme == "dark":
+                page.get_by_role("button", name="Switch to dark version", exact=True).click()
+            label = f"Switch to {'dark' if theme == 'light' else 'light'} version"
+            button = page.get_by_role("button", name=label, exact=True)
+            expect(button).to_have_attribute("title", label)
+            expect(button.locator(".theme-moon" if theme == "light" else ".theme-sun")).to_be_visible()
+            expect(button.locator(".theme-sun" if theme == "light" else ".theme-moon")).to_be_hidden()
+            page.mouse.move(0, 0)
+            for prop in ("height", "backgroundColor"):
+                assert button.evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop) == page.locator("#menu-btn").evaluate("(el,prop)=>getComputedStyle(el)[prop]", prop)
+            button.hover()
+            hover = button.evaluate("el=>getComputedStyle(el).backgroundColor")
+            page.locator("#menu-btn").hover()
+            assert hover == page.locator("#menu-btn").evaluate("el=>getComputedStyle(el).backgroundColor")
+            page.mouse.move(0, 0)
+            # Preserve the old small-text regression using the actual cascade in both palettes.
+            palette = page.evaluate("""() => {
+                const s=getComputedStyle(document.documentElement);
+                return Object.fromEntries(['muted','head','paper','table','btn'].map(k=>[k,s.getPropertyValue('--'+k).trim().slice(1)]));
+            }""")
+            for fg in ("muted", "head"):
+                for bg in ("paper", "table", "btn"):
+                    ratio = measured_contrast(list(bytes.fromhex(palette[fg])), list(bytes.fromhex(palette[bg])))
+                    assert ratio >= 4.5, (theme, fg, bg, ratio)
+                    contrasts.append({"selector": f"{theme}: {fg} on {bg}", "ratio": ratio})
+            prefix = f"theme-{theme}-{width}"
+
+            def shot(view, prefix=prefix):
+                if view in {"screens", "permission-chat"}:
+                    page.evaluate("scrollTo(0,0)")
+                page.mouse.move(0, 0)
+                capture(page, screenshots, f"{prefix}-{view}.png", "main" if view == "main" else view)
+                assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
+            def contrast(selector, minimum=4.5, theme=theme):
+                if theme == "dark":
+                    contrasts.extend(theme_contrast(page, selector, minimum))
+
+            for tab in ("working", "waiting", "done", "all", "need"):
+                page.locator(f'[data-f="{tab}"]').click()
+                expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
+            page.locator(".tabs").evaluate("el=>el.scrollLeft=0")
+            shot("main")
+            for control in (button, page.locator("#menu-btn")):
+                rect = control.bounding_box()
+                assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width and rect["y"] >= 0 and rect["y"] + rect["height"] <= height, rect
+            contrast(".row-name,.row-now,.row-goal,.row-miss,.row-wait,.row-why,.row-dim,.row-id,.row-snooze,.pill,.tab,.number")
+            if theme == "dark":
+                expect(page.locator("#accept-done")).to_have_css("background-color", "rgb(224, 133, 95)")
+            contrast("#accept-done", 7)
+            page.locator("#accept-done").hover()
+            if theme == "dark":
+                expect(page.locator("#accept-done")).to_have_css("background-color", "rgb(236, 157, 124)")
+            contrast("#accept-done", 7)
+            page.locator('[data-f="all"]').click()
+            page.locator("#group-batches").click()
+            expect(page.locator(".batch-topic")).to_contain_text("Evening review")
+            page.locator(".batch-topic").scroll_into_view_if_needed()
+            shot("batches")
+            contrast(".batch-topic,.batch-prog")
+            page.locator("#group-batches").click()
+            if page.locator("#panel-view").get_attribute("data-view") == "chat":
+                page.locator("#panel-view").click()
+            snooze = page.locator('#rows [data-snooze-open="T508"]')
+            snooze.click()
+            expect(page.locator(".snooze-menu")).to_be_visible()
+            shot("snooze")
+            page.locator("#rows [data-t=ORCH] .row-name").click()
+            page.locator('[data-t="T503"] .row-name').click()
+            expect(page.locator("#conv .perm").first).to_be_visible()
+            expect(page.locator("#conv .md-code")).to_contain_text("ready for review")
+            page.locator(".panel").evaluate("el=>el.scrollIntoView({block:'start'})")
+            shot("permission-chat")
+            contrast(".perm,.perm code,.md-code,#msg,.full-cp .cp")
+            page.locator('#conv .flink[data-fpath="theme-notes.md"]').click()
+            expect(page.locator("#fv")).to_be_visible()
+            expect(page.locator(".fv-md h2")).to_have_text("Export review")
+            shot("file-reader")
+            contrast(".fv-btn,.fv-md,.fv-where,.fv-md .md-code")
+            page.locator("#fv-x").click()
+            page.locator("#panel-view").click()
+            expect(page.locator("#screens")).to_be_visible()
+            page.locator("#scr-feed").press("Home")
+            page.locator("#scr-feed").press("ArrowRight")
+            shot("screens")
+            contrast(".scr-name,.scr-sub,.scr-body p,.scr-note,.scr-b:not(:disabled)")
+            page.locator("#panel-view").click()
+            page.locator("#menu-btn").click()
+            shot("menu")
+            page.get_by_role("menuitem", name="Settings", exact=True).click()
+            for tab, suffix in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
+                page.get_by_role("tab", name=tab, exact=True).click()
+                shot("settings-" + suffix)
+                contrast(".settings-tabs button,.settings-card h3,.settings-field input,.settings-field select,.usage-engine small,.settings-footer .button,.decisions-preset,.decisions-preset span")
+                for control in page.locator(".settings-tabs button,#who-x,#settings-save").all():
+                    rect = control.bounding_box()
+                    assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width and rect["y"] >= 0 and rect["y"] + rect["height"] <= height, rect
+            page.locator("#who-x").click()
+            page.locator("#new-thread").click()
+            shot("new-thread")
+            contrast(".nt-form label,.nt-form input,.nt-form textarea,.nt-form select")
+            page.keyboard.press("Escape")
+            page.locator("#dash-open").click()
+            expect(page.locator(".sc-grid > details")).to_have_count(4)
+            page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
+            shot("stats")
+            contrast(".sc-grid>details,.sc-grid strong,.sc-grid small,.sc summary,.sc p,.sc label")
+            if page.locator(".sc-runs").get_attribute("open") is None:
+                page.locator('[data-evidence="runs"] > summary').click()
+            expect(page.locator(".st-row")).to_be_visible()
+            contrast(".st-label,.st-val,.st-sub,.dash-chip,.dash-note")
+            page.locator(".dash-svg").scroll_into_view_if_needed()
+            if theme == "dark" and width == 390:
+                # Dense comparisons must scroll in their own region, not squeeze labels into one-letter columns.
+                assert page.locator(".cmp-tab").first.bounding_box()["width"] >= 800
+                assert page.locator(".cmp").first.bounding_box()["width"] <= width
+            shot("stats-chart")
+            contrast(".dash-tab th,.dash-tab td")
+            page.locator("#dash-open").click()
+            if theme == "dark":
+                assert page.evaluate("localStorage.getItem('theme')") == "dark"
+                page.reload()
+                expect(page.locator("html")).to_have_class("dark")
+                expect(page.locator('meta[name="theme-color"]')).to_have_attribute("content", "#090b09")
+                page.get_by_role("button", name="Switch to light version", exact=True).click()
+                page.reload()
+                expect(page.locator("html")).not_to_have_class("dark")
+                assert page.evaluate("localStorage.getItem('theme')") == "light"
+        context.close()
+        video = Path(page.video.path()).resolve().relative_to(OUT.resolve()).as_posix()
+        browser_version = browser.version
+        browser.close()
+    assert not errors
+    from board import config
+    revision = subprocess.check_output(["git", *config.GIT_SAFE, "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    (OUT / f"theme-manifest-{width}.json").write_text(json.dumps({
+        "revision": revision, "url": url, "browser": browser_version, "data": str(tmp_path),
+        "settings": json.loads((tmp_path / "settings.json").read_text()), "policy": "strict",
+        "screenshots": screenshots, "contrasts": contrasts, "video": video, "errors": errors,
+    }, indent=2), encoding="utf-8")
 
 
 def test_full_history_phone(tmp_path):
@@ -1001,8 +1353,10 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Work threads location", exact=True)).to_have_value("local")
         expect(page.get_by_label("Orchestrator (ORCH) location", exact=True)).to_have_value("cloud")
 
-        # 2. Decisions tab: 3-button preset selector switches granular settings and persists across reload.
+        # 2. Decisions tab: dual-selector labels + 3-button preset selector + customized-preset highlight clearing.
         page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator("#settings-decisions")).to_contain_text("Quick mode (policy + auto-accept + delays)")
+        expect(page.locator("#who-body")).to_contain_text("Authority rules only:")
         restrict_btn = page.locator('[data-decision-preset="restrict"]')
         approve_btn = page.locator('[data-decision-preset="approve"]')
         yolo_btn = page.locator('[data-decision-preset="yolo"]')
@@ -1026,6 +1380,18 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "true")
         expect(page.locator('input[name="who-merge-pr"][value="orchestrator"]')).to_be_checked()
 
+        # Customizing a single policy rule clears the top preset highlight immediately and across reload.
+        page.locator('input[name="who-merge-pr"][value="user"]').click()
+        expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "false")
+        expect(page.locator('[data-decision-preset="restrict"]')).to_have_attribute("aria-pressed", "false")
+        expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
+
+        page.reload()
+        open_settings()
+        page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator('[data-decision-preset="approve"]')).to_have_attribute("aria-pressed", "false")
+        expect(page.locator('input[name="who-merge-pr"][value="user"]')).to_be_checked()
+
         # Switch to "YOLO / Turbo"
         page.locator('[data-decision-preset="yolo"]').click()
         expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "true")
@@ -1034,14 +1400,16 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         expect(page.locator('input[name="who-close-thread"][value="orchestrator"]')).to_be_checked()
         capture(page, screenshots, f"decisions-presets-{viewport_width}-yolo.png", "Decisions presets: YOLO / Turbo")
 
-        # Granular edit on top of YOLO persists independently across reload.
+        # Granular edit on top of YOLO persists independently and clears YOLO highlight immediately and after reload.
         page.locator("#setting-auto_accept_complete_after_minutes").fill("60")
         page.locator("#settings-save").click()
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
 
         page.reload()
         open_settings()
         page.get_by_role("tab", name="Decisions", exact=True).click()
+        expect(page.locator('[data-decision-preset="yolo"]')).to_have_attribute("aria-pressed", "false")
         expect(page.locator("#setting-auto_accept_complete")).to_be_checked()
         expect(page.locator("#setting-auto_accept_complete_after_minutes")).to_have_value("60")
 
@@ -1065,8 +1433,168 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         assert not errors, errors
         context.close()
         browser.close()
-    manifest_path = OUT / "manifest.json"
-    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {}
-    shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
-    manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots=screenshots))
+
+
+@pytest.mark.parametrize("viewport", [(1440, 900), (390, 844), (1440, 600)])
+def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
+    """Real server, reload, keyboard and horizontal scrolling honor the Screens contract."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    threads = {
+        "ORCH": {"id": "ORCH", "kind": "orch", "title": "Orchestrator", "status": "need",
+                 "driver": "board", "run": "idle", "hold": {"by": "user", "why": "isolated browser trial"}},
+    }
+    for i in range(1, 4):
+        threads[f"T{i}"] = {"id": f"T{i}", "title": f"Card {i}", "status": "need", "driver": "board",
+                             "run": "idle", "updated": stamp, "needs": "Choose the next step",
+                             "options": [{"label": "Keep waiting", "text": "Keep waiting", "rec": True}]}
+    threads["T1"]["complete"] = True
+    threads["T3"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
+    messages = [{"id": "long", "thread": "T2", "state": "answered", "text": "Read report", "at": stamp,
+                 "answeredAt": stamp, "summary": "Verified detailed evidence", "title": "Long report", "answer": "Long report.\n" + "Verified detailed evidence.\n" * 200}]
+    (tmp_path / "state.json").write_text(json.dumps({"threads": threads, "messages": messages,
+                                                    "permissions": [], "orchRounds": {"on": False}}), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": viewport[0], "height": viewport[1]}, has_touch=True)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto("/")
+        feed = page.locator("#scr-feed")
+        dock = page.locator("#scr-actions")
+        msg = page.locator("#msg")
+        expect(feed.locator(".scr")).to_have_count(3)
+        for reload in range(2):
+            if reload:
+                page.reload()
+                expect(feed.locator(".scr")).to_have_count(3)
+            expect(page.locator(".scr-nav, #scr-pos, [data-scr-step], .scr.end")).to_have_count(0)
+            expect(feed.locator('[data-scr-open="T3"]')).to_have_count(0)
+            expect(feed.locator(".scr-acts, [data-scr-act]")).to_have_count(0)
+            feed.press("Home")
+            page.wait_for_function("document.querySelector('#scr-feed').scrollLeft === 0")
+            feed.press("ArrowRight")
+            expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
+            height = msg.bounding_box()["height"]
+            assert height == (56 if viewport[1] <= 640 else 64)
+            msg.fill("one\ntwo\nthree\nfour\nfive\nsix")
+            assert msg.bounding_box()["height"] == height
+            x = dock.locator("button").first.bounding_box()["x"]
+            feed.evaluate("""el => {
+                window.dockPositions = [];
+                el.addEventListener('scroll', () => window.dockPositions.push(
+                    document.querySelector('#scr-actions button').getBoundingClientRect().x), {passive: true});
+                el.scrollTo({left: el.clientWidth * 2, behavior: 'smooth'});
+            }""")
+            page.wait_for_function("""() => {
+                const el = document.querySelector('#scr-feed');
+                return Math.abs(el.scrollLeft - el.clientWidth * 2) < 1;
+            }""")
+            positions = page.evaluate("window.dockPositions")
+            assert positions and all(position == x for position in positions)
+            expect(dock).to_have_attribute("data-key", feed.locator(".scr").last.get_attribute("data-key"))
+            assert msg.bounding_box()["height"] == height
+            assert dock.locator("button").first.bounding_box()["x"] == x
+            details = feed.locator(".scr").last.locator(".scr-full")
+            details.locator("summary").click()
+            assert msg.bounding_box()["height"] == height
+            for _ in range(3):
+                feed.press("ArrowRight")
+            page.mouse.move(feed.bounding_box()["x"] + 50, feed.bounding_box()["y"] + 50)
+            page.mouse.wheel(800, 0)
+            expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
+            expect(page.locator("#panel-view")).to_have_attribute("data-view", "chat")
+            assert page.evaluate("localStorage.getItem('board.view')") != "chat"
+            assert msg.bounding_box()["height"] == height
+        assert dock.evaluate("el => el.nextElementSibling.id") == "composer"
+        assert abs(msg.bounding_box()["y"] - dock.bounding_box()["y"] - dock.bounding_box()["height"] - 6) < 1
+        if viewport[0] == 390:
+            y = dock.bounding_box()["y"]
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            assert dock.bounding_box()["y"] == y
+            page.evaluate("window.scrollTo(0, 0)")
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"screens-fixed-{viewport[0]}x{viewport[1]}.png", "screens")
+        feed.press("Home")
+        page.wait_for_function("document.querySelector('#scr-feed').scrollLeft === 0")
+        feed.press("ArrowRight")
+        expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
+        with page.expect_response("**/api/status") as accepted:
+            dock.get_by_role("button", name="accept", exact=True).click()
+        assert accepted.value.status == 200
+        assert page.request.get("/api/state").json()["threads"]["T1"]["status"] == "done"
+        expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
+        page.locator('#rows [data-snooze-open="T2"]').click()
+        with page.expect_response("**/api/snooze") as snoozed:
+            page.locator('#rows [data-thread="T2"][data-snooze="1"]').click()
+        assert snoozed.value.status == 200
+        expect(feed.locator('[data-scr-open="T2"]')).to_have_count(0)
+        page.reload()
+        expect(feed.locator(".scr")).to_have_count(1)
+        expect(feed.locator('[data-scr-open="T2"], [data-scr-open="T3"]')).to_have_count(0)
+        assert not errors, errors
+        browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_snoozed_screens(tmp_path, width):
+    build(tmp_path)
+    OUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        opts = {"record_video_dir": str(OUT)} if os.getenv("BOARD_RECORD_UAT") == "1" else {}
+        ctx = browser.new_context(viewport={"width": width, "height": 900}, **opts)
+        page = ctx.new_page()
+
+        def screens():
+            page.bring_to_front()
+            toggle = page.locator("#panel-view")
+            expect(toggle).to_be_visible()
+            if toggle.get_attribute("data-view") == "screens":
+                toggle.click()
+            expect(page.locator("#scr-feed")).to_be_visible()
+
+        try:
+            with server(tmp_path) as (url, _):
+                page.goto(url + "/#ORCH")
+                screens()
+                feed = page.locator("#scr-feed")
+                feed.press("Home")
+                feed.press("ArrowRight")
+                tid = feed.locator("[data-scr-open]").nth(1).get_attribute("data-scr-open")
+                card = feed.locator(f'[data-scr-open="{tid}"]')
+                table = ctx.new_page()
+                table.goto(url)
+                table.locator('[data-f="need"]').click()
+                table.locator(f'[data-snooze-open="{tid}"]').click()
+                with table.expect_response("**/api/snooze") as response:
+                    table.locator(f'[data-snooze][data-thread="{tid}"]').first.click()
+                assert response.value.json()["until"]
+                table.close()
+                expect(card).to_have_count(0)
+                page.reload()
+                screens()
+                expect(feed.locator("[data-scr-open]").nth(1)).to_be_attached()
+                # Live updates may append cards while End scrolls. Verify the
+                # card targeted by this keypress, rather than a moving last index.
+                last_key = feed.locator(".scr").last.get_attribute("data-key")
+                feed.press("End")
+                expect(card).to_have_count(0)
+                expect(page.locator("#scr-actions")).to_have_attribute("data-key", last_key)
+                expect(feed.locator(f'[data-key="{last_key}"]')).to_be_in_viewport(ratio=0.95)
+                expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
+                capture(page, [], f"snooze-{width}.png", "screens")
+            with server(tmp_path, reset=False) as (url, _):
+                page.goto(url + "/#ORCH")
+                screens()
+                assert page.request.get(url + "/api/state").json()["threads"][tid]["snoozeUntil"]
+                expect(card).to_have_count(0)
+                table = ctx.new_page()
+                table.goto(url)
+                table.locator('[data-f="waiting"]').click()
+                table.locator(f'[data-snooze-open="{tid}"]').click()
+                table.locator(f'[data-snooze="0"][data-thread="{tid}"]').click()
+                expect(card).to_have_count(1)
+        finally:
+            ctx.close()
+            browser.close()

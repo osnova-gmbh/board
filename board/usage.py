@@ -165,9 +165,9 @@ def model_of(t: dict[str, Any]) -> str:
 
 
 def effort_of(t: dict[str, Any]) -> str:
-    """The effort a run is started with: every local engine gets the thread's (Claude as --effort takes it). A cloud
-    session receives the requested effort too; legacy/unsupported cloud engines stay unknown."""
-    if t.get("cloud") and engine_of(t) not in (engines.CLAUDE, engines.CODEX):
+    """The effort a run is started with: every local engine gets the thread's (Claude as --effort takes it). Claude Cloud
+    also accepts effort. Native Codex Cloud exec leaves it to the service."""
+    if t.get("cloud") and engine_of(t) != engines.CLAUDE:
         return CLOUD_EFFORT
     if engine_of(t) == engines.CLAUDE:
         from . import agents

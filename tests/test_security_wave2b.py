@@ -136,7 +136,7 @@ class Security(unittest.TestCase):
           S.permissions=[]; t.options=[{label:"Proceed",text:"Proceed",grants:["<deploy>"]}];
           renderPanel();
           console.log(JSON.stringify([tag("javascript:alert(1)"),tag("HTTPS://example.org"),choices,
-            $("conv").innerHTML,scrHtml({...scrOf(t),state:"open"},0,1,"")]));
+            $("conv").innerHTML,scrButtons({...scrOf(t),state:"open"})]));
         """)
         self.assertNotIn("href=", bad)
         self.assertIn('href="HTTPS://example.org"', good)
