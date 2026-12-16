@@ -133,16 +133,18 @@ def request(tid: str, repo: str, pr: int, sha: str) -> dict[str, Any]:
     """Check one request and land or enqueue its verified head."""
     sha = sha.lower()
     info: dict[str, Any] = {}
-    why, mode = refusal(tid, repo, pr, sha, pr_info=info)
-    if why:
-        return {"ok": False, "reason": why, "commit": ""}
-    with store.lock:
-        cwd = str((store.state["threads"].get(tid) or {}).get("cwd") or "")
-    return land_verified(tid, repo, pr, sha, cwd, mode, info)
+    with policy.gh_memo(timeout_s=30.0):
+        why, mode = refusal(tid, repo, pr, sha, pr_info=info)
+        if why:
+            return {"ok": False, "reason": why, "commit": ""}
+        with store.lock:
+            cwd = str((store.state["threads"].get(tid) or {}).get("cwd") or "")
+        return land_verified(tid, repo, pr, sha, cwd, mode, info)
 
 
 def land_verified(tid, repo, pr, sha, cwd, mode, info):
-    res = mergequeue.land(repo, pr, sha, cwd, run=RUN, view=VIEW, mode=mode, pr_info=info)
+    with policy.gh_memo(timeout_s=30.0):
+        res = mergequeue.land(repo, pr, sha, cwd, run=RUN, view=VIEW, mode=mode, pr_info=info)
     if res["ok"]:
         store.log_decision({"thread": tid, "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
                             "queue": res["queue"], "source": "rule", "repo": repo, "pr": pr,
