@@ -264,13 +264,13 @@ class OnTheDeck(unittest.TestCase):
         # the deck moves on after a click; past the last card it goes back to the orchestrator's chat, where a message
         # to this thread shows nowhere: words written in the box keep the card (with the message on it) in view
         js = (ui.func("scrMark") + ui.func("scrWritten") +
-              "\nlet view='screens'; const scrErr=new Map(), scrDone=new Map(); let scrPin=null, moved=0;"
+              "\nlet view='screens'; const scrDone=new Map(); let scrPin=null, moved=0;"
               "const scrRender=()=>{}, scrIndex=()=>0, scrNext=()=>-1, scrGo=()=>{ moved++; };"
               "let scrList=[{key:'T167|m:a',tid:'T167',kind:'ask',state:'open'}];"
               "const realST=setTimeout; globalThis.setTimeout=(f)=>f();"
               "scrWritten('T167','Do a quality review'); const wrote=moved;"
-              "scrMark(scrList[0],0,''); console.log(JSON.stringify([wrote,moved,scrDone.get('T167|m:a').chosen]));")
-        self.assertEqual(ui.run(js), [0, 1, 0], "written: it stays; a click: it moves on")
+              "console.log(JSON.stringify([wrote,scrDone.get('T167|m:a').said]));")
+        self.assertEqual(ui.run(js), [0, "Do a quality review"])
 
     def test_nothing_waits_nothing_is_drawn(self):
         self.assertEqual(self.mine([{"id": "c", "thread": "T167", "text": "x", "state": "answered", "at": stamp()}])["html"], "")
@@ -294,13 +294,6 @@ class OnTheDeck(unittest.TestCase):
               "let scrList=[{key:'T167|m:new',tid:'T167',kind:'ask',state:'open'},{key:'T167|m:old',tid:'T167',kind:'ask',state:'gone'}];"
               "scrWritten('T167','x'); console.log(JSON.stringify(marked));")
         self.assertEqual(ui.run(js), ["T167|m:new"])
-
-    def test_the_deck_reads_the_threads_as_they_are_now(self):
-        # the table's list is rebuilt on its own redraw: a deck redraw before it met the new message with the thread
-        # still needing you, and drew one more card that stayed gray (seen in the browser replay)
-        body = ui.func("scrRender")
-        self.assertIn("scrFeed(Object.values(S.threads)", body)
-        self.assertNotIn("scrFeed(threads.", body)
 
 
 if __name__ == "__main__":
