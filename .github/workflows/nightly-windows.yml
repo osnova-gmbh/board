@@ -1,4 +1,4 @@
-name: T645 pinned full Windows verification
+name: T645 pre-feature Windows attribution
 
 on:
   workflow_dispatch:
@@ -8,24 +8,24 @@ permissions:
 
 jobs:
   windows:
-    name: Windows full ${{ matrix.suite }} at 408180d
+    name: Windows pre-T645 projection at 8f04deb
     strategy:
       fail-fast: false
       matrix:
-        suite: [non-browser, browser]
+        suite: [browser]
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 408180d88230cc69e528c767aad6480bedc1d349
+          ref: 8f04deb44d6829fc514268d360be24cabbf118be
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
       - name: Assert tested revision and isolate Board data
         shell: pwsh
         run: |
           $actual = git rev-parse HEAD
-          if ($actual -ne '408180d88230cc69e528c767aad6480bedc1d349') { throw "Wrong revision: $actual" }
+          if ($actual -ne '8f04deb44d6829fc514268d360be24cabbf118be') { throw "Wrong revision: $actual" }
           $data = Join-Path $env:RUNNER_TEMP ('board-t645-' + [guid]::NewGuid())
           New-Item -ItemType Directory -Path $data | Out-Null
           '{"preset":"strict"}' | Set-Content (Join-Path $data 'policy.json')
@@ -45,14 +45,14 @@ jobs:
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider --junitxml=windows-non-browser.xml
       - name: Install Playwright Chromium
         if: matrix.suite == 'browser'
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m playwright install chromium
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright --with pytest-repeat python -m playwright install chromium
       - name: Full browser pytest suite
         if: matrix.suite == 'browser'
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m pytest tests/browser/ -vs --junitxml=windows-browser.xml
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright --with pytest-repeat python -m pytest tests/browser/test_ui_e2e.py -k "test_stop_projection_http_and_restart and 390" --count 20 -vs --junitxml=windows-browser.xml
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: t645-windows-${{ matrix.suite }}-408180d
+          name: t645-windows-${{ matrix.suite }}-8f04deb
           path: |
             windows-*.xml
             windows-uat-artifacts/
