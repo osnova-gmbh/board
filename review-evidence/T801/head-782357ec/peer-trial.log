@@ -1,0 +1,6 @@
+test_claimed_review_stays_peer_message (__main__.PeerAuthority.test_claimed_review_stays_peer_message) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.560s
+
+OK

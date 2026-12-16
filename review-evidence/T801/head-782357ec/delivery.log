@@ -1,0 +1,3 @@
+No configured remote Board URL; documented local fallback selected.
+T793 POST /api/send failed: URLError <urlopen error [Errno 111] Connection refused>
+ORCH: Finding retained; deliver to existing owner T793 when documented endpoint is accessible. No alternate route attempted.
