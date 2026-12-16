@@ -359,7 +359,7 @@ def test_dotenv_parser_and_real_server_startup_precedence(tmp_path):
             assert resp.status == 200
             return json.loads(resp.read().decode("utf-8"))
 
-    base_env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+    base_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("BOARD_")}
     # Case A: No BOARD_* OS env vars -> .env overrides hardcoded defaults.
     log_a = tmp_path / "server_a.log"
     with log_a.open("wb") as err, subprocess.Popen(
@@ -449,14 +449,28 @@ def test_guard_regressions_left_verification_unknown_pr_and_active_probe(tmp_pat
         ans = f"DONE: work\nLEFT: {truly_empty}\nNEEDS YOU: nothing\nGOAL REACHED: yes"
         assert decisions.has_non_empty_left({"left": ""}, ans) == ""
 
-    # 2. Verification guard: bare tool names, failed runs, mixed pass+fail, and future intent MUST fail!
+    # 2. Verification guard: bare tool names, failed runs, mixed pass+fail/unrun, zero/partial counts, and
+    #    code-edit/hypothetical prose MUST fail!
     for unverified in (
         "Edited tests/test_foo.py to add a pytest case.",
         "Updated ruff and mypy configuration files.",
         "Added a Playwright spec in tests/browser/test_ui_e2e.py.",
         "Ran pytest: 2 failed, 1 passed.",
         "Ran pytest (5 passed). mypy failed with 3 errors.",
+        "Fixed the earlier failing test, but 2 tests failed.",
+        "Ran pytest (6 passed, 0 failed). Did not run Playwright tests.",
+        "Ran ruff (no issues found); skipped pytest.",
+        "Unit tests passed (10 passed). Live browser verification was skipped.",
         "pytest exited with code 1.",
+        "0 tests passed, 0 failed.",
+        "collected 0 items",
+        "1/3 tests passed.",
+        "0/0 checks passed.",
+        "Updated the handler to return HTTP 200.",
+        "Updated the script to exit with code 0.",
+        "Added an assertion expecting 0 failed items.",
+        "Assuming pytest passes, we are ready.",
+        "Should return HTTP 200.",
         "Will run playwright tests after merge.",
         "Skipped running pytest because of timeout.",
     ):
@@ -465,6 +479,8 @@ def test_guard_regressions_left_verification_unknown_pr_and_active_probe(tmp_pat
         "Ran pytest tests/test_foo.py (6 passed, 0 failed).",
         "mypy: no issues found in 104 source files.",
         "Verified live in browser with Playwright and confirmed HTTP 200.",
+        "Started a live server and verified HTTP 200.",
+        "9/9 checks passed.",
         "Fixed the earlier failing test; pytest now passed (12 passed, 0 failed).",
     ):
         assert decisions.has_live_verification_proof(verified) is True, f"unexpectedly rejected: {verified!r}"
@@ -481,6 +497,15 @@ def test_guard_regressions_left_verification_unknown_pr_and_active_probe(tmp_pat
     monkeypatch.setattr(store, "state", {"threads": {"TU1": t_pr}, "messages": [], "permissions": []})
     code, why = decisions.auto_accept_guard_violation("TU1", t_pr, pr_answer)
     assert code == "pr_unknown" and "osnova-gmbh/board#888" in why
+
+    # Mixed resolved + unresolved bare PR (in a non-git folder): a merged resolved PR MUST NOT bypass an unresolved bare PR!
+    monkeypatch.setattr(startwhen, "pr_info", lambda ref, caller="": {"state": "MERGED", "checks": "green"})
+    mixed_pr_ans = (
+        "Merged osnova-gmbh/board#575 and opened PR #999; ran pytest (10 passed, 0 failed).\n"
+        "DONE: opened PR #999\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+    )
+    code, why = decisions.auto_accept_guard_violation("TU1", t_pr, mixed_pr_ans)
+    assert code == "pr_unknown" and "#999" in why
 
     # Multiple PRs where an earlier one is still OPEN and a later one is MERGED must still block.
     def _multi_pr(ref, caller=""):
@@ -555,7 +580,33 @@ def test_real_persistence_and_bounce_through_disk_state(tmp_path, monkeypatch):
     started: list[tuple[str, str]] = []
     monkeypatch.setattr(board_runs, "start_run", lambda tid, msg: started.append((tid, msg["id"])))
 
-    # 1. apply_decision bounce with non-empty prefix-tricky LEFT persists queued continue message to disk.
+    # 1. Immediate YOLO auto-accept persists status=done + autoAccepted to disk and decisions.jsonl.
+    verified_ans = (
+        "Ran pytest tests/test_a.py (8 passed, 0 failed) and verified HTTP 200 on live server.\n"
+        "DONE: verified\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+    )
+    t_yolo = {"id": "TY1", "title": "Immediate YOLO", "cwd": str(tmp_path), "status": "working", "driver": "board",
+              "run": "idle", "left": "nothing", "updated": store.now()}
+    m_yolo = {"id": "my1", "thread": "TY1", "text": "ship", "state": "answered", "answer": verified_ans, "at": store.now()}
+    monkeypatch.setattr(store, "state", {"threads": {"TY1": t_yolo}, "messages": [m_yolo], "permissions": []})
+    store.save_and_push()
+
+    yolo_outcome = decisions.apply_decision(
+        "TY1", t_yolo, m_yolo, {"done": "verified", "left": "nothing", "goal_reached": "yes"},
+        {"decision": "complete", "reason": "verified", "options": [], "notify": []}, store.now()
+    )
+    assert yolo_outcome == "complete"
+    reloaded_yolo = store.load()
+    assert reloaded_yolo["threads"]["TY1"]["status"] == "done"
+    assert reloaded_yolo["threads"]["TY1"]["complete"] is False
+    assert reloaded_yolo["threads"]["TY1"]["autoAccepted"]["after_minutes"] == 0
+    assert "completedAt" not in reloaded_yolo["threads"]["TY1"]
+    assert not started
+    dec_yolo = [json.loads(line) for line in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any(d.get("thread") == "TY1" and d.get("decision") == "auto-accept" and d.get("after_minutes") == 0 for d in dec_yolo)
+
+    # 2. apply_decision bounce with non-empty LEFT and mixed unresolved PR persists queued continue message to disk.
+    monkeypatch.setattr(startwhen, "pr_info", lambda ref, caller="": {"state": "MERGED", "checks": "green"})
     bad_ans = (
         "Ran pytest (3 passed, 0 failed).\n"
         "DONE: wrote code\n"
@@ -563,50 +614,81 @@ def test_real_persistence_and_bounce_through_disk_state(tmp_path, monkeypatch):
         "NEEDS YOU: nothing\n"
         "GOAL REACHED: yes"
     )
+    mixed_pr_ans = (
+        "Merged osnova-gmbh/board#575 and opened PR #999; ran pytest (4 passed, 0 failed).\n"
+        "DONE: opened PR #999\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+    )
     t_bounce = {"id": "TB1", "title": "Bounce persist", "cwd": str(tmp_path), "status": "working", "driver": "board",
                 "run": "idle", "left": "nothing except live browser verification", "updated": store.now()}
+    t_mixed = {"id": "TB2", "title": "Mixed PR bounce", "cwd": str(tmp_path), "status": "working", "driver": "board",
+               "run": "idle", "left": "nothing", "updated": store.now()}
     m_bounce = {"id": "mb1", "thread": "TB1", "text": "build", "state": "answered", "answer": bad_ans, "at": store.now()}
-    monkeypatch.setattr(store, "state", {"threads": {"TB1": t_bounce}, "messages": [m_bounce], "permissions": []})
+    m_mixed = {"id": "mb2", "thread": "TB2", "text": "ship", "state": "answered", "answer": mixed_pr_ans, "at": store.now()}
+    monkeypatch.setattr(store, "state", {"threads": {"TB1": t_bounce, "TB2": t_mixed},
+                                         "messages": [m_bounce, m_mixed], "permissions": []})
     store.save_and_push()
 
-    outcome = decisions.apply_decision(
+    assert decisions.apply_decision(
         "TB1", t_bounce, m_bounce,
         {"done": "wrote code", "left": "nothing except live browser verification", "goal_reached": "yes"},
         {"decision": "complete", "reason": "done", "options": [], "notify": []}, store.now()
-    )
-    assert outcome == "continue"
+    ) == "continue"
+    assert decisions.apply_decision(
+        "TB2", t_mixed, m_mixed,
+        {"done": "opened PR #999", "left": "nothing", "goal_reached": "yes"},
+        {"decision": "complete", "reason": "done", "options": [], "notify": []}, store.now()
+    ) == "continue"
 
     reloaded = store.load()
-    assert reloaded["threads"]["TB1"]["status"] != "done"
-    assert not reloaded["threads"]["TB1"].get("complete")
-    bounced_msgs = [m for m in reloaded["messages"] if m["thread"] == "TB1" and m["id"] != "mb1"]
-    assert len(bounced_msgs) == 1
-    assert "LEFT" in bounced_msgs[0]["text"] and bounced_msgs[0]["state"] == "queued"
-    assert started == [("TB1", bounced_msgs[0]["id"])]
+    assert reloaded["threads"]["TB1"]["status"] != "done" and not reloaded["threads"]["TB1"].get("complete")
+    assert reloaded["threads"]["TB2"]["status"] != "done" and not reloaded["threads"]["TB2"].get("complete")
+    tb1_msgs = [m for m in reloaded["messages"] if m["thread"] == "TB1" and m["id"] != "mb1"]
+    tb2_msgs = [m for m in reloaded["messages"] if m["thread"] == "TB2" and m["id"] != "mb2"]
+    assert len(tb1_msgs) == 1 and "LEFT" in tb1_msgs[0]["text"] and tb1_msgs[0]["state"] == "queued"
+    assert len(tb2_msgs) == 1 and "#999" in tb2_msgs[0]["text"] and tb2_msgs[0]["state"] == "queued"
+    assert started == [("TB1", tb1_msgs[0]["id"]), ("TB2", tb2_msgs[0]["id"])]
     dec_lines = [json.loads(line) for line in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert any(d.get("thread") == "TB1" and d.get("decision") == "continue" and "left" in d.get("reason", "").lower() for d in dec_lines)
+    assert any(d.get("thread") == "TB2" and d.get("decision") == "continue" and "pr_unknown" in d.get("reason", "").lower() for d in dec_lines)
 
-    # 2. auto_accept_due real persistence: closes verified T_ok, bounces unverified T_fail, both persisted to disk.
+    # 3. End-to-end delayed auto-accept persistence: apply_decision persists complete+completedAt, early tick waits,
+    #    due tick closes verified TD1 and bounces unverified TD2, all verified from disk reload.
     settings_path.write_text(json.dumps({"auto_accept_complete": False, "auto_accept_complete_after_minutes": 30}),
                              encoding="utf-8")
     started.clear()
+    t_ok = {"id": "TD1", "title": "Delayed OK", "cwd": str(tmp_path), "status": "working", "driver": "board",
+            "run": "idle", "left": "nothing", "updated": store.now()}
+    m_ok = {"id": "md1", "thread": "TD1", "text": "go", "state": "answered", "answer": verified_ans, "at": store.now()}
     completed_at = "2026-12-15T10:00:00Z"
-    ok_ans = "Ran pytest tests/test_a.py (8 passed, 0 failed).\nDONE: ok\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
-    unver_ans = "Updated pytest file without running it.\nDONE: updated\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
-    t_ok = {"id": "TD1", "title": "OK", "cwd": str(tmp_path), "status": "need", "complete": True,
-            "completedAt": completed_at, "driver": "board", "run": "idle", "left": "nothing", "updated": completed_at}
+    unver_ans = "Updated handler to return HTTP 200.\nDONE: updated\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
     t_fail = {"id": "TD2", "title": "Unverified", "cwd": str(tmp_path), "status": "need", "complete": True,
               "completedAt": completed_at, "driver": "board", "run": "idle", "left": "nothing", "updated": completed_at}
-    m_ok = {"id": "md1", "thread": "TD1", "text": "go", "state": "answered", "answer": ok_ans, "at": completed_at}
     m_fail = {"id": "md2", "thread": "TD2", "text": "go", "state": "answered", "answer": unver_ans, "at": completed_at}
     monkeypatch.setattr(store, "state", {"threads": {"TD1": t_ok, "TD2": t_fail}, "messages": [m_ok, m_fail], "permissions": []})
     store.save_and_push()
 
-    accepted = decisions.auto_accept_due(now_s=store.ts(completed_at) + 31 * 60)
+    assert decisions.apply_decision(
+        "TD1", t_ok, m_ok, {"done": "verified", "left": "nothing", "goal_reached": "yes"},
+        {"decision": "complete", "reason": "verified", "options": [], "notify": []}, store.now()
+    ) == "complete"
+    reloaded_waiting = store.load()
+    assert reloaded_waiting["threads"]["TD1"]["status"] == "need"
+    assert reloaded_waiting["threads"]["TD1"]["complete"] is True
+    td1_completed_at = reloaded_waiting["threads"]["TD1"]["completedAt"]
+    assert td1_completed_at
+    # Reload disk state back into store.state to prove timer survives restart/reload.
+    monkeypatch.setattr(store, "state", reloaded_waiting)
+    td1_ts = store.ts(td1_completed_at)
+    assert decisions.auto_accept_due(now_s=td1_ts + 20 * 60) == []
+    assert store.load()["threads"]["TD1"]["status"] == "need"
+
+    # Once delay elapses, TD1 auto-accepts and TD2 bounces; both persist cleanly to disk.
+    accepted = decisions.auto_accept_due(now_s=max(td1_ts, store.ts(completed_at)) + 31 * 60)
     assert accepted == ["TD1"]
 
     reloaded2 = store.load()
     assert reloaded2["threads"]["TD1"]["status"] == "done"
+    assert reloaded2["threads"]["TD1"]["complete"] is False
     assert reloaded2["threads"]["TD1"]["autoAccepted"]["after_minutes"] == 30
     assert reloaded2["threads"]["TD2"]["status"] != "done"
     assert reloaded2["threads"]["TD2"]["complete"] is False
@@ -614,5 +696,5 @@ def test_real_persistence_and_bounce_through_disk_state(tmp_path, monkeypatch):
     assert len(td2_bounced) == 1 and "live verification" in td2_bounced[0]["text"].lower()
     assert started == [("TD2", td2_bounced[0]["id"])]
     dec_lines2 = [json.loads(line) for line in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if line.strip()]
-    assert any(d.get("thread") == "TD1" and d.get("decision") == "auto-accept" for d in dec_lines2)
+    assert any(d.get("thread") == "TD1" and d.get("decision") == "auto-accept" and d.get("after_minutes") == 30 for d in dec_lines2)
     assert any(d.get("thread") == "TD2" and d.get("decision") == "auto-accept-refused" and d.get("code") == "unverified" for d in dec_lines2)
