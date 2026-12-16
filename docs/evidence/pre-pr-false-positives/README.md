@@ -1,6 +1,6 @@
 # Benign pre-PR false-positive probe
 
-This evidence closes T952's reproducibility gap: the earlier report linked files in an unavailable provider VM. The measurements here are new executions, not a reconstruction of its claimed 29 scenarios. No production gate logic or temporary probe edits are included in this PR.
+This evidence closes T952's reproducibility gap: the earlier report linked files in an unavailable provider VM. The measurements here are new executions, not a reconstruction of its claimed 29 scenarios. The study contains 15 benign variants and one unchanged control. No production gate logic or temporary probe edits are included in this PR.
 
 ## Revision and method
 
@@ -63,7 +63,7 @@ The full selections, reasons, signals and status transitions are in [raw/matrix.
 | `route_comment` | Add one comment in the `/api/health` branch of `board/web.py` | 72 / 60 | 9; yes | [1.117 / 0](raw/long-ui/route_comment.list.log) | [658.669 / 1](raw/long-ui/route_comment.gate.log) | — |
 | `payload_docstring` | Change Feed docstring: “The live updates” → “The current live updates” | 15 / 15 | 9; yes | [1.318 / 0](raw/long-ui/payload_docstring.list.log) | [538.054 / 1](raw/long-ui/payload_docstring.gate.log) | — |
 | `private_helper` | `payload._dumps`: assign unchanged JSON expression to local `encoded`, then return it | 15 / 15 | 9; yes | [1.757 / 0](raw/long-ui/private_helper.list.log) | [548.521 / 1](raw/long-ui/private_helper.gate.log) | — |
-| `static_comment` | Append one comment to `static/board.js` | 23 / 23 | 9; yes | [0.164 / 0](raw/initial/static_comment.list.log) | [180.002 / -9 (limit)](raw/initial/static_comment.gate.log) | — |
+| `static_comment` | Append one comment to `static/board.js` | 23 / 23 | 9; yes | [0.164 / 0](raw/final-ui/static_comment.list.log) | [519.849 / 1](raw/final-ui/static_comment.gate.log) | — |
 | `store_comment` | Append one comment to `board/store.py` | 122 / 60 | 0; no | [1.622 / 0](raw/initial/store_comment.list.log) | [168.036 / 0](raw/initial/store_comment.gate.log) | — |
 | `cache_ignored` | New ignored `.mypy_cache/probe.json`: `{}` | 0 / 0 | 0; no | [0.114 / 0](raw/initial/cache_ignored.list.log) | [15.239 / 0](raw/initial/cache_ignored.gate.log) | [0.114 / 0](raw/initial/cache_ignored.cached.log) |
 | `cache_coverage` | New `.coverage` placeholder | 0 / 0 | 0; no | [0.215 / 0](raw/initial/cache_coverage.list.log) | [15.696 / 0](raw/initial/cache_coverage.gate.log) | [16.100 / 0](raw/initial/cache_coverage.cached.log) |
@@ -77,13 +77,13 @@ The initial `docs_skill` run failed during collection because PyYAML was missing
 
 The initial manifest trial had a second confound: pytest-playwright removed `test-results/`, so the following cached command saw a clean tree. The corrected trial restores the exact artifact immediately before `--cached`, records a dirty tree, and demonstrates a real cache rejection (23.958 seconds). Its normal gate can still write a cache after the plugin removes the artifact. The original clean-tree hit remains in `raw/initial/` for auditability.
 
-A tool/environment reconnect interrupted the last collector while its browser child continued. [The interruption record](raw/long-ui/interruption.json) preserves the unknown full runtime and exit code as null, alongside its partial log. That orphaned trial was stopped and its clone reset. Only the unrecorded JavaScript case is collected again in `raw/final-ui/`, with collector output persisted independently of the terminal.
+A tool/environment reconnect interrupted the last collector while its browser child continued. [The interruption record](raw/long-ui/interruption.json) preserves the unknown full runtime and exit code as null, alongside its partial log. That orphaned trial was stopped and its clone reset. Only the unrecorded JavaScript case was rerun in `raw/final-ui/`, with collector output persisted independently of the terminal.
 
-The existing gate regression suite passed: [7 tests in 10.33 seconds](raw/gate-regression.log). The enabled `.githooks/pre-push` runs the real repository gate before every evidence push. The initial disposable clone's [final status](raw/initial/final-status.txt) is empty. Long UI runs and their final cleanup verification are still in progress.
+The existing gate regression suite passed: [7 tests in 10.33 seconds](raw/gate-regression.log). The enabled `.githooks/pre-push` runs the real repository gate before every evidence push. All four disposable-clone final-status records are empty. [Integrity verification](raw/integrity.json) confirms exact counts, linked logs, input hashes, five completed UI batches, and an evidence-only branch. The canonical matrix has **16 completed gates: 11 pass and five return 1 after browser assertions fail**. It contains no timeout bounds; the earlier limits and interrupted trial remain archived.
 
 ## Prioritized verified triggers
 
-1. **Non-functional UI edits trigger the full browser batch.** The appended `board/web.py` comment discovers 63 unit files (60 selected) and all nine browser files, costing **573.137 seconds** through a completed failed browser gate. A Feed docstring edit, a semantics-preserving private `_dumps` refactor, and a JavaScript comment also select all nine browser files, alongside 15, 15, and 23 unit files respectively. [UI selection](../../../scripts/pre_pr_check.py#L547) examines paths, so benign contents do not narrow it. The table records each gate's actual cost and outcome.
+1. **Non-functional UI edits trigger the full browser batch.** The appended `board/web.py` comment discovers 63 unit files (60 selected) and all nine browser files, costing **573.137 seconds** through a completed failed browser gate. A Feed docstring edit, a semantics-preserving private `_dumps` refactor, and a JavaScript comment also select all nine browser files, alongside 15, 15, and 23 unit files respectively. [UI selection](../../../scripts/pre_pr_check.py#L547) examines paths, so benign contents do not narrow it. Their completed gates cost **538.054**, **548.521**, and **519.849 seconds**, respectively. The table records each outcome and links its raw log.
 
 2. **A store comment fans out through module/text matching.** A trailing `board/store.py` comment discovers **122 unit files**, runs the default **60**, and passes after **168.036 seconds**, including 152.19 seconds in pytest. [Import and text matching](../../../scripts/pre_pr_check.py#L592) selects dependants without checking whether the edit changes executable behavior. Comment filtering in diff signals does not suppress module-level selection.
 

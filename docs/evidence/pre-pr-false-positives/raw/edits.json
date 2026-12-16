@@ -49,7 +49,7 @@
     "path": "static/board.js",
     "before_sha256": "6e46c281806a05b4cf9101e6c90fcafcea42d03df908ae6cb15e506fa2404609",
     "after_sha256": "07ff89f90d2adbfac48b76ebd1feb68f3ae6554163db949609990442bf5d96a5",
-    "diff": "initial/static_comment.diff"
+    "diff": "final-ui/static_comment.diff"
   },
   "store_comment": {
     "path": "board/store.py",

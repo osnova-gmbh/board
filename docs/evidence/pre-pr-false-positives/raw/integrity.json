@@ -7,7 +7,43 @@
   "all_linked_logs_exist": true,
   "before_hashes_match_pinned_git_revision": true,
   "new_file_after_hashes_match_content": true,
-  "completion_pending": [
-    "static_comment"
-  ]
+  "completion_pending": [],
+  "canonical_gate_timeouts": 0,
+  "completed_ui_batches": [
+    {
+      "scenario": "web_comment",
+      "file_count": 9,
+      "pytest_summary": "11 failed, 56 passed in 387.37s (0:06:27)"
+    },
+    {
+      "scenario": "route_comment",
+      "file_count": 9,
+      "pytest_summary": "12 failed, 55 passed in 456.22s (0:07:36)"
+    },
+    {
+      "scenario": "payload_docstring",
+      "file_count": 9,
+      "pytest_summary": "13 failed, 54 passed in 492.41s (0:08:12)"
+    },
+    {
+      "scenario": "private_helper",
+      "file_count": 9,
+      "pytest_summary": "12 failed, 55 passed in 505.63s (0:08:25)"
+    },
+    {
+      "scenario": "static_comment",
+      "file_count": 9,
+      "pytest_summary": "11 failed, 56 passed in 465.68s (0:07:45)"
+    }
+  ],
+  "clean_clone_status_records": [
+    "initial/final-status.txt",
+    "recheck/final-status.txt",
+    "long-ui/final-status.txt",
+    "final-ui/final-status.txt"
+  ],
+  "normal_gate_exit_counts": {
+    "0": 11,
+    "1": 5
+  }
 }
