@@ -61,6 +61,18 @@ class Slots(unittest.TestCase):
         msg["state"] = "running"
         self.started.append(tid)
 
+    def test_cloud_provider_capacity_and_fair_release(self):
+        self.busy(1, cloud=True, cloudProvider="codex")
+        with mock.patch.object(config, "setting", side_effect=lambda k, d: {"codex": 1} if k == "cloud_runs_max" else d), \
+                mock.patch.object(runs, "start_run", self.fake_start):
+            thread("T1", cloud=True, cloudProvider="codex")
+            self.assertTrue(runs.waits_for_slot("T1", queued("T1", "m1")))
+            thread("T2", cloud=True, cloudProvider="antigravity", slotWait={"msg": "m2", "since": "z"})
+            queued("T2", "m2")
+            self.assertEqual(runs.free_slots(), ["T2"])
+            del store.procs["B0"]
+            self.assertEqual(runs.free_slots(), ["T1"])
+
     def test_the_default_cap_is_sixteen_and_the_seventeenth_waits_with_a_note(self):
         self.assertEqual(runs.local_cap(), 16)
         self.busy(16)

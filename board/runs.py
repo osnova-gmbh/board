@@ -213,6 +213,16 @@ def slot_text(n) -> str:
     return f"waits for a free local slot ({n} running)"
 
 
+def capacity(tid, t) -> tuple[str, int, int]:
+    if not t.get("cloud"):
+        return "local", local_cap() if counts_locally(tid, t) else 0, local_running(but=tid)
+    provider = cloud.provider(t)
+    caps = config.setting("cloud_runs_max", {})
+    cap = caps.get(provider) if isinstance(caps, dict) else None
+    active = (store.state["threads"].get(x) or {} for x in store.procs.keys() | _reserved if x != tid)
+    return provider, cap if type(cap) is int else 0, sum(1 for other in active if other.get("cloud") and cloud.provider(other) == provider)
+
+
 def waits_for_slot(tid, msg) -> bool:
     """True when this run must wait for a free local slot: the message stays queued, the thread's row says so, and
     free_slots starts it when a local run ends. Otherwise the thread's wait (if any) ends and the run may start."""
@@ -220,22 +230,21 @@ def waits_for_slot(tid, msg) -> bool:
     if t is None:
         return False
     with store.lock:
-        cap = local_cap()
-        n = local_running(but=tid)
-        if not counts_locally(tid, t) or cap <= 0 or n < cap:
+        pool, cap, n = capacity(tid, t)
+        if cap <= 0 or n < cap:
             if tid in _starting:
                 _reserved.add(tid)
             t.pop("slotWait", None)
             return False
         first = not t.get("slotWait")
         t["slotWait"] = {"since": (t.get("slotWait") or {}).get("since") or store.now(), "msg": msg.get("id"),
-                         "text": slot_text(n)}
+                         "text": slot_text(n).replace("local", pool)}
         if msg.get("state") in (None, "failed"):
             msg["state"] = "queued"
         t["status"] = "working" if t.get("status") != "done" else t["status"]
     if first:
         store.log_decision({"thread": tid, "decision": "slot-wait", "source": "rule",
-                            "reason": f"{slot_text(n)}: at most {cap} local runs at once (setting local_runs_max)"})
+                            "reason": f"waits for a free {pool} slot: at most {cap} runs at once"})
     store.save_and_push()
     return True
 
@@ -245,14 +254,21 @@ def free_slots() -> list[str]:
     started: list[str] = []
     for _ in range(len(store.state["threads"]) + 1):
         with store.lock:
-            cap = local_cap()
-            if cap > 0 and local_running() >= cap:
-                break
             waiting = sorted((str(t["slotWait"].get("since") or ""), tid) for tid, t in store.state["threads"].items()
                              if isinstance(t.get("slotWait"), dict) and tid not in store.procs and tid not in _starting)
             if not waiting:
                 break
-            tid = waiting[0][1]
+            blocked: set[str] = set()
+            for _, tid in waiting:
+                candidate = store.state["threads"][tid]
+                if (cloud.provider(candidate) if candidate.get("cloud") else "local") in blocked:
+                    continue
+                pool, cap, n = capacity(tid, candidate)
+                if cap <= 0 or n < cap:
+                    break
+                blocked.add(pool)
+            else:
+                break
             t = store.state["threads"][tid]
             want = t["slotWait"].get("msg")
             queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
@@ -1348,6 +1364,9 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
                 sm.update(state="queued", resent=True)
             else:
                 sm["noReply"] = True          # the run was stopped or broke off: the user decides what comes next
+        if msg.get("repairPr") and not t.get("cloud"):
+            from . import pr_recovery
+            pr_recovery.judgement(tid, msg)
         if t.get("cloud") and msg.get("answer") and msg.get("state") == "answered" and not msg.get("review"):
             cloudmerge.handle(tid, msg)          # "MERGE REQUEST: owner/repo#n sha": the board merges it from this PC
         if msg.get("answer") and msg.get("state") == "answered":

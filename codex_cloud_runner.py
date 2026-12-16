@@ -106,6 +106,12 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
             if event.get("type") == "board.cloud":
                 stream_cfg["session"] = event["session"]
                 cloudturns.receipt(path, session=event["session"])
+            if event.get("type") in ("board.submitting", "board.submitted"):
+                if not stream_cfg.get("session") or stream_cfg["session"] != event.get("session"):
+                    return False, True
+                field = "turn" if event["type"] == "board.submitted" else "client_message"
+                cloudturns.receipt(path, **{field: event.get(field)})
+                continue
             if event.get("is_error"):
                 match = cloudturns.CHECK.search(str(event.get("result") or ""))
                 if match:
@@ -134,7 +140,7 @@ def run(cfg: dict[str, Any]) -> int:
                 if cloudturns.seen(path, str(cfg.get("message") or "")) else cloudturns.WAIT)
         emit({"type": "result", "is_error": True, "result": "the run ended with an error: " + note})
         return 1
-    env = dict(os.environ)
+    env = dict(os.environ, BOARD_NATIVE_RECEIPTS="1")
     for key in ("OPENAI_API_KEY", "CODEX_API_KEY", "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE"):
         env.pop(key, None)               # cloud must use the existing subscription, never a paid API fallback
     error_file = pathlib.Path(cfg["stop_file"]).parent / "cloud-stderr.log"
