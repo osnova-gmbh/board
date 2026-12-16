@@ -2050,7 +2050,10 @@ NOT_SETTLING = frozenset({
     "step", "engine-retry", "engine-fallback", "reason-returned", "ask-returned", "park-returned", "step-returned",
     "hold-returned", "notify", "notify-blocked", "agent-refused", "start-skipped", "queue-unstuck", "redecide",
     "stale-deciding", "undecided", "go-ahead-taken-back", "order-held", "decision-held", "decision-rejected",
-    "restart-note-dropped", "policy"})
+    "restart-note-dropped", "policy",
+    "watchdog-pr-recovery", "watchdog-cloud-observe", "watchdog-cloud-guard-released",
+    "watchdog-delivery-recovered", "watchdog-remote-wait-cleared", "watchdog-orphan-run-recovered",
+    "watchdog-idle-working-surfaced", "watchdog-error"})
 UNDECIDED_GRACE = 180.0          # an answer this old (seconds) with no decision carried out on it is picked up again
 UNDECIDED_GAP = 600.0            # between two tries on the same answer
 UNDECIDED_TRIES = 3              # tries on one answer: after that it waits as it stands
