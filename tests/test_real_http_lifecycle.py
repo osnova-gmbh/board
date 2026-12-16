@@ -33,7 +33,7 @@ class BoardCase(unittest.TestCase):
         self.addCleanup(detach_board)
         from board import payload, store, web
         self.store, self.payload, self.web = store, payload, web
-        self.history = [dict(thread="T", id=str(i), state="answered", text=f"grüße {i}", at=f"2025-01-0{i}T12:00:00")
+        self.history = [dict(principal="user", thread="T", id=str(i), state="answered", text=f"grüße {i}", at=f"2025-01-0{i}T12:00:00")
                         for i in (1, 2)]
         store.state.update(threads={"T": dict(driver="board", status="done", updated="2025-01-01", ccid="old")},
                            messages=self.history.copy())

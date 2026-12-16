@@ -47,7 +47,7 @@ NOT_STEPS = ("only-you", "close-thread", "thread-settings", "goal-change", "star
 
 def _mine(m: Message) -> bool:
     """A message the user wrote or clicked themselves (not the board's, the orchestrator's or another agent's)."""
-    return not (m.get("by_orch") or m.get("auto") or m.get("from_agent") or m.get("review") or m.get("event")
+    return m.get("principal") == "user" and not (m.get("by_orch") or m.get("auto") or m.get("from_agent") or m.get("review") or m.get("event")
                 or m.get("compact")) and m.get("state") != "deleted"
 
 

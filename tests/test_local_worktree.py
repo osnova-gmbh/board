@@ -51,7 +51,7 @@ def repo(tmp_path, monkeypatch):
     settings.write_text('{"local_worktree": true}')
     monkeypatch.setattr(config, "SETTINGS_FILE", settings)
     t = {"cwd": str(local), "run": "idle", "status": "working"}
-    msg = {"id": "m1", "thread": "T648", "text": "Implement the task", "state": "pending"}
+    msg = {"id": "m1", "thread": "T648", "text": "Implement the task", "state": "pending", "principal": "user"}
     monkeypatch.setattr(store, "state", {"threads": {"T648": t}, "messages": [msg]})
     monkeypatch.setattr(store, "save_and_push", lambda: None)
     return t, msg, local, source

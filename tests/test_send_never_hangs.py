@@ -44,6 +44,8 @@ class BusyThreadSend(unittest.TestCase):
         cls.srv.shutdown()
 
     def setUp(self):
+        from unittest.mock import patch
+        self.enterContext(patch.dict(os.environ, BOARD_MOBILE_BEARER_TOKEN=config.SESSION))
         self.addCleanup(setattr, intake.agents, "engine_missing", intake.agents.engine_missing)
         intake.agents.engine_missing = lambda engine: ""
         self.saved_start, self.release = runs.start_run, threading.Event()
@@ -72,9 +74,9 @@ class BusyThreadSend(unittest.TestCase):
     def send(self, text, tid="ORCH", request_id=""):
         import http.client
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
-        c.request("POST", "/api/send", body=json.dumps({"thread": tid, "text": text, "by": "you", "request_id": request_id}),
+        c.request("POST", "/api/send", body=json.dumps({"thread": tid, "text": text, "via": "typed", "by": "you", "request_id": request_id}),
                   headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
-                           "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
+                           "Content-Type": "application/json", "Authorization": f"Bearer {config.SESSION}"})
         r = c.getresponse()
         out = (r.status, json.loads(r.read() or b"{}"))
         c.close()

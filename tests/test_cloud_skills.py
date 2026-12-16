@@ -34,6 +34,9 @@ def thread(tid="T5", **kw):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)

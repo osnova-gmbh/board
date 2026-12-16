@@ -28,8 +28,14 @@ import steer_runner
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
+    def _agent(self):
+        return ""
+
     def __init__(self, path, body):
-        raw = json.dumps(body).encode()
+        raw = json.dumps({"via": "typed", **body}).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
                         "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
@@ -151,7 +157,7 @@ class ClaudeRunStartsSteerable(unittest.TestCase):
         try:
             store.state = {"threads": {"T1": {"title": "x", "cwd": str(TMP), "engine": "claude", "mode": "default"}},
                            "messages": []}
-            msg = {"id": "m1", "thread": "T1", "text": "do it", "state": "queued"}
+            msg = {"principal": "user", "id": "m1", "thread": "T1", "text": "do it", "state": "queued"}
             store.state["messages"].append(msg)
 
             def fake_spawn(args, cwd, log, env, prompt=None):

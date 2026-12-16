@@ -29,7 +29,7 @@ class Notes(unittest.TestCase):
         self.assertIsNone(due([]))
 
     def test_the_queue_note_comes_with_the_first_waiting_message(self):
-        self.assertEqual(due([], [{"state": "queued", "thread": "T1", "text": "x"}]), "queue")
+        self.assertEqual(due([], [{"principal": "user", "state": "queued", "thread": "T1", "text": "x"}]), "queue")
 
     def test_an_agents_or_orchestrators_message_in_the_queue_is_no_user_queue(self):
         self.assertIsNone(due([], [{"state": "queued", "thread": "T1", "from_agent": True}, {"state": "queued", "by_orch": True}]))

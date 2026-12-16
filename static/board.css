@@ -36,7 +36,7 @@ button:disabled{opacity:.45;cursor:default}
 .who .cp,.full-cp .cp{float:right;font:400 10px var(--mono);letter-spacing:.3px;color:var(--muted);padding:1px 6px;margin:-2px 0 0 6px;border-radius:3px;opacity:.6}
 .who .cp:hover,.who .cp:focus-visible,.full-cp .cp:hover,.full-cp .cp:focus-visible{opacity:1;background:var(--btn-hover);color:var(--ink)}
 .who .cp.done,.full-cp .cp.done{opacity:1;color:var(--green)}
-.message .who{display:block;color:var(--muted);font:400 10px var(--brandf);letter-spacing:1.2px;margin-bottom:6px;text-transform:lowercase}
+.message .who{display:block;color:var(--muted);font:400 10px var(--brandf);letter-spacing:1.2px;margin-bottom:6px;text-transform:none}
 .message.user{color:var(--user)}
 .composer.drop textarea{outline:2px dashed var(--green);outline-offset:2px}
 .att{display:inline-flex;align-items:center;gap:6px;margin:4px 6px 0 0;font:400 11px var(--mono);color:var(--green);text-decoration:none;border:1px solid var(--line);border-radius:5px;padding:3px 6px;background:var(--btn)}

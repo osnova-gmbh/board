@@ -25,7 +25,7 @@ REPORT = "Tests passed.\nDONE: verified\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL
 def turn():
     t = dict(id="T1", title="fixture", goal="verify", driver="board", cwd=str(DATA), status="working",
              run="idle", options=[], needs="")
-    msg = dict(id="m1", thread="T1", state="answered", at=store.now(), answer=REPORT, text="Email the customer")
+    msg = dict(principal="user", id="m1", thread="T1", state="answered", at=store.now(), answer=REPORT, text="Email the customer")
     store.state.clear()
     store.state.update(threads={"T1": t, "T2": dict(t, id="T2")}, messages=[msg], permissions=[])
     store.DECISIONS_LOG.unlink(missing_ok=True)

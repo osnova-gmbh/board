@@ -1,4 +1,4 @@
-"""Send the user's words to the board as the user's own assistant session (see board/relay.py and docs/relay.md).
+"""Send a signed supervisor request to Board (see board/relay.py and docs/relay.md).
 
 For the user's assistant session only (a Claude desktop session, a terminal the user started): never from a thread's
 agent. It signs the request with the board's relay key (<data folder>/runtime/relay-key); the board accepts it only

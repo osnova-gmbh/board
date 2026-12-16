@@ -201,7 +201,7 @@ class Persistence(BoardCase):
         from test_followups_http import request, running, wait_for
         seed = {"threads": {"T05": {"id": "T05", "title": "isolated persistence trial", "driver": "board",
                                      "status": "done", "run": "idle", "cwd": str(self.data), "ccid": "old"}},
-                "messages": [{"id": "finished", "thread": "T05", "state": "answered", "text": "request",
+                "messages": [{"principal": "unknown", "id": "finished", "thread": "T05", "state": "answered", "text": "request",
                               "answer": "retained report é🙂", "subtitle": "Existing finished summary"}], "permissions": []}
         self.path.write_text(json.dumps(seed), encoding="utf-8")
         (self.data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
@@ -239,6 +239,8 @@ class Persistence(BoardCase):
     def test_message_history_is_absent_from_compact_cache(self):
         from test_board_db import fixture_state
         self.store.state = fixture_state()
+        for message in self.store.state["messages"]:
+            message["principal"] = "unknown"
         full = json.dumps(self.store.state)
         self.store.flush()
         cache = self.path.read_text(encoding="utf-8")
@@ -249,7 +251,7 @@ class Persistence(BoardCase):
     def test_database_commit_survives_death_before_cache_write(self):
         self.store.save_and_push()
         before = self.disk_state()
-        self.store.state["messages"].append(dict(id="new", thread="T", state="queued", text="durable"))
+        self.store.state["messages"].append(dict(principal="user", id="new", thread="T", state="queued", text="durable"))
         with patch.object(self.store, "_place", side_effect=RuntimeError("power loss")):
             with self.assertRaises(RuntimeError):
                 self.store.flush()

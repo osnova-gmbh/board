@@ -32,7 +32,7 @@ class Reconnect(unittest.TestCase):
         self.thread = {"id": self.tid, "cloud": True, "engine": "codex", "cloudProvider": "codex",
                        "cloudSid": "remote", "cloudModel": "saved-model", "cloudPick": "saved-model",
                        "cloudEnv": "saved-env", "cloudSessionEnv": "saved-env", "cwd": str(self.folder), "run": "idle"}
-        self.msg = {"id": "m1", "thread": self.tid, "state": "queued", "text": "work"}
+        self.msg = {"principal": "user", "id": "m1", "thread": self.tid, "state": "queued", "text": "work"}
         store.state["threads"], store.state["messages"] = {self.tid: self.thread}, [self.msg]
         self.cfg = {"codex": "unused", "cwd": str(self.folder), "session": "remote", "model": "saved-model",
                     "environment": "saved-env", "text": "work", "stop_file": str(self.folder / "stop"),

@@ -1,5 +1,5 @@
 """The user's own relay (board/relay.py): a message from the user's assistant session, signed with the board's relay key,
-reaches the board as the user's words, labelled and logged. A thread's agent, the orchestrator's run, a caller the board
+reaches the board as a supervisor, labelled and logged. A thread's agent, the orchestrator's run, a caller the board
 can't look up, a bad, old, altered or used signature, and a caller without one never become the user through it.
 Run:  python -I tests\\test_relay.py
 """
@@ -164,12 +164,7 @@ class TheSignature(unittest.TestCase):
 
 
 class WhatTheUserSeesAndTheOtherRoutes(Base):
-    def test_the_page_shows_a_relayed_message_as_the_users_through_their_assistant(self):
-        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
-        self.assertIn("m.relay?`you, through your assistant session (${esc(m.relay)})`", js)
-        # and only after an agent's message is told apart: an agent's message never shows as "you"
-        self.assertLess(js.index('"an agent (not you)"'), js.index("you, through your assistant session"))
-
+    # Chat and Screens attribution is exercised in tests/browser/test_senders.py.
     def test_a_relayed_follow_ups_call_may_change_an_existing_digest_like_the_users(self):
         digest = {"found": "f", "recommends": "r", "costs": "c", "actions": [{"id": "1", "title": "t", "goal": "g",
                                                                              "after": "", "size": "small", "choice": "yes"}]}
@@ -181,7 +176,7 @@ class WhatTheUserSeesAndTheOtherRoutes(Base):
         code, out = post("/api/threads/follow-ups", {"thread": "T5", **again}, agent="", relay_via=VIA)
         self.assertEqual(code, 200, out)
         self.assertEqual(self.t["followups"]["found"], "changed")
-        self.assertEqual(self.t["followups"]["by"], "user")
+        self.assertEqual(self.t["followups"]["by"], "supervisor:" + VIA)
 
 
 class WhoMayRelay(Base):
@@ -252,11 +247,11 @@ class WhoMayRelay(Base):
                 self.assertEqual(post("/api/threads/hold", {"thread": "T5", "why": "x"}, agent=None, relay_via=VIA)[0], 403)
         self.assertNotIn("hold", self.t)
 
-    def test_a_relay_signature_on_the_pages_own_request_changes_nothing(self):
+    def test_relay_identity_takes_precedence_over_a_cookie(self):
         code, _ = post("/api/threads/hold", {"thread": "T5", "why": "x"}, agent="", signed=True, relay_via=VIA)
         self.assertEqual(code, 200)
-        self.assertEqual(self.t["hold"]["by"], "user")      # the page's own: no relay is read
-        self.assertFalse(self.decisions("relayed"))
+        self.assertEqual(self.t["hold"]["by"], "supervisor:" + VIA)
+        self.assertEqual(self.decisions("relayed")[0]["via"], VIA)
 
     def test_the_relay_opens_only_the_routes_open_to_programs(self):
         for path in ("/api/status", "/api/perm/answer", "/api/policy/rules", "/api/settings", "/api/upload?x=1"):
@@ -281,7 +276,7 @@ class WhatARelayedMessageIs(Base):
     def send(self, text="Fix the findings, then merge.", thread_id="T5", **kw):
         return post("/api/send", {"thread": thread_id, "text": text, **kw}, agent="", relay_via=VIA)
 
-    def test_it_is_the_users_words_marked_as_relayed(self):
+    def test_it_is_the_supervisors_message(self):
         code, out = self.send()
         self.assertEqual(code, 200, out)
         m = store.state["messages"][-1]
@@ -289,30 +284,31 @@ class WhatARelayedMessageIs(Base):
         self.assertEqual(m["relay"], VIA)
         self.assertNotIn("from_agent", m)
         self.assertNotIn("from_thread", m)
-        self.assertTrue(grants._mine(m))
+        self.assertEqual(m["principal"], "supervisor:" + VIA)
+        self.assertFalse(grants._mine(m))
 
-    def test_it_gives_the_go_ahead_of_the_steps_it_names(self):
+    def test_it_never_gives_the_go_ahead_of_the_steps_it_names(self):
         with mock.patch("board.useronly.go_ahead_classes", return_value=[self.CLASS]):
             self.assertEqual(self.send("Yes, do it.")[0], 200)
-        self.assertIn(self.CLASS, self.t["goAheads"]["user"])
-        self.assertEqual(store.state["messages"][-1]["classes"], [self.CLASS])
+        self.assertNotIn(self.CLASS, self.t.get("goAheads", {}).get("user", {}))
+        self.assertNotIn("classes", store.state["messages"][-1])
 
     def test_it_is_logged_with_who_relayed_it(self):
         self.send()
         [entry] = self.decisions("relayed")
-        self.assertEqual((entry["thread"], entry["via"], entry["source"]), ("T5", VIA, "user"))
+        self.assertEqual((entry["thread"], entry["via"], entry["source"]), ("T5", VIA, "supervisor:" + VIA))
         self.assertEqual(entry["message"], "/api/send")
 
-    def test_its_card_goes_like_a_message_typed_on_the_page(self):
+    def test_it_does_not_answer_the_users_card(self):
         self.t["options"], self.t["needs"] = [{"label": "ok", "text": "ok"}], "which one?"
         self.send("The second one.")
-        self.assertEqual((self.t["options"], self.t["needs"], self.t["status"]), ([], "", "working"))
+        self.assertEqual(self.t["needs"], "which one?")
 
-    def test_the_agent_reads_it_as_the_users_words_relayed(self):
+    def test_the_agent_reads_it_as_supervisor(self):
         self.send()
         text = runs.opening("T5", store.state["messages"][-1])
-        self.assertIn("The user wrote to you", text)
-        self.assertIn(f"their own assistant session ({VIA})", text)
+        self.assertNotIn("The user wrote to you", text)
+        self.assertIn(f"Supervisor ({VIA})", text)
         self.assertIn("Fix the findings, then merge.", text)
         self.assertNotIn("sent from the board", text)
 
@@ -324,14 +320,14 @@ class WhatARelayedMessageIs(Base):
         self.assertNotIn("from_agent", m)
         self.assertNotIn("not the user's", m["text"])
         said = intake.run_text(m)
-        self.assertIn("relayed by their assistant session", said)
+        self.assertIn(f"Supervisor ({VIA})", said)
         self.assertIn("Dispatch it.", said)
         self.assertTrue(intake.source_of(m).startswith(intake.RELAYED))
-        self.assertTrue(intake.plan_from_user(m))
+        self.assertFalse(intake.plan_from_user(m))
 
-    def test_a_stop_order_by_it_is_the_users(self):
+    def test_a_stop_order_names_the_supervisor(self):
         self.assertEqual(self.send("stop now", stop_order=True)[0], 200)
-        self.assertEqual(self.t["hold"]["by"], "user")
+        self.assertEqual(self.t["hold"]["by"], "supervisor:" + VIA)
 
     def test_what_only_the_pages_click_does_stays_the_pages(self):
         for text in ("Allowed for this thread from now on: git push", "Board settings: mode acceptEdits",
@@ -355,7 +351,7 @@ class WhatARelayedMessageIs(Base):
         self.assertNotIn("relay", m)
         self.assertTrue(m.get("from_agent"))
 
-    def test_a_new_thread_made_through_it_is_the_users(self):
+    def test_a_new_thread_made_through_it_is_the_supervisors(self):
         made = {}
 
         def new(title, goal, cwd, first, where, msg_flags=None, **kw):
@@ -365,8 +361,8 @@ class WhatARelayedMessageIs(Base):
             code, out = post("/api/threads/new", {"title": "x", "first_message": "do it", "cwd": str(TMP), "size": "small"},
                              agent="", relay_via=VIA)
         self.assertEqual(code, 200, out)
-        self.assertEqual(made["msg_flags"], {"relay": VIA})
-        self.assertEqual(made["start_by"], "user")
+        self.assertEqual(made["msg_flags"], {"relay": VIA, "principal": "supervisor:" + VIA})
+        self.assertEqual(made["start_by"], "supervisor:" + VIA)
         self.assertFalse(self.decisions("thread-proposed"))
 
 
