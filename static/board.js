@@ -278,18 +278,21 @@
   function fileApply(el,hit){ el.dataset.fok=hit?"1":"0"; if(!hit) return;
     el.classList.add("flink"); if(el.tagName!=="A"){ el.setAttribute("role","link"); el.tabIndex=0; }
     el.title="open "+hit.rel+(hit.line?" at line "+hit.line:"")+(hit.where&&hit.where!=="the thread's folder"?" ("+hit.where+")":""); }
-  async function fileScan(){ fileTimer=null; if(fileAsking) return;
+  function fileHydrate(root=document){
     const want=new Map();
-    document.querySelectorAll("[data-fpath]:not([data-fok])").forEach(el=>{ const tid=fileTid(el), k=tid+"|"+el.dataset.fpath, kn=fileKnown.get(k);
+    (root||document).querySelectorAll("[data-fpath]:not([data-fok])").forEach(el=>{ const tid=fileTid(el), k=tid+"|"+el.dataset.fpath, kn=fileKnown.get(k);
       if(kn&&(kn.hit||Date.now()-kn.at<60000)) return fileApply(el,kn.hit);
       if(!want.has(tid)) want.set(tid,new Set()); want.get(tid).add(el.dataset.fpath); });
-    if(!want.size) return;
+    return want; }
+  async function fileScan(){ fileTimer=null;
+    const want=fileHydrate(document);
+    if(!want.size||fileAsking) return;
     fileAsking=true;
     try{ for(const [tid,ps] of want){ const paths=[...ps].slice(0,200);
         let j; try{ j=await post("/api/files/check",{thread:tid,paths}); }catch(e){ j={found:{}}; }   // an older board: no links
         paths.forEach(p=>fileKnown.set(tid+"|"+p,{at:Date.now(),hit:(j.found||{})[p]||null})); } }
     finally{ fileAsking=false; }
-    fileSoon(); }
+    if(fileHydrate(document).size) fileSoon(); }
   const fileSoon=()=>{ if(!fileTimer) fileTimer=setTimeout(fileScan,60); };
   if(typeof MutationObserver!=="undefined") new MutationObserver(fileSoon).observe(document.documentElement,{childList:true,subtree:true});
   // the reader: markdown drawn (headings, lists, quotes, tables, code), any other text as numbered lines with the named
@@ -321,7 +324,8 @@
       para.push(l); i++; }
     flush(); return out.join(""); }
   function fileLines(text,line){ return `<div class="fv-text">${String(text).split(/\r?\n/).map((l,k)=>`<div class="fv-l${k+1===line?" fv-hit":""}" data-n="${k+1}"><span class="fv-n">${k+1}</span><span class="fv-t">${esc(l)||" "}</span></div>`).join("")}</div>`; }
-  let fileOpen=null, fileBacking=null; const fileBackDone=[];
+  let fileOpen=null, fileBacking=false, fileBackTimer=null, fileSeq=0; const fileBackDone=[];
+  function fileBackFinish(){ clearTimeout(fileBackTimer); fileBackTimer=null; fileBacking=false; fileBackDone.splice(0).forEach(f=>f()); }
   function fileDlg(){ let d=$("fv"); if(d) return d;
     d=document.createElement("dialog"); d.id="fv"; d.className="fv"; d.setAttribute("aria-labelledby","fv-h");
     d.innerHTML=`<div class="fv-head"><button class="fv-btn fv-x" id="fv-x" aria-label="back" title="back to where you were">‹ back</button><div class="fv-tl"><strong id="fv-h"></strong><span class="fv-where" id="fv-where"></span></div><button class="fv-btn fv-mode" id="fv-mode" hidden></button></div><div class="fv-body" id="fv-body" tabindex="0"></div>`;
@@ -330,7 +334,7 @@
     $("fv-x").addEventListener("click",()=>fileClose());
     $("fv-mode").addEventListener("click",()=>{ if(fileOpen){ fileOpen.raw=!fileOpen.raw; fileDraw(); } });
     // the phone's back closes the reader; the back the reader itself took on ✕ is only waited for (fileBacking)
-    window.addEventListener("popstate",()=>{ if(fileBacking){ fileBacking=null; fileBackDone.splice(0).forEach(f=>f()); return; }
+    window.addEventListener("popstate",()=>{ if(fileBacking){ fileBackFinish(); return; }
       if(fileOpen&&!(history.state&&history.state.fv)) fileClose(true); });
     return d; }
   function fileDraw(){ const f=fileOpen, d=fileDlg(), body=$("fv-body"), j=f.j;
@@ -341,18 +345,23 @@
     body.scrollTop=0; const hit=body.querySelector(".fv-hit"); if(hit) hit.scrollIntoView({block:"center"});
   }
   async function fileShow(tid,path,from){
+    const seq=++fileSeq;
     let j; try{ const r=await fetchWithin("/api/file?thread="+encodeURIComponent(tid)+"&path="+encodeURIComponent(path),{cache:"no-store"},30000);
       j=await r.json().catch(()=>({})); if(!r.ok) throw new Error(j.error||"couldn't open it"); }
-    catch(e){ status(e.message,true); return; }
+    catch(e){ if(seq===fileSeq) status(e.message,true); return; }
+    if(seq!==fileSeq) return;
     if(fileBacking) await new Promise(ok=>{ fileBackDone.push(ok); setTimeout(ok,600); });   // the last close's back first
+    if(seq!==fileSeq) return;
     const d=fileDlg(), again=!!fileOpen; d.dataset.tid=tid;
-    fileOpen={j, raw:j.kind==="markdown"&&!!j.line, from:again?fileOpen.from:from};
+    const fromPath=again?fileOpen.fromPath:(from&&from.dataset?from.dataset.fpath:"");
+    fileOpen={j, raw:j.kind==="markdown"&&!!j.line, from:again?fileOpen.from:from, tid:again?fileOpen.tid:tid, fromPath};
     if(!again){ try{ history.pushState({...(history.state||{}),fv:1},""); }catch(e){} }
     fileDraw(); }
-  function fileClose(popped){ const d=$("fv"); if(!fileOpen) return; const from=fileOpen.from; fileOpen=null;
+  function fileClose(popped){ ++fileSeq; const d=$("fv"); if(!fileOpen) return; const {from,tid,fromPath}=fileOpen; fileOpen=null;
     if(d&&d.open) d.close();
-    if(!popped&&history.state&&history.state.fv){ try{ fileBacking=true; history.back(); setTimeout(()=>{ fileBacking=null; },600); }catch(e){ fileBacking=null; } }
-    if(from&&from.isConnected) try{ from.focus({preventScroll:true}); }catch(e){} }
+    if(!popped&&history.state&&history.state.fv){ try{ fileBacking=true; clearTimeout(fileBackTimer); fileBackTimer=setTimeout(fileBackFinish,600); history.back(); }catch(e){ fileBackFinish(); } }
+    const target=from&&from.isConnected?from:(fromPath&&[...document.querySelectorAll('[data-fpath][data-fok="1"]')].find(el=>el.dataset.fpath===fromPath&&fileTid(el)===tid));
+    if(target) try{ target.focus({preventScroll:true}); }catch(e){} }
   const fileHit=e=>{ const el=e.target.closest&&e.target.closest('[data-fpath][data-fok="1"]'); if(!el) return;
     e.preventDefault(); e.stopPropagation(); fileShow(fileTid(el),el.dataset.fpath,el); };
   document.addEventListener("click",fileHit,true);
@@ -872,9 +881,14 @@
     // a thread switch or loading older messages always redraws at once; the old thread's scroll offset never carries over
     const force=sw||convGrow, scrolling=!force&&Date.now()-userScrollAt<1200;
     if(scrolling && !convTimer) convTimer=setTimeout(()=>{ convTimer=null; renderPanel(); },1300);
-    if(!force&&(ctx||selInConv()||scrolling)){ convPending=true; }
+    if(!sw&&pressed){ convPending=true; }
+    else if(!force&&(ctx||selInConv()||scrolling)){ convPending=true; }
     else if(!force&&newHtml===convDrawn && conv.childElementCount){ convPending=false; }
-    else { convPending=false; const prevTop=conv.scrollTop, h0=conv.scrollHeight; conv.innerHTML=newHtml; convDrawn=newHtml;
+    else { convPending=false; const prevTop=conv.scrollTop, h0=conv.scrollHeight;
+      const af=document.activeElement, focusPath=af&&conv.contains(af)&&af.matches&&af.matches('[data-fpath]')?af.dataset.fpath:null;
+      conv.innerHTML=newHtml; convDrawn=newHtml;
+      fileHydrate(conv);
+      if(focusPath){ const next=[...conv.querySelectorAll('[data-fpath][data-fok="1"]')].find(el=>el.dataset.fpath===focusPath); if(next) try{ next.focus({preventScroll:true}); }catch(e){} }
       convSel=t.id;
       if(readingChat) conv.scrollTop=prevTop+(convGrow?conv.scrollHeight-h0:0);
       else toLatest();
@@ -1554,7 +1568,7 @@
 
   // right-click on selected text (or a whole message) -> new orchestrator thread from it
   let editing=null;
-  let ctx=null, convPending=false, convDrawn="", convTimer=null, userScrollAt=0;
+  let ctx=null, convPending=false, convDrawn="", convTimer=null, userScrollAt=0, pressed=false, heldEvs=[], heldTimer=null;
   // the chat shows the last PAGE messages; scrolling to the top loads PAGE more. convSel: the thread the chat shows now
   const PAGE=20; let convSel=null, convFirst=null, convMore=false, convGrow=false, readingChat=false, chatTop=0;
   $("conv").addEventListener("scroll",()=>{
@@ -2047,6 +2061,7 @@
       else { el=document.createElement("section"); el.dataset.key=w.key; el.innerHTML=`<div class="scr-c"></div>`; }
       if(el.className!==w.cls) el.className=w.cls;
       const c=el.firstElementChild; if(c._h!==w.html){ c.innerHTML=w.html; c._h=w.html; scrKeepPlace(c); }
+      fileHydrate(c);
       if(feed.children[i]!==el) feed.insertBefore(el,feed.children[i]||null); });
     have.forEach(el=>el.remove());
     if(scrFresh&&scrPin&&!S.threads[scrPin]) return;   // the create response can arrive before its SSE update
@@ -2142,14 +2157,15 @@
   // click still sees the board it was pressed on), or after 3 s when the release never reaches the page
   // updates carry only what changed (board/payload.py), so none may be dropped: every update that came in while the
   // button was down lands, in order, after the click
-  let pressed=false, heldEvs=[], heldTimer=null;
   function holdWhilePressed(ev,land){ if(!pressed) return land(ev); heldEvs.push(ev);
     if(!heldTimer) heldTimer=setTimeout(()=>{ pressed=false; letGo(land); },3000); }
-  function letGo(land){ clearTimeout(heldTimer); heldTimer=null; const evs=heldEvs; heldEvs=[]; evs.forEach(ev=>land(ev)); }
+  function letGo(land){ clearTimeout(heldTimer); heldTimer=null; const evs=heldEvs; heldEvs=[]; evs.forEach(ev=>land(ev));
+    if(convPending&&!ctx&&!selInConv()) renderPanel(); }
   function pressGuard(land){
-    document.addEventListener("pointerdown",()=>{ pressed=true; },true);
-    const up=()=>{ if(!pressed) return; pressed=false; setTimeout(()=>{ if(!pressed) letGo(land); },0); };   // after the click
-    ["pointerup","pointercancel"].forEach(x=>document.addEventListener(x,up,true)); window.addEventListener("blur",up); }
+    document.addEventListener("pointerdown",()=>{ pressed=true; clearTimeout(heldTimer); heldTimer=setTimeout(()=>{ pressed=false; letGo(land); },3000); },true);
+    const up=e=>{ if(!pressed) return; pressed=false; setTimeout(()=>{ if(!pressed) letGo(land); },e&&e.pointerType==="touch"?50:0); };   // after the click
+    ["pointerup","pointercancel"].forEach(x=>document.addEventListener(x,up,true)); window.addEventListener("blur",up);
+    document.addEventListener("click",()=>{ if(!pressed&&(heldEvs.length||convPending)) setTimeout(()=>{ if(!pressed) letGo(land); },0); },true); }
 
   // a live update (board/payload.py, Feed) applied to the page's state: the whole page state ({full:true}), or only
   // what changed: threads set or gone, messages and permissions set (by id) and, when entries went or moved, their order
