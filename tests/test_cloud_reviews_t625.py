@@ -1,4 +1,5 @@
 """Independent reviews use native cloud placement and retain read-only execution."""
+import json
 import os
 import shutil
 import subprocess
@@ -51,12 +52,15 @@ def test_visual_order(own, expected):
         assert reviews.review_candidates(own, skip=['antigravity'], visual=True) == [e for e in expected if e != 'antigravity']
 
 
-def test_gemini_review_args():
+def test_gemini_review_args(tmp_path):
     assert engines.caps('antigravity').review
+    subprocess.run(['git', *config.GIT_SAFE, 'init', '-q', str(tmp_path)], check=True)
     with patch.object(config, 'agy_command', return_value='agy'), patch.object(antigravity, 'gate', return_value='/tmp/hook'):
-        argv = antigravity.ENGINE.review_args('R', {'cwd': '/tmp', 'mode': 'default'}, 'run')
+        argv = antigravity.ENGINE.review_args('R', {'cwd': str(tmp_path), 'mode': 'default'}, 'run')
     assert argv[argv.index('--mode') + 1] == 'plan'
-    assert '--settings' not in argv
+    assert '--settings' in argv
+    settings = json.loads(argv[argv.index('--settings') + 1])
+    assert settings == {'permissions': {'allow': [], 'deny': []}, 'trustedWorkspaces': [str(tmp_path)]}
 
 
 @pytest.mark.parametrize('path,ui', [('static/board.js', True), ('tests/browser/test_ui.py', True),
