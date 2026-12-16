@@ -2095,7 +2095,6 @@ def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_p
         browser.close()
 
 
-
 @pytest.mark.parametrize("width", [1440, 390])
 def test_screens_table_order_actions_and_errors(tmp_path, width):
     threads = {"ORCH": dict(id="ORCH", title="Orchestrator", kind="orch", status="need", driver="board", run="idle")}
@@ -2170,4 +2169,57 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
         page.locator('[data-f="done"]').click()
         expect(rows).to_have_count(3)
         assert set(order()) == {"ORCH", "T4", "T5"}
+        browser.close()
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, height):
+    OUT.mkdir(parents=True, exist_ok=True)
+    stamp = "2026-12-16T15:00:00Z"
+    tid = "T10"
+    state = {
+        "threads": {
+            "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "run": "idle", "updated": stamp},
+            tid: {"id": tid, "title": "Panel cleanup check", "status": "need", "driver": "board", "run": "idle",
+                  "updated": stamp, "needs": "Confirm the fix?",
+                  "options": [{"label": "Ship it", "text": "Ship it", "rec": True}]},
+        },
+        "messages": [
+            {"id": "m1", "thread": tid, "at": "2026-12-16T14:50:00Z", "answeredAt": "2026-12-16T14:51:00Z",
+             "state": "answered", "text": "Fix the panel layout", "answer": "Applied first pass.\nDONE: First pass\nLEFT: Verify\nNEEDS YOU: none\nGOAL REACHED: no",
+             "title": "First pass", "subtitle": "Ready", "summary": "Applied first pass."},
+            {"id": "m2", "thread": tid, "at": "2026-12-16T14:52:00Z", "answeredAt": "2026-12-16T14:53:00Z",
+             "state": "answered", "by_orch": True, "decider": "engine", "orch_kind": "continue", "ref": "dec999",
+             "text": "Decision: INTERNAL KITCHEN PROMPT MUST NOT APPEAR IN PANEL",
+             "orch_reason": "Failed Ubuntu checks remain actionable.",
+             "answer": "Cleaned internal noise.\nDONE: Cleaned noise\nLEFT: Confirm\nNEEDS YOU: Confirm the fix?\nGOAL REACHED: no",
+             "title": "Panel Ready", "subtitle": "Confirm the fix?", "summary": "Cleaned internal noise."},
+            {"id": "m3", "thread": tid, "at": "2026-12-16T14:54:00Z", "answeredAt": "2026-12-16T14:54:00Z",
+             "state": "answered", "review": "quality", "by_orch": True, "orch_kind": "review",
+             "text": "Independent quality review (14:54)", "answer": "VERDICT: pass"},
+        ],
+        "permissions": [],
+    }
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": height})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto(f"/#{tid}")
+        expect(page.locator("#conv")).to_contain_text("Fix the panel layout")
+        expect(page.locator("#conv")).to_contain_text("Cleaned internal noise.")
+        expect(page.locator("#conv")).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
+        expect(page.locator("#conv")).not_to_contain_text("decision engine")
+        expect(page.locator("#conv")).not_to_contain_text("Independent quality review (14:54)")
+        page.screenshot(path=str(OUT / f"kitchen-hidden-chat-{width}.png"))
+
+        page.locator("#panel-view").click()
+        expect(page.locator("#screens")).to_contain_text("Panel Ready")
+        earlier = page.locator(f'details[data-full="scr-hist:{tid}"]').first
+        earlier.locator("summary").click()
+        hist = page.locator(f'[data-history="{tid}"]').first
+        expect(hist).to_contain_text("Fix the panel layout")
+        expect(hist).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
+        expect(hist).not_to_contain_text("decision engine")
+        page.screenshot(path=str(OUT / f"kitchen-hidden-screens-{width}.png"))
         browser.close()

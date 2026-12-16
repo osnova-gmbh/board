@@ -372,6 +372,22 @@ def get_guard(tid_or_path: str | pathlib.Path) -> dict[str, Any] | None:
     return record if isinstance(record, dict) and record else None
 
 
+def collected_receipt(tid: str, message: str) -> dict[str, Any] | None:
+    """Safely read an archived collected tombstone matching tid and message, or None."""
+    if not message:
+        return None
+    marker = collected(guard(tid), message)
+    if not marker.is_file() or _linked(marker) or _linked(marker.parent):
+        return None
+    try:
+        record = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("thread") != tid or str(record.get("message") or "") != message:
+        return None
+    return record
+
+
 def reason(tid: str, thread: dict[str, Any], message: str = "") -> str:
     """Under store.lock in Board; no subprocess or network I/O. Include pre-upgrade failures."""
     from . import cloud
