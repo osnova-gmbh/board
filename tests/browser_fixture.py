@@ -234,6 +234,12 @@ def _browser(launch_args, profile):
                     browser.wait(timeout=5)
         except Exception as cleanup:
             failures.append(cleanup)
+        finally:
+            if job and browser and browser.returncode is not None:
+                try:
+                    browser._handle.Close()  # a retained failure traceback must not retain the launch handle
+                except Exception as cleanup:
+                    failures.append(cleanup)
         if failures:
             if primary:
                 failures.insert(0, primary)

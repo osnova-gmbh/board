@@ -31,7 +31,13 @@ def args(browser, profile):
 def observed_cleanup():
     """Keep real process handles across termination; PID absence alone could mean reuse."""
     original = browser_fixture._WindowsBrowserJob.stop
+    original_start = browser_fixture._WindowsBrowserJob.start
     counts = []
+    launched = []
+
+    def start(job, browser):
+        launched.append(browser)
+        original_start(job, browser)
 
     def stop(job, profile, *args, **kwargs):
         assert (profile / "Local State").is_file(), "browser must create a real on-disk profile"
@@ -46,9 +52,11 @@ def observed_cleanup():
             for handle in handles:
                 job.api.CloseHandle(handle)
 
-    with mock.patch.object(browser_fixture._WindowsBrowserJob, "stop", stop):
+    with (mock.patch.object(browser_fixture._WindowsBrowserJob, "start", start),
+          mock.patch.object(browser_fixture._WindowsBrowserJob, "stop", stop)):
         yield counts
     assert counts and all(count > 1 for count in counts), "exercise actual browser child processes"
+    assert all(browser.returncode is not None and browser._handle.closed for browser in launched)
 
 
 def test_repeated_success_releases_profile_and_processes(browser):
