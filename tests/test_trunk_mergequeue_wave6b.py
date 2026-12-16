@@ -42,12 +42,32 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
         e = expr.strip()
         if e.startswith("${{") and e.endswith("}}"):
             e = e[3:-2].strip()
-        if "||" in e:
-            return any(eval_bool(part) for part in e.split("||"))
-        if "&&" in e:
-            return all(eval_bool(part) for part in e.split("&&"))
+        if e.startswith("(") and e.endswith(")"):
+            return eval_bool(e[1:-1])
+        # Split top-level || / && outside parentheses so expressions like `always() && (a || b)` parse accurately.
+        for op, fn in (("||", any), ("&&", all)):
+            depth = 0
+            parts = []
+            start = 0
+            i = 0
+            while i < len(e):
+                ch = e[i]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                elif depth == 0 and e[i:i + 2] == op:
+                    parts.append(e[start:i])
+                    start = i + 2
+                    i += 1
+                i += 1
+            if parts:
+                parts.append(e[start:])
+                return fn(eval_bool(part) for part in parts)
         if e.startswith("!"):
             return not eval_bool(e[1:])
+        if e == "always()":
+            return True
         if e == "github.event_name == 'pull_request'":
             return event_name == "pull_request"
         if e == "github.event_name != 'pull_request'":
@@ -67,23 +87,11 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
     if eval_bool(ui_if):
         statuses.append("ui-gate")
 
-    tests_job = jobs["tests"]
-    if "strategy" in tests_job:
-        os_raw = tests_job["strategy"]["matrix"]["os"]
-        if isinstance(os_raw, list):
-            os_list = os_raw
-        else:
-            os_expr = str(os_raw).strip()
-            assert os_expr.startswith("${{") and os_expr.endswith("}}")
-            inner = os_expr[3:-2].strip()
-            cond_part, fallback_part = inner.split("||", 1)
-            true_cond, true_val = cond_part.rsplit("&&", 1)
-            chosen_json = true_val.strip() if eval_bool(true_cond) else fallback_part.strip()
-            assert chosen_json.startswith("fromJSON('") and chosen_json.endswith("')")
-            os_list = json.loads(chosen_json[len("fromJSON('"):-len("')")])
-        statuses.extend(f"tests ({runner})" for runner in os_list)
-    else:
-        statuses.append(str(tests_job.get("name") or "tests"))
+    for gate_key in ("tests-ubuntu", "tests-windows"):
+        gate_job = jobs[gate_key]
+        gate_if = gate_job.get("if")
+        if gate_if is None or eval_bool(str(gate_if)):
+            statuses.append(str(gate_job.get("name") or gate_key))
     return {"triggered": True, "cancel_in_progress": cancel_in_progress, "statuses": statuses}
 
 
@@ -129,13 +137,62 @@ class Queue(unittest.TestCase):
         self.assertIn("pull_request", triggers)
         self.assertIn("merge_group", triggers)
 
-        tests_job = doc["jobs"]["tests"]
-        self.assertEqual(tests_job["runs-on"], "${{ matrix.os }}")
-        self.assertNotIn("name", tests_job)
-        tests_cmd = "\n".join(str(step.get("run", "")) for step in tests_job["steps"])
-        self.assertIn("pytest-xdist", tests_cmd)
-        self.assertIn("-n auto", tests_cmd)
-        self.assertIn("--dist loadfile", tests_cmd)
+        for shard_key, gate_key, runner, expected_shards, expected_name in (
+            ("tests-ubuntu-shard", "tests-ubuntu", "ubuntu-latest", [1, 2], "tests (ubuntu-latest)"),
+            ("tests-windows-shard", "tests-windows", "windows-latest", [1, 2, 3, 4], "tests (windows-latest)"),
+        ):
+            shard_job = doc["jobs"][shard_key]
+            self.assertEqual(shard_job["runs-on"], runner)
+            self.assertNotIn("needs", shard_job)
+            self.assertEqual(shard_job["strategy"]["matrix"]["shard"], expected_shards)
+            self.assertFalse(shard_job["strategy"]["fail-fast"])
+            shard_cmd = "\n".join(str(step.get("run", "")) for step in shard_job["steps"])
+            self.assertIn("scripts/test_shard.py", shard_cmd)
+            self.assertIn("--run", shard_cmd)
+            self.assertIn("pytest-xdist", shard_cmd)
+            self.assertIn("-n auto", shard_cmd)
+            self.assertIn("--dist loadfile", shard_cmd)
+            self.assertIn("--no-loadscope-reorder", shard_cmd)
+
+            gate_job = doc["jobs"][gate_key]
+            self.assertEqual(gate_job.get("name"), expected_name)
+            self.assertEqual(gate_job.get("needs"), shard_key)
+            self.assertIn("always()", str(gate_job.get("if")))
+            gate_step = gate_job["steps"][0]
+            self.assertEqual(gate_step.get("if"), f"needs.{shard_key}.result != 'success'")
+            self.assertEqual(gate_step.get("run"), "exit 1")
+
+        # Real shard script partitions every non-browser test file disjointly in LPT order for both 2-way and 4-way shards.
+        import subprocess
+        expected_files = sorted(
+            p.relative_to(ROOT).as_posix()
+            for p in (ROOT / "tests").rglob("*.py")
+            if not any(part in {"browser", "fixtures", "__pycache__"} for part in p.relative_to(ROOT / "tests").parts[:-1])
+            and (p.name.startswith("test_") or p.name.endswith("_test.py"))
+        )
+        for total, expected_heads in (
+            (2, ["tests/test_restart_keeps_timers.py", "tests/test_followups_http.py"]),
+            (4, ["tests/test_restart_keeps_timers.py", "tests/test_followups_http.py",
+                 "tests/test_status_and_routing.py", "tests/test_decision_engine.py"]),
+        ):
+            shards = []
+            for idx in range(1, total + 1):
+                proc = subprocess.run(
+                    [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), "--shard", str(idx), "--total", str(total)],
+                    cwd=ROOT, check=True, capture_output=True, text=True,
+                )
+                files = [line for line in proc.stdout.splitlines() if line.strip()]
+                self.assertTrue(files)
+                shards.append(files)
+            all_from_shards = [f for bucket in shards for f in bucket]
+            self.assertEqual(len(all_from_shards), len(set(all_from_shards)))
+            self.assertEqual(sorted(all_from_shards), expected_files)
+            self.assertEqual([bucket[0] for bucket in shards], expected_heads)
+        bad = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "scripts/test_shard.py"), "--shard", "3", "--total", "2"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertNotEqual(bad.returncode, 0)
 
         trunk_cfg = yaml.safe_load((ROOT / ".trunk/trunk.yaml").read_text(encoding="utf-8"))
         required_statuses = trunk_cfg["merge"]["required_statuses"]
@@ -190,6 +247,7 @@ class Queue(unittest.TestCase):
         self.assertIn("pytest-xdist", win_cmd)
         self.assertIn("-n auto", win_cmd)
         self.assertIn("--dist loadfile", win_cmd)
+        self.assertIn("--no-loadscope-reorder", win_cmd)
         self.assertIn("--ignore=tests/browser", win_cmd)
 
     def test_configuration(self):
