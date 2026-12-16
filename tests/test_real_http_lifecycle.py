@@ -142,6 +142,28 @@ class Lifecycle(BoardCase):
         super().setUp()
         self.start_server()
 
+    def test_answer_notification_does_not_block_other_http_reads_during_save(self):
+        self.store.state["threads"]["ORCH"] = {"id": "ORCH", "driver": "board", "status": "need"}
+        answer = dict(thread="T", id="reply", principal="user", text="Use the local file", state="queued", notifyOrch=True)
+        self.store.state["messages"].append(answer)
+        self.store.flush()
+        updates = self.payload.feed.subscribe(self.store.state)
+        self.addCleanup(self.payload.feed.unsubscribe, updates)
+        updates.get(timeout=2)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with self.store._disk:
+                notification = pool.submit(self.web.resume_answers)
+                # ORCH has published the answer and must wait for the real snapshot writer.
+                change = json.loads(updates.get(timeout=3))
+                self.assertEqual(change["threads"]["set"]["ORCH"]["answeredElsewhere"][0]["text"], answer["text"])
+                state = pool.submit(self.api, "state").result(timeout=3)
+                self.assertEqual(state["threads"]["T"]["status"], "done")
+                self.assertFalse(notification.done())
+            notification.result(timeout=3)
+        saved = self.store.load()
+        self.assertNotIn("notifyOrch", saved["messages"][-1])
+        self.assertEqual(len(saved["threads"]["ORCH"]["answeredElsewhere"]), 1)
+
     def test_cookie_and_page(self):
         # Both entry points issue a cookie and point directly at the signed-in page.
         root, _ = self.request("/", auth=False, expected=303)
