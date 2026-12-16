@@ -34,3 +34,9 @@ the board: http://127.0.0.1:53375
 PASSED
 tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[1440-900] made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:53871
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:59401
+PASSED
+
+================= 7 passed, 25 deselected in 200.81s (0:03:20) =================

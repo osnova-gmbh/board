@@ -1,0 +1,9198 @@
+{
+  "revision": "d15c05c22419d95a6c772923770f5bdccf9361ae",
+  "url": "http://127.0.0.1:53871",
+  "browser": "156.0.8078.79",
+  "data": "/tmp/pytest-of-agent/pytest-5/test_theme_surfaces_and_persis0",
+  "settings": {
+    "ci_watch": false
+  },
+  "policy": "strict",
+  "screenshots": [
+    {
+      "path": "theme-light-1440-main.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "theme-light-1440-batches.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "batches"
+    },
+    {
+      "path": "theme-light-1440-snooze.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "snooze"
+    },
+    {
+      "path": "theme-light-1440-permission-chat.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "permission-chat"
+    },
+    {
+      "path": "theme-light-1440-file-reader.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "file-reader"
+    },
+    {
+      "path": "theme-light-1440-screens.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "screens"
+    },
+    {
+      "path": "theme-light-1440-menu.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "menu"
+    },
+    {
+      "path": "theme-light-1440-settings-runs.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-runs"
+    },
+    {
+      "path": "theme-light-1440-settings-reviews.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-reviews"
+    },
+    {
+      "path": "theme-light-1440-settings-limits.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-limits"
+    },
+    {
+      "path": "theme-light-1440-settings-decisions.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-decisions"
+    },
+    {
+      "path": "theme-light-1440-new-thread.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "new-thread"
+    },
+    {
+      "path": "theme-light-1440-stats.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats"
+    },
+    {
+      "path": "theme-light-1440-stats-chart.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats-chart"
+    },
+    {
+      "path": "theme-dark-1440-main.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "main"
+    },
+    {
+      "path": "theme-dark-1440-batches.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "batches"
+    },
+    {
+      "path": "theme-dark-1440-snooze.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "snooze"
+    },
+    {
+      "path": "theme-dark-1440-permission-chat.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "permission-chat"
+    },
+    {
+      "path": "theme-dark-1440-file-reader.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "file-reader"
+    },
+    {
+      "path": "theme-dark-1440-screens.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "screens"
+    },
+    {
+      "path": "theme-dark-1440-menu.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "menu"
+    },
+    {
+      "path": "theme-dark-1440-settings-runs.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-runs"
+    },
+    {
+      "path": "theme-dark-1440-settings-reviews.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-reviews"
+    },
+    {
+      "path": "theme-dark-1440-settings-limits.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-limits"
+    },
+    {
+      "path": "theme-dark-1440-settings-decisions.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "settings-decisions"
+    },
+    {
+      "path": "theme-dark-1440-new-thread.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "new-thread"
+    },
+    {
+      "path": "theme-dark-1440-stats.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats"
+    },
+    {
+      "path": "theme-dark-1440-stats-chart.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "stats-chart"
+    }
+  ],
+  "contrasts": [
+    {
+      "selector": "light: muted on paper",
+      "ratio": 6.523
+    },
+    {
+      "selector": "light: muted on table",
+      "ratio": 6.086
+    },
+    {
+      "selector": "light: muted on btn",
+      "ratio": 5.809
+    },
+    {
+      "selector": "light: head on paper",
+      "ratio": 6.442
+    },
+    {
+      "selector": "light: head on table",
+      "ratio": 6.01
+    },
+    {
+      "selector": "light: head on btn",
+      "ratio": 5.737
+    },
+    {
+      "selector": "dark: muted on paper",
+      "ratio": 9.798
+    },
+    {
+      "selector": "dark: muted on table",
+      "ratio": 10.054
+    },
+    {
+      "selector": "dark: muted on btn",
+      "ratio": 7.355
+    },
+    {
+      "selector": "dark: head on paper",
+      "ratio": 11.144
+    },
+    {
+      "selector": "dark: head on table",
+      "ratio": 11.436
+    },
+    {
+      "selector": "dark: head on btn",
+      "ratio": 8.365
+    },
+    {
+      "selector": "tab",
+      "text": "needs you38",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab",
+      "text": "working0",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "tab",
+      "text": "waiting8",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "tab",
+      "text": "done500",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "tab",
+      "text": "all546",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "row-id",
+      "text": "ORCH",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 7.984
+    },
+    {
+      "selector": "row-name",
+      "text": "orchestrator",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 13.177
+    },
+    {
+      "selector": "pill working",
+      "text": "working",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 7.525
+    },
+    {
+      "selector": "number",
+      "text": "summarizing\u2026",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 7.525
+    },
+    {
+      "selector": "number",
+      "text": "32 s ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        29,
+        43,
+        34
+      ],
+      "ratio": 7.525
+    },
+    {
+      "selector": "row-id",
+      "text": "t546",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        48,
+        66,
+        52
+      ],
+      "ratio": 9.579
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 546 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        48,
+        66,
+        52
+      ],
+      "ratio": 9.579
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        48,
+        66,
+        52
+      ],
+      "ratio": 5.47
+    },
+    {
+      "selector": "number",
+      "text": "1 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        48,
+        66,
+        52
+      ],
+      "ratio": 5.47
+    },
+    {
+      "selector": "row-id",
+      "text": "t501",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "quality review of t1 \u2014 reconcile invoice totals after partial refunds",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t502",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "quality review of t1 \u2014 reconcile invoice totals after partial refunds",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t503",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "review customer export permissions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "waiting for your answer on the step below",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you wants to read report.csv",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t504",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 504 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t505",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 505 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t507",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 507 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "8 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t509",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 509 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t510",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 510 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t512",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 512 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t513",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 513 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t514",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 514 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t515",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 515 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t517",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 517 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t518",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 518 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t519",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 519 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t520",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 520 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t522",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 522 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t523",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 523 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t524",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 524 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t525",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 525 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t527",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 527 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t528",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 528 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t529",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 529 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t530",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 530 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t532",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 532 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t533",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 533 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t534",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 534 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t535",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 535 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t537",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 537 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t538",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 538 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t539",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 539 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-wait clamp",
+      "text": "you which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t540",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 540 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "complete \u00b7 accept",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t541",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 541 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t542",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 542 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t543",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 543 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t544",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 544 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "row-id",
+      "text": "t545",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "row-name",
+      "text": "validate migration 545 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "pill need",
+      "text": "needs you",
+      "ink": [
+        236,
+        157,
+        124
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 7.49
+    },
+    {
+      "selector": "row-now clamp",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "number",
+      "text": "9 h ago",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "accept-done",
+      "text": "accept (8)",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        224,
+        133,
+        95
+      ],
+      "ratio": 7.231
+    },
+    {
+      "selector": "accept-done",
+      "text": "accept (8)",
+      "ink": [
+        9,
+        11,
+        9
+      ],
+      "bg": [
+        236,
+        157,
+        124
+      ],
+      "ratio": 9.103
+    },
+    {
+      "selector": "batch-topic",
+      "text": "evening review",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        39.97992,
+        50.34006,
+        43.210004999999995
+      ],
+      "ratio": 11.795
+    },
+    {
+      "selector": "batch-prog",
+      "text": "0 of 2 done \u00b7 2 needs you",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        39.97992,
+        50.34006,
+        43.210004999999995
+      ],
+      "ratio": 6.735
+    },
+    {
+      "selector": "md-code",
+      "text": "print('ready for review')",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "perm",
+      "text": "wants to read report.csv\nreport.csv\nallow\nalways allow reading here\n\u2026 ",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 8.966
+    },
+    {
+      "selector": "",
+      "text": "report.csv",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        41,
+        30,
+        23
+      ],
+      "ratio": 14.487
+    },
+    {
+      "selector": "msg",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "fv-x",
+      "text": "\u2039 back",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "fv-where",
+      "text": "the thread's folder \u00b7 12/16/2026, 4:34:05 AM",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "fv-mode",
+      "text": "as text",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "fv-md",
+      "text": "Export review\n\nReady for review.\n\nprint('verified')",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "md-code",
+      "text": "print('verified')",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "scr-name",
+      "text": "every thread",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 546 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-name",
+      "text": "Review customer export permissions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "wants to read report.csv",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "quality review of T1 \u2014 Reconcile invoice totals after partial refunds",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "quality review of T1 \u2014 Reconcile invoice totals after partial refunds",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 504 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 505 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 507 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 509 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 510 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 512 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 513 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 514 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 515 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 517 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 518 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 519 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 520 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 522 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 523 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 524 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 525 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 527 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 528 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 529 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 530 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 532 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 533 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 534 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 535 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 537 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 538 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 539 against the archived customer reports including",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Which reporting period should we publish?",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 540 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 541 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 542 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 543 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 544 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-name",
+      "text": "Validate migration 545 against the archived customer reports",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "scr-sub",
+      "text": "Verified the export",
+      "ink": [
+        240,
+        179,
+        149
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.618
+    },
+    {
+      "selector": "scr-b primary",
+      "text": "continue",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "scr-b",
+      "text": "where did you stop?",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "tab-runs",
+      "text": "runs",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-reviews",
+      "text": "reviews",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-limits",
+      "text": "limits & safety",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-decisions",
+      "text": "decisions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "setting-agents",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-default_where",
+      "text": "cloud\nthis pc",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-orch_where",
+      "text": "this pc\ncloud",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-local_runs_max",
+      "text": "16",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-antigravity_cloud_project",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-self_update.mode",
+      "text": "off\nmanual \u2014 Update & Restart\nauto with canary",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-merge_queue.default",
+      "text": "direct\ntrunk\nauto",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-models.small",
+      "text": "claude-sonnet-5-5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-models.medium",
+      "text": "claude-sonnet-5-5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-models.large",
+      "text": "claude-opus-5-5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-models.hierarchical",
+      "text": "claude-opus-5-5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-codex_model_small",
+      "text": "gpt-6.1-sol",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-codex_model_large",
+      "text": "gpt-6.3-astra",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-antigravity_model",
+      "text": "gemini-4-neon",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-antigravity_model_large",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-pi_model",
+      "text": "openrouter/deepseek/deepseek-v4.1-flash",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "settings-save",
+      "text": "save settings",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-runs",
+      "text": "runs",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-reviews",
+      "text": "reviews",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-limits",
+      "text": "limits & safety",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-decisions",
+      "text": "decisions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "setting-review_routing.mode",
+      "text": "auto\nmatrix",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "codex\nclaude\nantigravity\npi",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-vision_order",
+      "text": "antigravity \u2192 claude \u2192 codex",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "settings-save",
+      "text": "save settings",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-runs",
+      "text": "runs",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-reviews",
+      "text": "reviews",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-limits",
+      "text": "limits & safety",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-decisions",
+      "text": "decisions",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "measured tokens, estimated spend & subscription engines",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "subscription \u00b7 no enforced usd tracking \u00b7 1500/1500 runs measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 8.725
+    },
+    {
+      "selector": "",
+      "text": "subscription \u00b7 no enforced usd tracking \u00b7 0/0 runs measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 8.725
+    },
+    {
+      "selector": "",
+      "text": "subscription \u00b7 no enforced usd tracking \u00b7 0/0 runs measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 8.725
+    },
+    {
+      "selector": "",
+      "text": "enforced paid usage \u00b7 0/0 runs measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 8.725
+    },
+    {
+      "selector": "setting-continuity.cost_caps_usd.pi.per_thread",
+      "text": "5",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-continuity.cost_caps_usd.pi.per_day",
+      "text": "20",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "never touch paths",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "settings-save",
+      "text": "save settings",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "tab-runs",
+      "text": "runs",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-reviews",
+      "text": "reviews",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-limits",
+      "text": "limits & safety",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "tab-decisions",
+      "text": "decisions",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "decisions-preset",
+      "text": "restrict everything\nask you on merges, pushes, and external actions; n",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "",
+      "text": "ask you on merges, pushes, and external actions; no auto-accept.",
+      "ink": [
+        24.359999999999992,
+        29.879999999999992,
+        25.71999999999999
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 9.157
+    },
+    {
+      "selector": "decisions-preset",
+      "text": "approve for me\nroutine work and verified prs proceed autonomously; you",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "routine work and verified prs proceed autonomously; you confirm major ",
+      "ink": [
+        209.99999999999997,
+        210.04999999999998,
+        204.2
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 11.293
+    },
+    {
+      "selector": "decisions-preset",
+      "text": "yolo / turbo\nmaximum autonomy: auto-approve routine actions and enable",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "",
+      "text": "maximum autonomy: auto-approve routine actions and enable guarded auto",
+      "ink": [
+        209.99999999999997,
+        210.04999999999998,
+        204.2
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 11.293
+    },
+    {
+      "selector": "setting-auto_accept_complete",
+      "text": "on",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-auto_accept_complete_after_minutes",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-events.levels.now.delay_s",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-events.levels.soon.delay_s",
+      "text": "600",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "setting-events.levels.digest.delay_s",
+      "text": "3600",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        23,
+        29,
+        24
+      ],
+      "ratio": 15.28
+    },
+    {
+      "selector": "settings-save",
+      "text": "save settings",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "nt-msg",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "folder",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "nt-cwd",
+      "text": "/tmp/pytest-of-agent/pytest-5/theme-work-14400",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "runs on\nthe board's default (the cloud, unless the work needs this pc)",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "nt-runs",
+      "text": "the board's default (the cloud, unless the work needs this pc)\nthis pc",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "other repositories in the cloud (owner/name, comma-separated)",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "nt-repos",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Compare with \nPrevious period",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "2026-12-09 04:34 \u2013 2026-12-16 04:34 UTC",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "Cost per clean merged PR\n\u2014\nNot measured",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Cost per clean merged PR\n\u2014\nNot measured",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "\u2014",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "",
+      "text": "Not measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "First-pass green\n\u2014\nNot measured",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "First-pass green\n\u2014\nNot measured",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "\u2014",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "",
+      "text": "Not measured",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "Decisions per thread\n2 /thread\n+1 /thread vs previous",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Decisions per thread\n2 /thread\n+1 /thread vs previous",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "2 /thread",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "",
+      "text": "+1 /thread vs previous",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "Rework share\n0%\n0 pp vs previous",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "Rework share\n0%\n0 pp vs previous",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "0%",
+      "ink": [
+        155,
+        201,
+        172
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "",
+      "text": "0 pp vs previous",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "",
+      "text": "Leading quality \u00b7 9 measures",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "Delivery \u00b7 6 measures",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "Time-based cycle & velocity",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "Tokens & generation",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "How the numbers are counted",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "Filter work",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 17.606
+    },
+    {
+      "selector": "dash-f",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "dash-f",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "dash-f",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "dash-f",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "dash-f",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "dash-f",
+      "text": "",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "dash-chip",
+      "text": "24 hours",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "dash-chip",
+      "text": "7 days",
+      "ink": [
+        13,
+        15,
+        13
+      ],
+      "bg": [
+        155,
+        201,
+        172
+      ],
+      "ratio": 10.395
+    },
+    {
+      "selector": "st-label",
+      "text": "threads per day",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "71.4",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "3 per hour \u00b7 500 threads worked on in the last 7 days",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "your decisions per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "2.1",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "6.2 per hour \u00b7 62.8 per hour of agent work \u00b7 1047 in the last 7 days",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "turns per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "2",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "agent runs per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "tokens per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "8k",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "new input and output, cache reads left out",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "complexity",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "1.0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "mostly small \u00b7 estimated for 500 of 500, the orchestrator's size for 0",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "pull requests merged",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "0 opened \u00b7 as the threads' answers name them",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "reviews",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "none",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "moved to another engine",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-val",
+      "text": "0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "st-sub",
+      "text": "no account ran out",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "st-label",
+      "text": "why a decision reached you (last 7 days)",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 9.798
+    },
+    {
+      "selector": "dash-chip",
+      "text": "record as baseline",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        34,
+        44,
+        36
+      ],
+      "ratio": 12.879
+    },
+    {
+      "selector": "dash-note",
+      "text": "7 days: $0.00 spent (work $0.00, reviews $0.00, orchestrator $0.00, de",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "st-label",
+      "text": "by model and effort of the work (a thread counts under what most of it",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "st-label",
+      "text": "agent runs: 1000 in 500 threads, 2 per thread",
+      "ink": [
+        181,
+        187,
+        175
+      ],
+      "bg": [
+        9,
+        11,
+        9
+      ],
+      "ratio": 10.054
+    },
+    {
+      "selector": "",
+      "text": "agent",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "",
+      "text": "runs",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "",
+      "text": "threads",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "",
+      "text": "runs per thread",
+      "ink": [
+        189,
+        201,
+        178
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 11.144
+    },
+    {
+      "selector": "",
+      "text": "codex",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "1000",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "500",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    },
+    {
+      "selector": "",
+      "text": "2.0",
+      "ink": [
+        243,
+        242,
+        236
+      ],
+      "bg": [
+        13,
+        15,
+        13
+      ],
+      "ratio": 17.157
+    }
+  ],
+  "video": "theme-videos/page@12367cd4e94608ab65f97ad9d4ee3a20.webm",
+  "errors": []
+}
