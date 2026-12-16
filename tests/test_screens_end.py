@@ -22,14 +22,14 @@ HELPERS = "\n".join([
     "  scrList=[{tid:'ORCH'},{tid:'T1'},{tid:'T2'},{tid:'T3'}], scrFresh=false, scrPin=null, convSel=null, scrScrollAt=0;",
     "const render=()=>{}, renderPanel=()=>{}, renderTable=()=>{}, markSel=()=>{}, scrActions=()=>{}, scrAlign=()=>{}, scrWatch=()=>{};",
     "function scrRender(){ $('screens').hidden=view!=='screens'; }",
-    func("scrIndex"), func("scrFollow"), func("scrGo"), func("setView"),
+    "const scrReadAt=new WeakMap();", func("scrTop"), func("scrIndex"), func("scrFollow"), func("scrGo"), func("setView"),
 ])
 
 PAGE_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <link rel="stylesheet" href="%s"></head><body style="width:390px;margin:0"><aside class="panel">
 <section class="screens" id="screens"><div class="scr-feed" id="scr-feed" tabindex="0">
-<section class="scr"><div class="scr-c">orchestrator</div></section><section class="scr"><div class="scr-c">T1</div></section>
-<section class="scr"><div class="scr-c">T2</div></section><section class="scr"><div class="scr-c">T3</div></section>
+<section class="scr"><div class="scr-c"><div class="scr-scroll"></div>orchestrator</div></section><section class="scr"><div class="scr-c"><div class="scr-scroll"></div>T1</div></section>
+<section class="scr"><div class="scr-c"><div class="scr-scroll"></div>T2</div></section><section class="scr"><div class="scr-c"><div class="scr-scroll"></div>T3</div></section>
 </div></section>
 <div class="panel-foot"><textarea id="msg"></textarea></div></aside><script>
 %s

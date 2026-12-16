@@ -5,7 +5,7 @@ Connections live for one operation so Windows never needs to replace an open dat
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -104,6 +104,49 @@ def export_json(store: BoardStore, target: Path) -> None:
 
 
 
+class _SnapshotReplaced(Exception):
+    """A full import replaced the incremental writer's baseline."""
+
+
+class SnapshotRows(list):
+    """Detached list with a stable Phase 1 key per position, including duplicate ids.
+
+    Track dirty positions against one generation without retaining old snapshots.
+    Rebuild keys on structural edits or when a concurrent writer won the race.
+    """
+
+    def __init__(self, rows, prior=None, dirty=None):
+        super().__init__(rows)
+        self.token = object()
+        self.base = getattr(prior, "token", None)
+        self.dirty = dirty
+        self.keys: list[tuple[str, int]] = []
+        self.counts: dict[str, int] = {}
+
+    @staticmethod
+    def identity(item):
+        return str(item["id"]) if item.get("id") is not None else canonical(item)
+
+    def prepare(self, prior):
+        if (prior is not None and self.base is prior.token and len(self) >= len(prior)
+                and all(i >= len(prior) or self.identity(self[i]) == prior.keys[i][0] for i in self.dirty)):
+            if len(self) == len(prior):
+                self.keys, self.counts = prior.keys, prior.counts
+                return self.dirty, ()
+            self.keys, self.counts = prior.keys.copy(), prior.counts.copy()
+            positions = self.dirty
+        else:
+            positions = range(len(self))
+            self.keys, self.counts = [], {}
+        for i in range(len(self.keys), len(self)):
+            identity = self.identity(self[i])
+            occurrence = self.counts.get(identity, 0)
+            self.counts[identity] = occurrence + 1
+            self.keys.append((identity, occurrence))
+        removed = set(prior.keys) - set(self.keys) if prior is not None and positions is not self.dirty else ()
+        return positions, removed
+
+
 class SqliteBoardStore:
     """All SQL, connection setup and migrations stay inside this adapter.
 
@@ -196,75 +239,123 @@ class SqliteBoardStore:
             state = {k.removeprefix("state:"): json.loads(v) for k, v in con.execute("SELECT key, value_json FROM kv WHERE key LIKE 'state:%'")}
             if "threads" in keys:
                 state["threads"] = {k: json.loads(v) for k, v in con.execute("SELECT id, body_json FROM threads")}
-            for table in ("messages", "permissions"):
-                if table in keys:
-                    state[table] = [json.loads(v) for (v,) in con.execute(f"SELECT body_json FROM {table} ORDER BY seq")]  # noqa: S608 -- fixed table names
-            view = con.execute("SELECT value_json FROM kv WHERE key=?", ("@message_views",)).fetchone()
-            if view is not None and "messages" in keys:
-                projection = json.loads(view[0])
-                bodies = {rid: json.loads(body) for rid, body in con.execute("SELECT id, body_json FROM messages")}
-                state["messages"] = [
-                    {**message_content(bodies[rid]), **projection["metadata"][rid]}
-                    for rid in projection["order"]]
+            if "permissions" in keys:
+                state["permissions"] = [json.loads(v) for (v,) in con.execute("SELECT body_json FROM permissions ORDER BY seq")]
+            if "messages" in keys:
+                bodies = {rid: (seq, json.loads(body)) for rid, seq, body in con.execute("SELECT id, seq, body_json FROM messages")}
+                # Phase 1 stored one projection for the entire history. New writes
+                # only need overrides for finished rows that moved or changed view.
+                legacy = con.execute("SELECT value_json FROM kv WHERE key='@message_views'").fetchone()
+                if legacy:
+                    projection = json.loads(legacy[0])
+                    for seq, rid in enumerate(projection["order"]):
+                        bodies[rid] = seq, {**message_content(bodies[rid][1]), **projection["metadata"][rid]}
+                for key, value in con.execute("SELECT key, value_json FROM kv WHERE key GLOB '@view:*'"):
+                    rid = key.removeprefix("@view:")
+                    seq, metadata = json.loads(value)
+                    bodies[rid] = seq, {**message_content(bodies[rid][1]), **metadata}
+                state["messages"] = [item for _, item in sorted(bodies.values(), key=lambda row: row[0])]
             return state
 
     def write_state(self, state: dict[str, Any]) -> None:
-        # Serialization is outside the write transaction; unchanged history is never updated.
-        threads = {k: canonical(v) for k, v in state.get("threads", {}).items()}
-        lists = {table: [canonical(v) for v in state.get(table, [])] for table in ("messages", "permissions")}
-        values = {"state:" + k: canonical(v) for k, v in state.items() if k not in ("threads", "messages", "permissions")}
-        values["@snapshot"] = canonical(list(state))
-        message_order = []
-        message_metadata = {}
+        self._write(state, None)
+
+    def write_changes(self, state: dict[str, Any], previous: dict[str, Any] | None, writer: str) -> None:
+        """For the single Board writer only. Unmodified rows share identity with the last committed snapshot."""
+        try:
+            self._write(state, previous, writer)
+        except _SnapshotReplaced:
+            self._write(state, None, writer)
+
+    def _write(self, state, previous, writer=None):
+        old = previous or {}
+        threads = state.get("threads", {})
+        before = old.get("threads", {})
+        changed = {k: canonical(v) for k, v in threads.items() if v is not before.get(k)}
+        values = {"state:" + k: canonical(v) for k, v in state.items()
+                  if k not in ("threads", "messages", "permissions") and (k not in old or v is not old[k])}
+        if previous is None or list(state) != list(old):
+            values["@snapshot"] = canonical(list(state))
+        if writer and previous is None:
+            values["@writer"] = canonical(writer)
+        obsolete = {"state:" + k for k in old.keys() - state.keys()}
+        updates = []
+        removed: list[tuple[str, str]] = []
+        for table in ("messages", "permissions"):
+            rows = state.get(table, [])
+            prior = old.get(table, [])
+            if rows is prior and threads.keys() == before.keys():
+                continue
+            if not isinstance(rows, SnapshotRows) or (previous is None and rows.keys):
+                rows = SnapshotRows(rows)
+            if not isinstance(prior, SnapshotRows):
+                prior = SnapshotRows(prior)
+                prior.prepare(None)
+            deleted: Iterable[tuple[str, int]]
+            if rows is prior:
+                positions, deleted = range(len(rows)), ()
+            else:
+                positions, deleted = rows.prepare(prior)
+                if threads.keys() != before.keys():
+                    positions = range(len(rows))
+
+            def row_id(key, table=table):
+                return str(uuid.uuid5(uuid.NAMESPACE_URL, canonical([table, *key])))
+
+            for seq in positions:
+                item = rows[seq]
+                tid = item.get("thread")
+                if seq < len(prior) and prior[seq] is item and (tid in threads) == (tid in before):
+                    continue
+                updates.append((table, row_id(rows.keys[seq]), seq, item, tid if tid in threads else None, canonical(item)))
+            removed.extend((table, row_id(key)) for key in deleted)
         with self._transaction() as con:
-            for tid, body in threads.items():
+            if previous is not None and con.execute("SELECT value_json FROM kv WHERE key='@writer'").fetchone() != (canonical(writer),):
+                raise _SnapshotReplaced
+            if previous is None:
+                # Imports and cold starts reconcile against arbitrary existing data.
+                keep = {(table, rid) for table, rid, *_ in updates}
+                for table in ("messages", "permissions"):
+                    removed.extend((table, rid) for rid, in con.execute(f"SELECT id FROM {table}")  # noqa: S608
+                                   if (table, rid) not in keep)
+                before = dict.fromkeys(tid for tid, in con.execute("SELECT id FROM threads"))
+            for tid, body in changed.items():
                 self._put_thread(con, tid, body)
-            for table, bodies in lists.items():
-                old = {rid: (seq, body, tid) for rid, seq, body, tid in
-                       con.execute(f"SELECT id, seq, body_json, thread_id FROM {table}")}  # noqa: S608 -- fixed table names
-                occurrences: dict[str, int] = {}
-                kept = set()
-                for seq, body in enumerate(bodies):
-                    item = json.loads(body)
-                    identity = str(item.get("id")) if item.get("id") is not None else body
-                    occurrence = occurrences.get(identity, 0)
-                    occurrences[identity] = occurrence + 1
-                    rid = str(uuid.uuid5(uuid.NAMESPACE_URL, canonical([table, identity, occurrence])))
-                    kept.add(rid)
-                    tid = item.get("thread") if item.get("thread") in threads else None
-                    if table == "messages":
-                        message_order.append(rid)
-                        message_metadata[rid] = {k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}
-                        if rid in old and message_finished(previous := json.loads(old[rid][1])):
-                            if canonical(message_content(previous)) != canonical(message_content(item)):
-                                fields = sorted(k for k in (previous.keys() | item.keys()) - MESSAGE_VIEW_FIELDS
-                                                if k not in previous or k not in item or canonical(previous[k]) != canonical(item[k]))
-                                raise FinishedMessageConflict(f"Finished message {item.get('id', rid)} cannot be changed: {', '.join(fields)}")
-                            continue  # order and presentation never rewrite a finished row
-                    if rid in old and old[rid] == (seq, body, tid):
-                        continue
-                    if table == "messages" and item.get("deliveryId"):
-                        self._delivery(con, item)
-                    con.execute(f"INSERT INTO {table} (id, thread_id, seq, state, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?) "  # noqa: S608 -- fixed table names
-                                "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, seq=excluded.seq, state=excluded.state, "
-                                "created_at=excluded.created_at, body_json=excluded.body_json",
-                                (rid, tid, seq, item.get("state"), utc_stamp(item.get("at")), body))
-                for rid in old.keys() - kept:
-                    con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))  # noqa: S608 -- fixed table names
-            for (tid,) in con.execute("SELECT id FROM threads").fetchall():
-                if tid not in threads:
-                    con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (tid,))
-                    con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (tid,))
-                    con.execute("DELETE FROM threads WHERE id=?", (tid,))
-            if "messages" in state:
-                values["@message_views"] = canonical({"order": message_order, "metadata": message_metadata})
+            for table, rid, seq, item, tid, body in updates:
+                row = con.execute(f"SELECT seq, body_json, thread_id FROM {table} WHERE id=?", (rid,)).fetchone()  # noqa: S608
+                if table == "messages" and row and message_finished(prior_item := json.loads(row[1])):
+                    if canonical(message_content(prior_item)) != canonical(message_content(item)):
+                        fields = sorted(k for k in (prior_item.keys() | item.keys()) - MESSAGE_VIEW_FIELDS
+                                        if k not in prior_item or k not in item or canonical(prior_item[k]) != canonical(item[k]))
+                        raise FinishedMessageConflict(f"Finished message {item.get('id', rid)} cannot be changed: {', '.join(fields)}")
+                    if row[:2] != (seq, body):
+                        values["@view:" + rid] = canonical([seq, {k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}])
+                    else:
+                        obsolete.add("@view:" + rid)
+                    continue
+                if row == (seq, body, tid):
+                    continue
+                if table == "messages" and item.get("deliveryId"):
+                    self._delivery(con, item)
+                con.execute(f"INSERT INTO {table} (id, thread_id, seq, state, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?) "  # noqa: S608
+                            "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, seq=excluded.seq, state=excluded.state, "
+                            "created_at=excluded.created_at, body_json=excluded.body_json",
+                            (rid, tid, seq, item.get("state"), utc_stamp(item.get("at")), body))
+            for table, rid in removed:
+                con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))  # noqa: S608
+                if table == "messages":
+                    obsolete.add("@view:" + rid)
+            for tid in before.keys() - threads.keys():
+                con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (tid,))
+                con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (tid,))
+                con.execute("DELETE FROM threads WHERE id=?", (tid,))
             for key, value in values.items():
                 con.execute("INSERT INTO kv (key, rev, updated_at, value_json) VALUES (?, 1, ?, ?) "
                             "ON CONFLICT(key) DO UPDATE SET rev=kv.rev+1, updated_at=excluded.updated_at, value_json=excluded.value_json "
                             "WHERE kv.value_json<>excluded.value_json", (key, utc_stamp(), value))
-            for (key,) in con.execute("SELECT key FROM kv").fetchall():
-                if key not in values:
-                    con.execute("DELETE FROM kv WHERE key=?", (key,))
+            if previous is None:
+                obsolete.update(k for k, in con.execute("SELECT key FROM kv") if k not in values)
+            con.executemany("DELETE FROM kv WHERE key=?", ((k,) for k in obsolete))
 
     def _put_thread(self, con: sqlite3.Connection, tid: str, body: str) -> None:
         item = json.loads(body)

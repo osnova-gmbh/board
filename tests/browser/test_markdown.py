@@ -198,7 +198,7 @@ def test_live_markdown(tmp_path, width):
             capture(page, [], f'markdown-table-{width}-{dark}.png', 'Markdown code and table')
             assert page.evaluate('window.markdownXss') is None
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            card.locator('[data-scr-open="T509"]').click()
+            page.locator('#panel-view').click()
         assert not errors
         context.close()
         browser.close()

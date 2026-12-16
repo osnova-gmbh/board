@@ -141,8 +141,10 @@ class UserQuestionStays(unittest.TestCase):
     def test_restart_continue_skips(self):
         t, _m = put()
         t["cutOff"] = "m1"
-        self.assertEqual(app.continue_cut_off(), ["T9"])      # it asks to continue ...
-        self.assertEqual(self.sent, [])                      # ... but enqueue drops it for the open question
+        self.assertEqual(app.continue_cut_off(), [])  # an answered message is no interrupted run
+        self.assertNotIn("cutOff", t)
+        self.assertEqual(self.sent, [])
+        self.assertTrue(status.asks_user("T9", t))
 
 
 if __name__ == "__main__":

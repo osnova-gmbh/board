@@ -272,6 +272,25 @@ class ThePrompt(unittest.TestCase):
             .replace("<full head sha>", SHA)
         self.assertEqual(cloudmerge.parse(line), [("o/r", 5, SHA)])
 
+    def test_request_uses_extended_gh_memo_budget(self):
+        store.state["threads"] = {"T9": {"id": "T9", "title": "x", "engine": "codex", "cloud": True, "cwd": str(BOARD)}}
+        observed = []
+
+        def fake_view(args, cwd):
+            memo = policy._GH_MEMO.get()
+            observed.append((memo is not None, (memo["deadline"] - time.monotonic()) if memo else 0.0))
+            return None
+
+        before = cloudmerge.VIEW
+        try:
+            cloudmerge.VIEW = fake_view
+            res = cloudmerge.request("T9", "osnova-gmbh/board", 12, SHA)
+        finally:
+            cloudmerge.VIEW = before
+        self.assertFalse(res["ok"])
+        self.assertTrue(observed and observed[0][0])
+        self.assertGreater(observed[0][1], 20.0)
+
 
 if __name__ == "__main__":
     unittest.main()

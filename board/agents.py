@@ -195,6 +195,45 @@ def tier_of(t):
 
 
 _SID: list[str] = []
+_OWNER_ACCESS_CACHE: dict[str, tuple[float, bool]] = {}
+_owner_access_lock = threading.Lock()
+OWNER_ACCESS_OK_TTL = 600.0
+OWNER_ACCESS_FAIL_TTL = 60.0
+_ACL_ACE = re.compile(r"([^\r\n:]+):((?:\([^()\r\n]+\))+)\s*$")
+_ACL_DENY = re.compile(r"\((?:N|DENY)\)", re.I)
+_ACL_MODIFY = re.compile(r"\((?:[^()]*,)?(?:F|M)(?:,[^()]*)?\)", re.I)
+_ACL_EFFECTIVE_GROUP = re.compile(
+    r"(?:^|[\s\\])(?:"
+    r"Authenticated Users|Authentifizierte Benutzer|S-1-5-11|"
+    r"Everyone|Jeder|S-1-1-0|"
+    r"Administrators|Administratoren|S-1-5-32-544"
+    r")$",
+    re.I,
+)
+
+
+def _acl_grants_access(acl: str, sid: str, username: str) -> bool:
+    """True when `icacls <folder>` output already grants this user effective modify/full access (directly or via
+    Authenticated Users, Everyone, or Administrators) without a matching deny ACE."""
+    granted = False
+    user_re = re.compile(rf"(?:^|[\s\\]){re.escape(username)}$", re.I) if username else None
+    for raw in (acl or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = _ACL_ACE.search(line)
+        if not m:
+            continue
+        principal, rights = m.group(1).strip(), m.group(2)
+        is_user = bool((sid and sid in principal) or (user_re and user_re.search(principal)))
+        is_group = bool(_ACL_EFFECTIVE_GROUP.search(principal))
+        if not (is_user or is_group):
+            continue
+        if _ACL_DENY.search(rights):
+            return False
+        if _ACL_MODIFY.search(rights):
+            granted = True
+    return granted
 
 
 def user_sid() -> str:
@@ -212,25 +251,38 @@ def user_sid() -> str:
     return _SID[0]
 
 
-def owner_access(folder: str) -> bool:
+def owner_access(folder: str, *, sid: str = "") -> bool:
     """Codex runs its commands as a sandbox user (windows.sandbox = "elevated"): a file it makes belongs to that user,
     and in a folder whose access list names only OWNER RIGHTS (Python's temporary folders, 11 Dec) the board's own
-    user can't even read it. Before a Codex run the folder gets this user's inheritable access when it has none of its
-    own; a folder that already names the user (the usual case) is left as it is. True when the user has it now."""
-    sid = user_sid()
+    user can't even read it. Before a Codex run the folder gets this user's inheritable access only when the current
+    user does not already have effective modify/full access (directly or via Authenticated Users / Administrators), and
+    checked folders are cached so launches never block on repeated icacls walks. True when the user has it now."""
+    sid = sid or user_sid()
     if not sid or not folder or not pathlib.Path(folder).is_dir():
         return True
+    key = os.path.normcase(os.path.abspath(folder))
+    now = time.monotonic()
+    with _owner_access_lock:
+        cached = _OWNER_ACCESS_CACHE.get(key)
+        if cached is not None and now < cached[0]:
+            return cached[1]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    ok = False
     try:
         acl = subprocess.run(["icacls", folder], capture_output=True, text=True, timeout=15, creationflags=flags).stdout
         name = os.environ.get("USERNAME", "")
-        if sid in acl or (name and re.search(rf"\\{re.escape(name)}:", acl, re.I)):
-            return True
-        r = subprocess.run(["icacls", folder, "/grant", f"*{sid}:(OI)(CI)(M)"], capture_output=True, text=True,
-                           timeout=30, creationflags=flags)
-        return r.returncode == 0
+        if _acl_grants_access(acl, sid, name):
+            ok = True
+        else:
+            r = subprocess.run(["icacls", folder, "/grant", f"*{sid}:(OI)(CI)(M)"], capture_output=True, text=True,
+                               timeout=30, creationflags=flags)
+            ok = r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        ok = False
+    ttl = OWNER_ACCESS_OK_TTL if ok else OWNER_ACCESS_FAIL_TTL
+    with _owner_access_lock:
+        _OWNER_ACCESS_CACHE[key] = (time.monotonic() + ttl, ok)
+    return ok
 
 
 WINDOWSAPPS = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WindowsApps"

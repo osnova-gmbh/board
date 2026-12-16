@@ -402,6 +402,8 @@ def _start_run(tid, msg):
             t.update(run="idle", status="need", needs=why, updated=store.now())
         store.save_and_push()
         return
+    if not t.get("cwd"):
+        return fail_start(tid, msg, "the thread has no working folder")
     if not local_worktree.prepare(tid, t, msg):
         return
     orch_cloud: tuple[bool, str] | None = None
@@ -532,7 +534,10 @@ def usage_limit(log):
     return textrules.usage_limit_at(tail)
 
 
-def pid_alive(pid):
+def pid_alive(pid, started=None):
+    """True while process `pid` is still running. When `started` (from peers.started) is given, a PID now held by a
+    different process (different start timestamp, e.g. Windows PID reuse) counts as gone."""
+    alive = False
     if sys.platform == "win32":                       # (sys.platform, not os.name: mypy then checks each branch on its own OS)
         # ask Windows directly (OpenProcess + exit code), not `tasklist`: on a busy PC tasklist sometimes fails, and one
         # failed check made the board think a working agent had died ("broke off"), then start a second, clashing run
@@ -540,31 +545,53 @@ def pid_alive(pid):
         k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
         h = k32.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
-            return ctypes.GetLastError() == 5  # type: ignore[attr-defined]  # access denied: it exists; anything else: it's gone
-        try:
-            code = ctypes.c_ulong()
-            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
-                return True                                   # can't tell: never declare a run dead on a failed check
-            return code.value == 259                          # STILL_ACTIVE
-        finally:
-            k32.CloseHandle(h)
-    try:
-        if os.waitpid(pid, os.WNOHANG)[0] == pid:   # our own child that exited: reap it (a zombie still answers kill 0)
-            return False
-    except ChildProcessError:
-        # A previous board's child can remain a zombie when PID 1 does not reap it.
-        if sys.platform == "linux":
+            alive = ctypes.GetLastError() == 5  # type: ignore[attr-defined]  # access denied: it exists; anything else: it's gone
+        else:
             try:
-                stat = pathlib.Path(f"/proc/{pid}/stat").read_bytes()
-                if stat.rpartition(b") ")[2].startswith(b"Z "):
-                    return False
+                code = ctypes.c_ulong()
+                if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    alive = True                                   # can't tell: never declare a run dead on a failed check
+                else:
+                    alive = code.value == 259                      # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(h)
+    else:
+        reaped = False
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:   # our own child that exited: reap it (a zombie still answers kill 0)
+                reaped = True
+        except ChildProcessError:
+            # A previous board's child can remain a zombie when PID 1 does not reap it.
+            if sys.platform == "linux":
+                try:
+                    stat = pathlib.Path(f"/proc/{pid}/stat").read_bytes()
+                    if stat.rpartition(b") ")[2].startswith(b"Z "):
+                        reaped = True
+                except OSError:
+                    pass
+        if not reaped:
+            try:
+                os.kill(pid, 0)
+                alive = True
             except OSError:
-                pass
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
+                alive = False
+    if not alive:
         return False
+    if started is not None:
+        actual = peers.started(int(pid))
+        if actual is not None and actual != started:
+            return False
+    return True
+
+
+def _pid_alive(pid, started=None):
+    """Call pid_alive with started when available, staying compatible with 1-arg test stubs."""
+    if started is not None:
+        try:
+            return bool(pid_alive(pid, started=started))
+        except TypeError:
+            pass
+    return bool(pid_alive(pid))
 
 
 ABANDONED: set[int] = set()     # runs the board closed whose process would not go away: their reading ends anyway
@@ -584,11 +611,17 @@ def _lines(data: bytes, pos: int):
         yield ln
 
 
-def tail(path, pid, start=0):
+def tail(path, pid, start=0, started=None):
     """Yield lines from the log while the agent runs, then the rest once it exits (or once the board gave up on it).
     From byte `start` on (a run re-attached after a restart goes on where the board before it stopped). Read as bytes:
     a text file's position can't be counted on, and each line says where it ends (Line.end)."""
-    with open(path, "rb") as f:
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        if not _pid_alive(pid, started):
+            return
+        raise
+    with f:
         f.seek(start)
         pos, buf, idle = start, b"", 0
         while True:
@@ -607,7 +640,7 @@ def tail(path, pid, start=0):
                 continue
             idle += 1
             # the agent counts as gone only when two checks a second apart agree
-            if idle % 10 == 0 and not pid_alive(pid) and (bool(time.sleep(1)) or not pid_alive(pid)):  # type: ignore[func-returns-value]
+            if idle % 10 == 0 and not _pid_alive(pid, started) and (bool(time.sleep(1)) or not _pid_alive(pid, started)):  # type: ignore[func-returns-value]
                 yield from _lines(buf + f.read(), pos)
                 return
             time.sleep(0.2)
@@ -1009,6 +1042,23 @@ def _size(path):
         return 0
 
 
+SANDBOX_HELP = ("Codex cannot start commands because the Windows app runtime provisioning service is unavailable. "
+                "Restart or repair the local Codex app and its sandbox service, then continue, or switch to cloud after pushing your changes.")
+
+
+def sandbox_failure(ev):
+    kind = ev.get("type")
+    error = ev.get("error")
+    if kind in ("item.completed", "item/completed"):
+        item = ev.get("item") or {}
+        if item.get("type") not in ("command_execution", "commandExecution") or item.get("status") != "failed":
+            return False
+        error = item.get("aggregated_output") or item.get("aggregatedOutput")
+    elif kind not in ("error", "turn.failed", "turn.completed"):
+        return False
+    return "app runtime provisioning service is unavailable" in str(error or ev.get("message")).lower()
+
+
 def _read_run(
     tid: str,
     msg: dict[str, Any],
@@ -1025,6 +1075,8 @@ def _read_run(
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     cloud_run = bool(store.state["threads"][tid].get("cloud"))
+    local_codex = not cloud_run and engines.engine_of(store.state["threads"][tid]) == engines.CODEX
+    sandbox_down = False
     cloud_driver = engines.get(engines.CLOUD)
     agy_sid = ""                                    # agy's conversation: its transcript says the model it ran on
     expected = skills_check.claude_plugins(str(msg.get("text") or "")) if engines.engine_of(store.state["threads"][tid]) == engines.CLAUDE else []
@@ -1076,7 +1128,17 @@ def _read_run(
             held = None
         store.save_soon()
 
-    for line in (tail(log_path, pid, start) if start else tail(log_path, pid)):
+    with store.lock:
+        _t_cur = store.state["threads"].get(tid) or {}
+        pid_started = _t_cur.get("pidStarted") if _t_cur.get("pid") == pid else None
+    if pid_started is not None:
+        try:
+            _stream = tail(log_path, pid, start, started=pid_started)
+        except TypeError:
+            _stream = tail(log_path, pid, start) if start else tail(log_path, pid)
+    else:
+        _stream = tail(log_path, pid, start) if start else tail(log_path, pid)
+    for line in _stream:
         end = getattr(line, "end", None)
         quiet = end is not None and end <= upto
         if behind and not quiet:
@@ -1090,6 +1152,8 @@ def _read_run(
         except ValueError:
             continue
         if isinstance(ev, dict):
+            if local_codex and sandbox_failure(ev):
+                sandbox_down = True
             if expected:
                 turn.see(ev)
             act.see(ev)
@@ -1338,6 +1402,9 @@ def _read_run(
             note = ("remote turn stopped." if msg.get("remoteCancelConfirmed") else
                     "stopped watching; the remote task may still be running.") if cloud_run else "stopped by you."
             msg["answer"] = msg.get("answer") or note
+        elif sandbox_down:
+            msg.update(state="failed", answer=SANDBOX_HELP)
+            t.pop("autoContinue", None)
         elif msg.get("ungated"):
             msg["state"], msg["answer"] = "failed", UNGATED_NOTE + ": it was not continued by itself."
         elif msg.get("stalled"):
@@ -1436,6 +1503,7 @@ def _read_run(
             t["options"] = (go_on + keep)[:4]
             t["done"] = t.get("done") or ""
             t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else \
+                SANDBOX_HELP if sandbox_down else \
                 UNGATED_NOTE + ": say if it may go on" if msg.get("ungated") else \
                 f"the run went silent for {msg['stalled']} min and the board closed it: continue it, or ask where it stood" \
                 if msg.get("stalled") else "the run broke off: continue it, or ask where it stood"
@@ -1489,32 +1557,33 @@ def _read_run(
             t["complete"] = False
         t.pop("parked", None)                # every finished run is judged fresh
         t.pop("handoff", None)               # (an item the orchestrator had: this run is its answer)
-        if current:
+        closed = t.get("status") == "done"
+        if current and not closed:
             if t.get("claimsDone") and delivery.pending(tid):
                 t.update(claimsDone=False, complete=False)
             status.show_need(tid, t, msg, check_latest=False)
-        moved = bool(not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
+        moved = bool(not closed and not unresolved and (msg.get("limit") or msg.get("account")) and continuity.failover(tid, t, msg, account or {
             "engine": eng, "kind": "limit", "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
             "until": limits.until(msg.get("limit"))}, available_cloud=cloud_ready))
-        if not moved and t.get("kind") == "review" and not t.get("reviewDone"):
+        if not closed and not moved and t.get("kind") == "review" and not t.get("reviewDone"):
             # a review that ended without a verdict because its engine failed starts again on another engine (Claude
             # first), whether or not continuity is on; the engine is out for reviews until its reset
             moved = reviews.engine_fallback(tid, t, msg, account or ({"engine": eng, "kind": "limit",
                     "when": "" if msg.get("limit") == "unknown time" else msg.get("limit") or "",
                     "until": limits.until(msg.get("limit"))} if msg.get("limit") else {}), eng,
                     available_cloud=cloud_ready)
-        if unresolved:
+        if unresolved and not closed:
             if not delivery.wait(tid, t, msg):
                 t["needs"] = cloudturns.WAIT
             t.pop("autoContinue", None)
             t.pop("limit", None)
         if msg.get("state") == "answered":
             continuity.clear(eng)            # the engine's account works: it is in again for every thread
-        if moved:
-            pass                             # it moved to the next engine of the user's order: the message starts there
+        if closed or moved:
+            pass                             # closed by the user while stopping, or moved to the next engine
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
-        elif (current and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
+        elif (current and not sandbox_down and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")
               and not msg.get("skillReceipts") and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"])):
             # a run that went silent or failed otherwise is nobody's question: the board continues it by itself after
             # a short wait (a few times in a row; after that the thread waits as before). A run that crashed has its
@@ -1546,7 +1615,7 @@ def _read_run(
         if t.get("kind") == "review" and not t.get("reviewDone") and not moved:
             rhand = (*reviews.review_handback(tid, t, msg), t.get("reviewKind") or msg.get("review") or "review", msg.get("answer") or "", msg.get("state") != "answered")
         # a parent waiting for its probe gets nothing else meanwhile; a probe or review still handing back doesn't either
-        route = (current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back
+        route = (not closed and current and tid != "ORCH" and msg.get("state") == "answered" and not hands_back
                  and not t.get("waitingProbe")
                  and not any(m["thread"] == tid and m["state"] == "queued" for m in store.state["messages"]))
         # a review thread that already handed back and answers again (asked more, or run again): what it found goes
@@ -1561,15 +1630,15 @@ def _read_run(
             t["needs"] = status.DECIDING_NOTE
         queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
-        if unresolved or t.get("limit") or not current:
-            nxt = None                       # at the limit it would end there too; beside the current run, that one's end starts it
+        if closed or unresolved or t.get("limit") or not current:
+            nxt = None                       # closed, at the limit, or beside the current run: don't start next
         if stop_held(t):
             nxt = None                       # held with stop: the user's queued messages wait for the hold to end
         # a run that broke off by itself (not the user's stop, no limit) is continued by the board, a few times with a
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
         if (current and msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
-                and tid != "ORCH" and not stop_held(t) and t.get("status") != "done"):
+                and (tid != "ORCH" or resume) and not stop_held(t) and t.get("status") != "done"):
             n = int(msg.get("autoRetry") or 0) + 1        # a board continue that broke off again counts on
             if n <= len(AUTO_BACKOFF):
                 retry = (AUTO_BACKOFF[n - 1], n)

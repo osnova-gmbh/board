@@ -1,6 +1,7 @@
 """Starting the board: the clean-ups at start, the background loops, re-attaching running agents, then serving."""
 import os
 import pathlib
+from functools import partial
 import re
 import socket
 import sys
@@ -9,7 +10,7 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 from typing import IO, Any
-from . import agents, ciwatch, cleanup, intake, config, continuity, decisions, grants, limits, orch, payload, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
+from . import agents, ciwatch, cleanup, cloudturns, holds, intake, config, continuity, decisions, grants, limits, orch, payload, permissions, quiet, relay, rounds, runs, selfupdate, startwhen, status, steps, store, summaries, textrules, threads, trunk_webhooks, waits, web
 
 
 class Server(ThreadingHTTPServer):
@@ -71,26 +72,38 @@ def claim(port: int, folder: pathlib.Path, waits: int) -> tuple[Server, IO[str]]
 CONTINUE = "The board was down while you were working, and your run ended there. Continue where you stopped."
 
 
+def _resume_ready(tid, t, cut):
+    """Called under the admission lock, including after any competing user action."""
+    if store.state["threads"].get(tid) is not t or t.get("cutOff") != cut:
+        return False
+    # The observer needs the marker to distinguish a dead watcher from a
+    # user stop, even if a newer instruction has queued behind the guard.
+    if cloudturns.reason(tid, t):
+        return False
+    last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
+    if (not last or last.get("id") != cut or last.get("state") != "stopped" or last.get("answer") != store.CUT_OFF_ANSWER
+            or t.get("status") == "done" or t.get("kind") == "probe" or t.get("driver") not in ("board", None)):
+        t.pop("cutOff", None)
+        return False
+    return not (tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("held")
+                or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid))
+
+
 def continue_cut_off() -> list[str]:
-    """At start: a run whose process ended while no board was there (the PC restarted, the board was stopped) goes on
-    by itself, once, with "continue where you stopped". A run the user stopped, one that failed, a probe, a thread that
-    is done, waits for the usage limit or runs elsewhere keeps its buttons instead. Returns the threads it continued."""
-    todo = []
+    """Retry temporary refusals each round. Consume the marker with the queued continuation."""
     with store.lock:
-        for tid, t in store.state["threads"].items():
-            cut = t.pop("cutOff", None)
-            if not cut or t.get("status") == "done" or t.get("kind") == "probe" or t.get("limit") \
-                    or t.get("driver") not in ("board", None) or tid in store.procs:
-                continue
-            last = next((m for m in reversed(store.state["messages"]) if m["thread"] == tid and m["state"] != "deleted"), None)
-            if not last or last.get("id") != cut:
-                continue                             # something newer is there (a queued message goes on by itself)
-            todo.append(tid)
-    for tid in todo:
-        store.log_decision({"thread": tid, "decision": "continue-after-restart", "source": "rule",
-                            "reason": "its run ended while the board was down: it goes on where it stopped"})
-        threads.enqueue(tid, CONTINUE, auto=True, resumed=True)
-    return todo
+        todo = [(tid, t, t["cutOff"]) for tid, t in store.state["threads"].items()
+                if t.get("cutOff") and _resume_ready(tid, t, t["cutOff"])]
+    continued = []
+    for tid, t, cut in todo:
+        msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True,
+                              eligible=partial(_resume_ready, tid, t, cut),
+                              on_admit=partial(t.pop, "cutOff", None))
+        if msg is not None:
+            continued.append(tid)
+            store.log_decision({"thread": tid, "decision": "continue-after-restart", "source": "rule",
+                                "reason": "its run ended while the board was down: it goes on where it stopped"})
+    return continued
 
 
 RESTART_NOTE = "the board restarted while the engine was deciding: pick the next step"
@@ -132,15 +145,44 @@ def redecide_cut_off() -> list[str]:
 
 
 def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None:
-    """Finish messages stranded by a crash unless their run is still live."""
+    """Finish messages stranded by a crash unless their run is still live, marking un-reattached interrupted runs
+    across all engines for safe auto-resume unless held/done/probe or blocked by an active remote turn."""
+    threads_map = state.get("threads") or {}
     for msg in state.get("messages") or []:
         if not isinstance(msg, dict) or msg.get("state") not in ("running", "intake"):
             continue
         tid = str(msg.get("thread") or "")
-        thread = state["threads"].get(tid) or {}
-        if thread.get("run") != "running" and tid not in reattached:
-            msg["state"] = "answered" if msg.get("answer") else "stopped"
-            msg.pop("live", None)
+        thread = threads_map.get(tid)
+        dead_running = isinstance(thread, dict) and thread.get("run") == "running" and tid not in reattached and store.gone(thread)
+        not_running = (not isinstance(thread, dict) or thread.get("run") != "running") and tid not in reattached
+        if not (not_running or dead_running):
+            continue
+        phase = msg.get("state")
+        if dead_running and isinstance(thread, dict):
+            thread["run"] = "idle"
+            if thread.get("status") == "working":
+                thread["status"] = "need"
+        msg.pop("live", None)
+        if msg.get("answer"):
+            msg["state"] = "answered"
+            continue
+        msg["state"] = "stopped"
+        if phase == "running" and msg.get("id") and isinstance(thread, dict) and thread.get("cwd"):
+            msg["answer"] = store.CUT_OFF_ANSWER
+            msg["answeredAt"] = msg.get("answeredAt") or store.now()
+            if (thread.get("status") != "done" and thread.get("kind") != "probe"
+                    and thread.get("driver") in ("board", None)):
+                thread["cutOff"] = msg["id"]
+
+
+def _run_startup_deferred() -> None:
+    """Run post-bind startup recovery asynchronously so HTTP serving accepts connections immediately."""
+    from . import cloudobserve
+    for fn in (continue_cut_off, redecide_cut_off, trunk_webhooks.reconcile_startup, cloudobserve.tick):
+        try:
+            fn()
+        except Exception as exc:
+            print(f"startup deferred {fn.__name__}: {type(exc).__name__}: {exc}", flush=True)
 
 
 def main() -> None:
@@ -161,13 +203,14 @@ def main() -> None:
         print("made the orchestrator's row", flush=True)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         from . import delivery
-        delivery.backfill()
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
+        delivery.backfill()
         pending_summaries = []
         for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
             _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
             if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
+                    and not cloudturns.reason(_tid, _t) \
                     and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
                 _st = time.strftime("%H:%M")
                 _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
@@ -229,6 +272,7 @@ def main() -> None:
     orch.WATCHES.append(decisions.auto_accept_due)  # guarded auto-accept for verified complete threads after configured minutes
     orch.WATCHES.append(runs.sweep_queue)           # a queued message never waits on nothing (runs.stranded)
     orch.WATCHES.append(startwhen.due)              # threads that wait to start: started once their conditions hold
+    orch.WATCHES.append(continue_cut_off)
     orch.WATCHES.append(waits.due)                  # threads that wait on a check: woken once it holds or can't happen
     orch.WATCHES.append(rounds.tick)                # ORCH's review round over the threads that need attention
     orch.WATCHES.append(ciwatch.tick)               # red main and red pull requests of board threads reach ORCH
@@ -242,9 +286,6 @@ def main() -> None:
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
-    continue_cut_off()
-    redecide_cut_off()
-    trunk_webhooks.reconcile_startup()
     with store.lock:
         payload.feed.update(store.state)
     threading.Thread(target=web.warm_stats, daemon=True, name="warm-stats").start()
@@ -253,6 +294,7 @@ def main() -> None:
         store.start_writer()
         web.resume_answers()
     quiet.STARTED.set()
+    threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()
     srv.serve_forever()
 
