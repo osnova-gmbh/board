@@ -911,7 +911,7 @@ def pr_state(selector: str, repo: str, cwd: str, head: str) -> str:
     return pr_check(selector, repo, cwd, head)[0]
 
 
-def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
+def pr_check(selector: str, repo: str, cwd: str, head: str, *, pr_data: dict[str, Any] | None = None) -> tuple[str, str]:
     """(state, base branch) of a pull request, for a merge pinned to the commit `head`. The state:
       green     open, its head is `head`, the head contains the current base branch or is apart from it, every check
                 passed
@@ -926,13 +926,22 @@ def pr_check(selector: str, repo: str, cwd: str, head: str) -> tuple[str, str]:
     Tests set PR_STATE (or the older PR_GREEN: True is green, False unknown); the base is then main."""
     if _GH_MEMO.get() is None:
         with gh_memo():
-            return pr_check(selector, repo, cwd, head)
+            return pr_check(selector, repo, cwd, head, pr_data=pr_data)
     if PR_STATE is not None:
         return str(PR_STATE(selector, repo, cwd, head)), "main"
     if PR_GREEN is not None:
         return ("green" if PR_GREEN(selector, repo, cwd, head) else "unknown"), "main"
-    data = _gh_json(["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
-                     "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"], cwd)
+    data = (
+        pr_data
+        if isinstance(pr_data, dict) and all(
+            k in pr_data for k in ("statusCheckRollup", "state", "headRefOid", "mergeStateStatus", "mergeable", "baseRefName")
+        )
+        else _gh_json(
+            ["pr", "view", *([selector] if selector else []), *(["-R", repo] if repo else []), "--json",
+             "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"],
+            cwd,
+        )
+    )
     if not isinstance(data, dict):
         return "unknown", "main"
     base = str(data.get("baseRefName") or "")

@@ -21,6 +21,8 @@ _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
 _ISSUE_COMMENT_RE = re.compile(r"https?://\S+#issuecomment-(\d+)\b", re.IGNORECASE)
+_TRUNK_CHECK_RE = re.compile(r"(?i)^(?:trunk-merge|trunk merge queue\b)")
+_ACTIVE_STATUSES = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "RUNNING", "WAITING", "REQUESTED"})
 
 
 def _parse_bool(value: Any) -> bool | None:
@@ -93,7 +95,9 @@ def is_trunk_mode(mode: str | None) -> bool:
 
 
 def _trunk(check: dict) -> bool:
-    return str(check.get("name") or check.get("context") or "").lower() == "trunk-merge"
+    name = str(check.get("name") or check.get("context") or "").strip()
+    url = str(check.get("detailsUrl") or check.get("targetUrl") or "").strip().lower()
+    return bool(_TRUNK_CHECK_RE.search(name)) or "app.trunk.io" in url
 
 
 def mode_for(repo: str, settings: dict | None = None, pr_info: dict | None = None) -> str:
@@ -337,7 +341,7 @@ def already_queued_trunk(comments: list[dict[str, Any]], head_sha: str) -> bool:
         sha = _item_sha(item)
         if sha and sha != target_sha:
             continue
-        if _trunk(item) and (item.get("status") or item.get("state")) in ("PENDING", "QUEUED", "IN_PROGRESS", "RUNNING"):
+        if _trunk(item) and str(item.get("status") or item.get("state") or "").upper() in _ACTIVE_STATUSES:
             return True
         if sha == target_sha and any(_is_trunk_merge_line(line) for line in (item.get("body") or "").splitlines()):
             return True

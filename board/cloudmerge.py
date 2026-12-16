@@ -27,7 +27,9 @@ from typing import Any
 
 from . import mergequeue, ownbranches, policy, store
 
-REQUEST = re.compile(r"(?im)^[\s>*_`-]*MERGE REQUEST:\s*([\w.-]+/[\w.-]+)\s*#\s*(\d{1,7})\s+([0-9a-f]{40})\b")
+REQUEST = re.compile(
+    r"(?im)^[ \t>*_`-]*MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
+)
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
 PR_REFERENCE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,7})\b", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
@@ -74,7 +76,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
                 "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
     info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
-                 "state,headRefName,headRefOid,isCrossRepository,baseRefName,statusCheckRollup,createdAt,author,commits"], cwd)
+                 "state,headRefName,headRefOid,isCrossRepository,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,createdAt,author,commits"], cwd)
     if not isinstance(info, dict):
         return f"the board could not read pull request #{pr} of {repo} from GitHub; ask again in a minute", ""
     # only into the repository's default branch: a green pull request into staging or a release branch is the user's
@@ -120,7 +122,7 @@ def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info):
     # GitHub's protected flag covers classic protection and applicable rulesets.
     protection = VIEW(["api", f"repos/{repo}/branches/{quote(default, safe='')}"], cwd)
     ordinary = isinstance(protection, dict) and protection.get("protected") is False
-    state, base = policy.pr_check(str(pr), repo, cwd, sha)
+    state, base = policy.pr_check(str(pr), repo, cwd, sha, pr_data=info if isinstance(info, dict) else None)
     if mode == "direct" and rules and not ordinary and (not isinstance(protection, dict) or protection.get("protected") is not True):
         return "the board could not verify branch protection", ""
     if not rules and (not ordinary or mode == "trunk-direct"):
@@ -156,7 +158,7 @@ def land_verified(tid, repo, pr, sha, cwd, mode, info):
     with policy.gh_memo(timeout_s=30.0):
         res = mergequeue.land(repo, pr, sha, cwd, run=RUN, view=VIEW, mode=mode, pr_info=info)
     if res["ok"]:
-        store.log_decision({"thread": tid, "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
+        store.log_decision({"thread": tid or "BOARD", "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
                             "queue": res["queue"], "source": "rule", "repo": repo, "pr": pr,
                             "head": sha, "commit": res["commit"]})
         if res["queued"] and mergequeue.is_trunk_mode(res["queue"]):
