@@ -37,7 +37,6 @@ class CloudMerge(BoardCase):
                                 messages=[], permissions=[])
         self.own.record("T9", "git switch -c feat/mine")
         self.own.record_pushed("T9", "git push -u origin feat/mine")
-        self.assertIn("feat/mine", self.own.of("T9"))
         self.assertEqual(self.git(self.remote, "rev-parse", "feat/mine"), self.sha)
         self.policy_path = self.data / "policy.json"
         os.environ["BOARD_POLICY"] = str(self.policy_path)
@@ -95,6 +94,7 @@ class CloudMerge(BoardCase):
 
     def test_green_owned_head_uses_real_policy_and_pinned_admin_command(self):
         self.assertEqual(self.request_merge(), {"ok": True, "reason": "", "commit": self.sha})
+        self.assertIn("feat/mine", self.own.of("T9"))
         self.assertEqual(self.mutations, [["pr", "merge", "12", "-R", "osnova-gmbh/board", "--admin", "--merge",
                                           "--match-head-commit", self.sha]])
         saved = self.store.load()
