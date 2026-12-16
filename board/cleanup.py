@@ -421,6 +421,7 @@ def _remove(p: pathlib.Path, size: int) -> int:
     """Removes the folder; the bytes it freed (all, or what went before a locked file stopped it)."""
     if (p / ".git").is_file():
         # Only git may remove a clean, unlocked checkout of this repository.
+        # Release store.lock before subprocess or filesystem lock I/O.
         try:
             cmd = ["git", "-C", str(config.HERE), *config.GIT_SAFE, "worktree"]
             listing = subprocess.run([*cmd, "list", "--porcelain", "-z"], capture_output=True, timeout=15, check=True)
@@ -432,17 +433,21 @@ def _remove(p: pathlib.Path, size: int) -> int:
                                     capture_output=True, timeout=15, check=True)
             if status.stdout:
                 return 0
+            if _is_link(p) or _lock_held(p):
+                return 0
             with store.lock:
-                if _busy(p):
+                if p.name.casefold() in in_use(store.state).casefold():
                     return 0
-                subprocess.run([*cmd, "remove", str(p)], capture_output=True, timeout=10, check=True)
+            subprocess.run([*cmd, "remove", str(p)], capture_output=True, timeout=10, check=True)
         except (OSError, subprocess.SubprocessError):
             return 0
     else:
+        if _is_link(p) or _lock_held(p) or (p / ".git").is_file():
+            return 0
         # A thread can start during the scan. Claim by rename under lock, then
         # delete outside the lock. Keep an owned name so interrupted removals retry.
         with store.lock:
-            if _busy(p) or (p / ".git").is_file():
+            if p.name.casefold() in in_use(store.state).casefold() or (p / ".git").is_file():
                 return 0
             claimed = p.with_name(p.name[:-8] + os.urandom(4).hex())
             if claimed.exists() or claimed.is_symlink():
