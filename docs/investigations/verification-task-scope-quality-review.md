@@ -185,3 +185,20 @@ HTTP/SQLite test, the required local checks are complete. No additional skip,
 GPG/provisioning modification or production classifier/prompt change was made.
 The two earlier failures remain recorded above. These are local receipts for
 the T828 follow-up, not a claim that the follow-up has landed or passed main CI.
+
+## T845 test-harness follow-up (message 37clurpn)
+
+The supplied reviewer excerpt is evidence; the user authorized bounded in-scope
+corrections. Checked current main `a518c2a5`: the HTTP regression still had a
+20-second startup deadline and no forced-kill fallback. The reviewer reports a
+roughly 25-second pre-listen BOOT on Windows; that timing is supplied evidence,
+not a Windows measurement made in this Linux VM.
+
+The test now allows up to 60 seconds for startup (still failing on early process
+exit), and catches `subprocess.TimeoutExpired` after termination to kill and
+reap the child with another bounded wait. HTTP, ownership, completion and fresh
+SQLite assertions are unchanged. No production code, prompt, policy, setting or
+acceptance requirement changes. The normal real-server/Git/SQLite regression
+passed (1 test in 2.98s); Ruff, mypy (116 sources plus explicit test checking),
+JavaScript syntax and encoding checks passed. Additional real-process and full
+validation receipts are recorded below when complete.
