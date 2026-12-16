@@ -1457,7 +1457,7 @@ def _read_run(
             keep = [o for o in (t.get("options") or []) if o.get("label") not in ("continue", "where did you stop?")]
             for o in keep:
                 o["rec"] = False
-            t["options"] = (go_on + keep)[:4]
+            t["options"] = (go_on + keep)[:textrules.MAX_BUTTONS]
             t["done"] = t.get("done") or ""
             t["needs"] = "the run was stopped: continue it, or ask where it stood" if msg.get("state") == "stopped" else \
                 SANDBOX_HELP if sandbox_down else \
@@ -1492,12 +1492,12 @@ def _read_run(
                 opts.append({"label": "fix the findings", "rec": True,
                              "text": f"An independent {kind} review found these must-fix items: {must} "
                                      f"Fix them, re-check, and report ({time.strftime('%H:%M')})."})
-            t["options"] = opts + prev
+            t["options"] = (opts + prev)[:textrules.MAX_BUTTONS]
             t["needs"] = f"{kind} review: {verdict or 'done'}" + (f" — must fix: {must}" if opts else "")
         else:
             kinds = reviews.review_kinds(tid, t, summ, passed_now)
-            # every choice the agent names stays a button; the board's review buttons come after all of them
-            t["options"] = batches.with_compare(t, buttons.vet(tid, summ["options"]) + [reviews.review_option(k) for k in kinds], tid,
+            # every choice the agent names stays a button (up to 6); the board's review buttons come after all of them
+            t["options"] = batches.with_compare(t, buttons.vet(tid, summ["options"])[:textrules.MAX_BUTTONS] + [reviews.review_option(k) for k in kinds], tid,
                                                 (summ.get("goal_reached") or "").lower().startswith("yes"))
             wall = " ".join([summ.get("needs") or ""] + [o["label"] + " " + o["text"] for o in summ["options"]])
             if status.read_only_probe(t) and t.get("probeDone") and probes.PERMISSION_WALL.search(wall):

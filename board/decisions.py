@@ -112,8 +112,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "  and send the agent on. Keep the user's own limits in it, and add none of your own.",
         "- review: an independent review is due (security | quality | architecture | approach); say why.",
         "- ask-user: ONLY for a step or a choice in a class the policy keeps for the user (name it in CLASS) that the",
-        "  user has not said yes to yet. One short question in plain words and 2-3 OPTION lines: one per real choice;",
-        "  never mention a choice without its button. The agent's NEEDS YOU is a request, not a verdict: most of what",
+        "  user has not said yes to yet. One short question in plain words and usually 3 OPTION lines (up to 6 when",
+        "  distinct choices genuinely help), primary recommended action first: one per real choice; never mention a choice",
+        "  without its button. The agent's NEEDS YOU is a request, not a verdict: most of what",
         "  agents ask is yours or theirs to decide under the policy (an optional extra, a small default, cleaning up",
         "  its own leftovers, rerunning its own check, a read-only fact, a routine merge or push). An ask that names no",
         "  class of the user's is not sent to them: the board gives it back to you. Nor is an ask that is only the next",
@@ -232,9 +233,11 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
             "something outside it: another person or company, a date, a job that runs for hours, another thread's "
             "result. Waiting for the user is never outside. Leave the line out only when their no on a permission card "
             "is the ground>"]),
-        "OPTION: <label> | <message>   (for ask-user and pause: 2-3 lines; for park: 0-3, the things the user could start, "
-        "each a button, never one for closing or accepting the thread: the board has its own; for complete: 0-3 follow-up "
-        "ideas nobody asked for)",
+        "OPTION: <label> | <message>   (for ask-user and pause: prefer 3 concise buttons by default, up to 6 only when "
+        "distinct choices genuinely help, primary recommended action first; for park: 0-6, the things the user could "
+        "start, each a button, never one for closing or accepting the thread: the board has its own; for complete: 0-5 "
+        "distinct follow-up ideas beside the board's Accept button; concrete 2-4 word verb+object labels <=30 chars, no "
+        "filler or duplicates)",
         f"IMPORTANCE: <for ask-user, pause and complete: {' | '.join(events.event_settings()['levels'])}, by the importance rules; "
         "say which rule in REASON>",
         "SPAWN: <short title> | <folder or scratch> | <the question to answer> | <what counts as evidence>   (for spawn)",
@@ -1021,10 +1024,11 @@ BUTTON_BLANK = re.compile(r"(?i)<[^<>\n]{0,60}>|\[\s*(your|fill|insert|enter|add
 
 def clean_options(opts: list[Option]) -> tuple[list[Option], list[str]]:
     """The engine's buttons, as they may be shown: none with a blank or a <placeholder> the user would have to fill
-    in, no sentence that puts a limit into the user's mouth, labels of at most 30 characters. Returns (the buttons,
-    what was changed)."""
+    in, no sentence that puts a limit into the user's mouth, no duplicate labels, labels of at most 30 characters.
+    Returns (the buttons, what was changed)."""
     out: list[Option] = []
     notes: list[str] = []
+    seen: set[str] = set()
     for o in opts:
         label, text = " ".join(str(o.get("label") or "").split()), str(o.get("text") or "").strip()
         if not label or not text:
@@ -1039,6 +1043,11 @@ def clean_options(opts: list[Option]) -> tuple[list[Option], list[str]]:
             text = " ".join(kept)
         if len(label) > 30:
             label = label[:30].rsplit(" ", 1)[0] or label[:30]
+        key = label.lower()
+        if key in seen:
+            notes.append(f"dropped duplicate '{textrules.short(label, 30)}'")
+            continue
+        seen.add(key)
         out.append(cast(Option, dict(o, label=label, text=text)))
     return out, notes
 
@@ -1787,7 +1796,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
             if kind == "complete" and delivery.pending(tid):
                 return superseded()
             commit()
-            opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:3] if o.get("label") and o.get("text")]
+            opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:buttons.MAX_BUTTONS] if o.get("label") and o.get("text")]
             if kind == "pause":
                 t["needs"] = "paused: " + (ask or reason)
                 # the buttons of its ground (the rule that paused it gives them), else a plain go-on; the agent's own
@@ -1834,7 +1843,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 opts = [dict(o) for o in status.fallback_options(t, stamp)] + opts
             if opts and kind != "park":
                 opts[0]["rec"] = True
-            t["options"] = opts if kind == "complete" else opts[:4]
+            t["options"] = opts if kind == "complete" else opts[:buttons.MAX_BUTTONS]
             auto_accepted = False
             if (kind == "complete" and auto_delay == 0 and t.get("kind") not in ("probe", "review")
                     and not active_probes_of(tid, t) and not status.waiting_review(t)):

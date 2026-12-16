@@ -327,7 +327,7 @@ def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]
           if answered else []),
         "", "Reply with exactly these lines and nothing else:",
         "NEEDS YOU: <one short line for what is still open, or nothing>",
-        "OPTION: <label, 1-4 words> | <the message the button sends>   (one per still-open choice, at most 4; none if nothing is open)",
+        "OPTION: <label, 1-4 words> | <the message the button sends>   (one per still-open choice, usually 3 and at most 6, recommended first; none if nothing is open)",
     ])
     text, info = decider.ENGINE(prompt, str(config.HERE))
     summ = textrules.parse_summary(text)
@@ -339,7 +339,7 @@ def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]
         done = {a["thread"] for a in answered if a["thread"] in named} | set(changed)
         if text and "needs" in summ:
             o["needs"] = "" if textrules.is_none(summ["needs"]) else summ["needs"]
-            o["options"] = [dict(x, rec=False) for x in summ["options"][:4]]
+            o["options"] = [dict(x, rec=False) for x in summ["options"][:textrules.MAX_BUTTONS]]
         else:
             # no model answer (e.g. a usage limit): drop only the buttons that are about answered threads alone
             o["options"] = [x for x in opts if not (any(mentions(x.get("label", "") + " " + x.get("text", ""), d) for d in done)

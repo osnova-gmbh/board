@@ -15,6 +15,8 @@ def empty_option(s: str | None) -> bool:
 
 
 LABEL_MAX = 32
+DEFAULT_BUTTONS = 3
+MAX_BUTTONS = 6
 
 
 def button_label(raw: str) -> str:
@@ -73,6 +75,7 @@ def split_closing(text: str | None) -> str:
 
 def parse_summary(text):
     out: dict[str, Any] = {"options": []}
+    seen_labels: set[str] = set()
     # A paired claim feeds the same verification gates as the usual closing
     # lines. Preserve explicit contradictions, requests and outstanding work.
     markers = re.sub(r"(?i)(STATUS: *COMPLETE) +(?:/ +)?(?=REMAINING ORIGINAL WORK:)", r"\1\n", text or "")
@@ -109,6 +112,10 @@ def parse_summary(text):
                 continue
             if empty_option(label) or empty_option(msg):
                 continue
+            key = " ".join(label.split()).lower()
+            if key in seen_labels:
+                continue
+            seen_labels.add(key)
             out["options"].append({"label": label, "text": msg, "rec": not out["options"]})
             continue
         if re.fullmatch(r"GOAL REACHED\W*", u):
