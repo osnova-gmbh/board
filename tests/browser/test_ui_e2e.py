@@ -860,7 +860,8 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
             toggle.click()
         page.locator("#scr-feed").press("Home")
         card = page.locator("#scr-feed .scr").first
-        button = card.locator(".accept-button")
+        expect(page.locator("#scr-actions")).to_have_attribute("data-key", card.get_attribute("data-key"))
+        button = page.locator("#scr-actions .accept-button")
         expect(button).to_have_count(1)
         expect(button).to_contain_text("ReconcileInvoiceTotalsAfterRefunds")
         button.click(trial=True)
