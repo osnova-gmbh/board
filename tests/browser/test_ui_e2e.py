@@ -2345,3 +2345,101 @@ class RestartMenu(FullBoard):
                 self.assertFalse(self.snapshot()['messages'])
             finally:
                 browser.close()
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, height):
+    OUT.mkdir(parents=True, exist_ok=True)
+    stamp = "2026-12-16T15:00:00Z"
+    tid = "T10"
+    state = {
+        "threads": {
+            "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "run": "idle", "updated": stamp},
+            tid: {"id": tid, "title": "Panel cleanup check", "status": "need", "driver": "board", "run": "idle",
+                  "updated": stamp, "needs": "Confirm the fix?",
+                  "options": [{"label": "Ship it", "text": "Ship it", "rec": True}]},
+        },
+        "messages": [
+            {"id": "m1", "thread": tid, "at": "2026-12-16T14:50:00Z", "answeredAt": "2026-12-16T14:51:00Z",
+             "state": "answered", "text": "Fix the panel layout", "answer": "Applied first pass.\nDONE: First pass\nLEFT: Verify\nNEEDS YOU: none\nGOAL REACHED: no",
+             "title": "First pass", "subtitle": "Ready", "summary": "Applied first pass."},
+            {"id": "order", "thread": tid, "at": "2026-12-16T14:51:00Z", "answeredAt": "2026-12-16T14:52:00Z",
+             "state": "answered", "from_agent": True, "decider": "orchestrator", "ref": "ord999",
+             "text": "Orchestrator: INTERNAL ORDER", "answer": "Checked the layout."},
+            {"id": "m2", "thread": tid, "at": "2026-12-16T14:52:00Z", "answeredAt": "2026-12-16T14:53:00Z",
+             "state": "answered", "by_orch": True, "decider": "engine", "orch_kind": "continue", "ref": "dec999",
+             "text": "Decision: INTERNAL KITCHEN PROMPT MUST NOT APPEAR IN PANEL",
+             "orch_reason": "Failed Ubuntu checks remain actionable.",
+             "answer": "Cleaned internal noise.\nDONE: Cleaned noise\nLEFT: Confirm\nNEEDS YOU: Confirm the fix?\nGOAL REACHED: no",
+             "title": "Panel Ready", "subtitle": "Confirm the fix?", "summary": "Cleaned internal noise."},
+            {"id": "m3", "thread": tid, "at": "2026-12-16T14:54:00Z", "answeredAt": "2026-12-16T14:54:00Z",
+             "state": "answered", "review": "quality", "by_orch": True, "orch_kind": "review",
+             "text": "Independent quality review (14:54)", "answer": "VERDICT: pass"},
+        ],
+        "permissions": [],
+    }
+    SqliteBoardStore(tmp_path / "board.db").write_state(state)
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": height})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto(f"/#{tid}")
+        expect(page.locator("#conv")).to_contain_text("Fix the panel layout")
+        expect(page.locator("#conv")).to_contain_text("Cleaned internal noise.")
+        expect(page.locator("#conv")).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
+        expect(page.locator("#conv")).not_to_contain_text("decision engine")
+        expect(page.locator("#conv")).not_to_contain_text("INTERNAL ORDER")
+        expect(page.locator("#conv")).to_contain_text("Checked the layout.")
+        expect(page.locator("#conv")).not_to_contain_text("ord999")
+        expect(page.locator("#conv")).not_to_contain_text("dec999")
+        expect(page.locator("#conv")).not_to_contain_text("Independent quality review (14:54)")
+        capture(page, [], f"kitchen-hidden-chat-{width}.png", "work chat")
+
+        page.locator("#panel-view").click()
+        expect(page.locator("#screens")).to_contain_text("Panel Ready")
+        earlier = page.locator(f'details[data-full="scr-hist:{tid}"]').first
+        earlier.locator("summary").click()
+        hist = page.locator(f'[data-history="{tid}"]').first
+        expect(hist).to_contain_text("Fix the panel layout")
+        expect(hist).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
+        expect(hist).not_to_contain_text("decision engine")
+        expect(hist).not_to_contain_text("INTERNAL ORDER")
+        expect(hist).to_contain_text("Checked the layout.")
+        expect(hist).not_to_contain_text("ord999")
+        expect(hist).not_to_contain_text("dec999")
+        capture(page, [], f"kitchen-hidden-screens-{width}.png", "work history")
+        browser.close()
+
+
+def test_late_send_receipt_preserves_streamed_message(tmp_path):
+    from continuity.stand_in import make_claude
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
+    thread = dict(id="T10", title="Delayed receipt", cwd=str(tmp_path), engine="claude",
+                  driver="board", status="working", run="idle", updated="2026-01-01T00:00:00Z")
+    SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[]))
+    with server(tmp_path, claude=make_claude(tmp_path / "bin"),
+                overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url)
+        # Delay only the receipt. The real server, runner and SSE connection keep working.
+        page.add_init_script("""localStorage.setItem('board.view','chat');
+            const originalFetch = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await originalFetch(...args);
+                if (args[0] === '/api/send') await new Promise(resolve => window.releaseReceipt = resolve);
+                return response;
+            };""")
+        page.goto("/#T10")
+        page.locator("#msg").fill("Check receipt ordering")
+        with page.expect_response("**/api/send") as response:
+            page.locator("#orb").click()
+        receipt = response.value.json()["message"]
+        assert receipt["state"] == "queued"
+        question = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="q"]')
+        expect(question).to_be_attached(timeout=10000)
+        page.evaluate("window.releaseReceipt()")
+        expect(page.locator("#msg")).to_have_value("")
+        expect(question).to_be_attached()
+        expect(page.locator("#conv .queued")).to_have_count(0)
+        browser.close()
