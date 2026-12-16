@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER = r'''
-import json, sys, threading
+import importlib, json, os, sys, threading
 from http.server import ThreadingHTTPServer
 sys.path.insert(0, sys.argv[1])
 from board import config, quiet, runs, store, web
@@ -21,8 +21,9 @@ store.state.update(json.loads(sys.stdin.readline()))
 store.flush()
 with ThreadingHTTPServer(("127.0.0.1", 0), web.H) as server:
     port = server.server_port
-    web.HOSTS.add(f"127.0.0.1:{port}")
-    web.ORIGINS.add(f"http://127.0.0.1:{port}")
+    config.PORT = port
+    os.environ["BOARD_PORT"] = str(port)
+    server.RequestHandlerClass = importlib.reload(web).H
     worker = threading.Thread(target=server.serve_forever, args=(0.02,))
     worker.start()
     print(json.dumps({"port": port}), flush=True)
@@ -77,6 +78,7 @@ class HTTPBoard(unittest.TestCase):
         self.proc.stdin.write(json.dumps(seed) + "\n")
         self.proc.stdin.flush()
         self.port = json.loads(self.line(self.proc))["port"]
+        self.env["BOARD_PORT"] = str(self.port)
         self.origin = f"http://127.0.0.1:{self.port}"
         headers, _ = self.request("/login", expected=303, auth=False)
         self.cookie = headers["Set-Cookie"].split(";", 1)[0]
