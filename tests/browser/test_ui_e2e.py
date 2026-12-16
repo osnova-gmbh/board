@@ -638,7 +638,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
-            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=15000)
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=20000)
             page.remove_listener("request", read_policy)
             assert len(policy_reads) == 1
 
@@ -1353,7 +1353,7 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
         def open_settings():
             page.locator("#menu-btn").click()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
-            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=15000)
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=20000)
 
         page.goto(url)
         open_settings()

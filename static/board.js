@@ -1197,8 +1197,8 @@
   }
 
   async function settingsOpen(){
-    const [r,u,pol]=await Promise.all([fetchWithin("/api/run-settings",{cache:"no-store"},5000),
-      fetchWithin("/api/usage",{cache:"no-store"},5000),whoLoad()]);
+    const [r,u,pol]=await Promise.all([fetchWithin("/api/run-settings",{cache:"no-store"},15000),
+      fetchWithin("/api/usage",{cache:"no-store"},15000),whoLoad()]);
     if(!r.ok) throw new Error("Could not load Settings");
     if(!u.ok) throw new Error("Could not load usage ledger");
     settingsData=await r.json();
