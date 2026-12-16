@@ -1,0 +1,21 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /tmp/t800-review-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+collecting ... collected 36 items
+
+tests/browser/test_file_reader.py::test_file_reader PASSED
+tests/browser/test_local_worktree.py::test_offline_buttons made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:47445
+PASSED
+tests/browser/test_markdown.py::test_live_markdown[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:44325
+PASSED
+tests/browser/test_markdown.py::test_live_markdown[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:35165
+PASSED
+tests/browser/test_ui_e2e.py::test_board made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:50845

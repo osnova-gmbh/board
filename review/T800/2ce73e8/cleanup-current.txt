@@ -1,0 +1,35 @@
+{
+  "head": "2ce73e82b7b4bca7eeb6e5b7857afa85e4989f7c",
+  "result": "PASS",
+  "observations": [
+    {
+      "phase": "hook_returned_before_final_save",
+      "database_exists": true,
+      "persisted_states": [
+        [
+          "deciding"
+        ]
+      ]
+    },
+    {
+      "phase": "cleanup_join_enter",
+      "directory_exists": true,
+      "worker_alive": true
+    },
+    {
+      "phase": "joined_before_delete",
+      "persisted_states": [
+        [
+          "denied"
+        ]
+      ]
+    },
+    {
+      "phase": "cleanup_complete",
+      "directory_exists": false,
+      "worker_alive": false,
+      "sqlite_lock_released": true
+    }
+  ],
+  "limitations": "Linux real SQLite/filesystem; no Windows certification"
+}

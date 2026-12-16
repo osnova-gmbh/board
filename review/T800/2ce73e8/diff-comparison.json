@@ -1,0 +1,5 @@
+{
+  "raw_equal": false,
+  "equal_after_removing_hunk_function_heading": true,
+  "difference": "Git includes import subprocess in one @@ heading; GitHub omits that nonsemantic heading context. Diff payload is identical."
+}
