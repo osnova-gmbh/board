@@ -219,6 +219,13 @@ td:nth-child(4) .number{white-space:normal}
 /* the keys stand evenly apart: the row's own gap, no extra margins */
 #cleankey svg{stroke:var(--orange-dark)}
 #compactkey svg{stroke:#3d4a37}
+.panel-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-8px 0 8px;min-height:24px}
+.panel-meta[hidden]{display:none}
+.panel-thread{font:500 11px var(--mono);color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:none}
+.panel-engine{flex:none;display:inline-flex;align-items:center;gap:4px;font:400 11px var(--mono);padding:2px 8px;line-height:1.4;white-space:nowrap}
+.panel-engine svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
+.panel-engine:disabled svg{display:none}
+body.in-screens .panel-meta{margin:0 0 6px}
 /* screens (welcome / your call / done), modelled on the Bot Maker bots' screens */
 .screen{border:1.2px solid var(--btn-line);border-radius:6px 5px 7px 4px;padding:12px 14px 10px;margin:2px 0 16px;background:#f4f5ec;text-transform:none;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
 .screen p{margin:6px 0}

@@ -54,8 +54,8 @@ def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, 
 ENGINE_SID = engines.sid_fields()   # each engine's own conversation id (engines/caps.py)
 
 
-def change_engine(tid: str, engine: str, model: str) -> str:
-    """The user's "run on …" for an idle work thread (engine and model checked by agents.pick_engine). A conversation
+def change_engine(tid: str, engine: str, model: str, source: str = "user") -> str:
+    """The user's or orchestrator's "run on …" for an idle work thread (engine and model checked by agents.pick_engine). A conversation
     can't move between engines: the next run starts a fresh one on the new engine, which is handed where the thread
     stands and where the earlier agent's history is (runs.start_run). Returns '' when changed, else why not. Under the lock."""
     t = store.state["threads"].get(tid)
@@ -82,7 +82,7 @@ def change_engine(tid: str, engine: str, model: str) -> str:
                 t["localWhy"] = why
         else:
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
-    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": "user"})
+    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source})
     return ""
 
 
@@ -356,7 +356,7 @@ def ensure_orch() -> bool:
     with store.lock:
         if "ORCH" in store.state["threads"]:
             return False
-    engine = agents.agents_engine()
+    engine = agents.own_engine("orch")
     orch_t: dict[str, Any] = {
         "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
         "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",

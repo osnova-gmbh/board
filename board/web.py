@@ -110,12 +110,12 @@ AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines"
 VIA = ("button", "typed")
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
-               "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
+               "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
               "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, "
-              "/api/policy/repo-rules and /api/threads/cloud); everything else on the "
+              "/api/policy/repo-rules, /api/threads/cloud and /api/threads/engine); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
@@ -1404,7 +1404,11 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True})
         if self.path == "/api/threads/engine":
-            # the user's "run on …" for an idle thread: its next run starts a fresh conversation on that engine
+            # "run on …" for an idle thread: from the page (or supervisor relay) or verified ORCH.
+            # Arbitrary work threads and unnamed callers are refused (403).
+            if not self._may_orchestrate("change a thread's engine at"):
+                return self._json(403, {"error": "only the user or the orchestrator changes a thread's engine: "
+                                                 "ask the user, or the orchestrator, to switch it"})
             tid = str(body.get("thread") or "")
             if not body.get("engine"):
                 return self._json(400, {"error": "engine is needed: claude, codex, pi or antigravity"})
@@ -1417,8 +1421,9 @@ class H(BaseHTTPRequestHandler):
             if engine == ANTIGRAVITY:
                 from .engines import antigravity_cloud
                 antigravity_cloud.missing()
+            source = self._creator()
             with store.lock:
-                why = threads.change_engine(tid, engine, model)
+                why = threads.change_engine(tid, engine, model, source=source)
             if why:
                 return self._json(409, {"error": why})
             store.save_and_push()

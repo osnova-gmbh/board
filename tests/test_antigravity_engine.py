@@ -97,9 +97,9 @@ class FindingAgy(unittest.TestCase):
             self.assertEqual(agents.pick_engine("antigravity"), ("antigravity", "", ""))     # agy's own default
         self.assertEqual(threads.ENGINE_SID["antigravity"], "agy_sid")
 
-    def test_the_setting_picks_new_threads_not_the_boards_own_runs(self):
+    def test_the_setting_picks_new_threads_and_the_boards_own_runs(self):
         with mock.patch.object(config, "settings_text", return_value=json.dumps({"agents": "antigravity"})):
-            self.assertEqual((agents.threads_engine(), agents.agents_engine()), ("antigravity", "claude"))
+            self.assertEqual((agents.threads_engine(), agents.agents_engine()), ("antigravity", "antigravity"))
 
     def test_a_threads_model_goes_only_to_its_own_engine(self):
         t = thread(model="gemini-4-hydrogen-high")

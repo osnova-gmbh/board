@@ -48,7 +48,7 @@
   }
  },
  "agents": "claude",
- "_agents": "Which CLI the board's own runs use (decider, reviews, new threads): \"claude\" or \"codex\". \"pi\" or \"antigravity\": new threads run on Pi or Antigravity, the board's own runs on Claude.",
+ "_agents": "Which CLI the board's own runs use (orchestrator, decider, reviews, probes, new threads): \"claude\", \"codex\" or \"antigravity\". \"pi\": new threads run on Pi, the board's own runs on Claude (or continuity.order).",
  "pi_model": "openrouter/deepseek/deepseek-v4.1-flash",
  "_pi_model": "The model Pi threads use, as provider/id. Empty: DeepSeek V4.1 Flash through OpenRouter.",
  "codex_model": "gpt-6-luna",
