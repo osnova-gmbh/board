@@ -1,0 +1,264 @@
+import hashlib
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+OUT = ROOT / 'uat-artifacts' / 'decisions-live'
+OUT.mkdir(parents=True, exist_ok=True)
+os.environ['BOARD_UAT_OUT'] = str(OUT)
+sys.path.insert(0, str(ROOT))
+spec = importlib.util.spec_from_file_location('board_browser_fixture', ROOT / 'tests/browser/test_ui_e2e.py')
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
+from playwright.sync_api import sync_playwright, expect
+from board import config
+
+REV = subprocess.check_output(['git', *config.GIT_SAFE, 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+results = {'revision': REV, 'trial': 'Real Decisions authority and repository controls', 'contexts': [],
+           'mocks': False, 'external_merges': False, 'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+owner_files = [ROOT / 'policy.json', ROOT / 'board-settings.json']
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+owner_before = {str(p): digest(p) for p in owner_files}
+
+def git(repo, *args):
+    return subprocess.check_output(['git', *config.GIT_SAFE, '-C', str(repo), *args], text=True, stderr=subprocess.STDOUT).strip()
+
+def checker(data, repo, target=''):
+    code = '''import json,sys
+sys.path.insert(0,sys.argv[1])
+from board import policy,events
+p=policy.load()
+v=policy.command_verdict('npm install -g chalk',sys.argv[2])
+print(json.dumps({'identity':policy.repo_identity(sys.argv[2]),'rules':policy.rules_for(sys.argv[2],sys.argv[3]),'dependency_verdict':v._asdict(),'dependency_tier':p['tiers']['install-software'],'delays':{k:events.level_delay(k) for k in ('now','soon','digest')}}))'''
+    env = {**os.environ, 'BOARD_DATA': str(data), 'BOARD_POLICY': str(data/'policy.json'),
+           'BOARD_SETTINGS': str(data/'settings.json'), 'BOARD_AUTHORITY': str(data/'authority.md')}
+    return json.loads(subprocess.check_output([sys.executable, '-B', '-I', '-c', code, str(ROOT), str(repo), target], env=env, text=True))
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path='/usr/bin/chromium')
+    for width in (1440, 390):
+        data = OUT / f'data-{width}-{time.time_ns()}'
+        data.mkdir(exist_ok=True)
+        repo = data / 'repository'
+        repo.mkdir(exist_ok=True)
+        git(repo, 'init', '--initial-branch=main')
+        git(repo, '-c', 'user.name=Board UAT', '-c', 'user.email=uat@example.invalid', 'commit', '--allow-empty', '-m', 'Disposable policy trial')
+        repo_name = f't669-verification/disposable-{width}'
+        git(repo, 'remote', 'add', 'origin', f'https://github.com/{repo_name}.git')
+        other = data / 'other-repository'
+        other.mkdir(exist_ok=True)
+        git(other, 'init', '--initial-branch=main')
+        git(other, 'remote', 'add', 'origin', 'https://github.com/t669-verification/unrelated.git')
+        rec = {'width': width, 'data': str(data), 'repository': str(repo), 'repo_name': repo_name, 'actions': [],
+               'console_errors': [], 'http_mutations': [], 'screenshots': []}
+        results['contexts'].append(rec)
+        context = browser.new_context(viewport={'width': width, 'height': 1000 if width == 1440 else 844},
+                                      record_video_dir=OUT/'videos', record_video_size={'width': width, 'height': 1000 if width == 1440 else 844})
+        page = context.new_page()
+        page.on('pageerror', lambda e, rec=rec: rec['console_errors'].append(str(e)))
+        def log_response(r, rec=rec):
+            if r.request.method == 'POST' and '/api/' in r.url:
+                rec['http_mutations'].append({'path': r.url.split('/api/',1)[1], 'status': r.status})
+        page.on('response', log_response)
+        def shot(name):
+            name = f'{width}-{name}.png'
+            page.screenshot(path=OUT/name, animations='disabled')
+            rec['screenshots'].append(name)
+        def api():
+            r=page.request.get(url+'/api/policy')
+            assert r.status==200
+            return r.json()
+        def classes(p):
+            return [c for g in p['groups'] for c in g['classes']]
+        def getclass(p, cid):
+            return next(c for c in classes(p) if c['id']==cid)
+        def decisions():
+            page.locator('#menu-btn').click()
+            page.get_by_role('menuitem', name='Settings', exact=True).click()
+            page.get_by_role('tab', name='Decisions', exact=True).click()
+            expect(page.locator('#settings-decisions')).to_be_visible()
+        def mutation(action, path='/api/policy', status=200):
+            with page.expect_response(lambda r:r.url.endswith(path) and r.request.method=='POST') as response:
+                action()
+            r=response.value
+            assert r.status==status, (r.status,r.text())
+            payload=r.json()
+            if status==200:
+                expect(page.locator('#who-foot')).not_to_contain_text('saving')
+            return payload
+        def choose(cid, tier):
+            mutation(lambda:page.locator(f'input[data-who-class="{cid}"][value="{tier}"]').check())
+            p=api()
+            assert getclass(p,cid)['tier']==tier
+            expect(page.locator(f'input[data-who-class="{cid}"][value="{tier}"]')).to_be_checked()
+            disk=json.loads((data/'policy.json').read_text())
+            if tier!=getclass(p,cid)['preset_tier']:
+                assert disk['classes'][cid]==tier
+        with fixture.server(data) as (url, log):
+            rec['initial_url']=url
+            page.goto(url)
+            decisions()
+            baseline=api()
+            editable=[c for c in classes(baseline) if not c['fixed']]
+            fixed=[c for c in classes(baseline) if c['fixed']]
+            shot('decisions-initial')
+            for c in fixed:
+                for tier in baseline['tiers']:
+                    assert page.locator(f'input[data-who-class="{c["id"]}"][value="{tier}"]').is_disabled()
+            for c in editable:
+                for tier in [t for t in baseline['tiers'] if t!=c['tier']]+[c['tier']]:
+                    choose(c['id'],tier)
+                choose(c['id'], next(t for t in baseline['tiers'] if t!=c['tier']))
+                mutation(lambda c=c:page.locator(f'[data-who-reset="{c["id"]}"]').click())
+                assert getclass(api(),c['id'])['tier']==getclass(api(),c['id'])['preset_tier']
+                rec['actions'].append({'authority_class':c['id'],'tiers_exercised':baseline['tiers']})
+            rec['editable_classes']=len(editable)
+            rec['fixed_classes_verified_disabled']=len(fixed)
+            # Runtime permission evaluation reads the policy written through the live UI.
+            rec['permission_verdicts']=[]
+            for tier, expected in [('user','user'),('orchestrator','orchestrator'),('thread','pass')]:
+                if getclass(api(),'install-software')['tier']!=tier:
+                    choose('install-software',tier)
+                verdict=checker(data,repo)
+                assert verdict['dependency_tier']==tier
+                assert verdict['dependency_verdict']['action']==expected, verdict
+                rec['permission_verdicts'].append(verdict)
+            mutation(lambda:page.locator('[data-who-reset="install-software"]').click())
+            assert getclass(api(),'dependencies')['tier']==getclass(api(),'dependencies')['preset_tier']
+            rec['actions'].append('authority reset restored preset tier')
+            # Preview/cancel must not write policy; confirm each alternative preset.
+            for preset in ('balanced','hands-off','strict'):
+                current=api()['preset']
+                if preset==current: continue
+                before=digest(data/'policy.json')
+                page.locator(f'[data-who-preset="{preset}"]').click()
+                expect(page.locator('[data-who-go]')).to_be_visible()
+                page.locator('[data-who-stay]').click()
+                assert digest(data/'policy.json')==before
+                page.locator(f'[data-who-preset="{preset}"]').click()
+                mutation(lambda:page.locator(f'[data-who-go="{preset}"]').click())
+                assert api()['preset']==preset
+                rec['actions'].append(f'preset {preset}: preview, cancel, confirm')
+            limits=api()['limits'].copy()
+            for key, value in limits.items():
+                mutation(lambda key=key,value=value:page.locator(f'[data-who-limit="{key}"]').fill(str(value+1)) or page.locator(f'[data-who-limit="{key}"]').press('Tab'))
+                assert api()['limits'][key]==value+1
+                mutation(lambda key=key:page.locator(f'[data-who-limit-reset="{key}"]').click())
+                assert api()['limits'][key]==value
+                rec['actions'].append(f'limit {key}: change and reset')
+            # Leave one authority change and all three notification delays for persistence checks.
+            choose('dependencies','user')
+            for level,value in [('now',1),('soon',121),('digest',3601)]:
+                page.get_by_label(f'{level} notification delay (seconds)',exact=True).fill(str(value))
+            page.locator('#settings-save').click()
+            expect(page.locator('#settings-status')).to_have_text('Settings saved')
+            assert checker(data,repo)['delays']=={'now':1.0,'soon':121.0,'digest':3601.0}
+            shot('authority-persisted')
+            label=f'uat-label-{width}'
+            page.get_by_label('the name of a production system',exact=True).fill(label)
+            mutation(lambda:page.locator('[data-who-name-add]').click())
+            assert label in api()['production_names']
+            before=digest(data/'policy.json')
+            page.get_by_label('the name of a production system',exact=True).fill(label)
+            page.locator('[data-who-name-add]').click()
+            expect(page.locator('#who-foot')).to_contain_text('is on the list already')
+            assert digest(data/'policy.json')==before
+            mutation(lambda:page.locator(f'[data-who-name-x="{label}"]').click())
+            assert label not in api()['production_names']
+            rec['actions'].append('synthetic production label: add, duplicate rejection, remove; no system operation')
+            # Empty and malformed repository states are tested through the actual editor.
+            assert api()['repo_rules']==[]
+            page.get_by_label('repository (owner/name)',exact=True).fill('invalid repository')
+            page.locator('[data-who-rule-add]').click()
+            expect(page.locator('#who-foot')).to_contain_text('a repository is owner/name')
+            assert api()['repo_rules']==[]
+            shot('repository-invalid')
+            def add_rule(note):
+                page.get_by_label('repository (owner/name)',exact=True).fill(repo_name)
+                page.get_by_label('note for the new rule',exact=True).fill(note)
+                return mutation(lambda:page.locator('[data-who-rule-add]').click(),'/api/policy/repo-rules')
+            add_rule('Added through real browser')
+            rule=api()['repo_rules'][0]
+            rid=rule['id']
+            assert rule['repo']==repo_name and rule['allow']==['admin-merge'] and rule['added_by']=='the user'
+            assert checker(data,repo)['rules'][0]['repo']==repo_name
+            assert checker(data,other)['rules']==[]
+            assert checker(data,repo,'t669-verification/unrelated')['rules']==[]
+            rec['actions'].append('admin-merge rule scoped to actual Git origin; unrelated repo and explicit mismatch excluded')
+            shot('repository-added')
+            # Duplicate rule exercises real HTTP rejection and preserves disk.
+            before=digest(data/'policy.json')
+            page.get_by_label('repository (owner/name)',exact=True).fill(repo_name)
+            mutation(lambda:page.locator('[data-who-rule-add]').click(),'/api/policy/repo-rules',409)
+            expect(page.locator('#who-foot')).to_contain_text('has a rule already')
+            assert digest(data/'policy.json')==before
+            # The only permission cannot be unchecked; removal has its own deliberate control.
+            page.locator(f'[data-who-rule-step="{rid}"]').click()
+            expect(page.locator('#who-foot')).to_contain_text('a rule allows one step at least')
+            expect(page.locator(f'[data-who-rule-step="{rid}"]')).to_be_checked()
+            assert api()['repo_rules'][0]['allow']==['admin-merge']
+            shot('repository-last-permission-protected')
+            note=page.locator(f'[data-who-rule-note="{rid}"]')
+            note.fill('Edited note, persisted by Enter')
+            mutation(lambda:note.press('Enter'),'/api/policy/repo-rules')
+            assert api()['repo_rules'][0]['note']=='Edited note, persisted by Enter'
+            shot('repository-edited')
+            # Cancel then accept the real confirmation dialog.
+            before=digest(data/'policy.json')
+            page.once('dialog',lambda d:d.dismiss())
+            page.locator(f'[data-who-rule-x="{rid}"]').click()
+            assert digest(data/'policy.json')==before
+            page.once('dialog',lambda d:d.accept())
+            mutation(lambda:page.locator(f'[data-who-rule-x="{rid}"]').click(),'/api/policy/repo-rules')
+            assert api()['repo_rules']==[] and checker(data,repo)['rules']==[]
+            shot('repository-removed')
+            add_rule('Survives reload and restart')
+            snapshot=api()
+            disk=json.loads((data/'policy.json').read_text())
+            assert disk['classes']['dependencies']=='user' and disk['repo_rules'][0]['repo']==repo_name
+            page.reload()
+            decisions()
+            assert api()['repo_rules']==snapshot['repo_rules']
+            expect(page.locator('input[data-who-class="dependencies"][value="user"]')).to_be_checked()
+            expect(page.get_by_label(f'note for {repo_name}',exact=True)).to_have_value('Survives reload and restart')
+            shot('reloaded')
+            rec['actions'].append('repository add, duplicate rejection, last-checkbox rejection, note edit, remove cancel/confirm, reload passed')
+            assert not rec['console_errors'],rec['console_errors']
+        with fixture.server(data,reset=False) as (url, log):
+            rec['restart_url']=url
+            page.goto(url)
+            decisions()
+            persisted=api()
+            assert persisted['repo_rules']==snapshot['repo_rules']
+            assert getclass(persisted,'dependencies')['tier']=='user'
+            expect(page.locator('input[data-who-class="dependencies"][value="user"]')).to_be_checked()
+            expect(page.get_by_label(f'note for {repo_name}',exact=True)).to_have_value('Survives reload and restart')
+            expect(page.get_by_label('soon notification delay (seconds)',exact=True)).to_have_value('121')
+            assert checker(data,repo)['rules'][0]['allow']==['admin-merge']
+            shot('restarted')
+            rec['restart_persistence']='pass'
+            # Exercise the redecide button against this isolated, empty-work Board.
+            mutation(lambda:page.locator('[data-who-look]').click(),'/api/redecide')
+            rec['actions'].append('look again: real redecide endpoint returned success')
+            rec['final_policy']=persisted
+            rec['policy_sha256']=digest(data/'policy.json')
+            assert not rec['console_errors']
+        video=page.video.path()
+        context.close()
+        assert Path(video).is_file()
+        rec['video']=str(video)
+        rec['result']='pass'
+        print(json.dumps({'width':width,'result':'PASS','editable_classes':len(editable),'fixed_classes':len(fixed),'mutations':len(rec['http_mutations']),'restart':'PASS','video':str(video)}),flush=True)
+    browser.close()
+results['owner_files_unchanged']={str(p):digest(p)==owner_before[str(p)] for p in owner_files}
+assert all(results['owner_files_unchanged'].values())
+results['finished_at']=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+results['result']='pass'
+(OUT/'report.json').write_text(json.dumps(results,indent=2))
+print('PASS: real server, authority controls, repository CRUD/scoping, reload/restart; owner files unchanged',flush=True)

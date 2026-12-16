@@ -967,7 +967,11 @@
   }
   setInterval(async()=>{if(!$("who").open)return;try{const r=await fetchWithin("/api/run-settings",{cache:"no-store"},5000);if(r.ok){const d=await r.json();$("settings-local-count").textContent=`${d.local_running} active local runs on this PC`;}}catch(_){}},5000);
   function selectSettingsTab(name){ for(const [n,id] of Object.entries(settingsPanels)) $(id).hidden=n!==name;
-    document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===name)); b.tabIndex=b.dataset.settingsTab===name?0:-1;}); }
+    document.querySelectorAll("[data-settings-tab]").forEach(b=>{b.setAttribute("aria-selected",String(b.dataset.settingsTab===name)); b.tabIndex=b.dataset.settingsTab===name?0:-1;});
+    $("settings-status").classList.remove("err");
+    if(name==="Decisions"&&whoPol) whoFoot();
+    else $("settings-status").textContent="Changes apply to the next run.";
+  }
   document.querySelectorAll("[data-settings-tab]").forEach(b=>{
     b.addEventListener("click",()=>selectSettingsTab(b.dataset.settingsTab));
     b.addEventListener("keydown",e=>{if(!["ArrowLeft","ArrowRight","Home","End"].includes(e.key))return; e.preventDefault(); const tabs=[...document.querySelectorAll("[data-settings-tab]")]; const i=e.key==="Home"?0:e.key==="End"?3:(tabs.indexOf(b)+(e.key==="ArrowRight"?1:3))%4; tabs[i].click(); tabs[i].focus();});
@@ -1088,6 +1092,9 @@
     : note.at ? ["ok","saved ✓ "+hm(note.at)] : ["","saved · every change here saves at once"];
   function whoFoot(){ const f=$("who-foot"), body=$("who-body"); if(!f||!body) return;
     const [cls,line]=whoState(whoSaving,whoNote,!!body.querySelector("[data-dirty]")), again=whoSaving?"":whoAgain(whoNote.again);
+    if($("tab-decisions").getAttribute("aria-selected")==="true"){
+      $("settings-status").textContent=line; $("settings-status").classList.toggle("err",cls==="err");
+    }
     f.className="who-foot"+(cls?" "+cls:""); f.innerHTML=`<span>${esc(line)}</span>`+(again?`<span class="who-again">${esc(again)}</span>`:""); }
   // drawn from the server's description every time; what you were typing and where you were (data-k) stay
   function whoDraw(key){ const p=whoPol, body=$("who-body"); if(!p||!body) return;
@@ -1930,7 +1937,7 @@ ${statCard(m,"reviews","reviews",true,`${kinds||"none"}${n.reviews?` · ${n.revi
 ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failoversBy||{}).map(([k,v])=>`${v} ${esc(k.replace(">"," → "))}`).join(" · ")||"no account ran out")}
 </div>
 <div class="st-whys"><div class="st-label">why a decision reached you (last 7 days)</div>${why}</div>`; }
-  function usageHtml(d){ return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span>${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":"Tokens unknown"} · ${r.spend_runs?"$"+Number(r.estimated_spend).toFixed(2)+" estimated":"Spend unknown"}</span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured</small></div>`).join("")}</article>`; }
+  function usageHtml(d){ return `<article class="settings-card"><h3>Measured tokens, estimated spend & subscription engines</h3><p>${esc(d.note)}</p>${(d.engines||[]).map(r=>`<div class="usage-engine"><strong>${esc(r.engine)}</strong><span>${r.measured_runs?Number(r.tokens).toLocaleString()+" tokens":"Tokens unknown"} · ${(r.spend_runs||r.measured_calls)?"$"+Number(r.estimated_spend).toFixed(2)+" estimated":"Spend unknown"}</span><small>${esc(r.tracking)} · ${r.measured_runs}/${r.runs} runs measured${r.measured_calls?` · ${r.measured_calls} paid helper calls measured`:""}</small></div>`).join("")}</article>`; }
   function dashHtml(d,q){ const t=d.totals||{}, ser=dashSeries(d), label=k=>(DASH_DIMS.find(x=>x[0]===k)||[k,k])[1];
     const per=[["day","last day"],["week","last week"],["month","last month"]].map(([k,l])=>`<button class="dash-chip" data-dash-period="${k}" aria-pressed="${q.period===k}">${l}</button>`).join("");
     const by=`<label class="dash-by">by <select data-dash-by>${DASH_DIMS.map(([k,l])=>`<option value="${k}"${q.by===k?" selected":""}>${l}</option>`).join("")}</select></label>`;

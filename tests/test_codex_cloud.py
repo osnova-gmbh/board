@@ -74,8 +74,14 @@ class CloudIdentity(unittest.TestCase):
         self.assertIn(cloud.WAIT_RULE, cfg["text"])
         self.assertEqual(cfg["session"], "")
         self.assertNotIn(c.text, plan.args)
-        self.assertEqual(runs.launch_facts(plan.args), {"engine": "codex", "model": "gpt-6.1-sol", "effort": usage.CLOUD_EFFORT})
+        self.assertEqual(runs.launch_facts(plan.args), {"engine": "codex", "model": "gpt-6.1-sol", "effort": "high"})
         self.assertEqual(usage.engine_of(t), "codex")
+
+    def test_cloud_effort_reaches_new_and_resumed_native_requests(self):
+        for effort in ("low", "high"):
+            for session in ("", SID):
+                args = relay.arguments({"codex": "codex", "model": "gpt-6.1-sol", "effort": effort, "session": session})
+                self.assertEqual(args[args.index("-c") + 1], "model_reasoning_effort=" + effort)
 
     def planned(self, thread, task):
         msg = {"id": "m1", "thread": "T1", "text": task}

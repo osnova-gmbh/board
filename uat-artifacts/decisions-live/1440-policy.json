@@ -1,0 +1,22 @@
+{
+ "preset": "strict",
+ "classes": {
+  "dependencies": "user"
+ },
+ "_about": "Who decides what on the board. Edit it here or in the board's settings menu (who decides). The board reads it fresh every time. See README.md, 'Who decides what'.",
+ "limits": {},
+ "never_touch": [],
+ "production_names": [],
+ "repo_rules": [
+  {
+   "id": "c99a98ea",
+   "repo": "t669-verification/disposable-1440",
+   "allow": [
+    "admin-merge"
+   ],
+   "note": "Survives reload and restart",
+   "added_by": "the user",
+   "added_at": "2026-12-15T21:52:55+0000"
+  }
+ ]
+}

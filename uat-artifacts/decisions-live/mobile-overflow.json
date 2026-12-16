@@ -1,0 +1,43 @@
+{
+  "clientWidth": 332,
+  "scrollWidth": 411,
+  "scrollLeft": 0,
+  "ancestors": [
+    {
+      "id": "who-body",
+      "clientWidth": 332,
+      "scrollWidth": 411,
+      "scrollLeft": 0
+    },
+    {
+      "id": "settings-decisions",
+      "clientWidth": 332,
+      "scrollWidth": 411,
+      "scrollLeft": 0
+    },
+    {
+      "id": "",
+      "clientWidth": 340,
+      "scrollWidth": 415,
+      "scrollLeft": 75
+    },
+    {
+      "id": "who",
+      "clientWidth": 372,
+      "scrollWidth": 372,
+      "scrollLeft": 0
+    },
+    {
+      "id": "",
+      "clientWidth": 390,
+      "scrollWidth": 390,
+      "scrollLeft": 0
+    },
+    {
+      "id": "",
+      "clientWidth": 390,
+      "scrollWidth": 390,
+      "scrollLeft": 0
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:42871
+the board: http://127.0.0.1:39195
+{"width": 1440, "result": "PASS", "editable_classes": 34, "fixed_classes": 3, "mutations": 202, "restart": "PASS", "video": "/workspace/osnova-gmbh/board/uat-artifacts/decisions-live/videos/page@db9b12392e93d0c7a06c18e893f0db02.webm"}
+made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:51495
+the board: http://127.0.0.1:34617
+{"width": 390, "result": "PASS", "editable_classes": 34, "fixed_classes": 3, "mutations": 202, "restart": "PASS", "video": "/workspace/osnova-gmbh/board/uat-artifacts/decisions-live/videos/page@1b2dea8e51e6b833de0bed99d0f44238.webm"}
+PASS: real server, authority controls, repository CRUD/scoping, reload/restart; owner files unchanged
