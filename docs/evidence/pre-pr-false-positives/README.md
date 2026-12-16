@@ -66,6 +66,7 @@ The full selections, reasons, signals and status transitions are in [raw/matrix.
 | `cache_manifest` | New `test-results/manifest.json`: `{}` | 3 / 3 | 0; no | [0.215 / 0](raw/recheck/cache_manifest.list.log) | [26.641 / 0](raw/recheck/cache_manifest.gate.log) | [23.958 / 0](raw/recheck/cache_manifest.cached.log) |
 | `cache_report` | New `playwright-report/index.html` comment | 0 / 0 | 0; no | [0.114 / 0](raw/initial/cache_report.list.log) | [14.035 / 0](raw/initial/cache_report.gate.log) | [15.732 / 0](raw/initial/cache_report.cached.log) |
 | `cache_pyc` | New `probe.pyc` placeholder | 0 / 0 | 0; no | [0.474 / 0](raw/initial/cache_pyc.list.log) | [15.234 / 0](raw/initial/cache_pyc.gate.log) | [15.206 / 0](raw/initial/cache_pyc.cached.log) |
+| `route_comment` | Add one comment in the `/api/health` branch of `board/web.py` | 72 / 60 | 9; yes | [1.739 / 0](raw/recheck/route_comment.list.log) | [600.006 / -9 (limit)](raw/recheck/route_comment.gate.log) | — |
 <!-- matrix:end -->
 ## Trial interpretation and verification
 
