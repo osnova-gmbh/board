@@ -886,7 +886,7 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
             expect(page.locator("#conv .md-code")).to_contain_text("ready for review")
             page.locator(".panel").evaluate("el=>el.scrollIntoView({block:'start'})")
             shot("permission-chat")
-            contrast(".perm,.perm code,.md-code,#msg")
+            contrast(".perm,.perm code,.md-code,#msg,.full-cp .cp")
             page.locator("#panel-view").click()
             expect(page.locator("#screens")).to_be_visible()
             page.locator("#scr-feed").press("Home")
