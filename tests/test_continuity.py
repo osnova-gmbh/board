@@ -566,6 +566,44 @@ class Cloud(Base):
         self.assertIn("unpushed edits", text2)
         self.assertIn("PR state", text2)
 
+    def test_antigravity_individual_quota_standalone_and_trailing_with_is_error_false(self):
+        self._stub_cloud_providers(codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["antigravity", "codex", "claude", "pi"]
+        self.own = frozenset({"feat/t713-agy-quota"})
+        # Both standalone and trailing (> MAX_TEXT) real ACP banners closed with is_error=False must fail over cleanly
+        for idx, fixture_name in enumerate(("antigravity-limit-individual", "antigravity-limit-individual-trailing")):
+            with self.subTest(fixture=fixture_name):
+                store.state.pop("accounts", None)
+                self.started.clear()
+                sample = fixtures()[fixture_name]["text"]
+                if fixture_name.endswith("-trailing"):
+                    self.assertGreater(len(sample), continuity.MAX_TEXT)
+                tid = f"T8_{idx}"
+                t = self.thread(tid, engine="antigravity", cloud=True, cloudProvider="antigravity",
+                                cloudSid="agy-real-sid", cloudPick="gemini-4-neon")
+                msg = self.message(tid)
+                self.run_ends(msg, sample, tid=tid, is_error=False)
+                self.assertTrue(t["cloud"])
+                self.assertEqual((t["engine"], t["cloudProvider"]), ("codex", "codex"))
+                self.assertNotIn("cloudSid", t)
+                self.assertTrue(continuity.is_out("antigravity"))
+                self.assertFalse(continuity.is_out("claude"))
+                self.assertEqual(self.started, [(tid, msg)])
+        # An ordinary long Antigravity report mentioning the phrase in prose (not trailing) must stay an answer
+        store.state.pop("accounts", None)
+        self.started.clear()
+        t_ok = self.thread("T10", engine="antigravity", cloud=True, cloudProvider="antigravity", cloudSid="agy-ok-sid")
+        prose = ("Investigated the Antigravity ACP banner 'Individual quota reached. Please upgrade your subscription "
+                 "to increase your limits.' across all 7 cloud runs and added a regression test. " + "details " * 90 +
+                 "\nDONE: added regression test\nLEFT: nothing")
+        self.assertGreater(len(prose), continuity.MAX_TEXT)
+        msg_ok = self.message("T10")
+        self.run_ends(msg_ok, prose, tid="T10", is_error=False)
+        self.assertEqual(msg_ok["state"], "answered")
+        self.assertEqual((t_ok["engine"], t_ok["cloudProvider"]), ("antigravity", "antigravity"))
+        self.assertFalse(continuity.is_out("antigravity"))
+        self.assertEqual(self.started, [])
+
 
 class BackAgain(Base):
     def moved(self, tid="T1", until_s=-60):

@@ -61,6 +61,12 @@ SIGNATURES["claude-cloud"] = SIGNATURES[engines.CLAUDE]
 SIGNATURES["codex-cloud"] = SIGNATURES[engines.CODEX]
 SIGNATURES["antigravity-cloud"] = SIGNATURES[engines.ANTIGRAVITY]
 
+TRAILING_SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
+    **wording.TRAILING_SIGNATURES,
+}
+TRAILING_SIGNATURES["cloud:antigravity"] = TRAILING_SIGNATURES[engines.ANTIGRAVITY]
+TRAILING_SIGNATURES["antigravity-cloud"] = TRAILING_SIGNATURES[engines.ANTIGRAVITY]
+
 IN_MINUTES = re.compile(r"(?i)\b(?:try again|reset)s?\s+(?:in|after)\s+~?(?:(?P<h>\d+)\s*h)?\s*(?:(?P<m>\d+)\s*(?:m|min))?")
 
 
@@ -77,23 +83,45 @@ def _secs(stamp: str) -> float:
 
 # ---- detection -----------------------------------------------------------------------------------------------------
 
+def _match_notice(engine: str, kind: str, text: str) -> dict[str, Any]:
+    from . import limits                        # (limits imports runs, which imports this module)
+    rel = IN_MINUTES.search(text)
+    if rel and (rel.group("h") or rel.group("m")):
+        secs = int(rel.group("h") or 0) * 3600 + int(rel.group("m") or 0) * 60
+        return {"engine": engine, "kind": kind, "when": rel.group(0).strip(), "until": _stamp(time.time() + secs)}
+    when = limits.notice(text) if kind == "limit" else ""
+    when = "" if when == "unknown time" else when
+    return {"engine": engine, "kind": kind, "when": when, "until": limits.until(when) if when else ""}
+
+
+def classify_trailing(engine: str, text: str | None) -> dict[str, Any]:
+    """Detect engine-specific quota/limit banners appended to the tail of a turn (even when len(text) > MAX_TEXT or
+    the runner closed with is_error=False). Only the final tail is inspected so ordinary prose never matches."""
+    raw = (text or "").replace("\r\n", "\n").rstrip()
+    if not raw:
+        return {}
+    tail = raw[-MAX_TEXT:]
+    for kind, sig in TRAILING_SIGNATURES.get(engine, []):
+        m = sig.search(tail)
+        if m:
+            matched = " ".join(m.group(0).split())
+            return _match_notice(engine, kind, matched)
+    return {}
+
+
 def classify(engine: str, text: str | None) -> dict[str, Any]:
     """{} when text is no account notice of this engine; else {"engine", "kind", "when", "until"}: kind one of KINDS,
     when the reset as the notice says it ('' when it names none), until when the board would try this engine again."""
-    from . import limits                        # (limits imports runs, which imports this module)
-    text = " ".join((text or "").split())
-    text = re.sub(r"^the run ended with an error:\s*", "", text)        # how the Pi runner reports a model error
-    if not text or len(text) > MAX_TEXT:
+    trailing = classify_trailing(engine, text)
+    if trailing:
+        return trailing
+    collapsed = " ".join((text or "").split())
+    collapsed = re.sub(r"^the run ended with an error:\s*", "", collapsed)        # how the Pi runner reports a model error
+    if not collapsed or len(collapsed) > MAX_TEXT:
         return {}
     for kind, sig in SIGNATURES.get(engine, []):
-        if sig.search(text):
-            rel = IN_MINUTES.search(text)
-            if rel and (rel.group("h") or rel.group("m")):
-                secs = int(rel.group("h") or 0) * 3600 + int(rel.group("m") or 0) * 60
-                return {"engine": engine, "kind": kind, "when": rel.group(0).strip(), "until": _stamp(time.time() + secs)}
-            when = limits.notice(text) if kind == "limit" else ""
-            when = "" if when == "unknown time" else when
-            return {"engine": engine, "kind": kind, "when": when, "until": limits.until(when) if when else ""}
+        if sig.search(collapsed):
+            return _match_notice(engine, kind, collapsed)
     return {}
 
 
