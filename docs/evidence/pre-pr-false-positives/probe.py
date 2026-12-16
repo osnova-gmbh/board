@@ -65,7 +65,9 @@ def main():
     parser.add_argument('--repo', type=Path, required=True)
     parser.add_argument('--revision', default='768541c5c2942f581ba702aeaddd33663a4a7fc6')
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--timeout', type=int, default=180)
+    parser.add_argument('--timeout', type=int, default=600)
+    parser.add_argument('--browser-component-only', action='store_true',
+                        help='Measure selected browser batch independently of static/unit failures.')
     parser.add_argument('--scenarios', nargs='+', choices=list(SCENARIOS), default=list(SCENARIOS))
     args = parser.parse_args()
     out = args.out.resolve()
@@ -86,7 +88,8 @@ def main():
                 'platform': platform.platform(), 'cpu_count': os.cpu_count(),
                 'xdist_workers': os.getenv('PYTEST_XDIST_AUTO_NUM_WORKERS'),
                 'chromium_available': gate.playwright_chromium_available(),
-                'method': 'Serial runs; shared warm tool caches; default 60-file cap; actual CLI, no mocks.'}
+                'method': 'Serial scenarios; shared warm tool caches; default 60-file cap; actual processes, no mocks.',
+                'browser_component_only': args.browser_component_only}
     rows = []
     for name in args.scenarios:
         git(clone, 'reset', '--hard', args.revision)
@@ -118,11 +121,16 @@ def main():
                'working_tree_clean_before': gate.working_tree_clean(clone)}
         base_cmd = [sys.executable, '-I', 'scripts/pre_pr_check.py', '--base', 'origin/main']
         row['list'] = execute([*base_cmd, '--list'], clone, out / f'{name}.list.log', args.timeout)
+        if args.browser_component_only:
+            if not discovery.browser_tests:
+                raise RuntimeError(f'{name}: no browser component selected')
+            base_cmd = [sys.executable, '-m', 'pytest', *discovery.browser_tests, '-q', '-p', 'no:cacheprovider']
         row['gate'] = execute(base_cmd, clone, out / f'{name}.gate.log', args.timeout)
         row['working_tree_clean_after'] = gate.working_tree_clean(clone)
-        row['pass_cache_written'] = gate.pass_cache_path(clone).exists()
+        row['pass_cache_present'] = gate.pass_cache_path(clone).exists()
+        row['pass_cache_written'] = 'Recorded pass cache' in (out / f'{name}.gate.log').read_text()
         # Only test real pass-cache hits produced by a successful baseline, never fabricate a pass.
-        row['cached'] = execute([*base_cmd, '--cached'], clone, out / f'{name}.cached.log', args.timeout) if name.startswith('cache_') or name == 'baseline' else None
+        row['cached'] = execute([*base_cmd, '--cached'], clone, out / f'{name}.cached.log', args.timeout) if not args.browser_component_only and (name.startswith('cache_') or name == 'baseline') else None
         rows.append(row)
         (out / 'results.json').write_text(json.dumps({'metadata': metadata, 'rows': rows}, indent=2) + '\n')
         print(name, len(discovery.test_files), 'unit', len(discovery.browser_tests), 'browser', row['gate'], flush=True)
