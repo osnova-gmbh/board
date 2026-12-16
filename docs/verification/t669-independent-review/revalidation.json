@@ -1,0 +1,22 @@
+{
+  "decision": "e42b4nkp",
+  "observed_utc": "2026-12-16 04:45:47 UTC",
+  "application_revision": "a628a3b644009502b1e85f96748e29347f22a6f7",
+  "latest_completed_substantive_review": {
+    "commit": "c51b80cee94591ce84ca63426859b3d1ecd58204",
+    "verdict": "PASS"
+  },
+  "current_reviewer": "/root/settings_review_revalidation",
+  "current_role": "fresh Codex review; read-only; no implementation role",
+  "current_status": "review_in_progress",
+  "quota_notice_encountered": false,
+  "quota_reset": null,
+  "availability_evidence": [
+    "Only Codex CLI found; Claude, Antigravity and Gemini absent",
+    "codex login status: Logged in using ChatGPT (authentication only, not quota proof)",
+    "Fresh reviewer accepted and is executing source/evidence checks without a quota notice"
+  ],
+  "scope": "Reconcile full original requirements with pinned source and retained real-server/desktop/mobile evidence; no unchanged implementation work, owner reload, or native-provider retry",
+  "quota_rule": "An attempt ending in quota is incomplete, never PASS. If quota is observed, retain its concrete notice/reset and use bounded foreground waits.",
+  "application_changed": false
+}
