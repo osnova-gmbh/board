@@ -81,6 +81,10 @@ A tool/environment reconnect interrupted the last collector while its browser ch
 
 The existing gate regression suite passed: [7 tests in 10.33 seconds](raw/gate-regression.log). The enabled `.githooks/pre-push` runs the real repository gate before every evidence push. All four disposable-clone final-status records are empty. [Integrity verification](raw/integrity.json) confirms exact counts, linked logs, input hashes, five completed UI batches, and an evidence-only branch. The canonical matrix has **16 completed gates: 11 pass and five return 1 after browser assertions fail**. It contains no timeout bounds; the earlier limits and interrupted trial remain archived.
 
+## Fresh live verification
+
+A new live verification run is recorded in [raw/fresh-verification/README.md](raw/fresh-verification/README.md), with exact commands, outputs, UTC timestamps, exit codes, production HTTP responses and directly inspected desktop/phone captures. The force-run pre-PR gate passed; the gate regression suite passed 7 tests; the focused production-server browser suite passed 2 tests; the separate production HTTP/render smoke returned HTTP 200 for `/` and `/api/state`, zero page errors and clean server exit. The original matrix and its measured failures remain unchanged.
+
 ## Prioritized verified triggers
 
 1. **Non-functional UI edits trigger the full browser batch.** The appended `board/web.py` comment discovers 63 unit files (60 selected) and all nine browser files, costing **573.137 seconds** through a completed failed browser gate. A Feed docstring edit, a semantics-preserving private `_dumps` refactor, and a JavaScript comment also select all nine browser files, alongside 15, 15, and 23 unit files respectively. [UI selection](../../../scripts/pre_pr_check.py#L547) examines paths, so benign contents do not narrow it. Their completed gates cost **538.054**, **548.521**, and **519.849 seconds**, respectively. The table records each outcome and links its raw log.
