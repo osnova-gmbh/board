@@ -77,6 +77,8 @@ def main():
         parser.error('output clone already exists; choose a fresh --out')
     subprocess.run(['git', *SAFE, 'clone', '--no-hardlinks', '--no-checkout', str(args.repo.resolve()), str(clone)], check=True)
     git(clone, 'checkout', '--detach', args.revision)
+    # Some real tests derive repository identity from origin; preserve the configured URL.
+    git(clone, 'remote', 'set-url', 'origin', git(args.repo.resolve(), 'remote', 'get-url', 'origin'))
     git(clone, 'update-ref', 'refs/remotes/origin/main', args.revision)
     spec = importlib.util.spec_from_file_location('measured_pre_pr', clone / 'scripts/pre_pr_check.py')
     if spec is None or spec.loader is None:
