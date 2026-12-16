@@ -9,7 +9,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from board import cloud, config, decisions, events, policy, reviewgate, runsettings, startwhen, store, threads
+from board import agents, cloud, config, decisions, events, policy, reviewgate, runsettings, startwhen, store, threads
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -272,6 +272,7 @@ def test_guarded_auto_accept_immediate_yolo_and_delayed_timer(tmp_path, monkeypa
 def test_orch_where_is_independent_of_default_where(tmp_path, monkeypatch):
     settings_path = tmp_path / "settings.json"
     monkeypatch.setattr(config, "SETTINGS_FILE", settings_path)
+    monkeypatch.setattr(agents, "agents_engine", lambda: "claude")
     assert cloud.default_where() == "cloud"
     assert cloud.orch_where() == "local"
 
