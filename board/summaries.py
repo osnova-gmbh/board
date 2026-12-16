@@ -43,7 +43,7 @@ def summary_note(prompt: str, tid: str) -> dict[str, Any]:
                 continue
             driver = engines.get(engine)
             # A report needs no access to the board's live data or the worktree.
-            with tempfile.TemporaryDirectory(prefix="board-summary-") as cwd:
+            with tempfile.TemporaryDirectory(prefix="board-summary-", ignore_cleanup_errors=True) as cwd:
                 reply, info = driver.ask(prompt, cwd, summary_thread=tid)
             if info.get("usage_limit") or info.get("error"):
                 continue

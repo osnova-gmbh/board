@@ -620,10 +620,16 @@ class H(BaseHTTPRequestHandler):
             # the page's script and style; only these names, never a path from the request
             name, ctype = STATIC[self.path.split("?", 1)[0]]
             body = pagefiles.read("static/" + name)      # as of the last commit: a half-saved edit never reaches the page
+            use_gzip = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=4)
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -747,12 +753,30 @@ class H(BaseHTTPRequestHandler):
             self._json(200, selfupdate.view())
         elif url.path == "/api/health":
             self._json(200, selfupdate.health_info())
-        elif self.path == "/api/state":
-            # what the page shows (board/payload.py), not the whole state.json
+        elif url.path == "/api/state":
+            # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
+            lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
             with store.lock:
                 store.clear_expired_snoozes()
-                page = payload.page_state(store.state)
+                page = payload.page_state(store.state, lazy=lazy, use_db=lazy)
             self._json(200, page)
+        elif url.path == "/api/threads":
+            pq = parse_qs(url.query)
+            tid = (pq.get("thread") or [""])[0]
+            tab = (pq.get("tab") or [""])[0]
+            if tid:
+                with store.lock:
+                    if tid not in store.state["threads"]:
+                        return self._json(404, {"error": "no such thread"})
+                    store.clear_expired_snoozes()
+                    out = payload.page_state(store.state, only_tid=tid, use_db=True)
+                return self._json(200, out)
+            if tab not in ("done", "all", "waiting"):
+                return self._json(400, {"error": "tab must be done, all, or waiting"})
+            with store.lock:
+                store.clear_expired_snoozes()
+                out = payload.page_state(store.state, tabs={tab}, use_db=True)
+            return self._json(200, out)
         elif url.path == "/api/threads/cloud-request":
             from . import cloudturns
             tid = (parse_qs(url.query).get("thread") or [""])[0]
@@ -2245,6 +2269,37 @@ class H(BaseHTTPRequestHandler):
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
+        if self.path == "/api/resume-held":        # Settings -> Runs: resume all user-held non-done threads
+            to_resume: list[tuple[str, str, Any]] = []
+            with store.lock:
+                for tid, t in list(store.state["threads"].items()):
+                    if tid == "ORCH" or t.get("status") == "done" or t.get("driver") != "board":
+                        continue
+                    h = holds.hold_of(t)
+                    is_user_hold = bool(h and h.get("by") == "user")
+                    if not (is_user_hold or t.get("held")):
+                        continue
+                    if is_user_hold:
+                        self._lift_hold(tid, t)
+                    queued_msg = next((m for m in store.state["messages"]
+                                       if m.get("thread") == tid and m.get("state") == "queued"), None)
+                    prompt = ("Board: start this thread." if t.get("held")
+                              else "The hold is lifted: continue where you stopped.")
+                    to_resume.append((tid, prompt, queued_msg))
+            store.save_and_push()
+            resumed: list[str] = []
+            errors: list[str] = []
+            for tid, prompt, queued_msg in to_resume:
+                if queued_msg is not None:
+                    resumed.append(tid)
+                    _after_send(tid, queued_msg)
+                    continue
+                msg = threads.enqueue(tid, prompt, principal="user", via="button")
+                if msg is not None:
+                    resumed.append(tid)
+                else:
+                    errors.append(tid)
+            return self._json(200, {"ok": True, "resumed": resumed, "errors": errors})
         if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
             selfupdate.seen()
             return self._json(200, {"ok": True})

@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any
 
-from . import cloud, cloudmerge, cloudturns, config, delivery, store, textrules, winverify
+from . import cloud, cloudmerge, cloudturns, config, delivery, store, summaries, textrules, winverify
 from .engines import codex_cloud
 
 _busy = threading.Lock()
@@ -278,7 +278,14 @@ def _apply_history(tid, info, record, data, ready=None):
                          done=summary.get("done") or "", left=summary.get("left") or "")
                 if not t.get("cloudSid"):
                     t.update(cloudSid=record["session"], cloudModel=record.get("model"), cloudSessionEnv=record.get("environment"))
+                if msg.get("answer") and msg.get("state") == "answered" and not msg.get("summary") and not msg.get("review"):
+                    msg["summarizing"] = True
+                    msg_to_summarize = msg
+                else:
+                    msg_to_summarize = None
                 store.save_and_push()
+                if msg_to_summarize is not None:
+                    threading.Thread(target=summaries.summarize_then_settle, args=(msg_to_summarize,), daemon=True).start()
     store.flush(isolate_conflicts=True)
     with store.lock:
         t = store.state["threads"].get(tid) or {}
@@ -364,6 +371,7 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
         turn_failed = True
     if answer is None and not turn_failed:
         return False
+    msg_to_summarize = None
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t or t.get("hold") or tid in store.procs or t.get("run") == "running" or cloudturns.has_guard(path):
@@ -380,6 +388,9 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
             if record and record.get("session") and not t.get("cloudSid"):
                 t.update(cloudSid=record["session"], cloudModel=record.get("model"),
                          cloudSessionEnv=record.get("environment"))
+            if not msg.get("summary") and not msg.get("review"):
+                msg["summarizing"] = True
+                msg_to_summarize = msg
         elif record and record.get("status") == "abandoned":
             msg.update(state="stopped", remoteAbandoned=True)
             if str(t.get("needs") or "").startswith(blocked_prefixes):
@@ -396,6 +407,8 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
     if answer:
         # Persist the recovered answer before allowing any merge side effects.
         store.flush(isolate_conflicts=True)
+        if msg_to_summarize is not None:
+            threading.Thread(target=summaries.summarize_then_settle, args=(msg_to_summarize,), daemon=True).start()
         with store.lock:
             current = store.state["threads"].get(tid)
             if (current is t and not t.get("hold") and tid not in store.procs and t.get("run") != "running"

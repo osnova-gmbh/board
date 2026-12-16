@@ -239,10 +239,14 @@ def history_page(t, before="", limit=40):
     records = {}
     starts: dict[str, str] = {}
     ccids = list(dict.fromkeys([*(t.get("oldCcids") or []), t.get("ccid")]))
+    tid_prefix = str(t["id"])
     for folder in (config.DATA / "archive", config.STATE_FILE.with_name("archive-messages")):
         if not folder.exists():
             continue
         for path in sorted(folder.glob("*.json")):
+            stem_match = re.match(r"^(ORCH|T\d+)[-.]", path.name)
+            if stem_match and stem_match.group(1) != tid_prefix:
+                continue
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError) as ex:

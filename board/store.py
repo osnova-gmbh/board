@@ -427,6 +427,14 @@ def persist():
         flush(cache=False)
 
 
+def dirty_pending() -> bool:
+    return bool(background and _dirty.is_set())
+
+
+def db_synced(repository: Any) -> bool:
+    return bool(isinstance(repository, SqliteBoardStore) and _database == repository.path and not dirty_pending())
+
+
 CACHE_INTERVAL = 60.0
 _cache_at = 0.0
 _writer_id = uuid.uuid4().hex
@@ -525,12 +533,19 @@ def _message_row_ids(rows: list[Any]) -> list[str]:
     return out
 
 
-def _sync_save_fault(*, transient: dict[str, Any] | None = None, clear_transient: bool = False) -> None:
-    """Mirror isolated conflict metadata and/or transient writer errors into save_fault under lock."""
-    isolated = [
+def _isolated_snapshot() -> list[dict[str, Any]]:
+    """Snapshot isolated conflict metadata (callers holding _disk pass this to _sync_save_fault outside _disk)."""
+    return [
         {k: entry[k] for k in ("rowKey", "messageId", "thread", "fields", "error", "since", "at", "count")}
         for entry in _isolated_conflicts.values()
     ]
+
+
+def _sync_save_fault(*, transient: dict[str, Any] | None = None, clear_transient: bool = False,
+                     isolated: list[dict[str, Any]] | None = None) -> None:
+    """Mirror isolated conflict metadata and/or transient writer errors into save_fault under lock."""
+    if isolated is None:
+        isolated = _isolated_snapshot()
     cleared_summary = ""
     with lock:
         prev_had = bool(save_fault)
@@ -624,8 +639,6 @@ def _apply_isolated_conflicts(snap: dict[str, Any], prior_rows: list[Any]) -> No
         _isolated_conflicts.pop(rid, None)
     if changed:
         snap["messages"] = SnapshotRows(updated_rows)
-    if healed:
-        _sync_save_fault(clear_transient=False)
 
 
 def _isolate_conflict(repository: SqliteBoardStore, snap: dict[str, Any], exc: FinishedMessageConflict) -> bool:
@@ -666,7 +679,6 @@ def _isolate_conflict(repository: SqliteBoardStore, snap: dict[str, Any], exc: F
     new_rows = list(rows)
     new_rows[idx] = sanitized
     snap["messages"] = SnapshotRows(new_rows)
-    _sync_save_fault(clear_transient=True)
     if is_new:
         entry = _isolated_conflicts[exc.row_id]
         print(f"snapshot conflict isolated ({entry['thread'] or '?'} / {entry['messageId']}): {exc}", flush=True)
@@ -699,36 +711,45 @@ def flush(*, cache=True, isolate_conflicts=False):
         entries = list(_journal().glob("*.json"))
         _save_generation += 1
         generation = _save_generation
-    with _disk:
-        if generation < _save_generation:
-            return
-        repository = board_store()
-        path = repository.path if isinstance(repository, SqliteBoardStore) else None
-        if path != _database:
-            _isolated_conflicts.clear()
-        if isolate_conflicts:
-            prior_rows = _committed.get("messages", []) if path == _database else []
-            _apply_isolated_conflicts(snap, prior_rows if isinstance(prior_rows, list) else [])
-        placed = False
-        token = _flush_repository.set(repository)
-        try:
-            for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
-                try:
-                    placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
-                    break
-                except FinishedMessageConflict as exc:
-                    if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
-                            and isinstance(repository, SqliteBoardStore)
-                            and _isolate_conflict(repository, snap, exc)):
-                        continue
-                    raise
-        finally:
-            _flush_repository.reset(token)
-        _sync_save_fault(clear_transient=True)
-        if placed:
-            _checkpoint_threads = set(snap["threads"])
-            for entry_path in entries:
-                entry_path.unlink(missing_ok=True)
+    sync_fault = False
+    clear_transient = False
+    isolated_snap: list[dict[str, Any]] = []
+    placed = False
+    try:
+        with _disk:
+            if generation < _save_generation:
+                return
+            repository = board_store()
+            path = repository.path if isinstance(repository, SqliteBoardStore) else None
+            if path != _database:
+                _isolated_conflicts.clear()
+            if isolate_conflicts:
+                prior_rows = _committed.get("messages", []) if path == _database else []
+                _apply_isolated_conflicts(snap, prior_rows if isinstance(prior_rows, list) else [])
+            token = _flush_repository.set(repository)
+            try:
+                for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
+                    try:
+                        placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
+                        clear_transient = True
+                        break
+                    except FinishedMessageConflict as exc:
+                        if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
+                                and isinstance(repository, SqliteBoardStore)
+                                and _isolate_conflict(repository, snap, exc)):
+                            continue
+                        raise
+            finally:
+                _flush_repository.reset(token)
+                sync_fault = True
+                isolated_snap = _isolated_snapshot()
+            if placed:
+                _checkpoint_threads = set(snap["threads"])
+                for entry_path in entries:
+                    entry_path.unlink(missing_ok=True)
+    finally:
+        if sync_fault:
+            _sync_save_fault(clear_transient=clear_transient, isolated=isolated_snap)
     _after_place(placed, generation)
 
 
