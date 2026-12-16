@@ -429,6 +429,7 @@ class AgyAdapter(Adapter):
                 self._said("the run ended with an error: " + str(err or body.get("response") or status)[:500])
             else:
                 self._said(body.get("response") or "".join(self.texts.values()))
+            self.last = ""                           # reset per-turn dedup so a later steered turn's reply isn't dropped
             self.texts.clear()                       # no partial text leaks into the next turn
             emit({"type": "turn.completed", "usage": {
                 "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
@@ -467,13 +468,19 @@ def take_steers(steer_dir, adapter):
     for f in sorted(steer_dir.glob("*.json")):
         try:
             req = json.loads(f.read_text(encoding="utf-8"))
-            f.rename(f.with_suffix(".taken"))
+            inflight = f.with_suffix(".inflight")
+            f.rename(inflight)
         except (OSError, ValueError):
             continue
         try:
             adapter.steer(req.get("id"), req["text"])
+            inflight.rename(inflight.with_suffix(".taken"))
             emit({"type": "board.steered", "id": req.get("id"), "ok": True})
         except (TooLate, OSError, KeyError) as e:
+            try:
+                inflight.rename(inflight.with_suffix(".rejected"))
+            except OSError:
+                pass
             emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": str(e)[:200]})
 
 

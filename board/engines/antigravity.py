@@ -58,19 +58,25 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
     if not MODEL_EFFORT.search(model):
         # a slug that ends in its effort ("gemini-4-hydrogen-low") takes no --effort: agy refuses the two together
         args += ["--effort", EFFORT.get(str(t.get("effort") or "high"), "high")]
+    cwd = str(t.get("cwd") or "").strip()
+    rules: dict[str, Any] = {"permissions": {"allow": [], "deny": []}}
+    if cwd:
+        # Trust only this thread's own folder for this session only (never saved to the user's agy settings).
+        rules["trustedWorkspaces"] = [cwd]
     if agents.read_only(t):
         args += ["--mode", "plan"]                         # it only reads and plans
     else:
-        dirs = git_dirs(str(t.get("cwd") or ""))
+        dirs = git_dirs(cwd)
         if dirs:
             # agy's terminal sandbox (when the user turned it on) keeps commands out of .git, so a thread could not
             # commit (agy 1.5.30, 12 Dec). This run, and only this run, may write the git folders of its own folder:
             # a session setting, never saved to the user's agy settings; the sandbox stays on for everything else.
             # Never the parts of them that make git run a program (hooks, and config: core.hooksPath, aliases,
             # fsmonitor): agy's deny wins over its allow (a real run: commit worked, both writes "Access denied")
-            rules = {"permissions": {"allow": [f"write_file({d})" for d in dirs],
-                                     "deny": [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]}}
-            args += ["--settings", json.dumps(rules)]
+            rules["permissions"] = {"allow": [f"write_file({d})" for d in dirs],
+                                    "deny": [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]}
+    if cwd or rules["permissions"]["allow"] or rules["permissions"]["deny"]:
+        args += ["--settings", json.dumps(rules)]
     return [*args, "-p="]           # print mode, the prompt on stdin ("-p" alone would take the next flag as its prompt)
 
 
@@ -122,9 +128,11 @@ class Antigravity:
     def ask(self, prompt: str, cwd: str, *, summary_thread: str) -> tuple[str, dict[str, Any]]:
         """One print-mode turn in an empty folder, without tool permissions."""
         from .. import usage
+        settings: dict[str, Any] = {"permissions": {"deny": ["*"]}}
+        if cwd:
+            settings["trustedWorkspaces"] = [cwd]
         cmd = [config.agy_command(), "--input-format", "stream-json", "--output-format", "stream-json",
-               "--disable-slash-commands", "--mode", "plan", "--settings",
-               json.dumps({"permissions": {"deny": ["*"]}}), "-p="]
+               "--disable-slash-commands", "--mode", "plan", "--settings", json.dumps(settings), "-p="]
         usage.record_call("summary", usage.facts_of(cmd), cwd, summary_thread)
         line = json.dumps({"event": "user", "message": {"content": prompt}})
         result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,

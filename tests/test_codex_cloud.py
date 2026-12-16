@@ -86,7 +86,7 @@ class CloudIdentity(unittest.TestCase):
                 cfg = {"codex": prefix[0], "standalone": standalone, "model": "gpt-6.1-sol",
                        "environment": "saved_one", "effort": effort, "session": session}
                 target = ["resume", SID] if session else ["--model", cfg["model"], "--env", "saved_one"]
-                self.assertEqual(relay.arguments(cfg), [*prefix, "--cloud", "--json", *target, "-"])
+                self.assertEqual(relay.arguments(cfg), [*prefix, "--cloud", "--json", "--skip-git-repo-check", *target, "-"])
                 facts = runs.launch_facts(["codex_cloud_runner.py", "run.json"], cfg)
                 self.assertEqual(facts["effort"], usage.CLOUD_EFFORT)
         t = self.thread(cloud=True, effort="low")
@@ -146,8 +146,10 @@ class CloudIdentity(unittest.TestCase):
 
     def test_pc_only_folders_are_never_defaulted_to_cloud(self):
         with mock.patch.object(codex_cloud, "missing", side_effect=AssertionError("must not probe a local-only task")):
-            self.assertIn("board's live folder", cloud.needs_this_pc(str(config.HERE), "codex"))
             self.assertIn("board's data", cloud.needs_this_pc(str(config.DATA), "codex"))
+        with mock.patch.object(codex_cloud, "missing", return_value=""), \
+                mock.patch.object(cloud, "_git", return_value="https://github.com/osnova-gmbh/board"):
+            self.assertEqual(cloud.needs_this_pc(str(config.HERE), "codex"), "")
 
     def test_native_cloud_quota_and_model_errors_cannot_trigger_a_local_or_paid_fallback(self) -> None:
         for provider in ("codex", "antigravity"):
@@ -165,7 +167,7 @@ class CloudIdentity(unittest.TestCase):
 class NativeProtocol(unittest.TestCase):
     def test_a_separate_native_cloud_client_does_not_change_the_local_executable(self):
         cfg = {"codex": "codex-exec.exe", "standalone": True, "session": SID, "model": "gpt-6.1-sol", "environment": "saved_one"}
-        self.assertEqual(relay.arguments(cfg), ["codex-exec.exe", "--cloud", "--json", "resume", SID, "-"])
+        self.assertEqual(relay.arguments(cfg), ["codex-exec.exe", "--cloud", "--json", "--skip-git-repo-check", "resume", SID, "-"])
         with mock.patch.dict(os.environ, {"BOARD_CODEX_CLOUD": "separate/codex-exec.exe"}), \
                 mock.patch.object(codex_cloud.agents, "find_codex", return_value="installed/local/codex.exe"):
             self.assertEqual(codex_cloud.executable(), "separate/codex-exec.exe")
@@ -173,7 +175,7 @@ class NativeProtocol(unittest.TestCase):
 
     def test_new_and_resumed_commands_always_select_cloud_and_no_local_permission_flags(self):
         cfg = {"codex": "codex", "model": "gpt-6.1-sol", "environment": "saved_one"}
-        self.assertEqual(relay.arguments(cfg), ["codex", "exec", "--cloud", "--json", "--model", "gpt-6.1-sol", "--env", "saved_one", "-"])
+        self.assertEqual(relay.arguments(cfg), ["codex", "exec", "--cloud", "--json", "--skip-git-repo-check", "--model", "gpt-6.1-sol", "--env", "saved_one", "-"])
         cfg["session"] = SID
         args = relay.arguments(cfg)
         self.assertEqual(args[-3:], ["resume", SID, "-"])

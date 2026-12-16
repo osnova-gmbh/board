@@ -119,14 +119,13 @@ class WorkThatNeedsThisPC(unittest.TestCase):
         self.assertEqual(out["where"], "this PC")
         self.assertEqual(out["local_why"], t["localWhy"])
 
-    def test_the_boards_own_folder_and_its_data_stay_here(self):
+    def test_the_boards_own_data_stays_here_while_board_repo_can_use_cloud(self):
         with mock.patch.object(cloud, "_git", return_value="https://github.com/example-org/board"):
-            self.assertIn("board's live folder", cloud.needs_this_pc(str(config.HERE), "claude"))
-            self.assertIn("board's live folder", cloud.needs_this_pc(str(config.HERE / "board"), "claude"))
+            self.assertEqual(cloud.needs_this_pc(str(config.HERE), "claude"), "")
+            self.assertEqual(cloud.needs_this_pc(str(config.HERE / "board"), "claude"), "")
             self.assertIn("board's data", cloud.needs_this_pc(str(config.DATA), "claude"))
-            # a clone elsewhere of the same repository is no live folder
+            # a clone elsewhere of the same repository is also cloud-eligible
             self.assertEqual(cloud.needs_this_pc(str(REPO), "claude"), "")
-            # a folder whose name only starts like the board's is not inside it
             self.assertEqual(cloud.needs_this_pc(str(config.HERE) + "-wt", "claude"), "")
 
     def test_another_engine_stays_here(self):

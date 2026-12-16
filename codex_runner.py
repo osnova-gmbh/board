@@ -151,6 +151,7 @@ id_lock = threading.Lock()
 send_lock = threading.Lock()
 closed = threading.Event()
 done = threading.Event()        # the turn (or the compaction) is over, or the app-server went away
+turn_ready = threading.Event()
 state: dict[str, Any] = {"turn": None, "thread": None, "status": None, "error": None}
 
 
@@ -440,10 +441,12 @@ def read_messages():
             t = (p.get("turn") or {}).get("id")
             if t:
                 state["turn"] = t
+                turn_ready.set()
         elif m == "turn/completed":
             turn = p.get("turn") or {}
             if not state["turn"] or turn.get("id") == state["turn"]:
                 state["status"], state["error"] = turn.get("status"), turn.get("error")
+                turn_ready.set()
                 done.set()
         elif m == "error":
             emit({"type": "board.note", "text": "codex error: " + json.dumps(p)[:300]})
@@ -456,21 +459,31 @@ def skill_inputs(refs):
 
 def steer_loop():
     while not done.is_set():
+        if not state["turn"]:
+            turn_ready.wait(0.25)
         for f in sorted(steer_dir.glob("*.json")):
+            if not state["turn"] and not done.is_set():
+                break
             try:
                 req = json.loads(f.read_text(encoding="utf-8"))
+                inflight = f.with_suffix(".inflight")
+                f.rename(inflight)
             except Exception as error:
                 logging.getLogger(__name__).warning("steer_loop failed (%s)", type(error).__name__)
                 continue
-            f.rename(f.with_suffix(".taken"))
             try:
-                if not state["turn"]:
+                if done.is_set() or not state["turn"]:
                     raise RuntimeError("no turn is running")
                 request("turn/steer", {"threadId": state["thread"], "expectedTurnId": state["turn"],
                                        "input": [{"type": "text", "text": req["text"]}, *skill_inputs(req.get("skills"))]},
                         timeout=60)
+                inflight.rename(inflight.with_suffix(".taken"))
                 emit({"type": "board.steered", "id": req.get("id"), "ok": True})
             except Exception as e:
+                try:
+                    inflight.rename(inflight.with_suffix(".rejected"))
+                except OSError:
+                    pass
                 emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": str(e)[:200]})
         if stop_file.exists() and state["turn"]:
             try:
@@ -551,6 +564,7 @@ if __name__ == "__main__":
                                    "input": [{"type": "text", "text": cfg["text"]}, *skill_inputs(cfg.get("skills"))],
                                    "effort": cfg.get("effort", "high")})
         state["turn"] = state["turn"] or (r.get("turn") or {}).get("id")
+        turn_ready.set()
         done.wait()
         if state.get("gate_failed"):
             emit({"type": "turn.failed", "error": state["gate_failed"]})
@@ -561,13 +575,15 @@ if __name__ == "__main__":
         emit({"type": "board.note", "text": f"runner failed: {type(e).__name__}: {str(e)[:300]}"})
         emit({"type": "turn.failed", "error": str(e)[:300]})
     finally:
+        turn_ready.set()
         server_finished.set()
         kill_tree(srv)
         # messages that arrived too late to steer: the board queues them as normal messages
-        for f in steer_dir.glob("*.json"):
-            try:
-                req = json.loads(f.read_text(encoding="utf-8"))
-                f.rename(f.with_suffix(".taken"))
-                emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
-            except Exception as error:
-                logging.getLogger(__name__).warning("codex_runner failed (%s)", type(error).__name__)
+        for pattern in ("*.json", "*.inflight"):
+            for f in steer_dir.glob(pattern):
+                try:
+                    req = json.loads(f.read_text(encoding="utf-8"))
+                    f.rename(f.with_suffix(".rejected"))
+                    emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": "the turn had ended"})
+                except Exception as error:
+                    logging.getLogger(__name__).warning("codex_runner failed (%s)", type(error).__name__)
