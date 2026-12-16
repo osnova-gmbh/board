@@ -100,6 +100,7 @@ def preserve_finished(msg, *, carry_authority=False):
         previous = copy.deepcopy(msg)
         msg["id"] = uuid.uuid4().hex
         msg["supersedes"] = previous["id"]
+        msg["auto"] = True  # a continuation is not another message or approval from the user
         if carry_authority:
             previous["retried"] = msg["id"]  # old failures must not offer a second automatic retry
         state["messages"].insert(index, previous)

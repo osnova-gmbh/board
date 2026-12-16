@@ -40,6 +40,8 @@ record and continue with a new UUID linked by `supersedes`. The existing live
 object remains usable by the caller. Only retry/failover paths retarget existing
 authorization bindings; they do not grant classes, renew timestamps or restore
 spent user approvals. Review delivery and observation do not transfer authority.
+Continuation records are marked internal (`auto`), so their new identities cannot
+replay old user words as fresh consent or consume additional consent-history slots.
 Collection replay reuses its already-persisted result if guard retirement was
 interrupted, rather than appending another result. No native submission operation
 is added, and native history matching/admission checks remain mandatory.

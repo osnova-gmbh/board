@@ -467,10 +467,6 @@ def continue_message(t: Thread, previous: str, current: str) -> None:
     orch = (t.get("goAheads") or {}).get("orch") or {}
     if orch.get("msg") == previous:
         orch["msg"] = current
-    seen = [k for k in t.get("saidOnce") or [] if isinstance(k, str)]
-    aliases = [current + key[len(previous):] for key in seen if key.startswith(previous + ":")]
-    if aliases:
-        t["saidOnce"] = [*seen, *aliases][-KEEP_SAID:]
 
 
 def run_started(t: Thread, msg: Message, run: str) -> None:

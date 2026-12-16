@@ -80,7 +80,7 @@ class Persistence(BoardCase):
         self.assertNotEqual(message["id"], original["id"])
         self.assertEqual(message["supersedes"], original["id"])
         self.assertEqual(thread["goAheads"]["orch"], {"msg": message["id"], "classes": ["merge-pr"], "at": "original-time"})
-        self.assertIn(message["id"] + ":push-default", thread["saidOnce"])
+        self.assertEqual(thread["saidOnce"], [original["id"] + ":push-default"])
         message.update(state="queued", text="authorized continuation")
         self.store.flush()
         restarted = self.store.load()
@@ -111,6 +111,24 @@ class Persistence(BoardCase):
         detached["text"] = "detached planning input"
         self.assertNotIn("supersedes", detached)
         self.assertEqual(self.disk_state(), before)
+
+    def test_continuation_cannot_replay_spent_user_consent(self):
+        from board import grants
+        thread = self.store.state["threads"]["T"]
+        thread["id"] = "T"
+        message = self.store.state["messages"][0]
+        message["text"] = "Email the customer"
+        self.assertEqual(grants.user_said(thread, ["real-people"], message["text"], self.store.state["messages"]), ["real-people"])
+        thread["goAheads"]["user"]["real-people"]["used"] = "previous-run"
+        approvals = json.loads(json.dumps(thread["goAheads"]["user"]))
+        said_once = list(thread["saidOnce"])
+        self.store.flush()
+        for carry in (False, True):
+            self.store.preserve_finished(message, carry_authority=carry)
+            self.assertEqual(grants.user_said(thread, ["real-people"], message["text"], self.store.state["messages"]), [])
+            self.assertEqual(thread["goAheads"]["user"], approvals)
+            self.assertEqual(thread["saidOnce"], said_once)
+            self.store.flush()
 
     def test_newest_valid_sibling(self):
         self.store.save_and_push()
