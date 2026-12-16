@@ -1082,9 +1082,10 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
         threads[f"T{i}"] = {"id": f"T{i}", "title": f"Card {i}", "status": "need", "driver": "board",
                              "run": "idle", "updated": stamp, "needs": "Choose the next step",
                              "options": [{"label": "Keep waiting", "text": "Keep waiting", "rec": True}]}
+    threads["T1"]["complete"] = True
     threads["T3"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
     messages = [{"id": "long", "thread": "T2", "state": "answered", "text": "Read report", "at": stamp,
-                 "answeredAt": stamp, "answer": "Long report.\n" + "Verified detailed evidence.\n" * 200}]
+                 "answeredAt": stamp, "summary": "Verified detailed evidence", "title": "Long report", "answer": "Long report.\n" + "Verified detailed evidence.\n" * 200}]
     (tmp_path / "state.json").write_text(json.dumps({"threads": threads, "messages": messages,
                                                     "permissions": [], "orchRounds": {"on": False}}), encoding="utf-8")
     with server(tmp_path) as (url, _), sync_playwright() as pw:
@@ -1127,5 +1128,15 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
             expect(page.locator("#panel-view")).to_have_attribute("data-view", "chat")
             assert page.evaluate("localStorage.getItem('board.view')") != "chat"
             assert msg.bounding_box()["height"] == height
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"screens-fixed-{viewport[0]}x{viewport[1]}.png", "screens")
+        feed.press("Home")
+        feed.press("ArrowRight")
+        expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
+        with page.expect_response("**/api/status") as accepted:
+            dock.get_by_role("button", name="accept", exact=True).click()
+        assert accepted.value.status == 200
+        assert page.request.get("/api/state").json()["threads"]["T1"]["status"] == "done"
+        expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
         assert not errors, errors
         browser.close()

@@ -40,7 +40,7 @@ def const(name):
 
 
 def func(name):
-    m = re.search(r"^  function " + re.escape(name) + r"\(.*?(?=^  (?:const|function|//))", PAGE, re.S | re.M)
+    m = re.search(r"^  function " + re.escape(name) + r"\(.*?(?=^  (?:const|let|function|//))", PAGE, re.S | re.M)
     if not m:
         raise AssertionError(f"board.js has no function {name}")
     return m.group(0)
@@ -1332,7 +1332,7 @@ class Screens(unittest.TestCase):
                           "snoozeUntil": "2999-01-01T00:00:00Z"}
         deck = self.ask(f"S.threads={json.dumps(th)}; S.messages=[]; S.permissions=[];"
                         f"console.log(JSON.stringify({self.feed()}.map(s=>s.tid)));")
-        self.assertEqual(deck, ["question"])
+        self.assertEqual(deck, [])
 
     def test_resume_held_targets_user_holds_only(self):
         th = {"user": {"hold": {"by": "user"}}, "cloud": {"cloud": True, "hold": {"by": "orchestrator"}},
@@ -1353,8 +1353,7 @@ class Screens(unittest.TestCase):
         self.assertNotIn("T1", got[1])
 
     def test_a_thread_you_just_snoozed_leaves_the_deck_at_once(self):
-        # T298: 5c67f72 keeps a thread that was snoozed elsewhere as a last, marked card; one snoozed here (scrSnoozedAway)
-        # is gone, and "wake now" or the end of the snooze brings the rule back
+        # Persisted snoozes and optimistic snoozes both keep the thread out of Screens.
         got = self.ask(self.state() +
             "S.threads.Z1={id:'Z1',title:'snoozed question',status:'need',run:'idle',driver:'board',updated:'2026-01-02T20:00:00Z',"
             "snoozeUntil:'2999-01-01T08:00:00Z',needs:'pick one',options:[{label:'go',text:'go on',rec:true}]};"
@@ -1612,7 +1611,6 @@ class Screens(unittest.TestCase):
         self.assertIn('.key[aria-pressed="true"]', CSS)
         self.assertNotIn("panel-switch", HTML + CSS)
         self.assertNotIn("sw.textContent", PAGE)                         # its label never turns into text
-        self.assertIn('id="scr-pos"', panel)
         self.assertIn('feed.addEventListener("wheel"', PAGE)            # the wheel in the panel moves one card
         self.assertIn("body.in-screens #p-sub{display:none}", CSS)
         # the keys act on the card in view, even before a swipe settles; on the last card (no thread) they rest
