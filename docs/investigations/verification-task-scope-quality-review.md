@@ -202,3 +202,11 @@ acceptance requirement changes. The normal real-server/Git/SQLite regression
 passed (1 test in 2.98s); Ruff, mypy (116 sources plus explicit test checking),
 JavaScript syntax and encoding checks passed. Additional real-process and full
 validation receipts are recorded below when complete.
+
+A separate real-process trial loaded the regression and prepended a 25-second
+sleep and SIGTERM-ignoring handler to the child BOOT. The unmocked HTTP/Git/SQLite
+assertions and fresh readback passed in 37.07s, exercising startup beyond the old
+deadline and the ten-second termination timeout followed by forced cleanup.
+Evidence: `/tmp/t733-t845-delayed-g20on3uz`. This is Linux fault injection of the
+reported conditions, not native Windows timing evidence. Normal production
+completion behavior and all earlier merged-source receipts remain preserved.
