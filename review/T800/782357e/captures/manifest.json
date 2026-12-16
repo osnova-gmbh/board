@@ -81,6 +81,22 @@
       "view": "Decisions presets: YOLO / Turbo"
     },
     {
+      "path": "decisions-presets-390-approve.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Decisions presets: Approve for me"
+    },
+    {
+      "path": "decisions-presets-390-yolo.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "Decisions presets: YOLO / Turbo"
+    },
+    {
       "path": "settings-1440-decisions.png",
       "viewport": {
         "width": 1440,
