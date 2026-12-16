@@ -1,0 +1,2 @@
+POSITIVE CONTROL: real hook returned before delayed write; cleanup joined worker; SQLite persisted denied request; subprocess integrity ok; no open data descriptors; temp data removed
+NEGATIVE CONTROL: removed join reached cleanup with worker alive; detected; safely drained

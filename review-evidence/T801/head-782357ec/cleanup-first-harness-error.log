@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216/review-evidence/T801/head-782357ec/cleanup_trial.py", line 93, in <module>
+    run_case(False)
+  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216/review-evidence/T801/head-782357ec/cleanup_trial.py", line 87, in run_case
+    assert result.wasSuccessful(), (result.failures, result.errors)
+           ^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: ([(<__main__.run_case.<locals>.DelayedPersistence testMethod=test_real_request_runs_decision_prompt_with_complete_task>, 'Traceback (most recent call last):\n  File "/workspace/osnova-gmbh/board/.worktrees/approval-input-security-review-20261216/review-evidence/T801/head-782357ec/cleanup_trial.py", line 59, in verify_after_join\n    self.assertFalse(any(str(self.data) in str(p.resolve())\nAssertionError: True is not false : database descriptors remain after join\n')], [])
