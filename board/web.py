@@ -520,13 +520,17 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif self.path.startswith("/api/history?"):
             from urllib.parse import urlparse, parse_qs
-            tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
+            query = parse_qs(urlparse(self.path).query)
+            tid = (query.get("thread") or [""])[0]
             with store.lock:
                 t = store.state["threads"].get(tid)
             if not t:
                 return self._json(404, {"error": "no such thread"})
             try:
-                self._json(200, {"thread": tid, "items": threads.history(t)})
+                self._json(200, threads.history_page({**t, "id": tid}, (query.get("before") or [""])[0],
+                                                     int((query.get("limit") or ["40"])[0])))
+            except ValueError as ex:
+                self._json(400, {"error": str(ex)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
         elif self.path == "/api/run-settings":
