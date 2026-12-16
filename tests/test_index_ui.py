@@ -1199,7 +1199,7 @@ class Screens(unittest.TestCase):
     three sentences, two to five buttons with exactly one preselected, and the full answer one tap away. A choice grays
     the card's buttons out and the view moves on to the next card that still needs the user."""
     HELP = "\n".join(["const fetched={}, olderAutoTried=new Set(); let view=\"chat\",scrPin=null,sel=null;", func("threadMsgs"), const("stripSummary"), func("mdb"), "const SCR_KEEP=30;", const("scrLastMsg"), const("scrLast"), const("scrBody"), const("FIXED_NEED"), const("DESTRUCTIVE"),
-                      const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
+                      const("scrSnoozedAway"), const("scrHidden"), const("scrNeeds"), const("scrLine"), "const sameAsk=()=>false, optTargets=()=>[];", func("dupOpts"),
                       const("ACTIVE_ST"), const("sinceAnswer"), const("optSent"), const("optKey"), const("optOnWay"), const("optMark"),
                       func("scrOf"), func("scrFeed"), const("scrNext"), const("scrMineSt"), const("scrMine"), const("scrMineHtml"), func("scrHtml"), const("scrStart"), const("scrPosText")])
 
@@ -1332,7 +1332,7 @@ class Screens(unittest.TestCase):
                           "snoozeUntil": "2999-01-01T00:00:00Z"}
         deck = self.ask(f"S.threads={json.dumps(th)}; S.messages=[]; S.permissions=[];"
                         f"console.log(JSON.stringify({self.feed()}.map(s=>s.tid)));")
-        self.assertEqual(deck, ["question"])
+        self.assertEqual(deck, [])
 
     def test_resume_held_targets_user_holds_only(self):
         th = {"user": {"hold": {"by": "user"}}, "cloud": {"cloud": True, "hold": {"by": "orchestrator"}},
@@ -1343,8 +1343,7 @@ class Screens(unittest.TestCase):
                        "console.log(JSON.stringify(resumableHeld().map(t=>t.id)));")
         self.assertEqual(got, ["user"])
 
-    def test_a_snoozed_thread_that_waits_for_you_gets_a_card_after_the_others_marked_snoozed(self):
-        # the table lists a snoozed thread under "working"; the deck still shows it, last, with its own buttons
+    def test_snoozed_questions_and_permissions_stay_out_of_screens(self):
         got = self.ask(self.state() +
             "S.threads.Z1={id:'Z1',title:'snoozed question',status:'need',run:'idle',driver:'board',updated:'2026-01-02T20:00:00Z',"
             "snoozeUntil:'2999-01-01T08:00:00Z',needs:'pick one',options:[{label:'go',text:'go on',rec:true}]};"
@@ -1354,29 +1353,19 @@ class Screens(unittest.TestCase):
             "S.threads.Z3={id:'Z3',title:'snoozed card',status:'working',run:'running',driver:'board',updated:'2026-01-02T22:00:00Z',"
             "snoozeUntil:'2999-01-01T08:00:00Z'};"
             f"const f={self.feed()};"
-            "console.log(JSON.stringify([tabOf(S.threads.Z1), f.map(s=>s.tid), f.filter(s=>s.zz).map(s=>[s.tid,s.state,s.acts.map(a=>a.label)]),"
-            " scrHtml({...f.find(s=>s.tid==='Z1')},0,1,'')]));")
-        tab, order, snoozed_cards, html = got
-        self.assertEqual(tab, "waiting")                                  # not under "needs you" in the table
-        self.assertEqual(order[0], "ORCH")
-        self.assertEqual(order[-2:], ["Z3", "Z1"])                        # after every other card, newest first
-        self.assertNotIn("Z2", order)                                     # snoozed and working: waits for nobody
-        self.assertEqual(snoozed_cards, [["Z3", "open", ["allow", "always allow commands", "don't allow", "open the chat"]],
-                                         ["Z1", "open", ["go"]]])
-        self.assertIn('class="scr-n scr-zz"', html)
-        self.assertIn(">snoozed until ", html)
+            "console.log(JSON.stringify(f.map(s=>s.tid)));")
+        self.assertEqual(got[0], "ORCH")
+        self.assertTrue(set(got).isdisjoint({"Z1", "Z2", "Z3"}))
 
-    def test_a_thread_you_just_snoozed_leaves_the_deck_at_once(self):
-        # T298: 5c67f72 keeps a thread that was snoozed elsewhere as a last, marked card; one snoozed here (scrSnoozedAway)
-        # is gone, and "wake now" or the end of the snooze brings the rule back
+    def test_snooze_and_wake(self):
         got = self.ask(self.state() +
             "S.threads.Z1={id:'Z1',title:'snoozed question',status:'need',run:'idle',driver:'board',updated:'2026-01-02T20:00:00Z',"
             "snoozeUntil:'2999-01-01T08:00:00Z',needs:'pick one',options:[{label:'go',text:'go on',rec:true}]};"
             "const before=scrNeeds(S.threads.Z1); scrSnoozedAway.add('Z1'); const away=scrNeeds(S.threads.Z1);"
-            "S.threads.Z1.snoozeUntil=''; const woke=scrNeeds(S.threads.Z1); S.threads.Z1.snoozeUntil='2999-01-01T08:00:00Z';"
+            "S.threads.Z1.snoozeUntil=''; scrSnoozedAway.clear(); const woke=scrNeeds(S.threads.Z1); S.threads.Z1.snoozeUntil='2999-01-01T08:00:00Z';"
             "scrSnoozedAway.delete('Z1'); const again=scrNeeds(S.threads.Z1);"
             "console.log(JSON.stringify([before,away,woke,again]));")
-        self.assertEqual(got, [True, False, True, True])
+        self.assertEqual(got, [False, False, True, False])
 
     def test_the_board_stopped_threads_each_get_an_open_card_in_the_orchestrators_deck(self):
         # as the board leaves them: the done check found the goal reached (complete, its own "Accept as done" option);
@@ -1976,7 +1965,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             "const setTimeout=()=>{};",
             "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
             f"S.threads={{ORCH:{{id:'ORCH'}},T1:{{id:'T1',status:'{status}',run:'{run_state}'}}}};",
-            const("scrSnoozedAway"), const("scrSnoozedWait"), const("scrNeeds"), afunc("send"),
+            const("scrSnoozedAway"), const("scrHidden"), const("scrNeeds"), afunc("send"),
             "send('hi').catch(()=>{}).finally(()=>console.log(JSON.stringify(sel)));",
         ])
         return run(body)

@@ -283,8 +283,9 @@ class H(BaseHTTPRequestHandler):
         use_gzip = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
         if use_gzip:
             body = gzip.compress(body, compresslevel=4)
-        if getattr(self,"_sample_stats",False):
-            measurements.emit("statsLatencyMs", phase=self._sample_stats, fixture="live", cacheAge=self._cache_age,
+        if phase := getattr(self, "_sample_stats", None):
+            self._sample_stats = None
+            measurements.emit("statsLatencyMs", phase=phase, fixture="live", cacheAge=self._cache_age,
                               value=(time.perf_counter()-self._received)*1000)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -1053,7 +1054,7 @@ class H(BaseHTTPRequestHandler):
 
     def _post(self):
         path_only = self.path.split("?", 1)[0]
-        if path_only == "/webhooks/trunk":
+        if path_only in ("/webhooks/trunk", "/webhooks/github"):
             # Svix HMAC-SHA256 authenticated webhook endpoint (fail closed when secret is missing or invalid).
             # Does not rely on browser cookies or Origin headers so tunnels/reverse proxies and Trunk can deliver directly.
             try:
@@ -1063,6 +1064,9 @@ class H(BaseHTTPRequestHandler):
             if size > AGENT_BODY_MAX:
                 return self._refuse(413, "too large")
             raw = self.rfile.read(size) if size else b""
+            if path_only == "/webhooks/github":
+                from . import pr_recovery
+                return self._json(*pr_recovery.webhook(raw, self.headers))
             code, resp = trunk_webhooks.handle_http(raw, self.headers)
             return self._json(code, resp)
         # Who may ask is settled BEFORE the body is read: Host, Origin, then the session (callers without it may only

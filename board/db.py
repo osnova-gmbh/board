@@ -5,8 +5,8 @@ Connections live for one operation so Windows never needs to replace an open dat
 """
 from __future__ import annotations
 
-from collections.abc import Callable
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
@@ -54,6 +54,8 @@ def verify_parity(store: BoardStore, state: dict[str, Any]) -> None:
 
 def import_json(store: BoardStore, source: Path) -> None:
     state = json.loads(source.read_text(encoding="utf-8"))
+    if isinstance(state, dict) and state.get("boardStore") == "sqlite-v1":
+        raise ValueError("Cannot import compact sqlite-v1 cache; use a full BoardStore export")
     store.write_state(state)
     verify_parity(store, state)
 
@@ -126,7 +128,7 @@ class SqliteBoardStore:
                 ''')
 
     @contextmanager
-    def _connection(self):
+    def _connection(self) -> Iterator[sqlite3.Connection]:
         con = sqlite3.connect(self.path, timeout=5)
         try:
             con.execute("PRAGMA journal_mode=WAL")
@@ -138,7 +140,7 @@ class SqliteBoardStore:
             con.close()
 
     @contextmanager
-    def _transaction(self):
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
         with self._connection() as con:
             con.execute("BEGIN IMMEDIATE")
             try:
@@ -206,7 +208,7 @@ class SqliteBoardStore:
                 if key not in values:
                     con.execute("DELETE FROM kv WHERE key=?", (key,))
 
-    def _put_thread(self, con, tid: str, body: str) -> None:
+    def _put_thread(self, con: sqlite3.Connection, tid: str, body: str) -> None:
         item = json.loads(body)
         con.execute("INSERT INTO threads (id, rev, status, updated_at, body_json) VALUES (?, 1, ?, ?, ?) "
                     "ON CONFLICT(id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
@@ -250,6 +252,77 @@ class SqliteBoardStore:
                         (seq, scope, principal_id, op, key, digest, "settled", encoded, canonical(receipt), utc_stamp(),
                          (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z"), envelope.get("expires_at")))
             return receipt
+
+    @staticmethod
+    @contextmanager
+    def recovery_database(root: Path):
+        root.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(root / "pr-recovery.sqlite3")) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("""CREATE TABLE IF NOT EXISTS prs(
+                repo TEXT, pr INTEGER, tid TEXT, branch TEXT, base TEXT, due REAL,
+                attempts INTEGER DEFAULT 0, retry REAL DEFAULT 0, ejected TEXT DEFAULT '',
+                reviewed TEXT DEFAULT '', escalated INTEGER DEFAULT 0, PRIMARY KEY(repo,pr))""")
+            db.execute("CREATE INDEX IF NOT EXISTS schedule ON prs(due,repo,pr)")
+            yield db
+
+    @staticmethod
+    def track_pr(root: Path, repo: str, pr: int, tid: str, branch: str, base: str) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            db.execute("INSERT OR IGNORE INTO prs(repo,pr,tid,branch,base,due) VALUES(?,?,?,?,?,0)",
+                       (repo.lower(), pr, tid, branch, base))
+
+    @staticmethod
+    def repaired(root: Path, repo: str, pr: int, tid: str) -> bool:
+        with SqliteBoardStore.recovery_database(root) as db:
+            row = db.execute("SELECT attempts FROM prs WHERE repo=? AND pr=? AND tid=?", (repo.lower(), pr, tid)).fetchone()
+            return bool(row and row["attempts"])
+
+    @staticmethod
+    def eject_pr(root: Path, repo: str, pr: int, tid: str, head: str) -> bool:
+        with SqliteBoardStore.recovery_database(root) as db:
+            return bool(db.execute("UPDATE prs SET due=0,ejected=? WHERE repo=? AND pr=? AND tid=?",
+                                   (head, repo.lower(), pr, tid)).rowcount)
+
+    @staticmethod
+    def signal_prs(root: Path, repo: str, numbers: set[int], now: float) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            if numbers:
+                db.executemany("UPDATE prs SET due=0 WHERE repo=? AND pr=?", ((repo, n) for n in numbers))
+            else:
+                db.execute("UPDATE prs SET due=? WHERE repo=? AND due>?", (now, repo, now))
+
+    @staticmethod
+    def claim_prs(root: Path, now: float, limit: int) -> list[dict[str, Any]]:
+        with SqliteBoardStore.recovery_database(root) as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT * FROM prs WHERE due<=? ORDER BY due,repo,pr LIMIT ?", (now, limit)).fetchall()
+            db.executemany("UPDATE prs SET due=? WHERE repo=? AND pr=?", [(now+600, r["repo"], r["pr"]) for r in rows])
+            return [dict(row) for row in rows]
+
+    @staticmethod
+    def finish_pr(root: Path, repo: str, pr: int) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            db.execute("DELETE FROM prs WHERE repo=? AND pr=?", (repo, pr))
+
+    @staticmethod
+    def reviewed_pr(root: Path, repo: str, pr: int, head: str) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            db.execute("UPDATE prs SET reviewed=? WHERE repo=? AND pr=?", (head, repo, pr))
+
+    @staticmethod
+    def escalate_pr(root: Path, repo: str, pr: int, tid: str) -> bool:
+        with SqliteBoardStore.recovery_database(root) as db:
+            return bool(db.execute("UPDATE prs SET escalated=1 WHERE repo=? AND pr=? AND tid=? AND escalated=0",
+                                   (repo, pr, tid)).rowcount)
+
+    @staticmethod
+    def reserve_repair(root: Path, repo: str, pr: int, attempt: int, retry: float, head: str) -> None:
+        with SqliteBoardStore.recovery_database(root) as db:
+            changed = db.execute("UPDATE prs SET attempts=?,retry=?,ejected=CASE WHEN ejected=? THEN '' ELSE ejected END,reviewed='' "
+                                 "WHERE repo=? AND pr=? AND attempts=? AND escalated=0", (attempt, retry, head, repo, pr, attempt-1))
+            if not changed.rowcount:
+                raise IdempotencyConflict(f"PR repair changed: {repo}#{pr}")
 
     @staticmethod
     def _verify_cloud_receipt_fence(con: sqlite3.Connection, fence_path: Path) -> None:

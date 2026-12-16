@@ -21,6 +21,43 @@ class Persistence(BoardCase):
         from board.db import SqliteBoardStore
         return SqliteBoardStore(self.data / "board.db").read_state()
 
+    def test_shadow_parity_checks_each_snapshot(self):
+        from board.db import SqliteBoardStore
+        with patch.dict(os.environ, BOARD_STORE_SHADOW="1"):
+            self.store.flush()
+            self.assertEqual(self.disk_state(), self.store.state)
+            # A divergent adapter read must fail the configured parity gate.
+            with patch.object(SqliteBoardStore, "read_state", return_value={"divergent": True}):
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    self.store.flush()
+
+    def test_selected_backend_owns_load_save_and_all_core_collections(self):
+        from board.db import SqliteBoardStore
+        backend_path = self.data / "alternative-backend" / "snapshot.db"
+        repository = SqliteBoardStore(backend_path)
+        (self.data / "board.db").unlink(missing_ok=True)
+        with patch.object(self.store, "board_store", return_value=repository):
+            self.store.state.update(permissions=[dict(id="p", thread="T", state="waiting")],
+                                    alwaysAllowed={"tools": ["Read"]}, ciWatch={"T": {"rev": 1}}, unknown=[None, "é"])
+            self.store.flush()
+            self.assertFalse((self.data / "board.db").exists())
+            self.assertEqual(self.store.load(), self.store.state)
+            self.store.state["threads"]["T"]["title"] = "updated"
+            self.store.state["permissions"][0]["state"] = "allowed"
+            self.store.state["ciWatch"]["T"]["rev"] = 2
+            self.store.state.pop("unknown")
+            self.store.flush()
+            self.path.write_text('{"threads": {}, "messages": []}', encoding="utf-8")
+            reloaded = self.store.load()
+            self.assertEqual(reloaded, self.store.state)
+            self.assertEqual(SqliteBoardStore(backend_path).read_state(), reloaded)
+            self.store.state["permissions"] = []
+            self.store.state["threads"] = {}
+            self.store.state.pop("ciWatch")
+            self.store.flush()
+            self.assertEqual(self.store.load(), self.store.state)
+            self.assertNotIn("ciWatch", self.store.load())
+
     def test_round_trip(self):
         self.store.state.update(permissions=[dict(id="p", thread="T", state="allowed")],
                                 orchEvents=[dict(thread="T", text="✓")], alwaysAllowed={"Read": True})

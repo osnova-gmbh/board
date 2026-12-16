@@ -69,7 +69,7 @@ TRAILING_SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
             r"(?i)(?:^|\n)[ \t]*\u26a0\ufe0f?[ \t]*individual\s+quota\s+reached\b[^\n]{0,200}\s*$"
         )),
         ("limit", re.compile(
-            r"(?i)(?:^|\n)[ \t]*individual\s+quota\s+reached\.\s+please\s+upgrade\s+your\s+subscription\b[^\n]{0,200}\s*$"
+            r"(?i)(?:^|\n)[ \t]*individual\s+quota\s+reached\.?(?:[ \t]+please\s+upgrade\s+your\s+subscription\b[^\n]{0,200})?\s*$"
         )),
     ],
 }

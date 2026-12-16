@@ -241,15 +241,20 @@ def check_controls(page, screenshots):
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
     cards.first.locator("summary").press("Enter")
     expect(cards.first.locator("p").first).to_contain_text("API-equivalent")
+    expect(cards.first).to_contain_text("known USD $2.00", use_inner_text=True)
+    expect(cards.first.locator("summary")).to_contain_text("merged PR", use_inner_text=True)
+    expect(cards.first.locator("small")).to_have_text("-$3.00 vs previous")
     page.locator('[data-dash-period="day"]').click()
     expect(page.locator('[data-dash-period="day"]')).to_have_attribute("aria-pressed", "true")
     expect(cards.first).to_have_attribute("open", "")
     page.locator('[data-evidence="leading"] > summary').click()
     expect(page.locator('[data-evidence="leading"] tbody tr')).to_have_count(9)
+    expect(page.locator('[data-evidence="leading"]')).to_contain_text("-2 min vs previous")
     desktop = page.viewport_size
     page.set_viewport_size({"width":390,"height":844})
     page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
     expect(cards.first).to_be_in_viewport()
+    expect(cards.first).to_contain_text("API-equivalent", use_inner_text=True)
     assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
     page.set_viewport_size(desktop)
@@ -347,6 +352,15 @@ def test_board(tmp_path):
     (tmp_path/"baselines"/"legacy.json").write_text(json.dumps({"name":"Earlier method"}))
     now = time.time()
     with (tmp_path/"quality.jsonl").open("a") as out:
+        for i, usd in enumerate((2, 5)):
+            merged = now - (2 + 7*i)*86400
+            common = dict(schema=2, source="fixture", observedAt=now, eligible=True, repo="o/r", pr=i+1)
+            for event in (
+                dict(metric="merge", at=merged, allocationComplete=True, hotfixThrough=merged+86400),
+                dict(metric="allocation", at=merged-1, weight=1, basis="api", priceSource="fixture", callId=str(i), usd=usd),
+                dict(metric="coldLoadMs", at=now-3600-i*86400, value=60000+i*120000),
+            ):
+                print(json.dumps(dict(common, **event, eventId=event["metric"]+str(i))), file=out)
         for i, n in enumerate((7, 9)):
             print(json.dumps(dict(schema=2, eventId=str(i), source="fixture", metric="firstPassGreenRate",
                                   eligible=True, numerator=n, denominator=10, observedAt=now, at=now-3600-i*86400)), file=out)
@@ -440,6 +454,8 @@ def test_board(tmp_path):
     events = [json.loads(line) for line in (tmp_path/"quality.jsonl").read_text().splitlines()]
     accepted = {e["thread"]: e["route"] for e in events if e["metric"] == "thread-accepted-done"}
     assert accepted["T505"] == "single" and "bulk" in accepted.values() and "T509" not in accepted
+    assert not any(e["metric"] in ("statsLatencyMs", "ssePayloadKB") for e in events)
+    events = [json.loads(line) for path in (tmp_path/"stats-live").glob("*.jsonl") for line in path.read_text().splitlines()]
     assert any(e["metric"] == "ssePayloadKB" and e["value"] > 0 for e in events)
     assert any(e["metric"] == "statsLatencyMs" and e["phase"] == "warm" for e in events)
     (OUT / "cold-load.jsonl").write_text("".join(json.dumps(s)+"\n" for s in samples), encoding="utf-8")
@@ -1348,3 +1364,65 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_snoozed_screens(tmp_path, width):
+    build(tmp_path)
+    OUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        opts = {"record_video_dir": str(OUT)} if os.getenv("BOARD_RECORD_UAT") == "1" else {}
+        ctx = browser.new_context(viewport={"width": width, "height": 900}, **opts)
+        page = ctx.new_page()
+
+        def screens():
+            toggle = page.locator("#panel-view")
+            expect(toggle).to_be_visible()
+            if toggle.get_attribute("data-view") == "screens":
+                toggle.click()
+            expect(page.locator("#scr-feed")).to_be_visible()
+
+        try:
+            with server(tmp_path) as (url, _):
+                page.goto(url + "/#ORCH")
+                screens()
+                feed = page.locator("#scr-feed")
+                feed.press("Home")
+                feed.press("ArrowRight")
+                tid = feed.locator("[data-scr-open]").nth(1).get_attribute("data-scr-open")
+                card = feed.locator(f'[data-scr-open="{tid}"]')
+                table = ctx.new_page()
+                table.goto(url)
+                table.locator('[data-f="need"]').click()
+                table.locator(f'[data-snooze-open="{tid}"]').click()
+                with table.expect_response("**/api/snooze") as response:
+                    table.locator(f'[data-snooze][data-thread="{tid}"]').first.click()
+                assert response.value.json()["until"]
+                table.close()
+                expect(card).to_have_count(0)
+                page.reload()
+                screens()
+                expect(feed.locator("[data-scr-open]").nth(1)).to_be_attached()
+                feed.press("End")
+                expect(page.locator("#scr-pos")).to_have_text(re.compile(r"^(\d+) / \1\b"))
+                expect(card).to_have_count(0)
+                page.wait_for_function("""() => {
+                    const feed = document.getElementById("scr-feed");
+                    return Math.abs(feed.scrollLeft - feed.children[feed.children.length - 2].offsetLeft) < 2;
+                }""")
+                capture(page, [], f"snooze-{width}.png", "screens")
+            with server(tmp_path, reset=False) as (url, _):
+                page.goto(url + "/#ORCH")
+                screens()
+                assert page.request.get(url + "/api/state").json()["threads"][tid]["snoozeUntil"]
+                expect(card).to_have_count(0)
+                table = ctx.new_page()
+                table.goto(url)
+                table.locator('[data-f="waiting"]').click()
+                table.locator(f'[data-snooze-open="{tid}"]').click()
+                table.locator(f'[data-snooze="0"][data-thread="{tid}"]').click()
+                expect(card).to_have_count(1)
+        finally:
+            ctx.close()
+            browser.close()
