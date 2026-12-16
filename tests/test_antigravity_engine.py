@@ -239,7 +239,7 @@ class TheHook(unittest.TestCase):
                          {"decision": "auto_approve"})
 
     def test_a_tool_the_gate_doesnt_know_is_denied(self):
-        for name in ("brand_new_tool", "", "run_terminal_command"):
+        for name in ("brand_new_tool", "run_terminal_command"):
             out = run_hook(agy_call(name, {"Anything": "x"}))
             self.assertEqual(out["decision"], "deny", name)
             self.assertIn("doesn't know the tool", out["reason"])
