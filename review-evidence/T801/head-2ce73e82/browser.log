@@ -105,3 +105,37 @@ PASSED
 tests/browser/test_ui_e2e.py::test_theme_before_app_script[None--True-light] made authority.md from its example: edit it freely, it stays out of git
 made the orchestrator's row
 the board: http://127.0.0.1:36933
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[1440-900] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:42339
+PASSED
+tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:40377
+PASSED
+tests/browser/test_ui_e2e.py::test_full_history_phone made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:46783
+PASSED
+tests/browser/test_ui_e2e.py::test_decisions_presets_and_orch_where_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:48849
+PASSED
+tests/browser/test_ui_e2e.py::test_decisions_presets_and_orch_where_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:40397
+PASSED
+tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport0] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:51167
+PASSED
+tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport1] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:38991
+PASSED
+tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport2] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:33967
+PASSED
+tests/browser/test_ui_e2e.py::test_snoozed_screens[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:48985
+the board: http://127.0.0.1:55843
+PASSED
+tests/browser/test_ui_e2e.py::test_snoozed_screens[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:45489
+the board: http://127.0.0.1:48597

@@ -106,4 +106,44 @@ u..........u....uu...uu.u.....u..u.uu.uu.u.u.uuu.uu.u..uuu.uuu.uuuu..... [ 60%]
 uuuuuuuuuuuu..uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 85%]
 uuuuuuuuuuuuuu.uuuuuuuuuuuu.uuuu.uuuu...uuuuuuuuuuuuuuuuu....uuuuu..uu.. [ 85%]
 ............uuuuuuuuu.uu.uuu.uu.uu.uu.......uuu.uuuu.uuuu...uuu........u [ 86%]
-uuuuuuuuuuuuu.
+uuuuuuuuuuuuu..uuuuuuuuuuuuuuu...uuuuuuuuuuuuuuu.uuu.......uuuuuu.uuuu.. [ 86%]
+..uuuuuuuuuu.............u...u..u............u.....u.................... [ 88%]
+.........uu...uuuuuuu....uuuu.uuuuuuuuu.........u....uuuuuuuuuuuuuuuuuuu [ 89%]
+uuuuu.....................u...............u......u.u.uu.u.uu.uuuuuu...u. [ 90%]
+u....uu.u.u.uuuu..uu.u..u.u.u.u.u.u.u..u.uuu..uuu.uuu....uuu..uuu...uuu. [ 91%]
+uuuuuuuu.uuuuu..uuuuuuuuuuuuuuuuuuuuuuuuu........................uuuuuuu [ 92%]
+uuuuuuuuuuuuuuu..uuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuu..uu....uuuuuuuuuuuu [ 92%]
+uuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu...uuu...uuu.u.u....u...u..u.u..u...uuu [ 93%]
+uu..uuuuuuuuuuuuuuuuuuuuuuuuuuu..uuu.uuuuuuuu..uuuuuuuuuuuuuu.uu..u.u.u. [ 93%]
+uu.uuuu...u..uuuuuuu.uuuuu.u.uuuuu.uu.uu.uuuuuu.uuuuu..u...uuuuu........ [ 93%]
+..................................uuuuuuuu...uuuuuuuu.uu...........uuu.. [ 95%]
+.............................................................uuuuuuuuuuu [ 96%]
+uuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuu [ 96%]
+u.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.. [ 97%]
+...s..........................uuu.uuuuuuuuuuuuuuuuuuu.uu.uuuuuuu........ [ 98%]
+......................uuuuuu.uuuuuuuuuuu...........uuuuuuu.uuuuuuu..uuuu [ 99%]
+uu..uuuuu....................uuu.u.u..............                       [100%]
+=============================== warnings summary ===============================
+../../../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+../../../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+../../../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+../../../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+../../../../../opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14
+  /opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/anyio/pytest_plugin.py:14: PytestRemovedIn10Warning: _pytest.python.CallSpec2 has been renamed to CallSpec.
+  The CallSpec2 alias will be removed in pytest 10.
+  Update imports to use CallSpec instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#callspec2-renamed
+    from _pytest.python import CallSpec2
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_continuity.py:686: Windows access lists
+SKIPPED [1] tests/test_save_when_state_is_held.py:98: Windows file sharing
+XFAIL tests/test_policy.py::KnownGaps::test_gap_a_push_to_a_path
+XFAIL tests/test_policy.py::KnownGaps::test_gap_a_push_to_a_url
+XFAIL tests/test_policy.py::KnownGaps::test_gap_an_rsync_download_from_production
+XFAIL tests/test_policy.py::KnownGaps::test_gap_an_scp_download_from_production
+XFAIL tests/test_policy.py::KnownGaps::test_gap_post_to_a_host_without_a_scheme
+XFAIL tests/test_policy.py::KnownGaps::test_gap_rsync_between_two_local_folders
+3860 passed, 2 skipped, 6 xfailed, 5 warnings, 4750 subtests passed in 359.54s (0:05:59)
