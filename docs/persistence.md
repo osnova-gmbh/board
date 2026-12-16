@@ -48,7 +48,7 @@ cache without its database fails loudly rather than starting with empty history.
 `state.pre-sqlite.json` is a migration backup, not a continuously updated mirror.
 
 Set `BOARD_STORE_SHADOW=1` to compare each committed database export against the
-in-memory snapshot before writing the cache. To retain two weeks of parity evidence,
+in-memory snapshot. To retain two weeks of parity evidence,
 run with that setting during the transition; this PR cannot establish two weeks of
 production observation.
 
@@ -58,11 +58,16 @@ From the repository root:
 python -m board.db export /path/to/board.db /path/to/full-state.json
 python -m board.db verify /path/to/board.db /path/to/full-state.json
 python -m board.db import /path/to/board.db /path/to/full-state.json
+python -m board.db export-cloud-requests /path/to/board.db /path/to/BOARD_DATA
+python -m board.db rollback /path/to/board.db /path/to/BOARD_DATA
 ```
 
 Stop Board before importing. Import replaces core snapshot data atomically, retaining
 edge tables. Export takes a consistent read transaction. For JSON rollback, stop
-Board, export a full snapshot to `state.json`, then move `board.db` and its sidecars
+Board, run `python -m board.db rollback /path/to/board.db /path/to/BOARD_DATA`
+(which exports both `state.json` and legacy `cloud-requests/` guards, receipts and
+`history.sqlite3` replay protection; running `export /path/to/board.db /path/to/BOARD_DATA/state.json`
+also materializes `cloud-requests/`), then move `board.db` and its sidecars
 out of `BOARD_DATA` before running an older Board version. Never roll back using the
 compact cache. Back up live databases with the SQLite backup API or stop Board and
 copy the database and any WAL sidecars together; copying a live database alone is
