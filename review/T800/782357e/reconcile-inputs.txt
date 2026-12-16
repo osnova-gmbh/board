@@ -1,0 +1,10 @@
+test_complete_nested_json_in_both_renderers (__main__.PromptEvidence.test_complete_nested_json_in_both_renderers) ... ok
+test_unicode_expansion_is_bounded_before_engine (__main__.PromptEvidence.test_unicode_expansion_is_bounded_before_engine) ... ok
+
+----------------------------------------------------------------------
+Ran 2 tests in 1.350s
+
+OK
+actual_engine_prompt : full JSON roundtrip PASS, serialized characters= 2291
+second_look_renderer : full JSON roundtrip PASS, serialized characters= 2291
+Unicode-expanded JSON exceeds 16000: denied before engine; raw readable input is below 16000.

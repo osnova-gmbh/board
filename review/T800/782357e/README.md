@@ -126,3 +126,7 @@ findings-message.txt quotes every MUST FIX/SHOULD FIX as independent, tied to th
 - **T619:** retains cross-engine receipt matching. **T798/T799:** retain Windows symlink / long-worktree command-budget portability ownership. No duplicate fix or unsupported baseline dismissal.
 
 **Final verdict: CONCERNS on 782357ecc19343116ac610001713daec09722d39.** New diagnosis and Linux cleanup delta have no additional finding; F1/F2 persist. Private host evidence, opaque upstream plaintext, Windows cleanup behavior, live model judgment and the cause of the two initial timing failures are not certified. No PR merge, publication or live reload performed or authorized by this review.
+
+## Final evidence reconciliation
+
+See [final-assessment.md](final-assessment.md) for the self-contained assessment and required-case matrix. Two additional isolated gate/HTTP checks now verify full nested JSON/type preservation in both production prompt renderers and refusal after Unicode escape expansion exceeds the context limit. Findings and confidence limits are unchanged; no delivery was retried.
