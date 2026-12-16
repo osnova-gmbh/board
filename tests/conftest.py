@@ -86,6 +86,22 @@ def _own_board(request):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _own_snapshot(request):
+    # Legacy scenario suites reset their in-memory dictionaries and reuse IDs
+    # such as m0 in each test. Clear their previous real snapshot between cases:
+    # an earlier test's finished history must not become the next case's input.
+    # Use the real store's supported clear operation, not a bypass of its guard.
+    mods = _BOARDS.get(str(request.path), {})
+    config = mods.get("board.config")
+    db = mods.get("board.db")
+    if config is not None and db is not None:
+        path = config.STATE_FILE.with_name("board.db")
+        if path.exists():
+            assert path.resolve().is_relative_to(pathlib.Path(tempfile.gettempdir()).resolve()), "test data must be temporary"
+            db.SqliteBoardStore(path).write_state({})
+
+
 # Nothing a test does may end the test process: an os._exit, a signal to itself or a kill of its own process id would
 # end the run early with whatever exit code it gets, before the summary, and a local run would look green. During the
 # run each of these fails instead, and the test it happened in (or, from a timer that fired later, the run) fails.

@@ -236,7 +236,9 @@ class SqliteBoardStore:
                         message_metadata[rid] = {k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}
                         if rid in old and message_finished(previous := json.loads(old[rid][1])):
                             if canonical(message_content(previous)) != canonical(message_content(item)):
-                                raise FinishedMessageConflict(f"Finished message {item.get('id', rid)} cannot be changed")
+                                fields = sorted(k for k in (previous.keys() | item.keys()) - MESSAGE_VIEW_FIELDS
+                                                if k not in previous or k not in item or canonical(previous[k]) != canonical(item[k]))
+                                raise FinishedMessageConflict(f"Finished message {item.get('id', rid)} cannot be changed: {', '.join(fields)}")
                             continue  # order and presentation never rewrite a finished row
                     if rid in old and old[rid] == (seq, body, tid):
                         continue
