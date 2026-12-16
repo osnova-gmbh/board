@@ -2142,11 +2142,20 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
         +table(["Engine / model","Input","Writes","Output","Reads","API USD"],[...t.rows,...t.helpers,{...t.totals,engine:"Total"}].map(r=>[esc([r.kind,r.engine,r.model].filter(Boolean).join(" · ")),num(r.new),num(r.cacheWrite),num(r.output),num(r.cacheRead),fmt(r.spend,"USD")]))).join("");
     const displayName=s=>({ci:"CI",pr:"PR",api:"API",sse:"SSE",usd:"USD",github:"GitHub"}[s]||s);
     const eta=e=>`<span>${esc(e.status)} · ${duration(e.p50)} / ${duration(e.p90)}</span><br>${esc((e.dimensions||[]).join(" · "))} ${esc(e.tier||"")} · cohort ${num(e.samples)} · ${num(e.events)} endpoints · ${num(e.atRisk)} at risk · ${num(e.censored)} censored · ${num(e.competing)} competing`;
+    const quotaCell=pools=>pools?.map(p=>{
+      const label=esc([p.pool,p.family].filter(Boolean).join(" · "));
+      const rate=p.burn==null?"Unavailable":num(p.burn)+" pp/day";
+      return `<p>${label} · ${rate}<br>${fmt(p.used,"fraction")} used · ${num(p.pace)}% expected · observed ${date(p.observedAt)} UTC`
+        +`<br>Projected exhaustion at observed rate ${p.exhaustion?date(p.exhaustion)+" UTC":"—"} · reset ${date(p.reset)} UTC</p>`;
+    }).join("")||"Unavailable";
+    const quota=table(["Provider","Current",q.baseline?"Baseline":"Previous","Current vs weekly target"],
+      Object.entries(c.quota).map(([name,pools])=>[esc(name),quotaCell(pools),quotaCell(c.reference?.quota?.[name]),
+        pools.map(p=>p.target==null||p.burn==null?"—":`${num(p.burn-p.target)} pp/day vs ${num(p.target)}`).join("<br>")||"—"]));
     const cycle=group(keys.slice(15))+section("states","Time in state",table(["Primary state","Current","Reference"],Object.keys({...c.reference?.seconds,...now.seconds}).map(k=>[esc(displayName(k)),duration(now.seconds[k]),duration(c.reference?.seconds[k])]))+"<p>Elapsed time summed across threads. Paused, human, upstream, review and CI waits take precedence over running and idle.</p>")
       +section("reopened","Reopened episodes",group(keys.slice(15,20),now.reopened.metrics,c.reference?.reopened.metrics||{}))
       +section("wip","Work in progress & estimates",`<p>All open work at ${date(c.asOf)} UTC · experimental remaining p50 / p90, based on the last 60 days. Human acceptance depends on the user.</p>`+table(["Thread","Age","Last progress","To first PR","To accepted done"],c.wip.map(w=>[esc(w.thread)+" · "+esc(displayName(w.phase)),duration(w.age)+" · "+esc(w.bucket),duration(w.stalledAge)+(w.stalledAge>=3600?" · stalled":""),eta(w.eta.pr),eta(w.eta.done)])))
       +section("calibration","ETA backtests",c.calibration.length?table(["Cohort","Endpoint","Quantile","Observed","Coverage","Mean absolute error"],c.calibration.map(r=>[esc(r.dimensions.join(" · ")),esc(displayName(r.endpoint)),esc(r.quantile),num(r.n),fmt(r.coverage,"fraction"),duration(r.maeSeconds)])):"<p>No eligible historical predictions at the five-minute landmark.</p>")
-      +section("quota","Subscription quota pacing",Object.entries(c.quota).map(([name,pools])=>`<p>${esc(name)} · ${pools.map(p=>` ${esc(p.pool)} · ${fmt(p.used,"fraction")} used · observed ${date(p.observedAt)} UTC · ${num(p.pace)}% expected · ${num(p.burn)} pp/day · target ${num(p.target)} · projected exhaustion ${p.exhaustion?date(p.exhaustion):"—"} · reset ${date(p.reset)} UTC`).join(" / ")||"Unavailable"}</p>` ).join(""));
+      +section("quota","Subscription quota pacing",quota);
     return `<div class="sc"><div class="dash-head"><strong class="dash-title">stats</strong><div class="dash-per">${per}</div>
       <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>
       <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
