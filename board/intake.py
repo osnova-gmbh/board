@@ -223,16 +223,29 @@ def offer() -> None:
     t.start()
 
 
-def can_intake(o: dict[str, Any]) -> bool:
-    """Parallel intake runs for a healthy local Claude session (forked or fresh), and as an independent fresh run
-    for a healthy local Codex, Antigravity or Pi ORCH run when the main run cannot take live steering."""
+def _local_engine(o: dict[str, Any]) -> str:
+    """Healthy local engine for a parallel intake run, or '' when none can run."""
     engine = engines.engine_of(o)
     if o.get("cloud"):
-        return False
+        cwd = str(o.get("cwd") or "")
+        if not cwd or not pathlib.Path(cwd).is_dir():
+            return ""
+        candidates = (engine, agents.agents_engine())
+        for cand in dict.fromkeys(candidates):
+            if not continuity.is_out(cand) and not agents.engine_missing(cand):
+                return cand
+        return ""
     if engine != engines.CLAUDE:
         if engine not in (engines.CODEX, engines.ANTIGRAVITY, engines.PI) or steer.can_steer("ORCH", o):
-            return False
-    return not continuity.is_out(engine) and not agents.engine_missing(engine)
+            return ""
+    return engine if not continuity.is_out(engine) and not agents.engine_missing(engine) else ""
+
+
+def can_intake(o: dict[str, Any]) -> bool:
+    """Parallel intake runs for a healthy local Claude session (forked or fresh), for a healthy local Codex,
+    Antigravity or Pi ORCH run when the main run cannot take live steering, and as an independent local fresh run
+    when ORCH's main run is in the cloud."""
+    return bool(_local_engine(o))
 
 
 def due(now_s: float | None = None) -> list[dict[str, Any]]:
@@ -385,9 +398,9 @@ def context_note(o: dict[str, Any], main_msg: dict[str, Any] | None, forked: boo
 def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
     with store.lock:
         o = store.state["threads"]["ORCH"]
-        if not can_intake(o):
+        eng = _local_engine(o)
+        if not eng:
             raise RuntimeError("ORCH no longer supports parallel intake")
-        eng = engines.engine_of(o)
         driver = engines.get(eng)
         lane = box()
         main_run = str(o.get("runId") or "")
@@ -403,8 +416,10 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
         text = (context_note(o, main_msg, forked=bool(src)) + "\n\n" + orch.board_view() + "The new messages:\n\n"
                 + run_text(lead))
         # a fallback run goes on in the intake conversation of the main run it started in (as before the fork)
-        t = dict(o, ccid="" if (src or eng != engines.CLAUDE) else lane.get("ccid") or "", steering=False)
-        for sf in ("codex_sid", "agy_sid", "pi_sid"):
+        t = dict(o, ccid="" if (src or eng != engines.CLAUDE) else lane.get("ccid") or "", steering=False, engine=eng)
+        for sf in ("codex_sid", "agy_sid", "pi_sid", "cloud", "cloudProvider", "cloudSid", "cloudUrl",
+                   "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills", "cloudSessionEnv",
+                   "cloudToolEvents", "cloudSessionSkills", "cloudEffort"):
             t.pop(sf, None)
         cur = running()
         if cur is not None:
@@ -443,7 +458,7 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
         cur = running()
         if cur is not None:
             cur.update(pid=p.pid, pidStarted=peers.started(p.pid), log=str(log_path))
-    usage.record_start(LANE, rid, o, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
+    usage.record_start(LANE, rid, t, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
     store.save_and_push()
     guard = threading.Timer(MAX_S, overdue, args=(rid, p))     # a run that hangs never keeps its messages
     guard.daemon = True

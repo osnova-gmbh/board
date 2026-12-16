@@ -196,7 +196,9 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
 def _run_startup_deferred() -> None:
     """Run post-bind startup recovery asynchronously so HTTP serving accepts connections immediately."""
     from . import cloudobserve
-    for fn in (continue_cut_off, redecide_cut_off, trunk_webhooks.reconcile_startup, cloudobserve.tick):
+    from .engines import codex_cloud
+    for fn in (continue_cut_off, redecide_cut_off, trunk_webhooks.reconcile_startup, cloudobserve.tick,
+               codex_cloud.auto_provision):
         try:
             fn()
         except Exception as exc:
