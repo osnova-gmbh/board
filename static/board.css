@@ -581,6 +581,14 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 #who .who-body {overflow:visible;}
 .settings-field {display:grid; grid-template-columns:1fr 1.1fr; gap:16px; align-items:center; padding:12px 0; border-bottom:1px solid #e6e3d9;}
 .settings-field input,.settings-field select,.settings-field textarea,#settings-paths input {box-sizing:border-box; width:100%; min-width:0; padding:9px; border:1px solid #d4d1c6; border-radius:4px; background:#fffefa; color:#181a18; font:inherit;}
+.settings-field input[type="checkbox"] {width:18px; height:18px; padding:0; justify-self:start; accent-color:#2f4f3e; cursor:pointer;}
+.decisions-presets {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:4px 0 16px;}
+.decisions-preset {text-align:left; background:#f3f1ea; color:#181a18; border:1px solid #d4d1c6; border-radius:6px; padding:12px 14px; font:inherit; font-size:12px; line-height:1.45; cursor:pointer; min-width:0;}
+.decisions-preset:hover {background:#eae6dc;}
+.decisions-preset b {display:block; font-size:14px; font-weight:600; margin-bottom:4px;}
+.decisions-preset span {display:block; opacity:.85;}
+.decisions-preset[aria-pressed="true"] {background:#2f4f3e; border-color:#2f4f3e; color:#faf9f5;}
+.decisions-preset[aria-pressed="true"] span {opacity:.92;}
 .settings-card {background:#f3f1ea; padding:18px; border-radius:6px; margin:16px 0;}
 .settings-card h3 {margin-top:0; font-family:Newsreader,serif; font-size:23px; font-weight:500;}
 .settings-card p,.settings-reviews p {line-height:1.55;}
@@ -593,7 +601,7 @@ tr.snoozed td:has(.snooze-menu){opacity:1;position:relative;z-index:30}
 .rule-chips {display:flex; flex-wrap:wrap; gap:8px; margin:12px 0;}
 .settings-inline {display:flex;gap:8px;}
 #settings-paths label {display:block;margin:20px 0 8px;}
-@media(max-width:600px) {#who {width:calc(100vw - 16px);padding:16px;max-height:94dvh;} .settings-tabs {gap:0;} .settings-tabs button {font-size:12px;padding:12px 3px;} .settings-field {grid-template-columns:1fr;gap:6px;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
+@media(max-width:600px) {#who {width:calc(100vw - 16px);padding:16px;max-height:94dvh;} .settings-tabs {gap:0;} .settings-tabs button {font-size:12px;padding:12px 3px;} .settings-field {grid-template-columns:1fr;gap:6px;} .decisions-presets {grid-template-columns:1fr;} .settings-footer {font-size:12px;} .settings-card {padding:14px;} }
 /* Shared reward for accepting completed work; unrelated primary actions stay green. */
 button.accept-button.accept-button{
   flex:none;align-self:center;min-height:48px;max-width:100%;padding:12px 28px;

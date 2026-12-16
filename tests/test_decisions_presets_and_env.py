@@ -1,0 +1,393 @@
+"""Behavioral tests for Decisions 3-preset mode, guarded auto-accept, orch_where, and .env precedence."""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+from board import agents, cloud, config, decisions, events, policy, reviewgate, runsettings, startwhen, store, threads
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _wait_tcp(port: int, proc: subprocess.Popen[bytes], log: Path, timeout: float = 15.0) -> None:
+    deadline = time.monotonic() + timeout
+    while proc.poll() is None and time.monotonic() < deadline:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                return
+        except OSError:
+            time.sleep(0.05)
+    raise AssertionError(f"server did not start on {port}:\n{log.read_text(errors='replace')}")
+
+
+def _isolated_board_copy(dst: Path) -> Path:
+    """Create a real isolated copy of the working tree so server.py loads dst/.env directly."""
+    dst.mkdir(parents=True, exist_ok=True)
+    skip = {".env", "board-settings.json", "policy.json", "authority.md"}
+    for src in ROOT.iterdir():
+        if src.is_file() and src.suffix in (".py", ".ts", ".json", ".md") and src.name not in skip:
+            shutil.copy2(src, dst / src.name)
+    for folder in ("board", "static", "prompts"):
+        shutil.copytree(ROOT / folder, dst / folder, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    return dst
+
+
+def test_decision_presets_apply_bulk_defaults_and_keep_rules_editable(tmp_path, monkeypatch):
+    settings_path = tmp_path / "board-settings.json"
+    policy_path = tmp_path / "policy.json"
+    monkeypatch.setattr(config, "SETTINGS_FILE", settings_path)
+    monkeypatch.setattr(policy, "POLICY_FILE", policy_path)
+    monkeypatch.setattr(policy, "FORCED", None)
+    monkeypatch.delenv("BOARD_POLICY", raising=False)
+    policy._cache.clear()
+
+    assert runsettings.apply_decision_preset("restrict") == ""
+    pol = policy.load()
+    desc = runsettings.describe()
+    assert pol["preset"] == "strict"
+    assert pol["tiers"]["merge-pr"] == "user"
+    assert pol["tiers"]["push-default"] == "user"
+    assert pol["tiers"]["close-thread"] == "user"
+    assert config.setting("auto_accept_complete", False) is False
+    assert config.setting("auto_accept_complete_after_minutes", 0) == 0
+    assert config.setting("events", {})["levels"]["soon"]["delay_s"] == 300
+    assert desc["decision_preset"] == "restrict"
+
+    assert runsettings.apply_decision_preset("approve") == ""
+    pol = policy.load()
+    desc = runsettings.describe()
+    assert pol["preset"] == "balanced"
+    assert pol["tiers"]["merge-pr"] == "orchestrator"
+    assert pol["tiers"]["production"] == "user"
+    assert pol["tiers"]["close-thread"] == "user"
+    assert config.setting("auto_accept_complete", False) is False
+    assert config.setting("auto_accept_complete_after_minutes", 0) == 0
+    assert config.setting("events", {})["levels"]["soon"]["delay_s"] == 600
+    assert desc["decision_preset"] == "approve"
+
+    assert runsettings.apply_decision_preset("yolo") == ""
+    pol = policy.load()
+    desc = runsettings.describe()
+    assert pol["preset"] == "hands-off"
+    assert pol["tiers"]["merge-pr"] == "orchestrator"
+    assert pol["tiers"]["close-thread"] == "orchestrator"
+    assert config.setting("auto_accept_complete", False) is True
+    assert config.setting("auto_accept_complete_after_minutes", 0) == 0
+    assert desc["decision_preset"] == "yolo"
+
+    # Underlying rules remain individually editable after selecting a preset.
+    assert runsettings.save("auto_accept_complete_after_minutes", 60) == ""
+    assert policy.save({"classes": {"merge-pr": "user", "close-thread": "orchestrator"}}) == ""
+    assert config.setting("auto_accept_complete_after_minutes", 0) == 60
+    assert policy.load()["tiers"]["merge-pr"] == "user"
+    assert policy.load()["tiers"]["close-thread"] == "orchestrator"
+
+    # Unknown preset is rejected without corrupting files.
+    before_settings = settings_path.read_text(encoding="utf-8")
+    before_policy = policy_path.read_text(encoding="utf-8")
+    assert runsettings.apply_decision_preset("nonexistent")
+    assert settings_path.read_text(encoding="utf-8") == before_settings
+    assert policy_path.read_text(encoding="utf-8") == before_policy
+
+
+def _setup_decision_state(tmp_path, monkeypatch, settings_dict):
+    data = tmp_path / "data"
+    for sub in (data, data / "pending", data / "decisions", data / "logs"):
+        sub.mkdir(parents=True, exist_ok=True)
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(json.dumps(settings_dict), encoding="utf-8")
+    monkeypatch.setattr(config, "DATA", data)
+    monkeypatch.setattr(config, "DECISIONS", data / "decisions")
+    monkeypatch.setattr(config, "LOGS", data / "logs")
+    monkeypatch.setattr(config, "SETTINGS_FILE", settings_path)
+    monkeypatch.setattr(policy, "FORCED", {"preset": "hands-off"})
+    monkeypatch.setattr(store, "DECISIONS_LOG", data / "decisions" / "decisions.jsonl")
+    monkeypatch.setattr(store, "save_and_push", lambda *a, **kw: None)
+    monkeypatch.setattr(store, "procs", {})
+    monkeypatch.setattr(reviewgate, "gate", lambda tid, t: {})
+    queued = []
+
+    def _fake_enqueue(tid, text, **kw):
+        if callable(kw.get("on_admit")):
+            kw["on_admit"]()
+        queued.append((tid, text, kw))
+        return {"id": kw.get("id", "q1")}
+
+    monkeypatch.setattr(threads, "enqueue", _fake_enqueue)
+    recorded_events = []
+    monkeypatch.setattr(events, "record_event", lambda tid, kind, line, level="": recorded_events.append((tid, kind, line, level)))
+    return queued, recorded_events
+
+
+def test_guarded_auto_accept_refuses_non_empty_left_and_bounces_before_orch(tmp_path, monkeypatch):
+    queued, recorded = _setup_decision_state(
+        tmp_path, monkeypatch, {"auto_accept_complete": True, "auto_accept_complete_after_minutes": 0}
+    )
+    answer = (
+        "Ran pytest tests/test_settings_sheet.py (6 passed, 0 failed).\n"
+        "DONE: implemented feature\n"
+        "LEFT: update user docs\n"
+        "NEEDS YOU: nothing\n"
+        "GOAL REACHED: yes"
+    )
+    t = {"id": "T1", "title": "Feature", "cwd": str(tmp_path), "status": "working", "driver": "board",
+         "run": "idle", "left": "update user docs", "updated": store.now()}
+    msg = {"id": "m1", "thread": "T1", "text": "build it", "state": "answered", "answer": answer, "at": store.now()}
+    monkeypatch.setattr(store, "state", {"threads": {"T1": t}, "messages": [msg], "permissions": []})
+
+    result = decisions.apply_decision(
+        "T1", t, msg, {"done": "implemented feature", "left": "update user docs", "goal_reached": "yes"},
+        {"decision": "complete", "reason": "looks done", "options": [], "notify": []}, store.now()
+    )
+    assert result == "continue"
+    assert t["status"] != "done"
+    assert not t.get("complete")
+    assert queued and queued[0][0] == "T1" and "LEFT" in queued[0][1]
+    assert not any(ev[1] == "complete" for ev in recorded)
+
+
+def test_guarded_auto_accept_refuses_missing_live_verification_and_bounces_to_continue(tmp_path, monkeypatch):
+    queued, recorded = _setup_decision_state(
+        tmp_path, monkeypatch, {"auto_accept_complete": True, "auto_accept_complete_after_minutes": 0}
+    )
+    answer = (
+        "Edited board/config.py and updated the helper.\n"
+        "DONE: edited board/config.py\n"
+        "LEFT: nothing\n"
+        "NEEDS YOU: nothing\n"
+        "GOAL REACHED: yes"
+    )
+    t = {"id": "T2", "title": "Unverified change", "cwd": str(tmp_path), "status": "working", "driver": "board",
+         "run": "idle", "left": "nothing", "updated": store.now()}
+    msg = {"id": "m2", "thread": "T2", "text": "edit config", "state": "answered", "answer": answer, "at": store.now()}
+    monkeypatch.setattr(store, "state", {"threads": {"T2": t}, "messages": [msg], "permissions": []})
+
+    result = decisions.apply_decision(
+        "T2", t, msg, {"done": "edited board/config.py", "left": "nothing", "goal_reached": "yes"},
+        {"decision": "complete", "reason": "agent says goal reached", "options": [], "notify": []}, store.now()
+    )
+    assert result == "continue"
+    assert t["status"] != "done"
+    assert not t.get("complete")
+    assert queued and queued[0][0] == "T2"
+    assert "live verification" in queued[0][1].lower()
+    assert not any(ev[1] == "complete" for ev in recorded)
+
+
+def test_guarded_auto_accept_refuses_unmerged_or_red_pr(tmp_path, monkeypatch):
+    for pr_state in ({"state": "OPEN", "checks": "green"}, {"state": "OPEN", "checks": "failed"}):
+        queued, recorded = _setup_decision_state(
+            tmp_path, monkeypatch, {"auto_accept_complete": True, "auto_accept_complete_after_minutes": 0}
+        )
+        monkeypatch.setattr(startwhen, "pr_info", lambda ref, caller="", st=pr_state: st)
+        answer = (
+            "Opened PR osnova-gmbh/board#999 and ran pytest (12 passed, 0 failed).\n"
+            "DONE: opened PR osnova-gmbh/board#999\n"
+            "LEFT: nothing\n"
+            "NEEDS YOU: nothing\n"
+            "GOAL REACHED: yes"
+        )
+        t = {"id": "T3", "title": "Open PR", "cwd": str(tmp_path), "status": "working", "driver": "board",
+             "run": "idle", "left": "nothing", "updated": store.now()}
+        msg = {"id": "m3", "thread": "T3", "text": "ship fix", "state": "answered", "answer": answer, "at": store.now()}
+        monkeypatch.setattr(store, "state", {"threads": {"T3": t}, "messages": [msg], "permissions": []})
+
+        result = decisions.apply_decision(
+            "T3", t, msg, {"done": "opened PR", "left": "nothing", "goal_reached": "yes"},
+            {"decision": "complete", "reason": "done", "options": [], "notify": []}, store.now()
+        )
+        assert result == "continue"
+        assert t["status"] != "done"
+        assert not t.get("complete")
+        assert queued and queued[0][0] == "T3"
+        assert "osnova-gmbh/board#999" in queued[0][1]
+        assert not any(ev[1] == "complete" for ev in recorded)
+
+
+def test_guarded_auto_accept_immediate_yolo_and_delayed_timer(tmp_path, monkeypatch):
+    # 1. Immediate YOLO auto-accept when verified complete and LEFT is empty.
+    queued, recorded = _setup_decision_state(
+        tmp_path, monkeypatch, {"auto_accept_complete": True, "auto_accept_complete_after_minutes": 0}
+    )
+    verified_answer = (
+        "Ran pytest tests/test_settings_sheet.py (6 passed, 0 failed) and verified HTTP 200 on live server.\n"
+        "DONE: verified feature live\n"
+        "LEFT: nothing\n"
+        "NEEDS YOU: nothing\n"
+        "GOAL REACHED: yes"
+    )
+    t = {"id": "T4", "title": "Verified", "cwd": str(tmp_path), "status": "working", "driver": "board",
+         "run": "idle", "left": "nothing", "updated": store.now()}
+    msg = {"id": "m4", "thread": "T4", "text": "build", "state": "answered", "answer": verified_answer, "at": store.now()}
+    monkeypatch.setattr(store, "state", {"threads": {"T4": t}, "messages": [msg], "permissions": []})
+
+    result = decisions.apply_decision(
+        "T4", t, msg, {"done": "verified feature live", "left": "nothing", "goal_reached": "yes"},
+        {"decision": "complete", "reason": "verified and complete", "options": [], "notify": []}, store.now()
+    )
+    assert result == "complete"
+    assert t["status"] == "done"
+    assert t["complete"] is False
+    assert t.get("autoAccepted", {}).get("after_minutes") == 0
+    assert not queued
+    assert not any(ev[1] == "complete" for ev in recorded)
+
+    # 2. Delayed auto-accept (60 minutes): waits before 60m, closes after 60m; still refuses bad threads.
+    queued2, _ = _setup_decision_state(
+        tmp_path, monkeypatch, {"auto_accept_complete": False, "auto_accept_complete_after_minutes": 60}
+    )
+    completed_at = "2026-12-15T10:00:00Z"
+    t_good = {"id": "T5", "title": "Good", "cwd": str(tmp_path), "status": "need", "complete": True,
+              "completedAt": completed_at, "driver": "board", "run": "idle", "left": "nothing", "updated": completed_at}
+    m_good = {"id": "m5", "thread": "T5", "text": "work", "state": "answered", "answer": verified_answer, "at": completed_at}
+    t_bad = {"id": "T6", "title": "Bad LEFT", "cwd": str(tmp_path), "status": "need", "complete": True,
+             "completedAt": completed_at, "driver": "board", "run": "idle", "left": "still need e2e test", "updated": completed_at}
+    m_bad = {"id": "m6", "thread": "T6", "text": "work", "state": "answered", "answer": verified_answer, "at": completed_at}
+    monkeypatch.setattr(store, "state", {"threads": {"T5": t_good, "T6": t_bad}, "messages": [m_good, m_bad], "permissions": []})
+
+    t0 = store.ts(completed_at)
+    assert decisions.auto_accept_due(now_s=t0 + 50 * 60) == []
+    assert t_good["status"] == "need"
+    assert decisions.auto_accept_due(now_s=t0 + 61 * 60) == ["T5"]
+    assert t_good["status"] == "done"
+    assert t_good["complete"] is False
+    assert t_good["autoAccepted"]["after_minutes"] == 60
+    # T6 had non-empty t["left"] -> NEVER auto-accepted, bounced to continue instead!
+    assert t_bad["status"] == "need"
+    assert t_bad["complete"] is False
+    assert queued2 and queued2[0][0] == "T6"
+
+
+def test_orch_where_is_independent_of_default_where(tmp_path, monkeypatch):
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setattr(config, "SETTINGS_FILE", settings_path)
+    monkeypatch.setattr(agents, "agents_engine", lambda: "claude")
+    assert cloud.default_where() == "cloud"
+    assert cloud.orch_where() == "local"
+
+    # Work threads in cloud, ORCH stays local by default.
+    orch_stub = {"id": "ORCH", "cwd": str(ROOT), "engine": "claude"}
+    assert cloud.orch_place(orch_stub)[0] is False
+    assert "orch_where" in cloud.orch_place(orch_stub)[1]
+
+    # Flip independently: work threads local, ORCH cloud.
+    assert runsettings.save("default_where", "local") == ""
+    assert runsettings.save("orch_where", "cloud") == ""
+    assert cloud.default_where() == "local"
+    assert cloud.orch_where() == "cloud"
+    assert cloud.place(None, str(tmp_path), "claude")[0] is False
+    # ORCH in config.HERE has GitHub origin remote and Claude cloud support -> eligible for cloud!
+    monkeypatch.setattr(cloud, "repos", lambda t: ["https://github.com/osnova-gmbh/board"])
+    assert cloud.orch_place(orch_stub) == (True, "")
+
+    # ensure_orch respects orch_where independently of default_where.
+    monkeypatch.setattr(store, "state", {"threads": {}, "messages": [], "permissions": []})
+    assert threads.ensure_orch() is True
+    assert store.state["threads"]["ORCH"].get("cloud") is True
+
+    # Switching orch_where back to local keeps a fresh ORCH local even with default_where=cloud.
+    assert runsettings.save("default_where", "cloud") == ""
+    assert runsettings.save("orch_where", "local") == ""
+    monkeypatch.setattr(store, "state", {"threads": {}, "messages": [], "permissions": []})
+    assert threads.ensure_orch() is True
+    assert not store.state["threads"]["ORCH"].get("cloud")
+
+
+def test_dotenv_parser_and_real_server_startup_precedence(tmp_path):
+    # 1. Verify .env.example documents all required variables.
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    for var in ("BOARD_PORT", "BOARD_DATA", "BOARD_SETTINGS", "BOARD_SELF_UPDATE",
+                "BOARD_NO_BROWSER", "BOARD_MERGE_QUEUE", "BOARD_TRUNK_DIRECT"):
+        assert var in example, f"{var} missing from .env.example"
+
+    # 2. Unit test parser & precedence.
+    parsed = config.parse_dotenv(
+        "\n# comment\n"
+        "export BOARD_PORT=7899  # inline comment\n"
+        "BOARD_DATA=\"/tmp/my data\"\n"
+        "BOARD_MERGE_QUEUE='trunk-direct' # trailing\n"
+        "INVALID-KEY=ignored\n"
+    )
+    assert parsed == {"BOARD_PORT": "7899", "BOARD_DATA": "/tmp/my data", "BOARD_MERGE_QUEUE": "trunk-direct"}
+
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text("BOARD_PORT=7899\nBOARD_MERGE_QUEUE=trunk\nBOARD_TRUNK_DIRECT=1\n", encoding="utf-8")
+    fake_env = {"BOARD_PORT": "7901", "BOARD_TRUNK_DIRECT": ""}
+    loaded = config.load_dotenv(dotenv_path, environ=fake_env)
+    assert fake_env["BOARD_PORT"] == "7901"          # OS env wins over .env
+    assert fake_env["BOARD_TRUNK_DIRECT"] == ""      # Explicit empty OS env is not overwritten
+    assert fake_env["BOARD_MERGE_QUEUE"] == "trunk"  # .env overrides default when absent
+    assert loaded == {"BOARD_MERGE_QUEUE": "trunk"}
+
+    # 3. Real server.py startup precedence against an actual repo-root .env file.
+    repo_copy = _isolated_board_copy(tmp_path / "repo")
+    port_env = _free_port()
+    port_os = _free_port()
+    assert port_env != port_os
+    data_env = tmp_path / "data_from_dotenv"
+    data_os = tmp_path / "data_from_os"
+    settings_env = tmp_path / "settings_from_dotenv.json"
+    settings_env.write_text(json.dumps({"ci_watch": False, "local_runs_max": 9}), encoding="utf-8")
+    (repo_copy / ".env").write_text(
+        f"BOARD_PORT={port_env}\n"
+        f"BOARD_DATA={data_env}\n"
+        f"BOARD_SETTINGS={settings_env}\n"
+        f"BOARD_NO_BROWSER=1\n"
+        f"BOARD_SELF_UPDATE=0\n"
+        f"BOARD_CLEANUP=0\n"
+        f"BOARD_MERGE_QUEUE=trunk\n"
+        f"BOARD_TRUNK_DIRECT=1\n",
+        encoding="utf-8",
+    )
+
+    def _fetch_run_settings(port: int) -> dict:
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor())
+        with opener.open(f"http://127.0.0.1:{port}/", timeout=5) as home:
+            assert home.status == 200
+        with opener.open(f"http://127.0.0.1:{port}/api/run-settings", timeout=5) as resp:
+            assert resp.status == 200
+            return json.loads(resp.read().decode("utf-8"))
+
+    base_env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
+    # Case A: No BOARD_* OS env vars -> .env overrides hardcoded defaults.
+    log_a = tmp_path / "server_a.log"
+    with log_a.open("wb") as err, subprocess.Popen(
+        [sys.executable, "-I", "server.py"], cwd=repo_copy, env=base_env, stderr=err
+    ) as proc_a:
+        try:
+            _wait_tcp(port_env, proc_a, log_a)
+            body = _fetch_run_settings(port_env)
+            assert Path(body["file"]).resolve() == settings_env.resolve()
+            items = {it["key"]: it["value"] for g in body["groups"] for it in g["items"]}
+            assert items["local_runs_max"] == 9
+            assert (data_env / "board.lock").exists()
+        finally:
+            proc_a.terminate()
+            proc_a.wait(timeout=5)
+
+    # Case B: Explicit OS env vars override .env while unset vars still come from .env.
+    os_override_env = dict(base_env, BOARD_PORT=str(port_os), BOARD_DATA=str(data_os))
+    log_b = tmp_path / "server_b.log"
+    with log_b.open("wb") as err, subprocess.Popen(
+        [sys.executable, "-I", "server.py"], cwd=repo_copy, env=os_override_env, stderr=err
+    ) as proc_b:
+        try:
+            _wait_tcp(port_os, proc_b, log_b)
+            body = _fetch_run_settings(port_os)
+            # BOARD_SETTINGS was not in OS env, so it still came from .env!
+            assert Path(body["file"]).resolve() == settings_env.resolve()
+            assert (data_os / "board.lock").exists()
+        finally:
+            proc_b.terminate()
+            proc_b.wait(timeout=5)

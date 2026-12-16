@@ -538,6 +538,11 @@ messages count only without startWhen, hold or held. The existing deciding
 predicate includes the persisted deciding note. Parked records retain their kind,
 owner and original timestamp even when their setter also adds a user question.
 Legacy clocks use at or set verbatim; a future snooze is interpreted as UTC.
+An outstanding review/probe child takes precedence over completion, snooze, park
+and question fields retained on its parent. Its explanation identifies the child.
+Usage limits retain their recorded reason or fall back to their reset description;
+a standalone reviewLimit reports its review kind and timestamp to the orchestrator.
+These are observations only: no child is resolved or legacy flag cleared.
 
 Replay covers all 128 combinations of the seven requested flags at three times,
 and 60 realistic snapshots recorded independently from main aa80bb7. T606 merged

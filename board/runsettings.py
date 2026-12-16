@@ -13,10 +13,56 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, engines, rounds, runs, selfupdate, store
+from . import agents, config, engines, policy, rounds, runs, selfupdate, store
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
+
+# Three top-level bulk presets for Settings -> Decisions.
+# Each preset sets sensible defaults across policy.json and board-settings.json
+# while keeping every individual rule and delay editable afterwards.
+DECISION_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "restrict",
+        "title": "Restrict everything",
+        "about": "Ask you on merges, pushes, and external actions; no auto-accept.",
+        "policy": {"preset": "strict", "classes": {}},
+        "settings": {
+            "auto_accept_complete": False,
+            "auto_accept_complete_after_minutes": 0,
+            "events.levels.now.delay_s": 0,
+            "events.levels.soon.delay_s": 300,
+            "events.levels.digest.delay_s": 1800,
+        },
+    },
+    {
+        "id": "approve",
+        "title": "Approve for me",
+        "about": "Routine work and verified PRs proceed autonomously; you confirm major releases and accept completed threads.",
+        "policy": {"preset": "balanced", "classes": {"merge-pr": "orchestrator"}},
+        "settings": {
+            "auto_accept_complete": False,
+            "auto_accept_complete_after_minutes": 0,
+            "events.levels.now.delay_s": 0,
+            "events.levels.soon.delay_s": 600,
+            "events.levels.digest.delay_s": 3600,
+        },
+    },
+    {
+        "id": "yolo",
+        "title": "YOLO / Turbo",
+        "about": "Maximum autonomy: auto-approve routine actions and enable guarded auto-accept for completed threads.",
+        "policy": {"preset": "hands-off", "classes": {"close-thread": "orchestrator"}},
+        "settings": {
+            "auto_accept_complete": True,
+            "auto_accept_complete_after_minutes": 0,
+            "events.levels.now.delay_s": 0,
+            "events.levels.soon.delay_s": 600,
+            "events.levels.digest.delay_s": 3600,
+        },
+    },
+]
+DECISION_PRESET_BY_ID: dict[str, dict[str, Any]] = {p["id"]: p for p in DECISION_PRESETS}
 
 
 def _s(key: str, group: str, title: str, kind: str, default: Any, **extra: Any) -> dict[str, Any]:
@@ -26,7 +72,8 @@ def _s(key: str, group: str, title: str, kind: str, default: Any, **extra: Any) 
 def catalog() -> list[dict[str, Any]]:
     out = [
         _s("agents", "Runs", "Primary engine", "choice", engines.CODEX, options=ENGINES),
-        _s("default_where", "Runs", "Default run location", "choice", "cloud", options=["cloud", "local"]),
+        _s("default_where", "Runs", "Work threads location", "choice", "cloud", options=["cloud", "local"]),
+        _s("orch_where", "Runs", "Orchestrator (ORCH) location", "choice", "local", options=["local", "cloud"]),
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
@@ -51,6 +98,8 @@ def catalog() -> list[dict[str, Any]]:
         _s("vision_order", "Reviews", "Vision critic priority", "order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX], options=ENGINES[:-1]),
         _s("continuity.cost_caps_usd.pi.per_thread", "Limits & Safety", "Pi per-thread cap (USD)", "number", 5, min=0),
         _s("continuity.cost_caps_usd.pi.per_day", "Limits & Safety", "Pi per-day cap (USD)", "number", 20, min=0),
+        _s("auto_accept_complete", "Decisions", "Guarded auto-accept completed threads", "bool", False),
+        _s("auto_accept_complete_after_minutes", "Decisions", "Auto-accept completed threads after (minutes; 0 = off, or immediate when enabled)", "int", 0, min=0, max=10080),
     ]
     for level in ("now", "soon", "digest"):
         out.append(_s(f"events.levels.{level}.delay_s", "Decisions", f"{level} notification delay (seconds)", "int", {"now": 0, "soon": 600, "digest": 3600}[level], min=0, max=86400))
@@ -105,6 +154,36 @@ def current(raw: dict[str, Any], s: dict[str, Any]) -> tuple[Any, bool]:
     return v, True
 
 
+def _active_decision_preset(raw: dict[str, Any]) -> str:
+    """Return the active bulk Decision preset id ('restrict' | 'approve' | 'yolo'), or '' if customized."""
+    pol = policy.load()
+    cur_auto = bool(raw.get("auto_accept_complete", False))
+    cur_mins = raw.get("auto_accept_complete_after_minutes", 0)
+    try:
+        cur_mins_int = int(cur_mins)
+    except (TypeError, ValueError):
+        cur_mins_int = 0
+    for preset in DECISION_PRESETS:
+        p_pol = preset["policy"]
+        p_set = preset["settings"]
+        if pol.get("preset") != p_pol["preset"]:
+            continue
+        if (pol.get("moved") or {}) != p_pol["classes"]:
+            continue
+        if cur_auto != bool(p_set["auto_accept_complete"]):
+            continue
+        if cur_mins_int != int(p_set["auto_accept_complete_after_minutes"]):
+            continue
+        return str(preset["id"])
+    saved = raw.get("decision_preset")
+    if isinstance(saved, str) and saved in DECISION_PRESET_BY_ID:
+        # Customized away from exact match; only report active when policy preset & auto-accept match.
+        p = DECISION_PRESET_BY_ID[saved]
+        if pol.get("preset") == p["policy"]["preset"] and cur_auto == bool(p["settings"]["auto_accept_complete"]):
+            return saved
+    return ""
+
+
 def describe() -> dict[str, Any]:
     raw, why = _read()
     cat = catalog()
@@ -123,8 +202,12 @@ def describe() -> dict[str, Any]:
         groups[-1]["items"].append(it)
     with store.lock:
         active = runs.local_running()
+    presets = [{"id": p["id"], "title": p["title"], "about": p["about"], "settings": dict(p["settings"]),
+                "policy": {"preset": p["policy"]["preset"], "classes": dict(p["policy"]["classes"])}}
+               for p in DECISION_PRESETS]
     return {"file": str(config.SETTINGS_FILE), "problem": why, "groups": groups, "engines": ENGINES,
-            "local_running": active}
+            "local_running": active, "decision_presets": presets,
+            "decision_preset": _active_decision_preset(raw)}
 
 
 def check(s: dict[str, Any], v: Any) -> tuple[Any, str]:
@@ -206,6 +289,30 @@ def _write(raw: dict[str, Any]) -> None:
             os.remove(tmp)
 
 
+def _apply_key(raw: dict[str, Any], s: dict[str, Any], value: Any, reset: bool = False) -> None:
+    path = s["key"].split(".")
+    if path[:2] == ["events", "levels"]:
+        # a level alone in the file would replace all three (events.event_settings): the levels go in whole,
+        # and a reset writes the default back instead of taking the level out
+        if not isinstance(raw.get("events"), dict):
+            raw["events"] = {}
+        if not isinstance(raw["events"].get("levels"), dict) or not raw["events"]["levels"]:
+            raw["events"]["levels"] = json.loads(json.dumps(config.DEFAULT_EVENTS["levels"]))
+        if reset:
+            reset, value = False, s["default"]
+    d = raw
+    for p in path[:-1]:
+        if not isinstance(d.get(p), dict):
+            if reset:
+                return                               # nothing set there: the default is in force already
+            d[p] = {}
+        d = d[p]
+    if reset:
+        d.pop(path[-1], None)
+    else:
+        d[path[-1]] = value
+
+
 def save(key: Any, value: Any = None, reset: bool = False) -> str:
     """Change one setting (reset: back to its default). '' or why not."""
     s = by_key(str(key or ""))
@@ -233,26 +340,38 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         raw, why = _read()                           # without a file of its own yet: the example, in force until now
         if why:
             return why
-        path = s["key"].split(".")
-        if path[:2] == ["events", "levels"]:
-            # a level alone in the file would replace all three (events.event_settings): the levels go in whole,
-            # and a reset writes the default back instead of taking the level out
-            if not isinstance(raw.get("events"), dict):
-                raw["events"] = {}
-            if not isinstance(raw["events"].get("levels"), dict) or not raw["events"]["levels"]:
-                raw["events"]["levels"] = json.loads(json.dumps(config.DEFAULT_EVENTS["levels"]))
-            if reset:
-                reset, value = False, s["default"]
-        d = raw
-        for p in path[:-1]:
-            if not isinstance(d.get(p), dict):
-                if reset:
-                    return ""                        # nothing set there: the default is in force already
-                d[p] = {}
-            d = d[p]
-        if reset:
-            d.pop(path[-1], None)
-        else:
-            d[path[-1]] = value
+        _apply_key(raw, s, value, reset=reset)
+        _write(raw)
+    return ""
+
+
+def apply_decision_preset(preset_id: Any) -> str:
+    """Apply one of the three bulk Decisions presets across policy.json and board-settings.json.
+
+    Every individual rule and granular setting remains editable afterwards. Returns '' or an error message.
+    """
+    pid = str(preset_id or "").strip().lower()
+    preset = DECISION_PRESET_BY_ID.get(pid)
+    if not preset:
+        return "preset must be one of " + ", ".join(DECISION_PRESET_BY_ID)
+    checked: list[tuple[dict[str, Any], Any]] = []
+    for k, val in preset["settings"].items():
+        s = by_key(k)
+        if not s:
+            return f"unknown setting in preset: {k}"
+        v, why = check(s, val)
+        if why:
+            return why
+        checked.append((s, v))
+    with _save_lock:
+        raw, why = _read()
+        if why:
+            return why
+        p_why = policy.save({"preset": preset["policy"]["preset"], "classes": dict(preset["policy"]["classes"])})
+        if p_why:
+            return p_why
+        for s, v in checked:
+            _apply_key(raw, s, v)
+        raw["decision_preset"] = pid
         _write(raw)
     return ""

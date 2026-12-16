@@ -364,9 +364,12 @@ def _start_run(tid, msg):
         return
     if not local_worktree.prepare(tid, t, msg):
         return
+    orch_cloud: tuple[bool, str] | None = None
     if tid == "ORCH":
         with store.lock:                 # what else waits for the orchestrator goes into this run, as one request
             intake.merge_queued(msg)
+            orch_snap = dict(t)
+        orch_cloud = cloud.orch_place(orch_snap)
     run_id = uuid.uuid4().hex[:8]
     # only a steerable Codex run sets these again below: a thread moved to Claude must not keep Codex's steering, or
     # messages typed during its runs go into a folder nothing reads and are all released at once (4 Dec)
@@ -375,6 +378,18 @@ def _start_run(tid, msg):
         t.pop("steerDir", None)
         t.pop("runnerEngine", None)
         t.pop("cloudStopFile", None)
+        if tid == "ORCH" and orch_cloud is not None:
+            want_cloud, why_local = orch_cloud
+            if want_cloud:
+                t["cloud"] = True
+                t["cloudProvider"] = engines.engine_of(t)
+                t.pop("localWhy", None)
+            else:
+                t.pop("cloud", None)
+                if cloud.orch_where() == "cloud" and why_local:
+                    t["localWhy"] = why_local
+                else:
+                    t.pop("localWhy", None)
         if t.get("cloud"):
             cloud_thread = dict(t)
             msg["launchSkills"] = list(cloud_thread.get("cloudSkills") or [])
@@ -385,7 +400,7 @@ def _start_run(tid, msg):
     opus_plans = False                             # this run is an "Opus plans, Sonnet executes" thread's planning run
     env = agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
     if cloud_thread is not None:
-        text = opening(tid, msg)
+        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         try:
             if cloud_thread.get("cloudSkills"):
                 preflight = skills_check.cloud_skills_status(cloud_thread)
