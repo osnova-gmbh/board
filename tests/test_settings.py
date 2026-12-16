@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -109,10 +110,37 @@ class Rules(WithSettings):
         # 9 Dec: with its prompt on the command line every orchestrator run ended at its start ("The filename or
         # extension is too long": 33,400 characters, Windows takes 32,767)
         self.use()
-        args = agents.claude_args("ORCH", {"cwd": str(TMP)}, "x", "r2", resume=False)
-        self.assertNotIn("--append-system-prompt", args)
-        self.assertLess(sum(len(a) + 3 for a in args), 12000)
-        self.assertIn("ORCHESTRATOR", pathlib.Path(args[args.index("--append-system-prompt-file") + 1]).read_text(encoding="utf-8"))
+        # A checkout path is repeated in permissions and every hook. Keep the 12,000 regression budget on a
+        # real temporary installation outside the checkout; exercise a long installation against Windows' limit.
+        with tempfile.TemporaryDirectory(prefix="board-cmd-") as folder:
+            for name in ("short", "long checkout " + "x" * 90):
+                with self.subTest(installation=name):
+                    home = pathlib.Path(folder) / name
+                    for source in (*agents.RUNTIME_FILES, "prompts/orchestrator-prompt.md"):
+                        target = home / source
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(HERE / source, target)
+                    data = home / "data"
+                    data.mkdir()
+                    with mock.patch.multiple(config, HERE=home, DATA=data, STATE_FILE=data / "state.json",
+                                             PENDING=data / "pending", DECISIONS=data / "decisions"), \
+                            mock.patch.object(agents, "_runtime", {}):
+                        args = agents.claude_args("ORCH", {"cwd": str(home)}, "x", "r2", resume=False)
+                    self.assertNotIn("--append-system-prompt", args)
+                    prompt = pathlib.Path(args[args.index("--append-system-prompt-file") + 1])
+                    self.assertIn("ORCHESTRATOR", prompt.read_text(encoding="utf-8"))
+                    if name == "short":
+                        self.assertLess(sum(len(a) + 3 for a in args), 12000)
+                    # Popen serializes argv with list2cmdline on Windows. CreateProcessW counts UTF-16 code
+                    # units, including the terminating NUL, rather than the old per-argument estimate.
+                    serialized = subprocess.list2cmdline(args)
+                    self.assertLessEqual(len(serialized.encode("utf-16-le")) // 2 + 1, 32767)
+                    if sys.platform == "win32":
+                        # Round-trip all arguments through a real Windows child, without starting Claude.
+                        result = subprocess.run([sys.executable, "-I", "-c",
+                                                 "import json, sys; print(json.dumps(sys.argv[1:]))", *args],
+                                                capture_output=True, text=True, timeout=30, check=True)
+                        self.assertEqual(json.loads(result.stdout), args)
 
     def test_orchestrator_prompt_places(self):
         self.use()
