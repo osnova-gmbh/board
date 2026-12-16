@@ -376,3 +376,19 @@ being refused. See proof-mutations/new-file-request-admission.log. The genuine
 baseline rejected/deleted that file, persisted only one retried HTTP request and
 refused the wrong answer secret. The production mutation was restored, its diff
 verified empty and the worktree removed before this evidence commit.
+
+
+## Second main reconciliation
+
+Main advanced to ec6a4f15 while this slice was being validated. Integration is
+prepared in an isolated worktree so the running full local suites retain their
+original 1a321722 source revision. Upstream restart recovery, stagnant-thread
+projection, finished-message writer isolation and watch-health changes are kept,
+including the three added regression modules. Their coverage is not silently
+relabeled as part of the frozen T672 census.
+
+The sole content conflict is in the waiting-tab browser helper. Main's surfaced
+Needs You membership and real waitFor fixture are retained; the synthetic send
+interception is not reintroduced. Resume still completes via the actual send,
+provider executable and durable admission checks. The new AGENTS requirement
+for direct screenshot vision is read and will be included in merged UI validation.

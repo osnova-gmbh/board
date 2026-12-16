@@ -159,9 +159,11 @@ def check_waiting_tabs(page, screenshots, data):
     state = page.request.get("/api/state").json()
     expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
                 for key in ("need", "working", "waiting", "done")}
-    assert "T512" in expected["waiting"]
+    assert "T512" in expected["need"]
+    assert "T513" in expected["need"]
+    assert "T514" in expected["waiting"]
     resume = page.get_by_role("button", name="resume held", exact=True)
-    expect(resume).to_be_hidden()
+    expect(resume).to_be_visible()
     expect(page.locator(".toolbar #resume-held")).to_have_count(0)
     assert expected["waiting"]
     assert page.locator(".tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
@@ -172,22 +174,24 @@ def check_waiting_tabs(page, screenshots, data):
         assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
         expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
         if key == "waiting":
-            expect(resume).to_be_visible()
+            expect(resume).to_be_hidden()
             capture(page, screenshots, "11_desktop_1440_waiting.png", "waiting")
             desktop_viewport = page.viewport_size
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.locator('[data-f="waiting"]')).to_have_attribute("aria-selected", "true")
             assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
-            expect(resume).to_be_visible()
+            expect(resume).to_be_hidden()
             capture(page, screenshots, "12_mobile_390_waiting.png", "waiting mobile")
             page.set_viewport_size(desktop_viewport)
+        elif key == "need":
+            expect(resume).to_be_visible()
         else:
             expect(resume).to_be_hidden()
     total = sum(len(tids) for tids in expected.values())
     expect(page.locator("#n-all")).to_have_text(str(total))
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
-    page.locator('[data-f="waiting"]').click()
+    page.locator('[data-f="need"]').click()
     with page.expect_response(lambda response: response.url.endswith("/api/send") and response.request.method == "POST") as sent:
         resume.click()
     response = sent.value
@@ -447,6 +451,8 @@ def test_board(tmp_path):
     threads["T512"].update(cwd=str(work), engine="claude", kind="probe", probeDone=True)
     threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
     threads["T513"]["hold"] = {"by": "orchestrator", "why": "keep this cloud thread held", "stop": True}
+    threads["T514"]["waitFor"] = {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": "2099-01-01T00:00:00Z"}],
+                                  "set": threads["T514"]["updated"]}
     for tid in ("T509", "T507"):
         threads[tid]["batch"] = "b1"
     threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
@@ -603,7 +609,7 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         stale = context.request.post(url + "/api/threads/cloud-request/abandon", data={**body, "run": "stale"},
                                      headers={"Origin": url})
         assert stale.status == 409 and guard.exists()
-        page.locator('[data-f="waiting"]').click()
+        page.locator('[data-f="need"]').click()
         page.locator('tr[data-t="T509"]').click(button="right")
         control = page.get_by_role("menuitem", name="abandon local cloud wait", exact=True)
         expect(control).to_be_visible()
@@ -844,10 +850,11 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                     # Compare the actual persisted condition and clocks, not its derived label.
                     return {k: v for k, v in value.items() if k != "text"} if key in ("waitFor", "startWhen") else value
 
+                surfaced_need = {"T1", "T2", "T8", "T9"}
                 for tid, (blocker, owner) in expected.items():
                     effective = state["threads"][tid]["effective"]
                     assert (effective["blocker"], effective["owner"]) == (blocker, owner)
-                    assert state["threads"][tid]["tab"] == "waiting"
+                    assert state["threads"][tid]["tab"] == ("need" if tid in surfaced_need else "waiting")
                     for key in patches[tid]:
                         assert stable(state["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
                 for tid, kind, child in (("T10", "review", "T12"), ("T11", "probe", "T13")):
@@ -857,10 +864,13 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 assert all("effective" not in t for t in disk["threads"].values())
                 for tid, patch in patches.items():
                     assert all(stable(disk["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key) for key in patch)
-                # Current main's tab behavior remains authoritative despite projected ownership.
-                page.locator('[data-f="waiting"]').click()
+                # Holds and outside outages surface in Needs You; waitFor and snooze remain in Waiting.
+                page.locator('[data-f="need"]').click()
                 expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
                 expect(page.locator('#rows [data-t="T1"]')).to_have_count(1)
+                page.locator('[data-f="waiting"]').click()
+                expect(page.locator('#rows [data-t="T4"]')).to_have_count(1)
+                expect(page.locator('#rows [data-t="T6"]')).to_have_count(1)
                 page.screenshot(path=OUT / f"projection-{viewport_width}-restart-{restart}.png")
                 assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
                 ctx.close()
@@ -1791,7 +1801,7 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
         page.goto("/#T509")
         threads = page.request.get("/api/state").json()["threads"]
-        assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "waiting", "waiting", "done"]
+        assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "need", "waiting", "done"]
         assert threads["T508"]["snoozeUntil"]
         assert page.locator("html").evaluate("el => el.classList.contains('dark')") == (theme == "dark")
         toggle = page.locator("#panel-view")
@@ -1861,3 +1871,79 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         page.evaluate("location.hash = 'T1'")
         bottom()
         browser.close()
+
+
+def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_path):
+    """Parked 3-retry, outside outage, 10-continue brake, and non-done hold surface in Needs You;
+    legitimate waitFor stays in Waiting; snooze moves to Waiting and wake/expiry returns to Needs You."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    future = "2099-01-01T00:00:00Z"
+    threads = {
+        "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "done", "driver": "board", "run": "idle",
+                 "hold": {"by": "user", "why": "isolated browser test", "at": stamp}},
+        "T1": {"id": "T1", "title": "Azure outage", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "parked": {"on": "outside", "note": "Azure quota exceeded", "why": "external outage", "at": stamp}},
+        "T2": {"id": "T2", "title": "Continue brake", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "limit": {"until": future, "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"},
+               "parked": {"on": "board", "note": "a brake of the decision engine", "at": stamp}},
+        "T3": {"id": "T3", "title": "Held task", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "hold": {"by": "orchestrator", "why": "needs operator direction", "at": stamp}},
+        "T4": {"id": "T4", "title": "Exhausted handoff", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "handoff": {"item": "missing live proof", "at": stamp},
+               "parked": {"on": "orchestrator", "note": "missing live proof", "at": stamp}},
+        "T5": {"id": "T5", "title": "Waiting on upstream", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "waitFor": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp},
+               "parked": {"on": "outside", "note": "upstream wait", "at": stamp}},
+    }
+    messages = [{"id": "m-orch-3", "thread": "ORCH", "state": "answered", "at": stamp, "answeredAt": stamp, "answer": "Noted."}]
+    state = {
+        "threads": threads,
+        "messages": messages,
+        "permissions": [],
+        "orchRounds": {
+            "on": False,
+            "seen": {"T4": {"msg": "m-orch-3", "misses": 2, "handoff": {"item": "missing live proof", "at": stamp}}},
+        },
+    }
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+        page.goto("/")
+        for tid in ("T1", "T2", "T3", "T4"):
+            row = page.locator(f'#rows tr[data-t="{tid}"]')
+            expect(row).to_be_visible()
+            expect(row.locator(f'[data-snooze-open="{tid}"]')).to_be_visible()
+            expect(row.locator(f'[data-act-status="done"][data-thread="{tid}"]')).to_be_visible()
+        expect(page.locator('#rows tr[data-t="T4"]')).to_contain_text("continue")
+        expect(page.locator('#rows tr[data-t="T4"]')).to_contain_text("retry")
+        expect(page.locator('#rows tr[data-t="T5"]')).to_have_count(0)
+
+        page.locator('[data-f="waiting"]').click()
+        expect(page.locator('#rows tr[data-t="T5"]')).to_be_visible()
+
+        # Snooze T1 from Needs You -> moves to Waiting; wake -> returns to Needs You.
+        page.locator('[data-f="need"]').click()
+        page.locator('#rows [data-snooze-open="T1"]').click()
+        with page.expect_response("**/api/snooze") as resp:
+            page.locator('#rows [data-snooze="1"][data-thread="T1"]').click()
+        assert resp.value.status == 200
+        expect(page.locator('#rows tr[data-t="T1"]')).to_have_count(0)
+
+        page.locator('[data-f="waiting"]').click()
+        expect(page.locator('#rows tr[data-t="T1"]')).to_be_visible()
+        page.locator('#rows [data-snooze-open="T1"]').click()
+        with page.expect_response("**/api/snooze") as resp:
+            page.locator('#rows [data-snooze="0"][data-thread="T1"]').click()
+        assert resp.value.status == 200
+        expect(page.locator('#rows tr[data-t="T1"]')).to_have_count(0)
+
+        page.locator('[data-f="need"]').click()
+        expect(page.locator('#rows tr[data-t="T1"]')).to_be_visible()
+        browser.close()
+
