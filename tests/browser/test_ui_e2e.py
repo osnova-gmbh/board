@@ -1106,6 +1106,7 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
             expect(feed.locator('[data-scr-open="T3"]')).to_have_count(0)
             expect(feed.locator(".scr-acts, [data-scr-act]")).to_have_count(0)
             feed.press("Home")
+            page.wait_for_function("document.querySelector('#scr-feed').scrollLeft === 0")
             feed.press("ArrowRight")
             expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
             height = msg.bounding_box()["height"]
@@ -1142,6 +1143,7 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
         OUT.mkdir(parents=True, exist_ok=True)
         capture(page, [], f"screens-fixed-{viewport[0]}x{viewport[1]}.png", "screens")
         feed.press("Home")
+        page.wait_for_function("document.querySelector('#scr-feed').scrollLeft === 0")
         feed.press("ArrowRight")
         expect(dock).to_have_attribute("data-key", feed.locator(".scr").nth(1).get_attribute("data-key"))
         with page.expect_response("**/api/status") as accepted:
