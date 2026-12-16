@@ -790,9 +790,10 @@
     key.title = running ? "stop this run" : "run: continue where it left off";
     key.setAttribute("aria-label", key.title);
     // "continue where it left off" needs a conversation to continue: a fresh thread (a fresh orchestrator) has none yet
-    const hasConv=!!(t&&(t.engine==="codex"?t.codex_sid:t.engine==="pi"?t.pi_sid:t.ccid));
+    const hasConv=!!(t&&(t.engine==="codex"?t.codex_sid:t.engine==="pi"?t.pi_sid:t.engine==="antigravity"?t.agy_sid:t.ccid));
     key.disabled = !connected || !t || t.driver!=="board" || (!running && !hasConv);
-    if(!t){ $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
+    const meta=$("panel-meta"), pth=$("panel-thread"), ek=$("enginekey");
+    if(!t){ if(meta) meta.hidden=true; if(ek){ ek.disabled=true; ek.textContent=""; } $("p-sub").textContent="pick a thread on the right."; $("conv").innerHTML=""; convDrawn=""; convSel=null; ta.disabled=true; orb.disabled=true; return; }
     // a different thread: start again at its last PAGE messages and open at its latest answer
     const sw=t.id!==convSel;
     if(sw){
@@ -813,6 +814,18 @@
     const onBoard=t.driver==="board";
     ta.disabled=!onBoard; orb.disabled=!onBoard||sending;
     const ck=$("cleankey"); if(ck) ck.disabled=!connected||!onBoard||t.run==="running"||(!hasConv&&!all.length&&!olderN);const cmk=$("compactkey"); if(cmk) cmk.disabled=!connected||!onBoard; ta.placeholder= onBoard ? "write to "+t.id+"'s agent" : "not run from the board yet";
+    if(meta&&pth&&ek){
+      const cur=t.engine||"claude", orchRow=isOrch(t);
+      const canSwitch=connected&&onBoard&&!orchRow&&t.kind!=="probe"&&t.run!=="running";
+      meta.hidden=false;
+      pth.textContent=(orchRow?"ORCH":t.id)+(t.cloud?" · cloud":"");
+      pth.title=t.title?(orchRow?"ORCH · "+t.title:t.id+" · "+t.title):pth.textContent;
+      ek.disabled=!canSwitch;
+      ek.dataset.engine=cur;
+      ek.innerHTML=esc(cur)+(canSwitch?'<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg>':"");
+      ek.title=orchRow?"orchestrator engine ("+cur+") is set in Settings":t.kind==="probe"?"probe engine ("+cur+")":t.run==="running"?"running on "+cur+": switch engine when this run finishes":!onBoard?"not run from the board yet":"switch engine (currently "+cur+"; next run starts fresh)";
+      ek.setAttribute("aria-label",canSwitch?"switch engine, currently "+cur:"engine "+cur);
+    }
     swapDraft(t.id);   // the text box holds what you typed for this thread, nothing typed for another one
     renderTo(t);   // who gets what you type: said at the text box
     // while the cards show, the chat is hidden: it is not built (an update used to rebuild it, unseen, several times a second);
@@ -1699,7 +1712,26 @@
   // your own scrolling in the chat (wheel, touch, scrollbar drag, keys) holds back redraws for a moment
   ["wheel","touchmove","pointerdown","keydown"].forEach(ev=>document.addEventListener(ev,e=>{ const c=$("conv"); if(!c||!c.contains(e.target)) return; if(ev==="keydown"&&!/^(Arrow|Page|Home|End| )/.test(e.key)) return; if(ev==="pointerdown"&&!(e.target===c&&e.clientX>c.getBoundingClientRect().left+c.clientWidth)) return; userScrollAt=Date.now(); },{passive:true,capture:true}));
   function selInConv(){ const s=window.getSelection(); if(!s||s.isCollapsed||!s.rangeCount) return false; const c=$("conv"); return !!c&&c.contains(s.getRangeAt(0).commonAncestorContainer); }
-  function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } if(convPending&&!selInConv()) renderPanel(); }
+  function closeCtx(){ if(ctx){ ctx.remove(); ctx=null; } const ek=$("enginekey"); if(ek) ek.setAttribute("aria-expanded","false"); if(convPending&&!selInConv()) renderPanel(); }
+  function openEngineMenu(btn,tid){
+    const t=S.threads[tid]; if(!t||isOrch(t)||t.kind==="probe"||t.run==="running") return;
+    const cur=t.engine||"claude";
+    const others=["claude","codex","antigravity","pi"].filter(x=>x!==cur);
+    ctx=document.createElement("div"); ctx.className="ctx"; ctx.setAttribute("role","menu"); ctx.dataset.for="enginekey";
+    ctx.innerHTML=others.map(x=>`<button role="menuitem" data-engine-switch="${x}">run on ${x}</button>`).join("");
+    ctx.querySelectorAll("[data-engine-switch]").forEach(b=>b.onclick=async()=>{
+      const x=b.dataset.engineSwitch; closeCtx();
+      btn.disabled=true;
+      try{ await post("/api/threads/engine",{thread:tid,engine:x},SLOW_WAIT); status(tid+": switched to "+x+" (next run starts fresh)."); }
+      catch(err){ status(err.message,true); } finally{ renderPanel(); }
+    });
+    document.body.appendChild(ctx);
+    btn.setAttribute("aria-expanded","true");
+    const br=btn.getBoundingClientRect(), mr=ctx.getBoundingClientRect();
+    const left=Math.max(8,Math.min(br.right-mr.width,innerWidth-mr.width-8));
+    const top=br.bottom+4+mr.height<=innerHeight-8 ? br.bottom+4 : Math.max(8,br.top-mr.height-4);
+    ctx.style.left=left+"px"; ctx.style.top=top+"px";
+  }
   // which agent runs a thread: claude, codex, pi or antigravity (with its model, if the thread has its own), shown in the row
   const engineTag=t=>(t&&t.engine?`<span class="row-engine" title="${esc(t.model?"agent "+t.engine+" · model "+t.model:"agent "+t.engine)}">${esc(t.engine)}</span>`:"")+
     (t&&t.cloud?(typeof t.cloudUrl==="string"&&/^https:\/\//i.test(t.cloudUrl)?`<a class="row-engine row-cloud" href="${esc(t.cloudUrl)}" target="_blank" rel="noopener" title="runs in the cloud: open its provider's session">cloud<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 8L8 2M3.5 2H8v4.5"/></svg></a>`:`<span class="row-engine row-cloud" title="runs in the cloud through its provider subscription">cloud</span>`):"")+
@@ -1825,7 +1857,7 @@
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
   document.addEventListener("click",async e=>{
-    if(ctx&&!e.target.closest(".ctx")) closeCtx();
+    if(ctx&&!e.target.closest(".ctx,#enginekey")) closeCtx();
     const cp=e.target.closest("[data-copy]"); if(cp){ e.stopPropagation(); const m=msgById(cp.dataset.copy); if(!m) return;
       const txt = cp.dataset.kind==="a" ? answerBy(S.threads[m.thread],m)+": "+(stripSummary(m.answer)||m.answer||"") : sender(m)+": "+(m.text||"");
       if(await copyText(txt)){ cp.textContent="copied ✓"; cp.classList.add("done"); setTimeout(()=>{ cp.textContent="copy"; cp.classList.remove("done"); },1500); } else status("couldn't copy",true);
@@ -1876,6 +1908,10 @@
     // in the screens the keys act on the card in view, also right after a swipe that has not settled yet; the last
     // card names no thread, so there they do nothing
     if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
+    const ek=e.target.closest("#enginekey"); if(ek){ e.stopPropagation();
+      if(view==="screens"){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
+      if(ctx&&ctx.dataset.for==="enginekey"){ closeCtx(); return; }
+      closeCtx(); openEngineMenu(ek,sel); return; }
     const cb=e.target.closest("#cleankey"); if(cb){ const t=S.threads[sel]; if(!t) return;
       if(!confirm("Clean "+t.id+"'s history?\n\nIts board messages are archived and its next message starts a fresh conversation. The old conversation stays saved on disk.")) return;
       cb.disabled=true; try{ await clearHistory(t.id); }catch(err){ status(err.message,true); } finally{ renderPanel(); } return; }
@@ -2290,7 +2326,7 @@
 
   // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
   // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
-  const CUT=".scr-name,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.scr-h,.scr-sub";
+  const CUT=".scr-name,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.panel-thread,.scr-h,.scr-sub";
   function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
     if(el.title&&!el.dataset.cutTitle) return;
     const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
