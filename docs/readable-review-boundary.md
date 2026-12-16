@@ -224,6 +224,9 @@ routing, card state, answer retrieval and the hook response are exercised.
 
 No live model or original blocked review is run. Existing gate, process-identity,
 go-ahead and remembered-refusal regressions cover the unchanged approval paths.
+The [Windows baseline comparison](readable-review-windows-triage.md) records paired
+base/head runs of all 20 cases reported by the complete Windows suite, including
+reproduced baseline failures, unreproduced outcomes and existing portability owners.
 Board's running process is not reloaded: `board/agents.py` states that runtime code
 is "read once per board process". These changes take effect after the next normal
 Board restart, not in the currently running process.
