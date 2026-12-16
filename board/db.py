@@ -10,8 +10,10 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import tempfile
 from typing import Any, Protocol
 import uuid
 
@@ -64,8 +66,22 @@ def export_json(store: BoardStore, target: Path) -> None:
     state = store.read_state()
     if state is None:
         raise ValueError("BoardStore is empty")
-    # Export is explicitly requested, never a hot-path rewrite of message history.
-    target.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    # Escape all code units, including legacy lone surrogates accepted by JSON.
+    encoded = json.dumps(state, ensure_ascii=True)
+    # Publish only a complete export; a failed write must preserve its predecessor.
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
+                                         prefix=target.name + ".", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
 
 
 class SqliteBoardStore:
