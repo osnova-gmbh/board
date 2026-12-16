@@ -69,7 +69,7 @@ class FinishedMessageConflict(ValueError):
 # These are updated after completion by summaries, live cleanup and retry/drop.
 # They live in a separate projection so the finished message row stays unchanged.
 MESSAGE_VIEW_FIELDS = frozenset({"title", "subtitle", "summary", "summarizing", "summaryError",
-                                 "buttons", "live", "retried", "dropped", "now", "notifyOrch",
+                                 "buttons", "options", "live", "retried", "dropped", "now", "notifyOrch",
                                  "ownershipChecked", "mergeAsked"})
 
 
@@ -211,6 +211,8 @@ class SqliteBoardStore:
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connection() as con:
+            if str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
+                con.execute("PRAGMA journal_mode=WAL")
             version = con.execute("PRAGMA user_version").fetchone()[0]
             if version > 2:
                 raise ValueError(f"Unsupported Board database schema {version}")
@@ -295,9 +297,8 @@ class SqliteBoardStore:
         except sqlite3.OperationalError as exc:
             raise OSError(str(exc)) from exc
         try:
-            con.execute("PRAGMA journal_mode=WAL")
-            con.execute("PRAGMA synchronous=NORMAL")
             con.execute("PRAGMA busy_timeout=5000")
+            con.execute("PRAGMA synchronous=NORMAL")
             con.execute("PRAGMA foreign_keys=ON")
             yield con
         except sqlite3.OperationalError as exc:
@@ -315,6 +316,11 @@ class SqliteBoardStore:
             except BaseException:
                 con.rollback()
                 raise
+
+    def has_snapshot(self) -> bool:
+        """Fast check whether a committed snapshot exists without reading all rows."""
+        with self._connection() as con:
+            return con.execute("SELECT 1 FROM kv WHERE key=?", ("@snapshot",)).fetchone() is not None
 
     def read_state(self) -> dict[str, Any] | None:
         with self._connection() as con:
@@ -791,7 +797,7 @@ class SqliteBoardStore:
     def update_cloud_guard(self, thread_hash: str, facts: dict[str, Any]) -> dict[str, Any]:
         with self._transaction() as con:
             row = con.execute(
-                "SELECT id, payload_json FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
+                "SELECT id, payload_json, thread_id, run_id, message_id FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
                 (thread_hash,),
             ).fetchone()
             if not row:
@@ -805,8 +811,8 @@ class SqliteBoardStore:
             stamp = utc_stamp()
             con.execute(
                 "UPDATE runs SET thread_id=?, run_id=?, message_id=?, rev=rev+1, updated_at=?, payload_json=? WHERE id=?",
-                (str(record.get("thread") or ""), str(record.get("run") or ""), str(record.get("message") or ""),
-                 stamp, canonical(record), row[0]),
+                (str(record.get("thread") or row[2] or ""), str(record.get("run") or row[3] or ""),
+                 str(record.get("message") or row[4] or ""), stamp, canonical(record), row[0]),
             )
             return record
 

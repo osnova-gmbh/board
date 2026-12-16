@@ -103,9 +103,30 @@ def preserve_finished(msg, *, carry_authority=False):
 _committed_finished_ids: set[str] = set()
 
 
-def _record_committed_finished(data: dict[str, Any]) -> None:
+def _record_committed_finished(data: dict[str, Any], prior_messages: Any = None) -> None:
+    msgs = data.get("messages") or ()
+    if prior_messages is not None and msgs is prior_messages:
+        return
+    if (isinstance(msgs, SnapshotRows) and prior_messages is not None
+            and msgs.base is not None and msgs.base is getattr(prior_messages, "token", None)
+            and msgs.dirty is not None and len(msgs) >= len(prior_messages)):
+        can_update = True
+        for i in msgs.dirty:
+            if i < len(prior_messages):
+                old_m = prior_messages[i]
+                new_m = msgs[i]
+                if isinstance(old_m, dict) and message_finished(old_m):
+                    if not (isinstance(new_m, dict) and message_finished(new_m) and new_m.get("id") == old_m.get("id")):
+                        can_update = False
+                        break
+        if can_update:
+            for i in msgs.dirty:
+                m = msgs[i]
+                if isinstance(m, dict) and m.get("id") is not None and message_finished(m):
+                    _committed_finished_ids.add(str(m["id"]))
+            return
     _committed_finished_ids.clear()
-    for m in data.get("messages") or ():
+    for m in msgs:
         if isinstance(m, dict) and m.get("id") is not None and message_finished(m):
             _committed_finished_ids.add(str(m["id"]))
 
@@ -408,6 +429,9 @@ _committed: dict[str, Any] = {}
 _database: pathlib.Path | None = None
 
 
+_MISSING = object()
+
+
 def _same(value, old):
     # JSON distinguishes true, 1 and 1.0, unlike Python container equality.
     if value is old:
@@ -418,11 +442,33 @@ def _same(value, old):
         if len(value) != len(old):
             return False
         for k, v in value.items():
-            if k not in old or (v is not old[k] and not _same(v, old[k])):
+            ov = old.get(k, _MISSING)
+            if ov is _MISSING:
+                return False
+            if v is ov:
+                continue
+            if type(v) is not type(ov):
+                return False
+            if isinstance(v, (dict, list)):
+                if not _same(v, ov):
+                    return False
+            elif v != ov:
                 return False
         return True
     if isinstance(value, list):
-        return len(value) == len(old) and all(_same(a, b) for a, b in zip(value, old, strict=True))
+        if len(value) != len(old):
+            return False
+        for a, b in zip(value, old, strict=True):
+            if a is b:
+                continue
+            if type(a) is not type(b):
+                return False
+            if isinstance(a, (dict, list)):
+                if not _same(a, b):
+                    return False
+            elif a != b:
+                return False
+        return True
     return value == old
 
 
@@ -634,6 +680,9 @@ def save_fault_view() -> dict[str, Any]:
         return copy.deepcopy(save_fault) if save_fault else {}
 
 
+_flush_repository: ContextVar[BoardStore | None] = ContextVar("flush_repository", default=None)
+
+
 def flush(*, cache=True, isolate_conflicts=False):
     global _save_generation, _checkpoint_threads
     with lock:
@@ -653,16 +702,20 @@ def flush(*, cache=True, isolate_conflicts=False):
             prior_rows = _committed.get("messages", []) if path == _database else []
             _apply_isolated_conflicts(snap, prior_rows if isinstance(prior_rows, list) else [])
         placed = False
-        for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
-            try:
-                placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
-                break
-            except FinishedMessageConflict as exc:
-                if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
-                        and isinstance(repository, SqliteBoardStore)
-                        and _isolate_conflict(repository, snap, exc)):
-                    continue
-                raise
+        token = _flush_repository.set(repository)
+        try:
+            for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
+                try:
+                    placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
+                    break
+                except FinishedMessageConflict as exc:
+                    if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
+                            and isinstance(repository, SqliteBoardStore)
+                            and _isolate_conflict(repository, snap, exc)):
+                        continue
+                    raise
+        finally:
+            _flush_repository.reset(token)
         _sync_save_fault(clear_transient=True)
         if placed:
             _checkpoint_threads = set(snap["threads"])
@@ -674,25 +727,33 @@ def flush(*, cache=True, isolate_conflicts=False):
 def _write_snapshot(snap, cache=True, repository=None):
     global _committed, _database
     del cache  # board.db owns persistence; state.json is legacy migration input / explicit export only.
-    repository = repository or board_store()
-    backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
-    if not backup.exists() and repository.read_state() is None:
-        # Preserve the complete recovered state before the first DB transaction.
-        backup_tmp = backup.with_suffix(".tmp")
-        with backup_tmp.open("w", encoding="utf-8") as f:
-            json.dump(snap, f)
-            f.flush()
-            os.fsync(f.fileno())
-        backup_tmp.replace(backup)
+    repository = repository or _flush_repository.get() or board_store()
+    path = repository.path if isinstance(repository, SqliteBoardStore) else None
+    if path != _database:
+        backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
+        if not backup.exists():
+            has_snapshot = (
+                repository.has_snapshot()
+                if isinstance(repository, SqliteBoardStore)
+                else (repository.read_state() is not None)
+            )
+            if not has_snapshot:
+                # Preserve the complete recovered state before the first DB transaction.
+                backup_tmp = backup.with_suffix(".tmp")
+                with backup_tmp.open("w", encoding="utf-8") as f:
+                    json.dump(snap, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                backup_tmp.replace(backup)
     # Compare against the actual commit under _disk, even when another
     # generation finished while this snapshot was being taken.
-    path = repository.path if isinstance(repository, SqliteBoardStore) else None
+    prior_messages = _committed.get("messages") if path == _database else None
     if isinstance(repository, SqliteBoardStore):
         repository.write_changes(snap, _committed if path == _database else None, _writer_id)
     else:
         repository.write_state(snap)
     _committed, _database = snap, path
-    _record_committed_finished(snap)
+    _record_committed_finished(snap, prior_messages)
     if os.environ.get("BOARD_STORE_SHADOW") == "1":
         verify_parity(repository, snap)
     return True
