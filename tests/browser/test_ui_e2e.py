@@ -2093,4 +2093,3 @@ def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_p
         page.locator('[data-f="need"]').click()
         expect(page.locator('#rows tr[data-t="T1"]')).to_be_visible()
         browser.close()
-

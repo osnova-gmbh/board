@@ -688,11 +688,9 @@ class BoardSentMessages(unittest.TestCase):
         self.assertEqual(said, ["news from T127, T126, T123", "orchestrator · on news from T127, T126, T123",
                                 "orchestrator", "agent"])
 
-    def test_the_conversation_draws_them_as_one_muted_line(self):
-        self.assertIn("const fromBoard=boardSent(m);", PAGE)
-        self.assertIn('<div class="message board"><details data-full="${esc(m.id)}:board"', PAGE)
-        self.assertIn('<summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)}', PAGE)
-        # checked before the orchestrator's and the user's own boxes, so neither label reaches it
+    def test_work_threads_hide_internal_kitchen_prompts_while_keeping_orch(self):
+        self.assertIn("const internalPrompt=!orchT&&(!!fromBoard||!!m.by_orch||(!!m.from_agent&&(m.decider===\"orchestrator\"||m.decider===\"intake\")));", PAGE)
+        self.assertIn("if(!internalPrompt){", PAGE)
         self.assertLess(PAGE.index("if(fromBoard){"), PAGE.index("} else if(m.by_orch){"))
         self.assertRegex(CSS, r"\.message\.board\{")
 
@@ -1966,6 +1964,7 @@ class ReplyFromNeedsYou(unittest.TestCase):
             "const el={value:'',dataset:{},textContent:'',placeholder:'',classList:{add(){},remove(){}},focus(){}};",
             "const $=()=>el; let sel='T1', sending=false, connected=true; const outbox=[], pendingAtt={};",
             "const render=()=>{}, renderPanel=()=>{}, renderTray=()=>{}, status=()=>{}, queueOffline=()=>{}, scrWritten=()=>{};",
+            func("applySent"),
             f"const view='{view}';",
             "const setTimeout=()=>{};",
             "async function post(){ " + ("throw new Error('no');" if fail else "return {};") + " }",
@@ -2057,8 +2056,9 @@ class FollowupsAndOrchFolding(unittest.TestCase):
         self.assertNotIn("#eef2f6", CSS)
         self.assertNotIn("#17232c", CSS)
 
-    def test_orch_prompt_messages_fold_in_details(self):
-        self.assertIn('<div class="message orch"><details data-full="${esc(m.id)}:orch"', PAGE)
+    def test_internal_decision_engine_prompts_are_hidden_on_work_threads_and_screens(self):
+        self.assertNotIn('m.decider==="engine"?"decision engine"', PAGE)
+        self.assertIn("const hidePrompt=m=>!s.orch&&(!!m.by_orch||!!boardSent(m)||(!!m.from_agent&&(m.decider===\"orchestrator\"||m.decider===\"intake\")));", PAGE)
 
     def test_followups_digest_appears_in_screens_card(self):
         self.assertIn('lines.push(scrLine("Found: "+f.found))', PAGE)

@@ -252,11 +252,6 @@ class EachSideSeesTheOther(Base):
         for words in ("is an ORDER", "is a DECISION", "open order or an open decision", "refuses it (409)"):
             self.assertIn(words, line)
 
-    def test_the_page_names_them_apart(self):
-        js = (HERE / "static" / "board.js").read_text(encoding="utf-8")
-        for words in ('"decision engine":"orchestrator"', '"orchestrator order"', 'm.decider==="engine"?"decision":"order"'):
-            self.assertIn(words, js)
-
 
 class AgentSees(Base):
     def test_the_run_starts_with_the_kind_and_id_under_the_message(self):
