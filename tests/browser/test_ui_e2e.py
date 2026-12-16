@@ -241,11 +241,14 @@ def check_controls(page, screenshots):
     capture(page, screenshots, "04_desktop_1440_stats.png", "stats")
     cards.first.locator("summary").press("Enter")
     expect(cards.first.locator("p").first).to_contain_text("API-equivalent")
+    expect(cards.first).to_contain_text("known USD $2.00")
+    expect(cards.first.locator("small")).to_have_text("-$3.00 vs previous")
     page.locator('[data-dash-period="day"]').click()
     expect(page.locator('[data-dash-period="day"]')).to_have_attribute("aria-pressed", "true")
     expect(cards.first).to_have_attribute("open", "")
     page.locator('[data-evidence="leading"] > summary').click()
     expect(page.locator('[data-evidence="leading"] tbody tr')).to_have_count(9)
+    expect(page.locator('[data-evidence="leading"]')).to_contain_text("-2 min vs previous")
     desktop = page.viewport_size
     page.set_viewport_size({"width":390,"height":844})
     page.locator(".sc").evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
@@ -347,6 +350,15 @@ def test_board(tmp_path):
     (tmp_path/"baselines"/"legacy.json").write_text(json.dumps({"name":"Earlier method"}))
     now = time.time()
     with (tmp_path/"quality.jsonl").open("a") as out:
+        for i, usd in enumerate((2, 5)):
+            merged = now - (2 + 7*i)*86400
+            common = dict(schema=2, source="fixture", observedAt=now, eligible=True, repo="o/r", pr=i+1)
+            for event in (
+                dict(metric="merge", at=merged, allocationComplete=True, hotfixThrough=merged+86400),
+                dict(metric="allocation", at=merged-1, weight=1, basis="api", priceSource="fixture", callId=str(i), usd=usd),
+                dict(metric="coldLoadMs", at=now-3600-i*86400, value=60000+i*120000),
+            ):
+                print(json.dumps(dict(common, **event, eventId=event["metric"]+str(i))), file=out)
         for i, n in enumerate((7, 9)):
             print(json.dumps(dict(schema=2, eventId=str(i), source="fixture", metric="firstPassGreenRate",
                                   eligible=True, numerator=n, denominator=10, observedAt=now, at=now-3600-i*86400)), file=out)

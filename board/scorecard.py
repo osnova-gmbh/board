@@ -54,7 +54,7 @@ def reviews(facts: Row, lo: float, hi: float, work: set[str], filters: dict[str,
 
 
 def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | None = None) -> Row:
-    filters = filters or {}
+    filters = {k: v for k, v in (filters or {}).items() if v}
     work = statsview.work_threads(facts, lo, hi, filters)
     rows = facts["quality"]
     history = facts["history"]
@@ -62,8 +62,12 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     if filters:
         # Thread evidence follows work in this window. Standalone reports must
         # supply the selected dimensions themselves (missing isn't a run).
-        rows = [r for r in rows if (r.get("thread") in work if r.get("thread") else
-                all(k in r for k in filters) and statsview.matches(r, filters))]
+        def included(row: Row) -> bool:
+            if row.get("thread"):
+                return row["thread"] in work
+            return all(k in row for k in filters) and statsview.matches(row, filters)
+
+        rows = [r for r in rows if included(r)]
         history = [e for e in history if e["thread"] in work]
         runs = statsview.matching(runs, filters)
     metrics = m.audit(rows, lo, hi)
@@ -72,9 +76,7 @@ def window(facts: Row, lo: float, hi: float, filters: dict[str, list[str]] | Non
     decisions = sum(1 for e in facts["stats"]["events"] if lo <= e["at"] < hi and e["thread"] in work)
     metrics["decisionsPerThread"] = m.rate(lo, hi, "active work", decisions, len(work), unit="/thread")
     via = Counter(e["via"] for e in facts["stats"]["answers"] if lo <= e["at"] < hi and (not filters or e["thread"] in work))
-    generations = Counter(
-        r.get("gen") or "unknown" for r in runs if lo <= r["at"] < hi
-    )
+    generations = Counter(r.get("gen") or "unknown" for r in runs if lo <= r["at"] < hi)
     scope = sorted(generations)
     clocks = cycle.clocks([e for e in history if not e["reopened"]], rows, lo, hi)
     reopened = cycle.clocks([e for e in history if e["reopened"]], [], lo, hi)

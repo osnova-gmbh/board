@@ -142,7 +142,7 @@ def estimate(target: Row, histories: list[Row], end: str, now: float) -> Row:
                 or e["reopened"] != target["reopened"]
             ):
                 continue
-            if any(dims[i] != e["dimensions"][i] for i in indices) or e.get("launch", now + 1) > start + age:
+            if any(dims[i] != e["dimensions"][i] for i in indices) or e.get("launch", now + 1) > min(now, start + age):
                 continue
             # Cohort support is measured before conditioning on survival to
             # this age. Only matching survivors enter the residual curve.
@@ -155,7 +155,7 @@ def estimate(target: Row, histories: list[Row], end: str, now: float) -> Row:
                 continue
             if (e.get("pr", now + 1) <= at) != (target.get("pr", now + 1) <= now):
                 continue
-            if stop < finish:
+            if stop <= now and stop < finish:
                 competing += 1
                 continue
             samples.append((min(now, finish) - at, finish <= now))
