@@ -45,8 +45,11 @@ def fenced(prompt: str, text: str) -> bool:
 
 
 class Helper(unittest.TestCase):
-    def test_removal_reconstructs_outer_end(self):
-        self.assertEqual(fence.clean("<<<<END x>>END foo>>", "M1"), " ")
+    def test_removal_reconstructs_outer_end(self) -> None:
+        # Three nested closers need another pass after both regexes have run.
+        for text in ("<<<<END x>>END foo>>", "<<<<<<END x>>END y>>END foo>>"):
+            with self.subTest(text=text):
+                self.assertEqual(fence.clean(text, "M1"), " ")
 
     def test_unclosed_openers(self):
         text = "<<UNTRUSTED " * 5000 + "X"

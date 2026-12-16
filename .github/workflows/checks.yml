@@ -68,7 +68,7 @@ jobs:
       - name: Install Chromium
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m playwright install --with-deps chromium
       - name: Browser contracts
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m pytest tests/browser -vs
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with playwright python -m pytest tests/browser -n auto --dist worksteal -v -p no:cacheprovider
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -92,17 +92,17 @@ jobs:
           "${{ matrix.pydantic }}"
 
   tests-ubuntu-shard:
-    name: tests-ubuntu-shard (${{ matrix.shard }}/2)
+    name: tests-ubuntu-shard (${{ matrix.shard }}/3)
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - name: tests
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 2 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 3 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
 
   tests-ubuntu:
     name: tests (ubuntu-latest)

@@ -5,6 +5,8 @@ import pathlib
 import re
 import threading
 import time
+from collections.abc import Collection
+from typing import Any
 from .shapes import Message, Thread
 from . import (agents, cloud, config, continuity, decisions, engines, events, fence, grants, holds, prompts, reviewgate, runs, startwhen, status,
                store, textrules, threads, usage, useronly, visual_review)
@@ -74,15 +76,44 @@ def review_ready(e):
             and not continuity.model_unavailable(e) and not continuity.over_cap(e))
 
 
-def review_candidates(reviewed="", skip=(), visual=False, tid=""):
-    """Available subscriptions first, including the author before paid Pi as a last resort."""
+def review_candidates(
+    reviewed: str = "",
+    skip: Collection[str] = (),
+    visual: bool = False,
+    tid: str = "",
+    *,
+    cloud_only: bool = False,
+    available_cloud: frozenset[str] | set[str] | None = None,
+) -> list[str]:
+    """Available subscriptions first, including the author before paid Pi as a last resort.
+    With cloud_only=True, restrict strictly to available subscription cloud providers (never local or paid Pi)."""
     preferred = config.setting("vision_order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX]) if visual else continuity.order("review")
     if not isinstance(preferred, list):
         preferred = []
-    order = []
-    for e in [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI]:
-        if e not in order and e not in skip and review_ready(e) and not continuity.over_cap(e, tid) and (not visual or e != engines.PI):
-            order.append(e)
+    pool = (
+        [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY]
+        if cloud_only
+        else [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI]
+    )
+    order: list[str] = []
+    for e in pool:
+        if e in order or e in skip or continuity.over_cap(e, tid):
+            continue
+        if cloud_only:
+            if (
+                e not in cloud.PROVIDERS
+                or e not in REVIEW_ENGINES
+                or e not in continuity.READ_ONLY_ENGINES
+                or continuity.is_out(e)
+            ):
+                continue
+            ready = (e in available_cloud) if available_cloud is not None else cloud.available(e)
+            if not ready:
+                continue
+        else:
+            if not review_ready(e) or (visual and e == engines.PI):
+                continue
+        order.append(e)
     own = continuity.account(reviewed) if reviewed else ""
     return [e for e in order if e != own and e != engines.PI] + [e for e in order if e == own and e != engines.PI] + [e for e in order if e == engines.PI]
 
@@ -124,28 +155,46 @@ def broke_off(msg):
     return msg.get("state") != "answered" or not str(msg.get("answer") or "").strip()
 
 
-def engine_fallback(tid, rt, msg, sig, eng):
+def engine_fallback(
+    tid: str,
+    rt: Thread,
+    msg: Message,
+    sig: dict[str, Any] | None,
+    eng: str,
+    *,
+    available_cloud: frozenset[str] | set[str] | None = None,
+) -> bool:
     """A review ended without a verdict because its engine failed (usage limit, spent quota, sign-in, crash, empty
     output): the engine is marked out until its reset when its notice says so, and the same review starts again on
     the next engine that can run it, Claude first, with the same request. True when it started again (the message
-    is queued). Each engine is tried once per review. Called under the lock, whether or not continuity is on."""
+    is queued). Each engine is tried once per review. Cloud reviews stay strictly on available subscription cloud
+    providers and never fall back to local PC or paid Pi. Called under the lock, whether or not continuity is on."""
     if rt.get("kind") != "review" or rt.get("reviewDone") or not broke_off(msg):
         return False
+    from_cloud = bool(rt.get("cloud"))
+    src_cloud = cloud.provider(rt) if from_cloud else ""
     if sig and sig.get("kind") in continuity.KINDS:
-        continuity.mark_out(sig)                  # no tid: no "its threads move" event, a review has no thread to move
+        mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
+        continuity.mark_out(mark_sig)             # no tid: no "its threads move" event, a review has no thread to move
     tried = list(rt.get("engineTries") or [])
-    old = eng if eng in agents.ENGINES else str(rt.get("engine") or FIRST)
+    old = src_cloud if from_cloud and src_cloud else (eng if eng in agents.ENGINES else str(rt.get("engine") or FIRST))
     if old not in tried:
         tried.append(old)
     parent = store.state["threads"].get(rt.get("reviewOf") or "") or rt
-    new = next(iter(review_candidates(work_engine(parent), skip=tried, tid=str(rt.get("reviewOf") or ""), visual=bool(rt.get("visionReview")) or (rt.get("reviewKind") == "quality" and bool((rt.get("reviewSeen") or {}).get("uiFiles"))))), "")
+    visual = bool(rt.get("visionReview")) or (rt.get("reviewKind") == "quality" and bool((rt.get("reviewSeen") or {}).get("uiFiles")))
+    new = next(iter(review_candidates(
+        work_engine(parent), skip=tried, tid=str(rt.get("reviewOf") or ""),
+        visual=visual, cloud_only=from_cloud, available_cloud=available_cloud,
+    )), "")
     rt["engineTries"] = tried
-    if not new:
+    if not new or (from_cloud and (new not in cloud.PROVIDERS or new == src_cloud)):
         return False
     pick = reviewgate.tier(new, "deep", parent)
     rt.pop(continuity.SIDS.get(new, ""), None)    # a fresh conversation: it can't move between engines
     for key in cloud.KEYS:
         rt.pop(key, None)
+    if from_cloud:
+        rt.update(cloud=True, cloudProvider=new)
     rt["engine"], rt["model"], rt["effort"], rt["run"] = new, pick["model"], pick["effort"], "idle"
     why = continuity.WHY.get(str((sig or {}).get("kind")), "run failed")
     for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
@@ -155,6 +204,7 @@ def engine_fallback(tid, rt, msg, sig, eng):
     store.log_decision({"thread": rt.get("reviewOf") or tid, "decision": "review-engine-fallback", "from": old, "to": new,
                         "review": rt.get("reviewKind"), "child": tid, "kind": (sig or {}).get("kind") or "error",
                         "resets": (sig or {}).get("when", ""), "source": "rule",
+                        **({"cloud": True} if from_cloud else {}),
                         "reason": f"the review's {old} run ended without a verdict ({why}); it starts again on {new}"})
     return True
 
@@ -173,7 +223,19 @@ def spawn_review(tid, msg, kind):
     with store.lock:
         t = store.state["threads"][tid]
         revision = t.get("decisionRevision", 0)
-    seen = reviewgate.snapshot(tid, t)
+    if msg.get("recoveryHead"):
+        diff = reviewgate.pr_diff(t["cwd"], str(msg["recoveryPr"]))
+        if (diff.get("head") != msg["recoveryHead"] or str(diff.get("repo")).lower() != msg["recoveryRepo"]
+                or not diff.get("diffHash") or diff.get("ci") != "green"):
+            with store.lock:
+                msg.update(state="failed", answer="Could not verify the repaired PR snapshot.")
+            store.save_and_push()
+            return
+        seen = reviewgate.seen_of(str(msg["id"]), diff)
+        seen["snapshot_digest"] = reviewgate.snapshot_digest(diff)
+        seen["recoveryHead"] = msg["recoveryHead"]
+    else:
+        seen = reviewgate.snapshot(tid, t)
     repo = seen.get("repo") or t.get("repo") or usage.repo_of(t["cwd"]).removeprefix("folder: ")
     work = seen.get("work") or tid
     key = json.dumps([repo, work, seen["snapshot_digest"], kind])
@@ -200,7 +262,7 @@ def spawn_review(tid, msg, kind):
         rt = store.state["threads"].get(child)
         if not rt or rt.get("reviewClaim") != key:
             # Also recognize a review started before claims were introduced.
-            child = next((k for k, v in store.state["threads"].items()
+            child = None if msg.get("recoveryHead") else next((k for k, v in store.state["threads"].items()
                           if v.get("reviewOf") == tid and v.get("reviewKind") == kind
                           and not v.get("reviewClaim") and not v.get("reviewDone") and v.get("status") != "done"), None)
             rt = store.state["threads"].get(child)
@@ -267,12 +329,20 @@ def spawn_review(tid, msg, kind):
     return rtid
 
 
-def place_review(tid):
+def place_review(tid: str) -> None:
     """Resolve placement outside store.lock, including after an engine failover."""
-    rt = store.state["threads"][tid]
-    on, reason = cloud.place(None, rt["cwd"], rt["engine"])
-    rt["mode"] = "plan"
     with store.lock:
+        rt = store.state["threads"][tid]
+        if rt.get("cloud"):
+            rt["mode"] = "plan"
+            rt["cloudProvider"] = cloud.provider(rt)
+            return
+        cwd = rt["cwd"]
+        eng = rt["engine"]
+    on, reason = cloud.place(None, cwd, eng)
+    with store.lock:
+        rt = store.state["threads"][tid]
+        rt["mode"] = "plan"
         error = cloud.set_cloud(tid, on, source="rule")
         if error:
             raise RuntimeError(error)
@@ -610,6 +680,9 @@ def what_to_review(rt, kind):
             f"{len(rc.get('files') or [])} files / {rc.get('lines', 0)} lines" + (f" ({how} shows all of it)" if how else "") + ":",
             "```diff", str(rc.get("diff") or "(no diff text)"), "```" + ("\n(the diff is cut here: read the rest yourself)" if rc.get("cut") else ""),
             "Don't review the rest of the work again: it was reviewed. A new defect outside the fix is SHOULD FIX, unless it is severe."])
+    if seen.get("recoveryHead"):
+        return (f"Review only PR #{seen['pr']} at commit {seen['recoveryHead']}. Confirm the remote head before "
+                "and after reading the diff and testing. If it moved or cannot be verified, do not pass it.")
     if where:
         whole = (f"the pull request {where} (gh pr diff {seen.get('pr')})" if seen.get("pr")
                  else f"{where} against its merge-base with the default branch, committed and not")

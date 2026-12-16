@@ -8,7 +8,7 @@ import re
 # Claude signature below is the first part of it, so the two cannot drift apart.
 _CLAUDE_LIMIT = (r"\b(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,3}limit\b|"
                  r"\b(?:usage|session|weekly|[\w-]+-hour)\s+limit\s+(?:reached|hit|exceeded)\b")
-_AGY_LIMIT = r"\bexhausted\s+(?:your|the)\s+quota\b|\bout\s+of\s+quota\b|\bindividual\s+quota\s+reached\b"
+_AGY_LIMIT = r"\bexhausted\s+(?:your|the)\s+quota\b|\bout\s+of\s+quota\b"
 NOTICE = re.compile("(?i)" + _CLAUDE_LIMIT + "|" + _AGY_LIMIT)
 
 # Codex: "... You've hit your usage limit ... try again at Dec 10th, 2026 10:40 AM." The time of that sentence.
@@ -69,7 +69,7 @@ TRAILING_SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
             r"(?i)(?:^|\n)[ \t]*\u26a0\ufe0f?[ \t]*individual\s+quota\s+reached\b[^\n]{0,200}\s*$"
         )),
         ("limit", re.compile(
-            r"(?i)(?:^|\n)[ \t]*individual\s+quota\s+reached\.\s+please\s+upgrade\s+your\s+subscription\b[^\n]{0,200}\s*$"
+            r"(?i)(?:^|\n)[ \t]*individual\s+quota\s+reached\.?(?:[ \t]+please\s+upgrade\s+your\s+subscription\b[^\n]{0,200})?\s*$"
         )),
     ],
 }

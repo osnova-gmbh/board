@@ -96,15 +96,22 @@ def test_keyframe_fallback():
         assert instruction in prompt
 
 
-def test_failover_clears_cloud_session():
+def test_failover_clears_cloud_session() -> None:
     parent = dict(engine='claude', cwd='/tmp')
     rt = dict(kind='review', reviewOf='P', reviewKind='quality', engine='codex', cloud=True,
-              cloudProvider='codex', cloudSid='old', cloudPick='old-model', reviewSeen={'uiFiles': ['static/board.js']})
+              cloudProvider='codex', cloudSid='old', cloudPick='old-model', cloudModel='old-model', cloudEnv='old-env',
+              reviewSeen={'uiFiles': ['static/board.js']})
     store.state.update(threads={'P': parent, 'R': rt}, messages=[])
-    with patch.object(reviews, 'review_ready', return_value=True), patch.object(continuity, 'order', return_value=[]):
+    with patch('board.engines.antigravity_cloud.missing', return_value=''), \
+         patch.object(continuity, 'order', return_value=[]):
         assert reviews.engine_fallback('R', rt, {'state': 'error'}, None, 'codex')
-    assert rt['engine'] == 'antigravity'
-    assert not any(key in rt for key in ['cloud', 'cloudProvider', 'cloudSid', 'cloudPick'])
+    assert rt['cloud'] is True
+    assert (rt['engine'], rt['cloudProvider']) == ('antigravity', 'antigravity')
+    assert not any(key in rt for key in ['cloudSid', 'cloudPick', 'cloudModel', 'cloudEnv'])
+    # place_review must keep an already-cloud review in the cloud (never demote to local)
+    reviews.place_review('R')
+    assert rt['cloud'] is True
+    assert (rt['cloudProvider'], rt['mode']) == ('antigravity', 'plan')
 
 
 def test_claude_cloud_review_has_no_push_instruction():

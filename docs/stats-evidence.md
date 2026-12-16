@@ -14,6 +14,17 @@ history stays unknown. No migration can reconstruct human acceptance or an
 original CI failure from a final answer. The writer is asynchronous and counts
 dropped events. Abrupt termination can lose queued samples.
 
+Live SSE and Stats latency samples go to daily files in `stats-live/` under
+`BOARD_DATA`. The writer retains the current UTC day and the preceding
+14 days for both seven-day windows. The cache reads these files on its next
+normal build, typically within a minute while Stats is open. They do not
+trigger a rebuild. Existing quality records remain readable and unchanged.
+
+Previous-period comparisons show each window’s observed generations, even
+across a rollout. Saved baselines must also match generation scope. Filtered
+thread evidence requires matching work in that window. Standalone reports
+must supply the selected dimensions. Blank lines in imports are ignored.
+
 ## Importing external evidence
 
 Run `python -m board.statsimport < reports.jsonl` with the same `BOARD_DATA` as
@@ -60,7 +71,10 @@ The following examples use invented data.
   a separate cost basis.
 * Quota values use a pseudonymous pool, provider (Claude, Codex or Gemini),
   entitlement start and reset, and used fraction. Provide at least two
-  snapshots per window for extrapolation. Only weekly windows have a daily
+  snapshots in each selected span for extrapolation. Current and reference
+  burn use the actual elapsed time between the first and last readings in
+  each pool, family and reset window. They never span a reset. Older saved
+  baselines without quota evidence show unavailable. Only weekly windows have a daily
   budget reference. No credentials or token-to-entitlement conversions.
 
 Forecasts are experimental. The last 60 days of creation cohorts supply

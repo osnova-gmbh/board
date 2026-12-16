@@ -59,7 +59,7 @@ class Base(unittest.TestCase):
         self.checks = "green"
         self.ran: list[list[str]] = []
         policy.PR_STATE = lambda sel, repo, cwd, head: self.checks
-        self.meta = {"default_branch": "main"}
+        self.meta = {"default_branch": "main", "protected": True}
         cloudmerge.VIEW = lambda args, cwd: self.meta if args[:1] == ["api"] else self.pr
         cloudmerge.RUN = lambda args, cwd: (self.ran.append(args) or (0, "merged"))
 
@@ -82,6 +82,15 @@ class Parse(unittest.TestCase):
 
 
 class Allowed(Base):
+    def test_ordinary_merge_requires_verified_unprotected_base_and_never_uses_admin(self):
+        self.pol["repo_rules"] = []
+        self.meta["protected"] = True
+        self.assertFalse(cloudmerge.request("T9", "osnova-gmbh/board", 12, SHA)["ok"])
+        self.meta["protected"] = False
+        self.assertTrue(cloudmerge.request("T9", "osnova-gmbh/board", 12, SHA)["ok"])
+        self.assertEqual(self.ran, [["pr", "merge", "12", "-R", "osnova-gmbh/board", "--merge", "--match-head-commit", SHA]])
+
+
     def test_a_green_own_pull_request_is_merged_with_the_admin_flags_pinned_to_the_head(self):
         res = cloudmerge.request("T9", "osnova-gmbh/board", 12, SHA)
         self.assertEqual(res, {"ok": True, "reason": "", "commit": COMMIT})
