@@ -1,9 +1,11 @@
 """Persistence through real files, including recovery, rotation and HTTP archival."""
 import json
+import http.cookiejar
 import os
 import sys
 import threading
 import unittest
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
@@ -116,7 +118,14 @@ class Persistence(BoardCase):
             self.assertIn("T05", request(url, "/api/state")["threads"])
         with running(self.data) as (url, _):
             self.assertEqual(self.disk_state()["messages"], seed["messages"])
-            self.assertEqual(request(url, "/api/clear", {"thread": "T05"}), {"ok": True, "archived": 1})
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+            with opener.open(url + "/login", timeout=5) as response:
+                self.assertEqual(response.status, 200)
+            clear = urllib.request.Request(url + "/api/clear", data=json.dumps({"thread": "T05"}).encode(),  # noqa: S310 -- isolated loopback server
+                                           headers={"Origin": url, "Content-Type": "application/json"})
+            with opener.open(clear, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.load(response), {"ok": True, "archived": 1})
         with running(self.data) as (url, _):
             self.assertEqual(self.disk_state()["messages"], [])
             self.assertFalse(any(m["thread"] == "T05" for m in request(url, "/api/state")["messages"]))
