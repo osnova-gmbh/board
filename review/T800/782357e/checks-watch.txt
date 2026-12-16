@@ -1,0 +1,20 @@
+tests (ubuntu-latest)	pass	4s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153153107989	
+ui-gate	skipping	0	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152365027	
+lint	pass	22s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152175760	
+pydantic-compat (2.0)	pass	9s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176027	
+pydantic-compat (2.0.3)	pass	12s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176184	
+pydantic-compat (2.1.0)	pass	11s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176006	
+tests-ubuntu-shard (1/3)	pass	1m16s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176068	
+tests-ubuntu-shard (2/3)	pass	2m2s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176044	
+tests-ubuntu-shard (3/3)	pass	1m16s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176099	
+tests (windows-latest)	skipping	0	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152178174	
+tests (ubuntu-latest)	pass	4s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153153107989	
+ui-gate	skipping	0	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152365027	
+lint	pass	22s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152175760	
+pydantic-compat (2.0)	pass	9s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176027	
+pydantic-compat (2.0.3)	pass	12s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176184	
+pydantic-compat (2.1.0)	pass	11s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176006	
+tests-ubuntu-shard (1/3)	pass	1m16s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176068	
+tests-ubuntu-shard (2/3)	pass	2m2s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176044	
+tests-ubuntu-shard (3/3)	pass	1m16s	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152176099	
+tests (windows-latest)	skipping	0	https://github.com/osnova-gmbh/board/actions/runs/49717331820/job/153152178174	

@@ -1,6 +1,54 @@
 {
   "screenshots": [
     {
+      "path": "accept-orchestrator-1440.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "orchestrator accept"
+    },
+    {
+      "path": "accept-orchestrator-390.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "orchestrator accept"
+    },
+    {
+      "path": "accept-orchestrator-970.png",
+      "viewport": {
+        "width": 970,
+        "height": 900
+      },
+      "view": "orchestrator accept"
+    },
+    {
+      "path": "accept-row-1440.png",
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "view": "row accept"
+    },
+    {
+      "path": "accept-row-390.png",
+      "viewport": {
+        "width": 390,
+        "height": 844
+      },
+      "view": "row accept"
+    },
+    {
+      "path": "accept-row-970.png",
+      "viewport": {
+        "width": 970,
+        "height": 900
+      },
+      "view": "row accept"
+    },
+    {
       "path": "settings-1440-decisions.png",
       "viewport": {
         "width": 1440,

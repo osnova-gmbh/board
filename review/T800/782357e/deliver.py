@@ -35,10 +35,13 @@ if not base:
             if not port and path.is_file() and path.read_text().strip().isdigit():
                 port = path.read_text().strip()
     base = 'http://127.0.0.1:' + (port or '7820')
+if not base.startswith(('http://', 'https://')):
+    raise ValueError('Documented Board endpoint must use HTTP or HTTPS')
 opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 print('Documented discovery target:', base)
 try:
-    with opener.open(urllib.request.Request(base + '/', headers=headers), timeout=10) as response:
+    session_request = urllib.request.Request(base + '/', headers=headers)  # noqa: S310 -- configured Board HTTP(S), validated above
+    with opener.open(session_request, timeout=10) as response:
         response.read()
 except (OSError, urllib.error.URLError) as error:
     print('T793 /api/send inaccessible before session acquisition:', type(error).__name__, str(error))
@@ -47,7 +50,7 @@ else:
     findings = (HERE / 'findings-message.txt').read_text()
     for target in ('T793', 'ORCH'):
         try:
-            request = urllib.request.Request(base + '/api/send', method='POST',
+            request = urllib.request.Request(base + '/api/send', method='POST',  # noqa: S310 -- configured Board HTTP(S), validated above
                                              data=json.dumps({'thread': target, 'text': findings}).encode(),
                                              headers={**headers, 'Content-Type': 'application/json', 'Origin': base})
             with opener.open(request, timeout=10) as response:

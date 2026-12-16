@@ -51,3 +51,18 @@ PASSED
 tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_thread] made authority.md from its example: edit it freely, it stays out of git
 the board: http://127.0.0.1:37665
 the board: http://127.0.0.1:40867
+PASSED
+tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_day] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:39217
+the board: http://127.0.0.1:49149
+PASSED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[390-configured] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:35453
+PASSED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[1440-configured] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:47087
+PASSED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[970-configured] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:49899
+PASSED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[970-wide] 
