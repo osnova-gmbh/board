@@ -8,8 +8,7 @@ by hand). A cloud session can't call this PC either, so the request is a line th
 
 When a cloud thread's run answers with that line, the board checks the request and, only when every check holds, runs
 the configured merge or queue request here with this PC's gh login:
-  - the thread runs in the cloud and its folder belongs to a repository whose rule (policy.json repo_rules) allows
-    admin-merge, and the request names that repository;
+  - the thread runs in the cloud and its folder belongs to a repository named in the request. Bypasses require admin-merge.
   - the pull request is open, from a branch of that repository (no fork) that the thread made itself
     (board/ownbranches.py), never a main/master/staging/release/production branch, and its head is the sha named;
   - policy.pr_check says "green" for that exact head: every check passed, and the head contains the current base
@@ -17,6 +16,7 @@ the configured merge or queue request here with this PC's gh login:
     agents' own admin merges.
 It refuses with the reason otherwise. Either way the thread gets a message with the outcome: the merge commit and how
 to watch main's run for it through REST (the cloud can read GitHub through REST), or the reason and what to do."""
+from urllib.parse import quote
 import re
 import subprocess
 import threading
@@ -66,7 +66,7 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     cwd = str(t.get("cwd") or "")
     pol = policy.load()
     rules = [r for r in policy.rules_for(cwd, repo, pol) if "admin-merge" in r["allow"]]
-    if not rules:
+    if policy.repo_identity(cwd) != repo.lower():
         return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
                 "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
     info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
@@ -98,10 +98,15 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""
-    state, base = policy.pr_check(str(pr), rules[0]["repo"], cwd, sha)
+    # GitHub's protected flag covers classic protection and applicable rulesets.
+    protection = VIEW(["api", f"repos/{repo}/branches/{quote(default, safe='')}"], cwd)
+    ordinary = isinstance(protection, dict) and protection.get("protected") is False
+    state, base = policy.pr_check(str(pr), repo, cwd, sha)
     mode = mergequeue.mode_for(repo, pr_info=info)
+    if not rules and (not ordinary or mode == "trunk-direct"):
+        return f"{repo} has no admin-merge rule and ordinary landing eligibility was not verified", ""
     if pr_info is not None:
-        pr_info.update(info)
+        pr_info.update(info, ordinary=ordinary)
         # An active queue check can itself be pending. Only acknowledge it, never issue a new command.
         if state == "pending" and mergequeue.is_trunk_mode(mode) and mergequeue.trunk_running(info, sha):
             return "", mode

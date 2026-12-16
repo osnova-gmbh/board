@@ -222,7 +222,7 @@ def tag_condition(value: Any) -> Any:
 Condition = Annotated[
     ThreadCondition | PrCondition | RunCondition | TimeCondition | UserMessageCondition,
     Field(discriminator="condition_type")]
-CONDITION = TypeAdapter(Condition)
+CONDITION: TypeAdapter[Condition] = TypeAdapter(Condition)
 
 
 def parse_condition(value: Any, *, timezone: str | None = None) -> Condition:

@@ -589,6 +589,8 @@ class Cloud(Base):
                 self.assertTrue(continuity.is_out("antigravity"))
                 self.assertFalse(continuity.is_out("claude"))
                 self.assertEqual(self.started, [(tid, msg)])
+        for text in ("Individual quota reached", "partial output\nIndividual quota reached."):
+            self.assertEqual(continuity.classify_trailing("antigravity", text)["kind"], "limit")
         # An ordinary long Antigravity report mentioning the phrase in prose (not trailing) must stay an answer
         store.state.pop("accounts", None)
         self.started.clear()

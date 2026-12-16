@@ -991,3 +991,52 @@ def test_decisions_presets_and_orch_where_persist(tmp_path, viewport_width):
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_snoozed_screens(tmp_path, width):
+    build(tmp_path)
+    OUT.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        opts = {"record_video_dir": str(OUT)} if os.getenv("BOARD_RECORD_UAT") == "1" else {}
+        ctx = browser.new_context(viewport={"width": width, "height": 900}, **opts)
+        page = ctx.new_page()
+
+        def screens():
+            toggle = page.locator("#panel-view")
+            expect(toggle).to_be_visible()
+            if toggle.get_attribute("data-view") == "screens":
+                toggle.click()
+            expect(page.locator("#scr-feed")).to_be_visible()
+
+        try:
+            with server(tmp_path) as (url, _):
+                page.goto(url + "/#ORCH")
+                screens()
+                feed = page.locator("#scr-feed")
+                feed.press("Home")
+                feed.press("ArrowRight")
+                button = feed.locator("[data-snooze-open]").first
+                tid = button.get_attribute("data-snooze-open")
+                card = feed.locator(f'[data-scr-open="{tid}"]')
+                button.click()
+                with page.expect_response("**/api/snooze") as response:
+                    feed.locator("[data-snooze]").first.click()
+                assert response.value.json()["until"]
+                expect(card).to_have_count(0)
+                page.reload()
+                screens()
+                feed.press("End")
+                expect(card).to_have_count(0)
+                capture(page, [], f"snooze-{width}.png", "screens")
+            with server(tmp_path, reset=False) as (url, _):
+                page.goto(url + "/#ORCH")
+                screens()
+                assert page.request.get(url + "/api/state").json()["threads"][tid]["snoozeUntil"]
+                expect(card).to_have_count(0)
+                page.evaluate("""thread => fetch("/api/snooze", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({thread,hours:0})})""", tid)
+                expect(card).to_have_count(1)
+        finally:
+            ctx.close()
+            browser.close()
