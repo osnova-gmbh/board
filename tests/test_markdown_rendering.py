@@ -55,3 +55,19 @@ class Markdown(unittest.TestCase):
 
     def test_code_does_not_format(self):
         self.assertIn('**bold** &lt;b&gt;', render('```\n**bold** <b>\n```'))
+
+    def test_composed_emphasis(self):
+        for source, expected in (
+            ('**bold and *italic***', '<b>bold and <em>italic</em></b>'),
+            ('*italic and **bold***', '<em>italic and <b>bold</b></em>'),
+            ('***both***', '<b><em>both</em></b>'),
+            ('___both___', '<b><em>both</em></b>'),
+        ):
+            self.assertEqual(render(source), '<div class="md-p">' + expected + '</div>')
+
+    def test_markdown_punctuation_in_destinations(self):
+        output = render(r'C:\_cache\report.txt and https://example.com/_asset_/report')
+        self.assertIn(r'data-fpath="C:\_cache\report.txt"', output)
+        self.assertIn('href="https://example.com/_asset_/report"', output)
+        self.assertNotIn('<em>', output)
+        self.assertIn('foo_bar_baz', render('foo_bar_baz'))

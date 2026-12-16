@@ -136,12 +136,44 @@
   const md=s=>{
     const src=String(s??"");
     const plain=t=>linkBare(esc(t)).replace(/<a href="([^"]+)" target="_blank" rel="noopener noreferrer">([^<]+)<\/a>/g,(all,u,label)=>u.startsWith(location.origin+"/#")?`<a href="${u}" data-go="${u.split("#")[1]}">${label}</a>`:all).split(/(<a\b[^>]*>[\s\S]*?<\/a>)/g).map((part,i)=>i%2?part:part.replace(/(^|[^\w])#(T\d+)\b/g,'$1<a href="/#$2" data-go="$2">#$2</a>')).join('');
+    // Recognize destinations before Markdown escapes or emphasis can alter them.
+    const bareAt=(text,i)=>{
+      const prev=text[i-1]||'', rest=text.slice(i);
+      if(!/[\w]/.test(prev)&&/^https?:\/\//i.test(rest)) return rest.match(/^https?:\/\/[^\s<>"'`]+/i)?.[0]||'';
+      if(!/[\w/\\:]/.test(prev)&&/^[A-Za-z]:[\\/]/.test(rest)){
+        const token=rest.match(/^[A-Za-z]:[\\/][^\s<>"'*?|`]+/)?.[0]||'';
+        // Preserve the established behavior for paths containing spaces: inert text.
+        if(/^ [^\n`]*?(?<![A-Za-z]:)\\/.test(rest.slice(token.length).split('\n')[0])) return rest.split(/[\n`]/)[0];
+        return token;
+      }
+      return '';
+    };
+    const closeMark=(text,start,mark)=>{
+      const char=mark[0], nested=[]; let j=start;
+      while(j<text.length){
+        const rest=text.slice(j), code=rest.match(/^(`+)([^\n]*?)\1(?!`)/), link=rest.match(/^\[[^\]\n]+\]\([^\n]*?\)/), bare=bareAt(text,j);
+        if(code||link||bare){ j+=(code?.[0]||link?.[0]||bare).length; continue; }
+        if(text[j]==='\\'&&j+1<text.length){ j+=2; continue; }
+        if(text[j]!==char){ j++; continue; }
+        let count=1; while(text[j+count]===char) count++;
+        const prev=text[j-1]||'', next=text[j+count]||'', canClose=prev&&!/\s/.test(prev)&&!(char==='_'&&/\w/.test(next)), canOpen=next&&!/\s/.test(next)&&!(char==='_'&&/\w/.test(prev));
+        let used=0;
+        if(canClose){
+          while(nested.length&&count-used>=nested[nested.length-1]) used+=nested.pop();
+          if(!nested.length&&count-used>=mark.length) return j+used;
+        }
+        if(canOpen&&count>used) nested.push(Math.min(3,count-used));
+        j+=count;
+      }
+      return -1;
+    };
     const format=(text,depth=0)=>{
       if(depth>32) return esc(text);
       let out="", i=0, buf="";
       const flush=()=>{ out+=plain(buf); buf=""; };
       while(i<text.length){
-        const rest=text.slice(i); let m;
+        const rest=text.slice(i), bare=bareAt(text,i); let m;
+        if(bare){ flush(); out+=plain(bare); i+=bare.length; continue; }
         if((m=rest.match(/^\\([\\`*_[\]~])/))){ flush(); out+=esc(m[1]); i+=m[0].length; continue; }
         if((m=rest.match(/^(`+)([^\n]*?)\1(?!`)/))){ flush(); out+='<code class="ic">'+linkBare(esc(m[2]))+'</code>'; i+=m[0].length; continue; }
         if((m=rest.match(/^\[([^\]\n]+)\]\(([^\n]*?)\)/))){
@@ -154,13 +186,12 @@
           else out+=esc(m[0]);
           i+=m[0].length; continue;
         }
-        const mark=['**','__','~~','*','_'].find(x=>rest.startsWith(x));
+        const mark=['***','___','**','__','~~','*','_'].find(x=>rest.startsWith(x));
         if(mark){
           const prev=text[i-1]||'', next=text[i+mark.length]||'';
           if(next&&!/\s/.test(next)&&!(mark.includes('_')&&/\w/.test(prev))){
-            let end=text.indexOf(mark,i+mark.length);
-            while(end>=0&&(/\s/.test(text[end-1])||(mark.includes('_')&&/\w/.test(text[end+mark.length]||'')))) end=text.indexOf(mark,end+mark.length);
-            if(end>i+mark.length){ flush(); const tag=mark==='~~'?'del':mark.length===2?'b':'em'; out+=`<${tag}>${format(text.slice(i+mark.length,end),depth+1)}</${tag}>`; i=end+mark.length; continue; }
+            const end=closeMark(text,i+mark.length,mark);
+            if(end>i+mark.length){ flush(); const content=format(text.slice(i+mark.length,end),depth+1), tag=mark==='~~'?'del':mark.length===2?'b':'em'; out+=mark.length===3?`<b><em>${content}</em></b>`:`<${tag}>${content}</${tag}>`; i=end+mark.length; continue; }
           }
         }
         buf+=text[i++];
