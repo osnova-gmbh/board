@@ -1,0 +1,107 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.14, pytest-9.2.0, pluggy-1.7.0 -- /tmp/t800-review-venv/bin/python
+cachedir: .pytest_cache
+rootdir: /workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216
+configfile: pyproject.toml
+collecting ... collected 36 items
+
+tests/browser/test_file_reader.py::test_file_reader FAILED
+tests/browser/test_local_worktree.py::test_offline_buttons made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:32971
+FAILED
+tests/browser/test_markdown.py::test_live_markdown[1440] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:45747
+FAILED
+tests/browser/test_markdown.py::test_live_markdown[390] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:43605
+FAILED
+tests/browser/test_ui_e2e.py::test_board made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[readable] made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[torn] made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_user_can_abandon_local_cloud_request_from_page_control[empty] made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:59491
+FAILED
+tests/browser/test_ui_e2e.py::test_settings_four_tabs_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:38619
+FAILED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[1440] FAILED
+tests/browser/test_ui_e2e.py::test_stop_projection_http_and_restart[390] FAILED
+tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_thread] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:36511
+FAILED
+tests/browser/test_ui_e2e.py::test_paid_cap_http_dispatch_persists_without_launch[per_day] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:58551
+FAILED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[390-configured] made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[1440-configured] made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[970-configured] made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_accept_row_and_orchestrator_fit[970-wide] made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_orch_lost_receipt made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:42989
+FAILED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[None--False-light] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:59877
+FAILED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark--False-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:45481
+FAILED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[light-dark-False-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:59913
+FAILED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark-light-False-light] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:50041
+FAILED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[dark-invalid-False-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:43973
+FAILED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[None-dark-True-dark] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:53893
+FAILED
+tests/browser/test_ui_e2e.py::test_theme_before_app_script[None--True-light] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:36975
+FAILED
+tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[1440-900] made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844] made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_full_history_phone made authority.md from its example: edit it freely, it stays out of git
+FAILED
+tests/browser/test_ui_e2e.py::test_decisions_presets_and_orch_where_persist[1440] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:45521
+FAILED
+tests/browser/test_ui_e2e.py::test_decisions_presets_and_orch_where_persist[390] made authority.md from its example: edit it freely, it stays out of git
+made the orchestrator's row
+the board: http://127.0.0.1:49897
+FAILED
+tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport0] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:47303
+FAILED
+tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport1] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:38597
+FAILED
+tests/browser/test_ui_e2e.py::test_screens_fixed_composer_and_pinned_actions[viewport2] made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:45029
+FAILED
+tests/browser/test_ui_e2e.py::test_snoozed_screens[1440] FAILED
+tests/browser/test_ui_e2e.py::test_snoozed_screens[390] 

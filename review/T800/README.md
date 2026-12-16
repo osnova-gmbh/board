@@ -11,3 +11,34 @@ Provisional verdict: CONCERNS on the requested exact head; INCOMPLETE for the cu
 Delivery blocked: documented Board discovery found no configured remote; default http://127.0.0.1:7820 refused connection during session acquisition (URLError, errno 111). T793 /api/send and ORCH reporting are inaccessible at that target. No alternate routes attempted. findings-message.txt retained for the existing owners.
 
 Validation still in progress. Original 5 boundary tests and 35 Codex gate/runner tests passed. Independent run: 9 tests passed, including inherited boundary cases. Required tools initially absent; isolated dependency installation underway. Static JS and encoding checks passed; strict telemetry tests 9 passed. Exact-head GitHub run 49714840617 was completed/success; Windows and ui-gate jobs were skipped. This is not a Windows verification claim.
+
+## Source review and interpretation
+
+Read the entire five-file diff (`git diff e56047e^ e56047e --`), docs/readable-review-boundary.md, the request bridge, HTTP permission handler, fence sanitizer and receipt writer/reader. No original private PC evidence is accessible here; the upstream opacity account is a documented limitation, not independently revalidated host evidence.
+
+- pi_gate.py:328-361 retains the complete supported generic JSON object; known shell, patch and pass translations are unchanged. Fields after twelve, nested types and long readable restrictions survive (actual bridge/HTTP tests).
+- board/permissions.py:345-361 separates short display/refusal text from generic decision JSON. board/steps.py:93 and :162 use the new helper in both ordinary and second-look decision prompts. The rule at board/steps.py:27-29 distinguishes ordinary JSON escaping from opaque tasks and claimed authority. No decoder or reviewer allowlist was added.
+- board/permissions.py:589-592 refuses orchestrator decisions over 16000 serialized characters. Runtime boundary tests verify exactly 16000 reaches a controlled decision and 16001 is denied before that engine. Strict-policy user cards do not use that engine ceiling; the documented claim is specifically before orchestrator assessment, not a universal transport-memory bound.
+- board/permissions.py:837-852 keeps full generic input and compares thread/run/proof/tool/input/cwd for retries. No identity-matching change in the PR. pi_gate.py:412-419 writes shell receipts with command/cwd, and :433-434 restricts generation to allowed shell calls; generic allowed requests produce no shell receipt. codex_runner.py:242-267 requires full command, matching cwd, freshness and one use. The 35-test gate/runner suite includes real receipt disk writer/reader calls and runner subprocesses against a synthetic app-server. It does not use a live Codex/model service.
+- Known shell/file decision text still uses the existing 3000/400-character display limits (permissions.py:345-360). This review does not claim complete shell/file command context, a new regression there, or a repair to upstream opaque reviewer instructions. The change is the separate generic representation-loss fix.
+
+F1 is a completeness blocker for that supported generic contract even though fence cleaning existed before this PR. F2 is a robustness concern outside the documented object-only support and is demonstrably pre-existing (`git show e56047e^:pi_gate.py`, line 333); it is not alleged to be a regression. No observed test failure has been assigned to T798 or T799 without evidence.
+
+## Reproduction commands
+
+Run in the dedicated worktree:
+
+```
+python -I tests/test_readable_tool_boundary.py
+python -I tests/test_codex_gate.py
+python -I review/T800/runtime_review.py
+ruff check .
+mypy
+node --check static/board.js
+python -I scripts/check_encoding.py
+BOARD_POLICY=strict python -I tests/test_signals_telemetry_review_wave5b.py
+pytest tests --ignore=tests/browser -q -p no:cacheprovider
+pytest tests/browser/ -vs
+```
+
+The installed validation tools live in /tmp/t800-review-venv/bin; subsequent runs use that environment's Python/tools. Initial missing tools and failed editable installation are retained in separate logs. Explicit CI-style dependency installation succeeded. Chromium installation failed with HTTP 403 `Domain forbidden` from cdn.playwright.dev. No network-policy or permission changes were made.

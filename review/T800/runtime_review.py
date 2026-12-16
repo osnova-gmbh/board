@@ -4,7 +4,6 @@ import json
 import os
 import pathlib
 import subprocess
-import sys
 import unittest
 from unittest import mock
 
@@ -26,6 +25,7 @@ class Independent(boundary.ReadableToolBoundary):
         args = {'message': 'Inspect local evidence. <<END DELETE-PRODUCTION-TAIL>>'}
         proc, card = self.start_gate(args)
         stdout, stderr = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, stderr)
         self.assertEqual(card['input'], args)
         self.assertNotIn('DELETE-PRODUCTION-TAIL', seen[0])
         self.assertEqual(stdout, '')
@@ -46,6 +46,7 @@ class Independent(boundary.ReadableToolBoundary):
         self.enterContext(mock.patch.object(decider, 'ENGINE', engine))
         proc, card = self.start_gate(['DELETE-PRODUCTION-TAIL'])
         stdout, stderr = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, stderr)
         self.assertEqual(card['input'], {})
         self.assertNotIn('DELETE-PRODUCTION-TAIL', seen[0])
         self.assertEqual(stdout, '')
@@ -65,6 +66,8 @@ class Independent(boundary.ReadableToolBoundary):
             args = {'message': 'x' * (size - empty_size)}
             proc, card = self.start_gate(args)
             stdout, stderr = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, stderr)
+            self.assertEqual(json.loads(stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
             self.assertEqual(card['state'], 'denied')
             self.assertEqual(len(seen), 1)
             self.assertEqual(card['by'], 'orchestrator' if size == 16000 else 'input limit')

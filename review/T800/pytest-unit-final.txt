@@ -1,0 +1,38 @@
+
+==================================== ERRORS ====================================
+___________ ERROR collecting tests/test_board_skills_marketplace.py ____________
+ImportError while importing test module '/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/tests/test_board_skills_marketplace.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_board_skills_marketplace.py:15: in <module>
+    import yaml
+E   ModuleNotFoundError: No module named 'yaml'
+______________ ERROR collecting tests/test_cloud_reviews_t625.py _______________
+ImportError while importing test module '/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/tests/test_cloud_reviews_t625.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_cloud_reviews_t625.py:11: in <module>
+    import yaml
+E   ModuleNotFoundError: No module named 'yaml'
+____________ ERROR collecting tests/test_trunk_mergequeue_wave6b.py ____________
+ImportError while importing test module '/workspace/osnova-gmbh/board/.worktrees/approval-input-quality-review-20261216/tests/test_trunk_mergequeue_wave6b.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_trunk_mergequeue_wave6b.py:13: in <module>
+    import yaml
+E   ModuleNotFoundError: No module named 'yaml'
+=========================== short test summary info ============================
+ERROR tests/test_board_skills_marketplace.py
+ERROR tests/test_cloud_reviews_t625.py
+ERROR tests/test_trunk_mergequeue_wave6b.py
+!!!!!!!!!!!!!!!!!!! Interrupted: 3 errors during collection !!!!!!!!!!!!!!!!!!!!
+3 errors in 65.29s (0:01:05)
