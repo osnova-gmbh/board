@@ -16,7 +16,7 @@ os.environ["BOARD_DATA"] = str(TMP)
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[name]
-from board import config, holds, orch, payload, rounds, startwhen, stops, store, waits
+from board import config, holds, orch, payload, rounds, startwhen, status, stops, store, waits
 assert config.DATA == TMP
 
 NOW = 1797206400  # 2026-12-14T00:00:00Z
@@ -175,3 +175,46 @@ def test_projection_of_real_setter_records(setter):
         assert value.why == record.get("why", record.get("text"))
         assert value.until == ""
         assert t == original
+
+
+@pytest.mark.parametrize("stop", ["startWhen", "held", "hold", "none"])
+@pytest.mark.parametrize("message_state", ["pending", "queued", "running", "steering", "intake"])
+def test_real_messages_respect_dispatch_barriers(stop, message_state):
+    t = {"id": "T2", "status": "need"}
+    if stop == "startWhen":
+        startwhen.put(t, [{"at": "2099-01-01T00:00:00Z"}], "user")
+    elif stop == "held":
+        t["held"] = True
+    elif stop == "hold":
+        t["hold"] = {"by": "user", "at": PAST}
+    message = startwhen.pending_message("T2", "real waiting turn")
+    message["state"] = message_state
+    state = {"threads": {"T2": t}, "messages": [message], "permissions": []}
+    before = copy.deepcopy(state)
+    observed = payload.page_state(state)["threads"]["T2"]["effective"]
+    active = message_state in ("running", "steering", "intake") or (message_state == "queued" and stop == "none")
+    expected = "activity" if active else {"startWhen": "start", "held": "start", "hold": "hold", "none": "idle"}[stop]
+    assert observed["kind"] == expected
+    assert state == before
+
+
+def test_legacy_deciding_note_is_activity():
+    t = {"id": "T2", "needs": status.DECIDING_NOTE}
+    state = {"threads": {"T2": t}, "messages": [], "permissions": []}
+    assert payload.page_state(state)["threads"]["T2"]["effective"]["kind"] == "activity"
+
+
+@pytest.mark.parametrize("ground", [None, {"on": "you"}, {"on": "report"}, {"on": "outside"}])
+def test_real_park_retains_ground_and_clock(ground):
+    t = {"id": "T2", "status": "need"}
+    message = {"id": "m1", "thread": "T2", "state": "answered", "answer": "unfinished", "summary": "unfinished"}
+    store.state = {"threads": {"T2": t}, "messages": [message], "permissions": []}
+    store.procs.clear()
+    with store.lock:
+        assert status.park("T2", t, message, "external report", ground=ground, ask=True)
+    before = copy.deepcopy(store.state)
+    value = payload.page_state(store.state)["threads"]["T2"]["effective"]
+    assert value["kind"] == "park"
+    assert value["since"] == t["parked"]["at"]
+    assert value["owner"] == ("board" if ground and ground["on"] == "outside" else "user")
+    assert store.state == before
