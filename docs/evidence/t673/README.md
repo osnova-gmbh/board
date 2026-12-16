@@ -305,3 +305,20 @@ The combined relocated/legacy/admission selection passed 173 tests and 16
 subtests in 44.71s. A final fixture cleanup keeps real modules on each case's
 instance; all 14 relocated cases passed again in 3.98s. Ruff passed. The old
 module still contains 157 scenarios and remains an incomplete replacement target.
+
+
+## Isolated grant boundary computations
+
+All 17 GoAheads scenarios moved out of the policy-flow fake Base into
+ test_grant_computations_real.py. Each case loads a real hands-off policy file,
+fresh production modules and temporary state, exercises the actual grant
+functions, commits through the real store and checks the canonical SQLite grant
+records. No file_request_ok, dispatch, summary, settings or clock function is
+replaced. User-word/quotation boundaries, per-run use, production revocation,
+user-only classes, orchestrator scope and close behavior are retained.
+This is computation/serialization coverage; it does not claim to replace the
+remaining proof-file and HTTP approval flows. Those remain explicit targets.
+
+The relocated and remaining policy-flow selection passed all 134 tests and six
+subtests in 12.81s. Ruff passed. The old policy-flow module retains 117 scenarios
+pending their own replacements; no additional test scenarios were silently lost.
