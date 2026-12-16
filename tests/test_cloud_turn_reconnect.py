@@ -589,6 +589,97 @@ class Reconnect(unittest.TestCase):
                 for key in change:
                     self.thread.pop(key)
 
+    def test_observe_retires_guard_even_after_thread_run_id_advances(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, turn="original")
+        self.thread["runId"] = "newer-run"
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "original", "status": "completed"}, "items": [
+                {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "finished"}}]}]}
+        with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)):
+            cloudobserve.observe(self.tid, "client")
+        self.assertEqual(self.msg["answer"], "finished")
+        self.assertFalse(path.exists())
+
+    def test_reconcile_collected_recovers_queued_message_and_clears_stale_needs(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, turn="original")
+        cloudturns.completed(path)
+        self.thread.update(runId="r1", needs="Cloud request already collected/retired or replay history unavailable: submission blocked.")
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "original", "status": "completed"}, "items": [
+                {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "DONE: synced\nLEFT: nothing\nNEEDS YOU: none\nGOAL REACHED: yes"}}]}]}
+        with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)):
+            changed = cloudobserve._reconcile_collected(self.tid, "client")
+        self.assertTrue(changed)
+        self.assertEqual(self.msg["state"], "answered")
+        self.assertIn("DONE: synced", self.msg["answer"])
+        self.assertIn(self.thread["needs"], ("", "none"))
+
+        # Stale needs without any blocked queued message is also cleared cleanly.
+        self.msg["state"] = "answered"
+        self.thread["needs"] = cloudturns.WAIT
+        self.assertTrue(cloudobserve._reconcile_collected(self.tid, "client"))
+        self.assertEqual(self.thread["needs"], "")
+
+    def test_fuzzy_prompt_match_collects_when_client_id_is_missing_from_history(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, client_message="cli-missing")
+        self.msg.update(text="Fix broken CSS alignment in mobile navigation bar", ref="abcd2345")
+        self.thread["runId"] = "r1"
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "turn-other", "status": "completed"}, "items": [
+                {"turnId": "turn-other", "item": {"type": "userMessage", "text": "Unrelated task prompt"}},
+                {"turnId": "turn-other", "item": {"type": "agentMessage", "phase": "final_answer", "text": "wrong answer"}}]},
+            {"turn": {"id": "turn-match", "status": "completed"}, "items": [
+                {"turnId": "turn-match", "item": {"type": "userMessage", "text": "You work on branch fix/nav.\n\nFix broken CSS alignment in mobile navigation bar\n\n(message abcd2345: begin your reply)"}},
+                {"turnId": "turn-match", "item": {"type": "agentMessage", "phase": "final_answer", "text": "DONE: fixed mobile nav\nLEFT: none\nNEEDS YOU: none\nGOAL REACHED: yes"}}]},
+        ]}
+        script = self.folder / "observe_cli.py"
+        script.write_text(
+            "import json\n"
+            f"print(json.dumps({json.dumps(result)}))\n",
+            encoding="utf-8",
+        )
+        if os.name == "nt":
+            shim = self.folder / "observe_cli.cmd"
+            shim.write_text(f'@"{sys.executable}" -I "{script}" %*\r\n', encoding="utf-8")
+        else:
+            shim = self.folder / "observe_cli"
+            shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{script}" "$@"\n', encoding="utf-8")
+            shim.chmod(0o755)
+        cloudobserve.observe(self.tid, str(shim))
+        self.assertEqual(self.msg["state"], "answered")
+        self.assertIn("DONE: fixed mobile nav", self.msg["answer"])
+        self.assertFalse(path.exists())
+
+    def test_keep_orch_buttons_on_finished_message_never_blocks_cloudobserve_flush(self):
+        from board import db as board_db
+        with tempfile.TemporaryDirectory(dir=TEMP.name) as db_dir:
+            db_path = pathlib.Path(db_dir) / "board.db"
+            repo = board_db.SqliteBoardStore(db_path)
+            orch_thread = {"id": "ORCH", "title": "orchestrator", "status": "need", "run": "idle",
+                           "options": [{"label": "T1: merge", "text": "Send T1: merge"}]}
+            orch_msg = {"id": "orch01", "thread": "ORCH", "state": "answered",
+                        "answeredAt": "2026-12-16T14:00:00Z", "answer": "Ready.", "summary": "Ready."}
+            snap = {"threads": {"ORCH": orch_thread}, "messages": [orch_msg], "permissions": []}
+            repo.write_state(snap)
+            # Mutate ORCH options after completion (as store.keep_orch_buttons() does).
+            old_threads = dict(store.state.get("threads") or {})
+            old_msgs = list(store.state.get("messages") or [])
+            try:
+                store.state["threads"] = {"ORCH": orch_thread}
+                store.state["messages"] = [orch_msg]
+                store.keep_orch_buttons()
+                self.assertEqual(orch_msg["options"], orch_thread["options"])
+                repo.write_state({"threads": store.state["threads"], "messages": store.state["messages"], "permissions": []})
+            finally:
+                store.state["threads"] = old_threads
+                store.state["messages"] = old_msgs
+
 
 if __name__ == "__main__":
     unittest.main()

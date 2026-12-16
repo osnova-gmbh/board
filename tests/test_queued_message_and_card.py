@@ -15,7 +15,6 @@ Covered here:
     marked answered even when it had gone gray first, and stays in view.
 Run:  python -I tests\\test_queued_message_and_card.py
 """
-from unittest.mock import ANY
 import http.client
 import json
 import os
@@ -109,7 +108,16 @@ class SendWhileItRuns(unittest.TestCase):
         return out
 
     def test_the_users_own_words_take_the_card_away(self):
-        self.assertEqual(self.send("Do a quality review in a separate thread."), (200, {"ok": True, "queued": True, "id": ANY}))
+        text = "Do a quality review in a separate thread."
+        st, j = self.send(text)
+        self.assertEqual(st, 200, j)
+        self.assertTrue(j.get("ok"), j)
+        self.assertTrue(j.get("queued"), j)
+        mid = j.get("id")
+        self.assertTrue(mid, j)
+        self.assertEqual((j["message"]["id"], j["message"]["thread"], j["message"]["text"]), (mid, "T167", text))
+        self.assertEqual((j["thread"]["id"], j["thread"]["status"], j["thread"]["options"], j["thread"]["needs"]),
+                         ("T167", "working", [], ""))
         t = store.state["threads"]["T167"]
         self.assertEqual(len(self.started), 1, "an idle thread starts the message at once")
         self.assertEqual(t["options"], [], "the card's buttons go: the user answered in their own words")
@@ -141,8 +149,17 @@ class SendWhileItRuns(unittest.TestCase):
 
     def test_a_second_message_while_it_runs_waits_and_the_page_gets_it(self):
         self.send("Do a quality review in a separate thread.")
-        st, j = self.send("Also, I just sent this message, but I don't see it anywhere in the queue.")
-        self.assertEqual((st, j), (200, {"ok": True, "queued": True, "id": ANY}))
+        text = "Also, I just sent this message, but I don't see it anywhere in the queue."
+        st, j = self.send(text)
+        self.assertEqual(st, 200, j)
+        self.assertTrue(j.get("ok"), j)
+        self.assertTrue(j.get("queued"), j)
+        mid = j.get("id")
+        self.assertTrue(mid, j)
+        self.assertEqual((j["message"]["id"], j["message"]["thread"], j["message"]["text"], j["message"]["state"]),
+                         (mid, "T167", text, "queued"))
+        self.assertEqual((j["thread"]["id"], j["thread"]["status"], j["thread"]["options"]),
+                         ("T167", "working", []))
         self.assertEqual(len(self.started), 1, "it waits for the run; nothing else starts")
         with store.lock:
             page = payload.page_state(store.state)

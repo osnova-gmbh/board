@@ -813,15 +813,18 @@
       }
       const no=tried[m.id]?byLines(tried[m.id]):"";
       const fromBoard=boardSent(m);
-      if(fromBoard){   // a message the board sent (a review request, the must-fix items a review found): one muted line
-        html.push(`<div class="message board"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}</details>${no}</div>`);
-      } else if(m.by_orch){
-        const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
-        const bodyTxt=m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,"");
-        const sumHint=clip((m.orch_reason||bodyTxt).replace(/\s+/g," "),80);
-        html.push(`<div class="message orch"><details data-full="${esc(m.id)}:orch"${openFull.has(m.id+":orch")?" open":""}><summary><span class="who">${m.decider==="engine"?"decision engine":"orchestrator"} ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · ${m.decider==="engine"?"decision":"order"} ${esc(m.ref)}`:""}</span>${sumHint?" · "+esc(sumHint):""} · ${esc(st)}</summary>${cpBtn(m.id,"q")}${inl(bodyTxt)}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span></details>${no}</div>`);
-      } else if(m.text)
-      html.push(`<div class="message user"><span class="who">${m.from_agent?(m.decider==="orchestrator"||m.decider==="intake"?"orchestrator order"+(m.ref?" "+esc(m.ref):""):"an agent (not you)"):m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
+      const internalPrompt=!orchT&&(!!fromBoard||!!m.by_orch||(!!m.from_agent&&(m.decider==="orchestrator"||m.decider==="intake")));
+      if(!internalPrompt){
+        if(fromBoard){   // a message the board sent (ORCH only): one muted line
+          html.push(`<div class="message board"><details data-full="${esc(m.id)}:board"${openFull.has(m.id+":board")?" open":""}><summary><span class="who">board · ${esc(hm(m.at))}</span> ${esc(fromBoard)} · ${esc(st)}</summary>${inl(m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,""))}</details>${no}</div>`);
+        } else if(m.by_orch){
+          const verb={continue:"sent the next step",events:"sent board events",probe:"passed on a probe result",approve:"approved",answer:"answered",review:"started a review",notify:"passed on"}[m.orch_kind]||"decided";
+          const bodyTxt=m.text.replace(/^(?:Orchestrator(?: \(from [^)]*\))?|Decision):\s*/,"");
+          const sumHint=clip((m.orch_reason||bodyTxt).replace(/\s+/g," "),80);
+          html.push(`<div class="message orch"><details data-full="${esc(m.id)}:orch"${openFull.has(m.id+":orch")?" open":""}><summary><span class="who">orchestrator ${esc(verb)} · ${esc(hm(m.at))}${m.ref?` · order ${esc(m.ref)}`:""}</span>${sumHint?" · "+esc(sumHint):""} · ${esc(st)}</summary>${cpBtn(m.id,"q")}${inl(bodyTxt)}${m.orch_reason?`<div class="orch-why">why: ${esc(m.orch_reason)}</div>`:""}<span class="st">${esc(st)}${m.state==="running"||m.state==="queued"?` · <button class="del" data-override="${esc(m.thread)}" data-mid="${esc(m.id)}">override</button>`:""}</span></details>${no}</div>`);
+        } else if(m.text)
+        html.push(`<div class="message user"><span class="who">${m.from_agent?"an agent (not you)":m.relay?`you, through your assistant session (${esc(m.relay)})`:"you"} · ${esc(hm(m.at))}${cpBtn(m.id,"q")}</span>${withAtt(m.text)}${m.startedBecause?`<div class="orch-why">${esc(m.startedBecause)}</div>`:""}<span class="st">${esc(st)}</span>${no}</div>`);
+      }
       if(m.state==="steered" && m.reply){
         // a reply that came as the run's report shows that report's summary (11 Dec: it showed raw, closing lines and
         // all, as the last thing on the page); its closing lines never show here
@@ -1557,10 +1560,24 @@
   // a next-step button (in a row or under an answer): its text goes to the thread. the button says "sending…" at once,
   // and after that what became of it ("queued ✓", "running ✓", "sent ✓": optMark), through every redraw; a refusal
   // or no answer says why under the panel's title and the button can be clicked again
+  function applySent(tid,j){
+    if(!j||typeof j!=="object") return;
+    if(j.message&&j.message.id){
+      const idx=S.messages.findIndex(m=>m.id===j.message.id);
+      if(idx>=0) S.messages[idx]=j.message; else S.messages.push(j.message);
+      const cached=typeof fetched!=="undefined"&&fetched[tid];
+      if(cached&&Array.isArray(cached.messages)){
+        const fidx=cached.messages.findIndex(m=>m.id===j.message.id);
+        if(fidx>=0) cached.messages[fidx]=j.message; else cached.messages.push(j.message);
+      }
+    }
+    if(j.thread&&S.threads[tid]) Object.assign(S.threads[tid],j.thread);
+  }
   async function sendOpt(tid,text){ const k=optKey(tid,text); if(optOnWay.has(k)||optSent(tid,text)) return;
     if(!connected){ status("no board connection: try again when it's back.",true); return; }
     optOnWay.set(k,Date.now()); render();
     try{ const j=await scrPost(tid,"/api/send",{thread:tid,text,by:"you",via:"button"});
+      applySent(tid,j);
       status(j.queued?tid+": queued. it starts when the current run ends.":j.held?tid+": not sent: see the thread.":tid+": sent. it runs now."); }
     catch(e){ status(tid+": not sent: "+(e instanceof TypeError?"no board connection":e.message),true); }
     finally{ optOnWay.delete(k); render(); } }
@@ -1583,11 +1600,13 @@
       let j;
       try{ j=await post("/api/send",{thread:tid,text,by:"you",via:"typed",request_id}); }
       catch(e){ if(e instanceof TypeError||e.timeout){ queueOffline(tid,text,atts,request_id,typed); return; } throw e; }   // network failure, not a refusal
+      applySent(tid,j);
       // the box empties only when it still holds what was sent, in the same thread: words typed while it was on its
       // way stay (11 Dec: they were wiped)
       const ta=$("msg"); if(fromBox&&sel===tid&&draftFor===tid&&ta.value===typed){ ta.value=""; delete drafts[tid]; saveDrafts(); }
       if(sentAtts) clearAttachments(tid,atts); $("orb").dataset.state="sent"; $("orb-dot").textContent="✓";
       scrWritten(tid,text);
+      render();
       if(backToOrch&&sel===tid&&S.threads.ORCH){ sel="ORCH"; render(); $("msg").focus({preventScroll:true}); }
       status(j.steered ? "sent into the running turn." : j.intake ? "taken by parallel intake." : (j.queued && S.threads[tid]?.run==="running") ? "it's busy; this starts as soon as the current run ends." : "started.");
       setTimeout(()=>{ $("orb").dataset.state="idle"; $("orb-dot").textContent=""; },2000);
@@ -1785,7 +1804,7 @@
     const rvc=e.target.closest("[data-revoke-class]"); if(rvc){ try{ await post("/api/revoke",{thread:sel,class:rvc.dataset.revokeClass}); status("it will ask again for this."); }catch(err){ status(err.message,true); } return; }
     const rva=e.target.closest("[data-revoke-all]"); if(rva){ try{ await post("/api/revoke",{scope:"all",[rva.dataset.kind==="class"?"class":"tool"]:rva.dataset.revokeAll}); status("every thread will ask again for this."); }catch(err){ status(err.message,true); } return; }
     const rv=e.target.closest("[data-revoke]"); if(rv){ try{ await post("/api/revoke",{thread:sel,tool:rv.dataset.revoke}); status("it will ask again for this."); }catch(err){ status(err.message,true); } return; }
-    const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1",...(pb.dataset.scope?{scope:pb.dataset.scope}:{})}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ status(err.message,true); } return; }
+    const pb=e.target.closest("[data-perm]"); if(pb){ pb.disabled=true; try{ await post("/api/permission",{id:pb.dataset.perm,allow:pb.dataset.allow==="1",always:pb.dataset.always==="1",...(pb.dataset.scope?{scope:pb.dataset.scope}:{})}); status(pb.dataset.allow==="1"?"allowed.":"denied."); }catch(err){ pb.disabled=false; status(err.message,true); } return; }
     // in the screens the keys act on the card in view, also right after a swipe that has not settled yet; the last
     // card names no thread, so there they do nothing
     if(view==="screens"&&e.target.closest("#cleankey,#compactkey,#runkey")){ const i=scrIndex(); if(!scrList[i]) return; scrFollow(i); }
@@ -2010,12 +2029,17 @@
       +((s.warn||[]).length?`<div class="scr-warn">${s.warn.map(x=>`<p>${esc(x)}</p>`).join("")}</div>`:"")
       +(s.code?`<code class="scr-code">${esc(s.code)}</code>`:"")
       +(s.full?`<details class="scr-full" data-full="scr:${esc(s.key)}"${open?" open":""}><summary title="full answer${s.fullHead?": "+esc(s.fullHead):""}">full answer${s.fullHead?": "+esc(s.fullHead):""}</summary><div class="scr-fulltext">${mdb(s.full)}</div></details>`:"")
-      // the thread's earlier messages: folded under one closed line, never a wall under the card (16 Dec); each says
-      // who wrote it, so the engine's and the orchestrator's orders never read as "you"
-      +(()=>{ const hist=threadMsgs(s.tid), hk="scr-hist:"+s.tid; if(!hist.length) return "";
-        const who=m=>m.by_orch?(m.decider==="engine"?"decision engine":"orchestrator"):m.from_agent?"orchestrator order":"you";
-        return `<details class="scr-earlier" data-full="${esc(hk)}"${histOpen?" open":""}><summary>earlier messages (${hist.length})</summary>`
-          +`<div class="scr-history" data-history="${esc(s.tid)}">${hist.slice().reverse().map(m=>`<div class="message" data-history-id="${esc(m.id)}">${m.text?`<div class="user"><span class="who">${esc(who(m))} · ${esc(hm(m.at))}</span>${mdb(m.text)}</div>`:""}${m.answer&&m.id!==s.fullId?`<span class="who">agent</span>${mdb(m.answer)}`:""}${m.reply?mdb(m.reply):""}</div>`).join("")}</div></details>`; })()
+      // earlier messages on a card: omit internal decision-engine/orchestrator/board coordination prompts
+      +(()=>{ const hist=threadMsgs(s.tid), hk="scr-hist:"+s.tid;
+        const hidePrompt=m=>!s.orch&&(!!m.by_orch||!!boardSent(m)||(!!m.from_agent&&(m.decider==="orchestrator"||m.decider==="intake")));
+        const items=hist.slice().reverse().map(m=>{
+          const showQ=m.text&&!hidePrompt(m), showA=m.answer&&m.id!==s.fullId, showR=!!m.reply;
+          if(!showQ&&!showA&&!showR) return "";
+          return `<div class="message" data-history-id="${esc(m.id)}">${showQ?`<div class="user"><span class="who">${m.from_agent?"an agent":m.by_orch?"orchestrator":"you"} · ${esc(hm(m.at))}</span>${mdb(m.text)}</div>`:""}${showA?`<span class="who">agent</span>${mdb(m.answer)}`:""}${showR?mdb(m.reply):""}</div>`;
+        }).filter(Boolean);
+        if(!items.length) return "";
+        return `<details class="scr-earlier" data-full="${esc(hk)}"${histOpen?" open":""}><summary>earlier messages (${items.length})</summary>`
+          +`<div class="scr-history" data-history="${esc(s.tid)}">${items.join("")}</div></details>`; })()
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
       +(note?`<p class="scr-note">${esc(note)}</p>`:"")
@@ -2137,7 +2161,7 @@
     if(s.state!=="open") return false;
     if(scrPending.has(key)) return false;
     scrPending.add(key); scrActions(scrIndex());
-    try{ await scrPost(s.tid,a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); return true; }
+    try{ const j=await scrPost(s.tid,a.path,a.body,a.path==="/api/stop"?SLOW_WAIT:undefined); applySent(s.tid,j); render(); return true; }
     catch(err){ const why=err instanceof TypeError?"no board connection":err.message; status(s.tid+": not sent: "+why,true); return false; }
     finally{ scrPending.delete(key); scrActions(scrIndex()); } }
   function setView(v){ view=v==="screens"?"screens":"chat"; try{ localStorage.setItem(VIEW_KEY,view); }catch(e){} scrFresh=true;

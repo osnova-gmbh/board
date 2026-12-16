@@ -111,7 +111,8 @@ def test_finished_projection_reorder_archive_and_export_are_lossless(tmp_path):
     completed = state["messages"][1]
     completed.pop("live")
     completed.pop("summarizing")
-    completed.update(summary="late summary", title="title", buttons=[{"label": "next"}])
+    completed.update(summary="late summary", title="title", buttons=[{"label": "next"}],
+                     options=[{"label": "T01: go", "text": "Send T01: go"}])
     store.write_state(state)
     with sqlite3.connect(path) as con:
         assert con.execute("SELECT id, seq, body_json FROM messages ORDER BY id").fetchall() == rows

@@ -1143,5 +1143,22 @@ class ReviewEngine(Checked):
         self.assertIn(made["engine"], ("codex", "antigravity"))
 
 
+class AgentsPrecedenceAndDeciderFallback(unittest.TestCase):
+    def test_explicit_agents_setting_leads_work_continuity_order(self):
+        orig_file = config.SETTINGS_FILE
+        settings_path = TMP / "board-settings-precedence.json"
+        settings_path.write_text(json.dumps({
+            "agents": "antigravity",
+            "continuity": {"enabled": True, "order": {"work": ["claude", "codex", "antigravity", "pi"]}},
+        }), encoding="utf-8")
+        self.addCleanup(setattr, config, "SETTINGS_FILE", orig_file)
+        config.SETTINGS_FILE = settings_path
+        self.assertEqual(continuity.order("work")[0], "antigravity")
+        self.assertEqual(continuity.order("work"), ["antigravity", "claude", "codex", "pi"])
+
+    def test_decider_fallbacks_include_antigravity(self):
+        self.assertIn("antigravity", decider.FALLBACKS)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,6 @@ move to the cloud" were sent "Resume ..." right after their reply), nothing the 
 thread, and the orchestrator's hold / release calls.
 Run:  python -I tests\\test_hold.py
 """
-from unittest.mock import ANY
 import io
 import json
 import os
@@ -103,6 +102,23 @@ class Base(unittest.TestCase):
     def kinds(self, tid="T114"):
         return [d["decision"] for d in store.recent_decisions(tid, n=999)]
 
+    def assert_sent(self, resp, tid="T114", text=None):
+        code, body = resp
+        self.assertEqual(code, 200, body)
+        self.assertTrue(body.get("ok"), body)
+        self.assertTrue(body.get("queued"), body)
+        mid = body.get("id")
+        self.assertTrue(mid, body)
+        msg = body.get("message")
+        self.assertIsInstance(msg, dict)
+        self.assertEqual((msg["id"], msg["thread"]), (mid, tid))
+        if text is not None:
+            self.assertEqual(msg["text"], text)
+        th = body.get("thread")
+        self.assertIsInstance(th, dict)
+        self.assertEqual(th["id"], tid)
+        return body
+
 
 class StopOrder(Base):
     def send(self, text, flag=True, why=None, **kw):
@@ -113,7 +129,7 @@ class StopOrder(Base):
     def test_t114_stop_then_reply_is_not_resumed(self):
         """The orchestrator relays the user's stop order with stop_order: true; the thread commits, pushes and
         replies; the engine would answer "Resume ...", but it is never asked."""
-        self.assertEqual(self.send(STOP), (200, {"ok": True, "queued": True, "id": ANY}))
+        self.assert_sent(self.send(STOP), text=STOP)
         t = store.state["threads"]["T114"]
         self.assertEqual(t["hold"]["by"], "orchestrator")
         self.assertIn("Stop now", t["hold"]["why"])
@@ -137,7 +153,7 @@ class StopOrder(Base):
     def test_a_stop_order_to_a_running_thread_waits_its_turn_and_still_runs(self):
         store.state["threads"]["T114"]["run"] = "running"
         store.procs["T114"] = object()
-        self.assertEqual(self.send(STOP, why="moved to the cloud"), (200, {"ok": True, "queued": True, "id": ANY}))
+        self.assert_sent(self.send(STOP, why="moved to the cloud"), text=STOP)
         t = store.state["threads"]["T114"]
         self.assertEqual(t["hold"]["why"], "moved to the cloud")
         self.assertFalse(t["hold"]["stop"])                      # what is queued (this order) still runs at the run's end
@@ -145,7 +161,7 @@ class StopOrder(Base):
 
     def test_stop_now_without_the_flag_is_no_hold(self):
         """The words are not read: "Stop now" without stop_order is an ordinary message, decided as any other."""
-        self.assertEqual(self.send("Stop now.", flag=None), (200, {"ok": True, "queued": True, "id": ANY}))
+        self.assert_sent(self.send("Stop now.", flag=None), text="Stop now.")
         self.assertNotIn("hold", store.state["threads"]["T114"])
         msg = self.started[0]
         msg.update(state="answered", answer=REPLY, answeredAt=stamp())
@@ -157,7 +173,7 @@ class StopOrder(Base):
         self.assertEqual(self.send(STOP, agent="T2")[0], 403)
         self.assertEqual(self.send(STOP, flag="yes")[0], 400)
         self.assertNotIn("hold", store.state["threads"]["T114"])
-        self.assertEqual(self.send("Stop: I take over.", cookie=True, agent=""), (200, {"ok": True, "queued": True, "id": ANY}))
+        self.assert_sent(self.send("Stop: I take over.", cookie=True, agent=""), text="Stop: I take over.")
         self.assertEqual(store.state["threads"]["T114"]["hold"]["by"], "user")   # the page's own: the user's hold
         self.assertEqual(self.send("Orchestrator: stop, again")[0], 409)          # the user holds it already
 
@@ -201,7 +217,8 @@ class Held(Base):
         self.assertNotIn("limit", store.state["threads"]["T114"])
 
     def test_the_users_message_lifts_it(self):
-        self.assertEqual(call("/api/send", {"thread": "T114", "text": "carry on here after all"}), (200, {"ok": True, "queued": True, "id": ANY}))
+        self.assert_sent(call("/api/send", {"thread": "T114", "text": "carry on here after all"}),
+                         text="carry on here after all")
         self.assertNotIn("hold", store.state["threads"]["T114"])
         self.assertEqual(len(self.started), 1)
         self.assertIn("hold-lifted", self.kinds())

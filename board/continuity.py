@@ -197,9 +197,22 @@ def kind_of(tid: str, t: Thread) -> str:
 
 
 def order(kind: str = "work") -> list[str]:
-    """The user's failover order for this kind of thread; only engines the board knows."""
+    """The user's failover order for this kind of thread; only engines the board knows.
+
+    When board-settings.json explicitly configures a primary `"agents"` engine, it leads `"work"`
+    and `"probe"` failovers ahead of any stale `"continuity.order"` list so `"continuity.order"`
+    never silently overrides `"agents"`.
+    """
     o = (settings().get("order") or {}).get(kind) or []
-    return [e for e in o if isinstance(e, str) and e in agents.ENGINES] if isinstance(o, list) else []
+    result = [e for e in o if isinstance(e, str) and e in agents.ENGINES] if isinstance(o, list) else []
+    if kind in ("work", "probe") and result and config.SETTINGS_FILE.exists():
+        try:
+            raw = json.loads(config.SETTINGS_FILE.read_text(encoding="utf-8")).get("agents")
+        except Exception:
+            raw = None
+        if isinstance(raw, str) and raw in agents.ENGINES:
+            result = [raw, *[e for e in result if e != raw]]
+    return result
 
 
 def wait_instead(sig: dict[str, Any], now: float | None = None) -> bool:
