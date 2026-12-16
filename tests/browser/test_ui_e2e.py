@@ -1141,6 +1141,13 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
             expect(page.locator("#panel-view")).to_have_attribute("data-view", "chat")
             assert page.evaluate("localStorage.getItem('board.view')") != "chat"
             assert msg.bounding_box()["height"] == height
+        assert dock.evaluate("el => el.nextElementSibling.id") == "composer"
+        assert abs(msg.bounding_box()["y"] - dock.bounding_box()["y"] - dock.bounding_box()["height"] - 6) < 1
+        if viewport[0] == 390:
+            y = dock.bounding_box()["y"]
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            assert dock.bounding_box()["y"] == y
+            page.evaluate("window.scrollTo(0, 0)")
         OUT.mkdir(parents=True, exist_ok=True)
         capture(page, [], f"screens-fixed-{viewport[0]}x{viewport[1]}.png", "screens")
         feed.press("Home")

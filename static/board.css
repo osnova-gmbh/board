@@ -423,6 +423,7 @@ body.in-screens .brand{margin-bottom:8px}
 .scr-fulltext{margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);line-height:1.55}
 /* same small label buttons as the chat answers: sized to their text, wrapping in a row, never full width */
 .scr-acts{flex:none;display:flex;flex-wrap:wrap;gap:7px;justify-content:flex-start;align-items:flex-start}
+.scr-acts[hidden]{display:none}
 .scr-b{flex:0 0 auto;min-height:30px;padding:4px 9px;font-size:11px;line-height:1.4;text-align:left;text-transform:none;background:var(--btn);border:1px solid var(--btn-line);border-radius:5px 4px 6px 3px;max-width:100%;min-width:0;overflow-wrap:anywhere}
 .scr-b:hover:not(:disabled){background:var(--btn-hover)}
 /* the preselected button: filled, and enter picks it */
