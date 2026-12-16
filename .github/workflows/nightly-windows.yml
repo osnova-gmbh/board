@@ -1,48 +1,20 @@
-name: T800 isolated Windows runtime evidence
+name: Nightly Windows tests
+
 on:
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  evidence:
+  tests:
+    name: tests (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: 4339f6d91260e1d5fd89b79c25765c06ec3bffb2
       - uses: astral-sh/setup-uv@v6
-      - name: Verify immutable tested source
-        shell: pwsh
-        run: |
-          $actual = (git rev-parse HEAD).Trim()
-          Write-Host "T800_TESTED_SOURCE=$actual"
-          if ($actual -ne '4339f6d91260e1d5fd89b79c25765c06ec3bffb2') { throw 'Wrong tested source' }
-          git status --porcelain
-          Get-FileHash pi_gate.py,board/fence.py,board/permissions.py,board/steps.py,tests/test_readable_tool_boundary.py | Format-Table -AutoSize
-      - name: Isolated actual gate HTTP approval paths
-        shell: pwsh
-        run: |
-          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I tests/test_readable_tool_boundary.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-gate.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Native receipt and gate compatibility
-        if: always()
-        shell: pwsh
-        run: |
-          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I tests/test_codex_gate.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-receipts.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: New metadata admission persistence and prompt behavior
-        if: always()
-        shell: pwsh
-        run: |
-          uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pip python -I tests/test_approval_metadata_boundary.py -v 2>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP/t800-metadata.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Preserve runtime evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: t800-windows-isolated-evidence
-          path: |
-            ${{ runner.temp }}/t800-gate.log
-            ${{ runner.temp }}/t800-receipts.log
-            ${{ runner.temp }}/t800-metadata.log
+      - name: tests
+        run: uv run --python 3.11 --with pytest --with pytest-xdist --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
