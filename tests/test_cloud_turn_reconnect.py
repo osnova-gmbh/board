@@ -388,6 +388,7 @@ class Reconnect(unittest.TestCase):
         code, _ = self.child("print('Error: remote thread already has an active turn', file=sys.stderr)\nraise SystemExit(1)\n")
         self.assertEqual(code, 1)
         self.assertIn("unresolved", cloudturns.reason(self.tid, self.thread))
+        self.assertEqual(json.loads((cloudturns.guard(self.tid) / "request.json").read_text())["status"], "refused-active")
         with mock.patch.object(relay.subprocess, "Popen", side_effect=AssertionError("duplicate submission")), \
                 mock.patch.object(relay, "emit"):
             self.assertEqual(relay.run({**self.cfg, "run": "r2", "message": "m2"}), 1)

@@ -243,6 +243,9 @@ def test_removed_worktree_state_survives_reload(repo, tmp_path, monkeypatch, cal
     assert store.load()["threads"]["T648"]["cwd"] == str(path)
     if caller == "status":
         handler = SimpleNamespace(_json=lambda code, body: (code, body))
+        assert web.H._set_status(handler, "T648", "done", "test") == (409, {"error": "user message pending"})
+        assert path.exists()
+        msg.update(state="answered", answer="Implemented")
         assert web.H._set_status(handler, "T648", "done", "test") == (200, {"ok": True})
     else:
         t["status"] = "done"
