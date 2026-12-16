@@ -138,13 +138,13 @@ def _apply_history(tid, info, record, data, ready=None):
             if msg and msg.get("state") == "stopped" and (t.get("cutOff") != msg["id"] or msg.get("answer") != store.CUT_OFF_ANSWER):
                 return
             prev_answers = {
-                str(m.get("answer") or "").strip()
+                textrules.split_closing(str(m.get("answer") or "")).strip()
                 for m in store.state["messages"]
                 if (m.get("thread") == tid and m.get("state") == "answered"
                     and m is not msg and m.get("id") != record["message"]
                     and m.get("supersedes") != record["message"])
             }
-            if pre_answer and pre_answer.strip() not in prev_answers:
+            if pre_answer and textrules.split_closing(pre_answer).strip() not in prev_answers:
                 answer = pre_answer
             else:
                 reconcile_only = True
