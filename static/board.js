@@ -1788,7 +1788,7 @@
     const live=new Set();
     list.filter(scrNeeds).map(scrOf).forEach(s=>{ if(!done.has(s.key)){ live.add(s.key); seen.set(s.key,s); } });
     const out=[...seen.values()].map(s=>live.has(s.key)?{...s,state:"open"}:done.has(s.key)?{...done.get(s.key),state:"answered"}:{...s,state:"gone"})
-      .sort((a,b)=>(!!a.zz-!!b.zz)||String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));   // snoozed ones last
+      .sort((a,b)=>String(b.at).localeCompare(String(a.at))||a.key.localeCompare(b.key));
     let n=0;
     const needs=out.filter(s=>{ if(s.state==="open"||s.key===keep||++n<=SCR_KEEP) return true; seen.delete(s.key); done.delete(s.key); return false; });
     const head=[], o=list.find(t=>isOrch(t)&&!excluded.has(t.id)), p=pin&&!isOrch(pin)&&!excluded.has(pin.id)&&!needs.some(s=>s.tid===pin.id&&s.state==="open")?pin:null;
@@ -1815,7 +1815,6 @@
   }
   function scrHtml(s,i,n,err,icons,open,mine){
     const sent=s.state==="answered", pick=sent?s.chosen:-2;
-
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
     return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
       +`<div class="scr-scroll" data-tid="${esc(s.tid)}"><h2 class="scr-h">${esc(s.title)}</h2>`

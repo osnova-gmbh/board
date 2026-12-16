@@ -67,7 +67,7 @@ class ScreensEndClamp(unittest.TestCase):
         self.assertEqual(got["step"], {"view": "screens", "sel": "T3", "focus": "", "hidden": False}, got)
         self.assertEqual(got["swipe"], {"view": "screens", "sel": "T3", "focus": "", "hidden": False}, got)
         self.assertEqual(got["loading"]["view"], "screens", got)                      # still loading: the deck stays
-        self.assertEqual(got["noOrch"]["view"], "screens", got)                          # no orchestrator: the chat anyway
+        self.assertEqual(got["noOrch"]["view"], "screens", got)                          # no orchestrator: Screens still stays
 
 
 if __name__ == "__main__":

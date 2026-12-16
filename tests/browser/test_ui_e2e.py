@@ -1113,7 +1113,18 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
             msg.fill("one\ntwo\nthree\nfour\nfive\nsix")
             assert msg.bounding_box()["height"] == height
             x = dock.locator("button").first.bounding_box()["x"]
-            feed.evaluate("el => el.scrollTo({left: el.clientWidth * 2, behavior: 'instant'})")
+            feed.evaluate("""el => {
+                window.dockPositions = [];
+                el.addEventListener('scroll', () => window.dockPositions.push(
+                    document.querySelector('#scr-actions button').getBoundingClientRect().x), {passive: true});
+                el.scrollTo({left: el.clientWidth * 2, behavior: 'smooth'});
+            }""")
+            page.wait_for_function("""() => {
+                const el = document.querySelector('#scr-feed');
+                return Math.abs(el.scrollLeft - el.clientWidth * 2) < 1;
+            }""")
+            positions = page.evaluate("window.dockPositions")
+            assert positions and all(position == x for position in positions)
             expect(dock).to_have_attribute("data-key", feed.locator(".scr").last.get_attribute("data-key"))
             assert msg.bounding_box()["height"] == height
             assert dock.locator("button").first.bounding_box()["x"] == x
@@ -1138,5 +1149,10 @@ def test_screens_fixed_composer_and_pinned_actions(tmp_path, viewport):
         assert accepted.value.status == 200
         assert page.request.get("/api/state").json()["threads"]["T1"]["status"] == "done"
         expect(page.locator("body")).to_have_class(re.compile(r"\bin-screens\b"))
+        assert page.request.post("/api/snooze", data={"thread": "T2", "hours": 1}).ok
+        expect(feed.locator('[data-scr-open="T2"]')).to_have_count(0)
+        page.reload()
+        expect(feed.locator(".scr")).to_have_count(1)
+        expect(feed.locator('[data-scr-open="T2"], [data-scr-open="T3"]')).to_have_count(0)
         assert not errors, errors
         browser.close()
