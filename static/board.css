@@ -409,6 +409,7 @@ body.in-screens .conversation,body.in-screens .dock{display:none}
    on the thread of the card in view */
 body.in-screens #p-sub:not(.error){display:none}
 body.in-screens #p-sub.error{overflow-wrap:anywhere;max-height:25%;overflow:auto}
+body.in-screens .composer{margin-top:11px}
 body.in-screens .brand{margin-bottom:8px}
 .screens{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px}
 .screens[hidden]{display:none}
