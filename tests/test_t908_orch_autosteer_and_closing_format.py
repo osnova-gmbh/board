@@ -95,6 +95,7 @@ class RealBoardHTTPBase(unittest.TestCase):
         self.agy_exe = _make_stub_exe(self.bin_dir, "agy", self.codex_script)
 
         self._saved_env = dict(os.environ)
+        self.bearer_token = "t908-bearer-token"
         os.environ.update(
             BOARD_DATA=str(self.data),
             BOARD_SETTINGS=str(self.data / "settings.json"),
@@ -103,6 +104,7 @@ class RealBoardHTTPBase(unittest.TestCase):
             BOARD_SELF_UPDATE="0",
             BOARD_CANARY="0",
             BOARD_SESSION="",
+            BOARD_MOBILE_BEARER_TOKEN=self.bearer_token,
             BOARD_PORT="0",
             BOARD_INTAKE_SETTLE="0.1",
             BOARD_CLAUDE=self.claude_exe,
@@ -180,7 +182,7 @@ class RealBoardHTTPBase(unittest.TestCase):
                      auth: bool = True, origin: bool = True) -> tuple[object, bytes]:
         headers: dict[str, str] = {}
         if auth:
-            headers["Cookie"] = self.cookie
+            headers["Authorization"] = f"Bearer {self.bearer_token}"
         raw = None
         if body is not None:
             if origin:
@@ -256,14 +258,14 @@ class BusyOrchImmediateRoutingTests(RealBoardHTTPBase):
         # With orch_intake enabled (default): immediate parallel intake routing
         self.store.background = True
         steer_dir = self.make_busy_orch("claude", runner=True, orch_intake=True)
-        resp = self.api_post("/api/send", {"thread": "ORCH", "text": "Dispatch task A", "by": "user"})
+        resp = self.api_post("/api/send", {"thread": "ORCH", "text": "Dispatch task A", "by": "user", "via": "typed"})
         self.assertTrue(resp.get("ok"))
         self.assertTrue(resp.get("intake"), resp)
         self.assertEqual(list(steer_dir.glob("*.json")), [])
 
         # With orch_intake disabled: falls back cleanly to immediate live auto-steering
         steer_dir2 = self.make_busy_orch("claude", runner=True, orch_intake=False)
-        resp2 = self.api_post("/api/send", {"thread": "ORCH", "text": "Dispatch task B", "by": "user"})
+        resp2 = self.api_post("/api/send", {"thread": "ORCH", "text": "Dispatch task B", "by": "user", "via": "typed"})
         self.assertTrue(resp2.get("ok"))
         self.assertTrue(resp2.get("steered"), resp2)
         self.assertTrue((steer_dir2 / f"{resp2['id']}.json").is_file())
@@ -309,7 +311,7 @@ class BusyOrchImmediateRoutingTests(RealBoardHTTPBase):
         # When ORCH runs codex without a steerable runner (e.g. codex exec), real user messages
         # still never sit queued behind a 30-minute round: they route to parallel fresh intake.
         self.make_busy_orch("codex", runner=False, orch_intake=True)
-        resp = self.api_post("/api/send", {"thread": "ORCH", "text": "Answer me during review round", "by": "user"})
+        resp = self.api_post("/api/send", {"thread": "ORCH", "text": "Answer me during review round", "by": "user", "via": "typed"})
         self.assertTrue(resp.get("ok"))
         self.assertTrue(resp.get("intake"), resp)
         mid = resp["id"]

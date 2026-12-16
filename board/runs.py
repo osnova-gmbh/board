@@ -129,7 +129,8 @@ def launch(tid, msg, args, cwd, prompt=None):
         t["pidStarted"] = peers.started(p.pid)        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
-        msg.update(state="running", startedAt=store.now(), live="")
+        msg.update(state="running", startedAt=store.now(), live="",
+                   answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
     usage.record_start(tid, run_id, t, msg, **facts)     # the run ledger (board/usage.py)
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -167,11 +168,16 @@ def opening(tid, msg):
     orchestrator's own row are passed on as they are."""
     if msg.get("review") and store.state["threads"][tid].get("kind") == "review":
         return reviews.review_prompt(tid, msg, msg["review"])      # a Pi reviewer: told what to review (start_run)
-    own = not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid != "ORCH"
+    own = msg.get("principal") == "user" and not (msg.get("by_orch") or msg.get("from_agent") or msg.get("review") or msg.get("auto")) and tid != "ORCH"
     # after a move to another engine (continuity.failover) or back: why, and where the work stands, once
     with store.lock:
         note = continuity.take_note(store.state["threads"][tid])
-    text = steer.steered_text(msg["text"], while_working=False, relay=str(msg.get("relay") or "")) if own else         intake.run_text(msg) if tid == "ORCH" else msg["text"]       # ORCH: with the messages merged into it
+    if own:
+        text = steer.steered_text(msg["text"], while_working=False)
+    elif tid == "ORCH" or msg.get("relay"):
+        text = intake.run_text(msg)
+    else:
+        text = msg["text"]
     if store.state["threads"][tid].get("localWorktree"):
         text += "\nBoard prepared this thread’s isolated Git worktree. Work in the current folder and branch; preserve it for subsequent runs. Do not remove it.\n"
     if msg.get("startFacts"):          # a thread that waited to start: the results of the work it waited for
@@ -544,7 +550,8 @@ def _start_run(tid, msg):
             # can't see) still leaves the thread's next runs on Sonnet. A run that failed to start never planned
             t["planned"] = True
         grants.run_started(t, msg, run_id)   # the orchestrator's go-ahead for this message is this run's
-        msg.update(state="running", startedAt=store.now(), live="")
+        msg.update(state="running", startedAt=store.now(), live="",
+                   answerPrincipal="orchestrator" if tid == "ORCH" else "agent:" + usage.engine_of(t))
     usage.record_start(tid, run_id, t, msg, **facts)  # the run ledger (board/usage.py): what its command line asks for
     store.save_and_push()
     threading.Thread(target=read_run, args=(tid, msg, p.pid, log_path), daemon=True).start()
@@ -684,9 +691,11 @@ def _steer_replies(tid, pairs, live, msg, in_report=()):
         sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
         if sm and sm["thread"] == tid and not sm.get("reply"):   # a log read again after a restart: kept as it was
             sm.update(reply=reply, repliedAt=store.now())
+            if msg.get("answerPrincipal"):
+                sm["answerPrincipal"] = msg["answerPrincipal"]
             if mid in in_report:
                 sm["replyIn"] = msg["id"]
-            live.append("· it replied to your message")
+            live.append("· it replied to your message" if sm.get("principal") == "user" else "· it replied to a message")
             msg["live"] = "\n".join(live)[-4000:]
 
 
@@ -1500,7 +1509,8 @@ def _read_run(
             # again, first in line, to the thread's cloud session
             store.state["messages"].append({"id": uuid.uuid4().hex[:10], "thread": tid, "text": msg["text"],
                                             "at": store.now(), "state": "queued", "now": True,
-                                            **{k: msg[k] for k in ("by_orch", "from_agent", "relay", "orch_kind", "ref", "decider") if msg.get(k)}})
+                                            "principal": "board" if msg.get("principal") == "user" else msg.get("principal", "unknown"),
+                                            **{k: msg[k] for k in ("from_thread", "by_orch", "from_agent", "relay", "orch_kind", "ref", "decider") if msg.get(k)}})
         for mid in watch.unanswered():
             sm = next((m for m in store.state["messages"] if m["id"] == mid), None)
             if not sm or sm.get("state") != "steered":
@@ -1729,7 +1739,7 @@ def compact_message(tid, text="/compact", **extra):
     """A queued compaction item for tid; text is what the user typed ("/compact" and any instructions)."""
     mt = COMPACT_RE.match(text or "")
     return {"id": uuid.uuid4().hex[:10], "thread": tid, "text": (text or "/compact").strip(), "at": store.now(),
-            "state": "queued", "compact": True, "compactWith": (mt.group(1) or "").strip() if mt else "", **extra}
+            "principal": "board", "state": "queued", "compact": True, "compactWith": (mt.group(1) or "").strip() if mt else "", **extra}
 
 
 def compact_blocked(t) -> str:

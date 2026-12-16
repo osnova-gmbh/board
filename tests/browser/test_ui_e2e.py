@@ -1021,12 +1021,21 @@ def test_orch_lost_receipt(tmp_path):
         page = browser.new_page()
         receipts = []
 
-        def lose_reply(route):
-            response = route.fetch()
-            receipts.append(response.json())
-            route.abort()
+        # Pause the browser's own response. route.fetch() would issue a new
+        # request from Playwright's Node process, a different OS principal.
+        import base64
+        cdp = page.context.new_cdp_session(page)
 
-        page.route("**/api/send", lose_reply, times=1)
+        def lose_reply(event):
+            args = {"requestId": event["requestId"]}
+            response = cdp.send("Fetch.getResponseBody", args)
+            body = response["body"]
+            receipts.append(json.loads(base64.b64decode(body) if response["base64Encoded"] else body))
+            cdp.send("Fetch.failRequest", {**args, "errorReason": "Failed"})
+            cdp.send("Fetch.disable")
+
+        cdp.on("Fetch.requestPaused", lose_reply)
+        cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*/api/send", "requestStage": "Response"}]})
         page.goto(url + "/#ORCH")
         page.locator("#msg").fill("Check this invoice once")
         page.locator("#orb").click()
@@ -1849,6 +1858,7 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 expect(card.locator(".scr-body")).to_contain_text("Totals match")
                 expect(card.locator(".scr-fulltext")).to_contain_text("Answer 64")
                 card.locator(".scr-full summary").click()
+                expect(card.locator(".scr-fulltext")).to_be_visible()
                 card.evaluate("c => c.scrollTop = c.scrollHeight")
                 assert card.evaluate("c => c.scrollTop") > 0
                 page.locator('[data-scr-open="T1"]').click()

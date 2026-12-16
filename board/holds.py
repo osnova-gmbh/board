@@ -54,7 +54,7 @@ def lift(t: Thread, by: str) -> dict[str, Any] | None:
 
 def user_message(m: Message | dict[str, Any]) -> bool:
     """A message the user wrote themselves (not the orchestrator's, an agent's or the board's)."""
-    return not (m.get("by_orch") or m.get("from_agent") or m.get("auto") or m.get("review") or m.get("event"))
+    return m.get("principal") == "user" and not (m.get("by_orch") or m.get("from_agent") or m.get("auto") or m.get("review") or m.get("event"))
 
 
 def log(tid: str, decision: str, h: dict[str, Any] | None, source: str, **extra: Any) -> None:
