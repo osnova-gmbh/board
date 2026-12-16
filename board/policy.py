@@ -800,11 +800,11 @@ _GH_MEMO: contextvars.ContextVar[dict[Any, Any] | None] = contextvars.ContextVar
 
 class gh_memo:
     """One request's own memory of GitHub's answers (with gh_memo() as m: ... with gh_memo(m): ...). A merge check asks
-    GitHub two or three times; the board asks first outside its lock and then decides inside it from what it was told,
-    so a merge question never holds the whole board. Never kept past the request: the answers are as fresh as the
-    question."""
+    GitHub two or three times, 8 seconds each on this PC; the board asks first outside its lock and then decides inside
+    it from what it was told, so a merge question never holds the whole board for 20 seconds. Never kept past the
+    request: the answers are as fresh as the question."""
     def __init__(self, answers: dict[Any, Any] | None = None, timeout_s: float | None = None):
-        budget = timeout_s if timeout_s is not None else 25.0
+        budget = timeout_s if timeout_s is not None else (25.0 if os.name == "nt" else 8.0)
         self.answers = {"deadline": time.monotonic() + budget} if answers is None else {**answers, "deadline": 0}
 
     def __enter__(self) -> dict[Any, Any]:

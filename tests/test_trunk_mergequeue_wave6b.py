@@ -805,7 +805,29 @@ class Queue(unittest.TestCase):
         self.assertTrue(second["ok"] and second["queued"] and not second.get("already"))
         self.assertEqual(len(self.calls), 2)
 
-    def test_gh_memo_default_budget_not_8s(self) -> None:
+    def test_pr_sweep_queue_uses_extended_gh_memo_budget(self) -> None:
         import time as _time
-        with policy.gh_memo() as memo:
-            self.assertGreater(memo["deadline"] - _time.monotonic(), 20.0)
+        from board import ghcalls, pr_sweep, reviewgate
+        observed = []
+        pr = {
+            "number": 12, "state": "OPEN", "headRefOid": HEAD, "headRefName": "feat/mine",
+            "baseRefName": "main", "isCrossRepository": False, "isDraft": False,
+            "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+            "autoMergeRequest": None, "comments": [],
+            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
+        }
+
+        def fake_json(caller, args, **kw):
+            memo = policy._GH_MEMO.get()
+            if args[:2] == ["pr", "view"] and "-R" in args:
+                observed.append((memo is not None, (memo["deadline"] - _time.monotonic()) if memo else 0.0))
+                return None
+            return pr
+
+        with (
+            patch.object(reviewgate, "setting_on", return_value=False),
+            patch.object(ghcalls, "json_call", side_effect=fake_json),
+        ):
+            self.assertFalse(pr_sweep.queue(REPO, str(DATA), pr, ""))
+        self.assertTrue(observed and observed[0][0])
+        self.assertGreater(observed[0][1], 20.0)
