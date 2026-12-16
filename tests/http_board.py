@@ -135,11 +135,21 @@ class HTTPBoard(unittest.TestCase):
 
     def snapshot(self):
         # Read the authoritative database in a fresh process, never the compatibility cache.
-        code = ('import json,sys; sys.path.insert(0,sys.argv[1]); from board.db import SqliteBoardStore; '
-                'from pathlib import Path; print(json.dumps(SqliteBoardStore(Path(sys.argv[2])).read_state()))')
-        result = subprocess.run([sys.executable, "-B", "-I", "-c", code, str(ROOT), str(self.data / "board.db")],
-                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=10, check=True)
+        return self.evaluate('from board.db import SqliteBoardStore; from pathlib import Path; '
+                             'print(json.dumps(SqliteBoardStore(Path(sys.argv[2])).read_state()))', str(self.data / "board.db"))
+
+    def evaluate(self, code, *args):
+        """Run real offline production functions in a fresh interpreter on the same store."""
+        code = 'import json,sys; sys.path.insert(0,sys.argv[1]); ' + code
+        result = subprocess.run([sys.executable, "-B", "-I", "-c", code, str(ROOT), *map(str, args)],
+                                env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=15, check=True)
         return json.loads(result.stdout)
+
+    def git(self, cwd, *args):
+        return self.evaluate('import subprocess; from board import config; '
+                             'print(json.dumps(subprocess.check_output(["git", *config.GIT_SAFE, '
+                             '"-c", "user.name=test", "-c", "user.email=test@example.invalid", '
+                             '"-C", sys.argv[2], *sys.argv[3:]], text=True).strip()))', cwd, *args)
 
     def decisions(self):
         return [json.loads(line) for path in self.data.glob("decisions*.jsonl") for line in path.read_text(encoding="utf-8").splitlines()]
