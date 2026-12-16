@@ -15,7 +15,7 @@ from . import config, db as board_db, store
 
 CHECK = re.compile(r"Check Cloud thread ([A-Za-z0-9-]+) \(message ([A-Za-z0-9-]+)\)")
 WAIT = ("Cloud request unresolved: the remote turn may still be running. "
-        "Native exec has no read-only status/attach command; submission is blocked until a verified remote result is available.")
+        "Submission is blocked until a supported observer verifies a matching remote result.")
 
 
 def guard(tid: str) -> pathlib.Path:
@@ -70,6 +70,8 @@ def launch_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
 
 def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
     record = launch_receipt(tid, thread)
+    if record and thread.get("observedRun") == record["run"]:
+        return None
     if not record or retired(guard(tid), record["run"]):
         return None
     complete, failed = False, False

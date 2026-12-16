@@ -17,7 +17,7 @@ os.environ["BOARD_DATA"] = str(pathlib.Path(TEMP.name) / "data")
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import cloudturns, config, limits, runs, store, web
+from board import cloudobserve, cloudturns, config, limits, runs, store, web
 from board.engines import codex as local_codex, codex_cloud
 from board.engines.base import RunContext
 import codex_cloud_runner as relay
@@ -87,6 +87,40 @@ class Reconnect(unittest.TestCase):
                 mock.patch.object(runs, "spawn", side_effect=AssertionError("must not submit")):
             request.do_POST()
         return request.out
+
+    def test_read_only_history_requires_a_matching_terminal_turn_and_survives_restart(self):
+        self.legacy()
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, turn="original")
+        page = {"turn": {"id": "other", "status": "completed"}, "items": [
+            {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "finished"}}]}
+        result = {"session": "remote", "history": [page]}
+        with mock.patch.object(cloudobserve, "read", side_effect=lambda *args: json.dumps(result)) as reader:
+            cloudobserve.observe(self.tid, "client")
+            self.assertTrue(path.exists())
+            page["turn"].update(id="original", status="inProgress")
+            cloudobserve.observe(self.tid, "client")
+            self.assertTrue(self.thread["observingCloud"])
+            self.assertTrue(path.exists())
+            page["turn"]["status"] = "completed"
+            cloudobserve.observe(self.tid, "client")
+            reader.assert_called_with("client", self.thread["cwd"], "remote", "original")
+        self.assertEqual(self.msg["answer"], "finished")
+        self.assertFalse(path.exists())
+        self.assertTrue(cloudturns.reason(self.tid, self.thread, "m1"))
+        self.assertFalse(cloudturns.reason(self.tid, self.thread, "next"))
+
+    def test_observe_never_claims_an_unrelated_active_turn(self):
+        record = {"session": "remote", "client_message": "mine"}
+        items = [{"turnId": "a", "item": {"type": "userMessage", "clientId": "other"}},
+                 {"turnId": "a", "item": {"type": "agentMessage", "phase": "final_answer", "text": "result"}}]
+        data = {"session": "remote", "history": [{"turn": {"id": "a", "status": "completed"}, "items": items}]}
+        self.assertIsNone(cloudobserve.match(record, data))
+        items[0]["item"]["clientId"] = "mine"
+        self.assertEqual(cloudobserve.match(record, data), "result")
+        data["session"] = "wrong"
+        self.assertIsNone(cloudobserve.match(record, data))
 
     def test_failed_or_stopped_quotes_do_not_establish_a_remote_request(self):
         for state in ("failed", "stopped"):

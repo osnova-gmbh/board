@@ -1,6 +1,9 @@
 # Merge queues
 
-Board defaults to direct, head-pinned admin merges for authorized cloud requests. Leave that default in place until the queue is connected.
+Board defaults to direct, head-pinned merges. For a verified unprotected default branch, Board uses ordinary
+`--merge --match-head-commit` with no admin grant. On a protected branch it requires the repository's
+`admin-merge` rule for direct bypass. Unknown protection blocks direct merges. Trunk direct still requires
+authorization. Queue failures never trigger a bypass.
 
 ## Connect Trunk
 
@@ -85,3 +88,28 @@ Board supports a hybrid event-driven + reconciler loop (`board/trunk_webhooks.py
   - `pull_request.merged`: Marks the PR merged on the owning thread and immediately triggers `startwhen` / `waits` checks so dependent deferred threads unlock without waiting for a poll cycle.
 - **Offline safety net**: On Board startup and every `trunk_reconcile_minutes` (default `15`, configurable via `board-settings.json` or `BOARD_TRUNK_RECONCILE_MINUTES`, `0` to disable), Board queries canonical PR/check/comment status via `gh pr view` ONLY when tracked open queued PRs exist, self-healing any webhooks missed while offline.
 
+
+
+## Automatic PR repair
+
+Board discovers open same-repository PRs by matching saved branch claims against paginated GitHub results.
+Verified merge requests and cloud reply links also register PRs. Preserve `BOARD_DATA/pr-recovery.sqlite3`
+across restarts. It stores the owner, branch, base, due time, retry budget, Trunk ejection and review state.
+
+For faster detection, configure a random `github_webhook_secret` in the private settings file and supply the
+same secret for a JSON GitHub webhook at `POST /webhooks/github`. Subscribe to pull requests, pushes, check
+runs, check suites and workflow runs. Keep the existing Trunk endpoint and its separate Svix secret.
+Signed notifications advance the next poll. Board trusts only the subsequent GitHub read for PR state.
+
+A single worker claims up to 16 due PRs every 30 seconds, with a ten-minute rescan interval and GitHub
+rate-limit protection. Discovery reads up to 256 claim files per slice and one page of 100 PRs per repository
+step. A large backlog can take several cycles. Conflicts, failed checks and matching Trunk ejections schedule
+up to three repair turns per PR across head changes, with 10, 20 and 40 minute cooldowns. Normal Board holds
+and user decisions still apply. The owner must report semantic conflicts with a standalone
+`PR RECOVERY: judgement` line. That signal or an exhausted budget raises an ORCH event. A green repaired
+head requests a separate quality review. Cloud landing requires a pass for that exact repository, PR and SHA.
+
+Set `cloud_runs_max` in board-settings.json to a map such as
+`{"codex": 4, "antigravity": 2, "claude": 4}`. Positive integers cap simultaneous Board launches for each
+subscription provider, including reservations in progress. Omitted providers have no cap. Account cooldowns
+and subscription failover continue to use Board's continuity settings.
