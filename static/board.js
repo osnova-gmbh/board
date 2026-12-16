@@ -1954,7 +1954,7 @@
     const off=s.state!=="open", pick=s.state==="answered"?s.chosen:-2;
     return s.acts.map((a,k)=>`<button class="scr-b${a.accept?" accept-button":""}${a.primary&&!off?" primary":""}${pick===k?" chosen":""}${a.local?" local":""}" data-scr-act="${k}" title="${esc(a.title||a.label)}"${a.primary&&!off?' aria-current="true"':""}${(off&&!a.local)||a.off?" disabled":""}>${pick===k?"✓ ":""}${esc(a.label)}${a.grants&&a.grants.length?` <span class="grants">· ${esc(a.grants.join(", "))}</span>`:""}</button>`).join("");
   }
-  function scrHtml(s,i,n,err,icons,open,mine){
+  function scrHtml(s,i,n,err,icons,open,mine,histOpen){
     const sent=s.state==="answered", pick=sent?s.chosen:-2;
     const note=sent ? (pick>=0?"you chose: "+((s.acts[pick]||{}).label||""):"you answered: "+clip(s.said||"",140)) : s.state==="gone" ? "no longer needs you" : "";
     return `<div class="scr-top"><button class="scr-id" data-scr-open="${esc(s.tid)}" title="open this thread's chat">${esc(s.orch?"orchestrator":s.tid)}</button><span class="scr-name" title="${esc(s.orch?(s.nameText||"every thread"):s.name)}">${s.orch?esc(s.nameText||"every thread"):esc(s.name)}</span>${s.zz?`<span class="scr-n scr-zz" title="snoozed: it waits for you once the snooze ends">snoozed until ${esc(untilText(s.zz))}</span>`:""}${s.tag?`<span class="scr-n">${esc(s.tag)}</span>`:""}</div>`
@@ -1968,7 +1968,7 @@
       // who wrote it, so the engine's and the orchestrator's orders never read as "you"
       +(()=>{ const hist=threadMsgs(s.tid), hk="scr-hist:"+s.tid; if(!hist.length) return "";
         const who=m=>m.by_orch?(m.decider==="engine"?"decision engine":"orchestrator"):m.from_agent?"orchestrator order":"you";
-        return `<details class="scr-full scr-earlier" data-full="${esc(hk)}"${openFull.has(hk)?" open":""}><summary>earlier messages (${hist.length})</summary>`
+        return `<details class="scr-earlier" data-full="${esc(hk)}"${histOpen?" open":""}><summary>earlier messages (${hist.length})</summary>`
           +`<div class="scr-history" data-history="${esc(s.tid)}">${hist.slice().reverse().map(m=>`<div class="message" data-history-id="${esc(m.id)}">${m.text?`<div class="user"><span class="who">${esc(who(m))} · ${esc(hm(m.at))}</span>${mdb(m.text)}</div>`:""}${m.answer&&m.id!==s.fullId?`<span class="who">agent</span>${mdb(m.answer)}`:""}${m.reply?mdb(m.reply):""}</div>`).join("")}</div></details>`; })()
       +`</div>`
       +(err?`<p class="scr-err" role="alert">not sent: ${esc(err)}</p>`:"")
@@ -2028,7 +2028,7 @@
     const n=scrList.length;
     const mineOn=new Set();   // your waiting or running messages go on the first (newest) card of their thread only
     const want=scrList.map((s,i)=>{ const mine=mineOn.has(s.tid)?[]:(mineOn.add(s.tid),scrMine(s.tid));
-      return {key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key),mine)}; });
+      return {key:s.key, cls:"scr "+s.state, html:scrHtml(s,i,n,scrErr.get(s.key),"",openFull.has("scr:"+s.key),mine,openFull.has("scr-hist:"+s.tid))}; });
     const have=new Map([...feed.children].map(x=>[x.dataset.key,x]));
     want.forEach((w,i)=>{ let el=have.get(w.key);
       if(el) have.delete(w.key);
@@ -2120,7 +2120,7 @@
 
   // text that is cut off (an ellipsis, a line clamp: thread rows, screen headers, queued messages, the skill list) shows in full on
   // hover, as the buttons do (13 Dec). only text that really is cut gets the tooltip; what the page wrote itself stays
-  const CUT=".scr-name,.scr-full>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.scr-h,.scr-sub";
+  const CUT=".scr-name,.scr-full>summary,.scr-earlier>summary,.clamp,.q-line,.look-t,.sk span,.row-name,.row-id,.panel-heading,.scr-h,.scr-sub";
   function cutTitle(e){ const el=e.target&&e.target.closest&&e.target.closest(CUT); if(!el) return;
     if(el.title&&!el.dataset.cutTitle) return;
     const cut=el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1;
