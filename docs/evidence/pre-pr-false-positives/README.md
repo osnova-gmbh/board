@@ -77,6 +77,8 @@ The initial `docs_skill` run failed during collection because PyYAML was missing
 
 The initial manifest trial had a second confound: pytest-playwright removed `test-results/`, so the following cached command saw a clean tree. The corrected trial restores the exact artifact immediately before `--cached`, records a dirty tree, and demonstrates a real cache rejection (23.958 seconds). Its normal gate can still write a cache after the plugin removes the artifact. The original clean-tree hit remains in `raw/initial/` for auditability.
 
+A tool/environment reconnect interrupted the last collector while its browser child continued. [The interruption record](raw/long-ui/interruption.json) preserves the unknown full runtime and exit code as null, alongside its partial log. That orphaned trial was stopped and its clone reset. Only the unrecorded JavaScript case is collected again in `raw/final-ui/`, with collector output persisted independently of the terminal.
+
 The existing gate regression suite passed: [7 tests in 10.33 seconds](raw/gate-regression.log). The enabled `.githooks/pre-push` runs the real repository gate before every evidence push. The initial disposable clone's [final status](raw/initial/final-status.txt) is empty. Long UI runs and their final cleanup verification are still in progress.
 
 ## Prioritized verified triggers
