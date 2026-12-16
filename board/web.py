@@ -1148,6 +1148,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "this question doesn't come from that thread's running agent"})
             if self.path == "/api/perm/peek":            # the command hook: is this step approved right now? (no card)
                 return self._json(200, permissions.peek(body))
+            if error := permissions.request_limit_error(body):
+                code = 413 if isinstance(body.get("tool"), str) and isinstance(body.get("input"), dict) else 400
+                return self._json(code, {"error": error})
             what = permissions.take_request(body)
             if not what:
                 return self._json(400, {"error": "not a permission question"})

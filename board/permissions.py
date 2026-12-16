@@ -11,7 +11,7 @@ import subprocess
 import time
 import uuid
 from typing import Any
-from . import config, grants, intake, ownbranches, policy, store, textrules
+from . import config, fence, grants, intake, ownbranches, policy, store, textrules
 
 # Tools that never need a question.
 # Agent (once called Task) starts a sub-agent: each step the sub-agent takes reaches the board on its own, like the thread's.
@@ -351,6 +351,39 @@ def step_text(req: dict[str, Any], limit: int = 3000) -> str:
     return "\n".join(parts)[:limit]
 
 
+DECISION_INPUT_LIMIT = 16000
+TOOL_NAME_LIMIT = 200
+INPUT_LIMIT_MESSAGE = ("The complete tool input exceeds the decision limit of 16000 characters. "
+                       "No step was run; a clipped preview cannot establish its scope.")
+
+
+def request_limit_error(req: dict[str, Any]) -> str:
+    """Reject incomplete generic evidence before routing, persistence or a resumed decision."""
+    if req.get("inputIncomplete"):
+        return "The complete tool input is unavailable. This step was not run."
+    tool = req.get("tool")
+    if not isinstance(tool, str):
+        return "The tool name must be a string. This step was not run."
+    if not isinstance(req.get("input"), dict):
+        return "The tool input must be a JSON object. This step was not run."
+    if len(tool) > TOOL_NAME_LIMIT:
+        return "The tool name exceeds the limit of 200 characters. This step was not run."
+    if tool not in ("Bash", "PowerShell", *policy.FILE_TOOLS):
+        try:
+            if not fence.json_within_limit(req["input"], DECISION_INPUT_LIMIT):
+                return INPUT_LIMIT_MESSAGE
+        except (TypeError, ValueError, RecursionError):
+            return "The complete tool input cannot be represented as JSON. This step was not run."
+    return ""
+
+
+def decision_text(req: dict[str, Any]) -> str:
+    """Decision evidence, separate from the short display/refusal text. Never decode opaque task text."""
+    if req.get("tool") in ("Bash", "PowerShell", *policy.FILE_TOOLS):
+        return step_text(req)
+    return fence.json_text(req.get("input") or {})
+
+
 def said_no(no: dict[str, Any], classes: list[str] | tuple[str, ...] = ()) -> tuple[str, dict[str, Any]]:
     """The answer to a step the user already refused on a card: no at once, and no second card."""
     return "deny", {"message": REFUSED.format(what=grants.refusal_words(no)), "by": "your no",
@@ -575,6 +608,8 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
       ("card", {...})          the user's card
     A step whose card got no answer earlier in this run gets no second card: it would wait as long again.
     Under the lock."""
+    if error := request_limit_error(req):
+        return "deny", {"message": error, "by": "input limit"}
     what, more = _route(t, req)
     if what == "card" and t is not None:
         quiet = unanswered_of(str(req.get("thread") or ""), str(req.get("run") or "") or grants.run_now(t), step_text(req),
@@ -824,7 +859,7 @@ REQUEST_KEYS = ("id", "thread", "run", "tool", "input", "at", "proof_sha256", "c
 def request_fields(raw: dict[str, Any]) -> dict[str, Any]:
     """Keep the bridge envelope; the execution folder is context, never a new file permission."""
     req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
-    if req.get("tool") in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
+    if isinstance(req.get("tool"), str) and req["tool"] in policy.FILE_TOOLS and isinstance(req.get("input"), dict):
         key = policy.FILE_TOOLS[req["tool"]]
         req["input"] = {key: req["input"].get(key)}
     cwd = req.get("cwd")
@@ -901,11 +936,18 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
     """One question of the permission bridge: answer it by the policy and the board's rules, hand it to the
     orchestrator (the request then stands as "deciding": the caller starts steps.decide for it), or show the user
     its card. Returns what was done ("" when it is not a new request). Only the bridge's own fields are kept."""
-    req = request_fields(raw)
-    if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")) or not isinstance(req.get("input", {}), dict):
+    req = {k: raw[k] for k in REQUEST_KEYS if k in raw}
+    if not re.fullmatch(r"[0-9a-f]{6,64}", str(req.get("id") or "")):
         return ""
     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
         return ""                                    # over HTTP only the bridge that keeps the secret can ask
+    if error := request_limit_error(req):
+        if f is not None:
+            answer_file(req, False, error)             # an older file bridge still needs its bounded denial
+            f.unlink(missing_ok=True)
+            return "deny"
+        return ""                                    # no partial card or unbounded denied input is persisted
+    req = request_fields(raw)
     memo = look_ahead(req)
     with store.lock:
         if again := next((p for p in store.state["permissions"] if p["id"] == req["id"]), None):
@@ -966,6 +1008,8 @@ def peek(raw: dict[str, Any]) -> dict[str, Any]:
     on: it is booked as an allowed step, and the hook tells Claude Code "allow", so the auto-mode classifier does not
     second-guess what the board approved. Anything else (a no, a card, the orchestrator's look) is left to the normal
     path: nothing is booked, no card shown, and the hook goes on as before. Returns {"allow": bool, "why": str}."""
+    if request_limit_error(raw):
+        return {"allow": False}
     req = request_fields(raw)
     req.pop("proof_sha256", None)
     if req.get("tool") not in ("Bash", "PowerShell", *policy.FILE_TOOLS) or not isinstance(req.get("input", {}), dict):
