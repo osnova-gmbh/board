@@ -1,4 +1,5 @@
 """Subscription cloud routing and the real relay process against a deterministic CLI stand-in; no model is called."""
+import itertools
 import json
 import os
 import pathlib
@@ -79,16 +80,15 @@ class CloudIdentity(unittest.TestCase):
         self.assertEqual(usage.engine_of(t), "codex")
 
     def test_native_cloud_ignores_local_effort_even_in_legacy_plans(self):
-        for standalone in (False, True):
+        for standalone, session, effort in itertools.product((False, True), ("", SID), ("low", "high", "max", "ultra")):
             prefix = ["codex-exec"] if standalone else ["codex", "exec"]
-            for session in ("", SID):
-                with self.subTest(standalone=standalone, session=session):
-                    cfg = {"codex": prefix[0], "standalone": standalone, "model": "gpt-6.1-sol",
-                           "environment": "saved_one", "effort": "high", "session": session}
-                    target = ["resume", SID] if session else ["--model", cfg["model"], "--env", "saved_one"]
-                    self.assertEqual(relay.arguments(cfg), [*prefix, "--cloud", "--json", *target, "-"])
-                    facts = runs.launch_facts(["codex_cloud_runner.py", "run.json"], cfg)
-                    self.assertEqual(facts["effort"], usage.CLOUD_EFFORT)
+            with self.subTest(standalone=standalone, session=session, effort=effort):
+                cfg = {"codex": prefix[0], "standalone": standalone, "model": "gpt-6.1-sol",
+                       "environment": "saved_one", "effort": effort, "session": session}
+                target = ["resume", SID] if session else ["--model", cfg["model"], "--env", "saved_one"]
+                self.assertEqual(relay.arguments(cfg), [*prefix, "--cloud", "--json", *target, "-"])
+                facts = runs.launch_facts(["codex_cloud_runner.py", "run.json"], cfg)
+                self.assertEqual(facts["effort"], usage.CLOUD_EFFORT)
         t = self.thread(cloud=True, effort="low")
         self.assertEqual(usage.effort_of(t), usage.CLOUD_EFFORT)
         self.assertEqual(usage.effort_of({**t, "cloud": False}), "low")

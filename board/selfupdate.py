@@ -640,10 +640,8 @@ def loop() -> None:
 
 
 def run_once(force: bool = False) -> str:
-    settings = config.setting("self_update", {})
-    if force and isinstance(settings, dict) and settings.get("mode") == "off":
-        return "off"
-    if not enabled() and not force:
+    effective_mode = mode()
+    if effective_mode == "off" or (effective_mode != "auto" and not force):
         return "off"
     if not _lock.acquire(blocking=False):
         return str(_s["state"])
@@ -662,8 +660,9 @@ def run_once(force: bool = False) -> str:
 
 def view() -> dict[str, Any]:
     """GET /api/update: the commit the board runs, the folder's, and what the next update waits for."""
-    folder, on = _rev("HEAD"), enabled()
-    why = _s["why"] if on else "turned off"
-    return {"running": START[:7], "folder": folder[:7], "state": _s["state"] if on else "off", "why": why,
-            "target": str(_s.get("target") or "")[:7], "enabled": on,
+    folder, effective_mode = _rev("HEAD"), mode()
+    off = effective_mode == "off"
+    why = "turned off" if off else _s["why"]
+    return {"running": START[:7], "folder": folder[:7], "state": "off" if off else _s["state"], "why": why,
+            "target": str(_s.get("target") or "")[:7], "enabled": effective_mode == "auto",
             "saveProblem": store.save_problem()}     # state.json can't be saved: the page's header says so
