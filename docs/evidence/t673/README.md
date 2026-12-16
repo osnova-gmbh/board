@@ -154,3 +154,18 @@ restored, the detached worktree diff was verified empty, and that worktree was
 removed before this evidence commit. The ordinary merged baseline had passed
 75 tests and 79 subtests. The Windows replacement-test step also passed after
 the fixture's null-stdin control-channel fix.
+
+
+## Full-run isolation repair
+
+The merged local browser suite passed all 49 cases. The merged core run found
+one failure (3966 passed): an Antigravity test globally replaced subprocess.Popen,
+and an unrelated background summary crossed that patch and inflated its launch
+count. That failure is retained as a failed run, not hidden by a retry.
+The ACP scenarios now execute the actual runner process with a portable external
+provider executable, record its launches and protocol traffic on disk, and assert
+actual output/exit/cancellation behavior. CLI capability discovery also runs a
+real external executable. No shared subprocess implementation is replaced.
+The focused Antigravity and continuity-runner checks passed: 18 tests and 16
+subtests. Ruff and mypy passed. Other internally substituted Antigravity scenarios
+remain in the outstanding inventory; this is not a whole-module completion claim.
