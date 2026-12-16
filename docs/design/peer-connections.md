@@ -31,24 +31,32 @@ are not treated as verified source evidence.
 
 Board links below are pinned to the inspected full baseline. Upstream tagged
 links identify the source inspected, not a promise that future defaults agree.
-Mutable libp2p/Matrix sources require rechecking before implementation.
+Upstream branch snapshots below are pinned to inspected commits; recheck releases before implementation.
 
 | Evidence | Source and relevant text | Consequence |
 |---|---|---|
-| Listener | [app.py L59](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/app.py#L59): `Server(("127.0.0.1", port), web.H)` | Do not widen listener exposure. |
-| Local browser | [web.py L28-L35](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/web.py#L28-L35): `SameSite=Strict`, Host/Origin checks; [GET L529-L535](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/web.py#L529-L535): `no board cookie: reload the board page` | Ordinary GET/SSE is cookie-gated, apart from explicitly open agent reads. |
-| Current native path (missing from retained report) | [web.py L426-L464](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/web.py#L426-L464): `never falls back to cookies/relay`, `if caller != "":`; successful verification sets `self._authed ... = True` | There is already native authentication. Do not layer a transparent full-authority proxy over it. |
-| Native key scope | [mobile_auth.py](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/mobile_auth.py#L65): `Single explicit device in v1`; `HEADER = "X-Cogit-Auth"`, HMAC-SHA512, 120 s skew, 241 s replay retention, 4096 nonce limit; optional bearer token | Not the report's proposed HMAC-SHA256 device table. No per-thread device grants or credential expiry are established by this module. Replay ledger is process memory. |
-| Signed local assistant relay | [web.py L392-L407](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/web.py#L392-L407) calls `relay.verify(header, "POST", self.path, raw)`; [relay.py](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/relay.py#L10-L14) signs method/path/body/time/nonce | `X-Board-Relay` is not a GET/SSE credential. POST Host/Origin, agent-path and smaller-body gates still matter on the non-native path. |
-| Upload bounds | [web.py L184](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/web.py#L184), [L754-L764](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/web.py#L754-L764): `UPLOAD_MAX = 25 * 1024 * 1024`; native body framing cap is 26 MiB | Distinguish payload limit from HTTP framing cap. |
-| Local caller identity | [peers.py L1-L21](https://github.com/osnova-gmbh/board/blob/7e78ff51/board/peers.py#L1-L21) describes job/environment ancestry and known escapes | `""` means no recognized agent ancestry, not remote-user authentication or same-account isolation. Unknown (`None`) must fail closed for the new seam. |
+| Listener | [app.py L59](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/app.py#L59): `Server(("127.0.0.1", port), web.H)` | Do not widen listener exposure. |
+| Local browser | [web.py L28-L35](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/web.py#L28-L35): `SameSite=Strict`, Host/Origin checks; [GET L529-L535](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/web.py#L529-L535): `no board cookie: reload the board page` | Ordinary GET/SSE is cookie-gated, apart from explicitly open agent reads. |
+| Current native path (missing from retained report) | [web.py L426-L464](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/web.py#L426-L464): `never falls back to cookies/relay`, `if caller != "":`; successful verification sets `self._authed ... = True` | There is already native authentication. Do not layer a transparent full-authority proxy over it. |
+| Native key scope | [mobile_auth.py](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/mobile_auth.py#L65): `Single explicit device in v1`; `HEADER = "X-Cogit-Auth"`, HMAC-SHA512, 120 s skew, 241 s replay retention, 4096 nonce limit; optional bearer token | Not the report's proposed HMAC-SHA256 device table. No per-thread device grants or credential expiry are established by this module. Replay ledger is process memory. |
+| Signed local assistant relay | [web.py L392-L407](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/web.py#L392-L407) calls `relay.verify(header, "POST", self.path, raw)`; [relay.py](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/relay.py#L10-L14) signs method/path/body/time/nonce | `X-Board-Relay` is not a GET/SSE credential. POST Host/Origin, agent-path and smaller-body gates still matter on the non-native path. |
+| Upload bounds | [web.py L184](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/web.py#L184), [L754-L764](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/web.py#L754-L764): `UPLOAD_MAX = 25 * 1024 * 1024`; native body framing cap is 26 MiB | Distinguish payload limit from HTTP framing cap. |
+| Local caller identity | [peers.py L1-L21](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/peers.py#L1-L21) describes job/environment ancestry and known escapes | `""` means no recognized agent ancestry, not remote-user authentication or same-account isolation. Unknown (`None`) must fail closed for the new seam. |
 | iroh version/default | [1.7.0 manifest](https://github.com/n0-computer/iroh/blob/v1.7.0/iroh/Cargo.toml#L150), [TLS provider](https://github.com/n0-computer/iroh/blob/v1.7.0/iroh-relay/src/tls.rs#L237-L254) puts X25519MLKEM768 first under default `tls-ring-ml-kem` | Verified shipping tagged source; preference permits fallback. Not full PQ authentication. |
 | Enforcement/API | [Builder::crypto_provider](https://github.com/n0-computer/iroh/blob/v1.7.0/iroh/src/endpoint.rs#L786-L832), [Connection exporter](https://github.com/n0-computer/iroh/blob/v1.7.0/iroh/src/endpoint/connection.rs#L1110-L1128) | Restrict groups explicitly for fail-closed hybrid KEX. Exporter is connection binding, not independent identity proof. |
 | Discovery defaults | [presets.rs](https://github.com/n0-computer/iroh/blob/v1.7.0/iroh/src/endpoint/presets.rs#L25-L115): Empty requires manual crypto configuration; N0 adds Pkarr publisher/resolver | Empty alone cannot bind. Explicitly configure provider, relay and addressing; audit all egress. |
 | Private relay hooks | [server.rs](https://github.com/n0-computer/iroh/blob/v1.7.0/iroh-relay/src/server.rs#L237-L398): `ClientRequest::auth_token`, `AccessControl::on_connect`, `AllowAll`; [endpoint token test](https://github.com/n0-computer/iroh/blob/v1.7.0/iroh/src/endpoint.rs#L4280-L4355) exercises `with_auth_token` | Library hooks exist. Do not assume the stock executable's configuration exposes every library hook. Admission is not per-Board authorization. |
 | FFI version | [iroh-ffi v1.2.0 manifest](https://github.com/n0-computer/iroh-ffi/blob/v1.2.0/Cargo.toml#L35-L46): `iroh = { version = "1.0.0" }`, UniFFI 0.31.1 | Cargo semver requirement is not an exact 1.0.0 pin. This does not prove packaged Android ABI availability or the resolved dependency version. |
-| libp2p | [QUIC specification](https://github.com/libp2p/specs/blob/master/quic/README.md#L46-L52), [TLS identity spec](https://github.com/libp2p/specs/blob/master/tls/tls.md#L41-L70), [Rust TLS source](https://github.com/libp2p/rust-libp2p/blob/master/transports/tls/src/lib.rs#L40-L60), [QUIC configuration](https://github.com/libp2p/rust-libp2p/blob/master/transports/quic/src/config.rs#L109-L130) | QUIC uses TLS identity certificates, not Noise. Current Rust source supports hybrid-only configuration; this is not verification of a released cross-language default or Go release. |
-| Matrix | [federation](https://github.com/matrix-org/matrix-spec/blob/main/content/server-server-api.md#L1-L35), [request authentication](https://github.com/matrix-org/matrix-spec/blob/main/content/server-server-api.md#L270-L350), [E2EE](https://github.com/matrix-org/matrix-spec/blob/main/content/client-server-api/modules/end_to_end_encryption.md#L180-L223) | Homeservers exchange signed events/transactions; clients distribute room keys and sync separately. Classical device signing/Curve25519 is not PQ authentication. |
+| libp2p | [QUIC specification](https://github.com/libp2p/specs/blob/d017f46a3a526d13a6f15fcec023176b77bb0ee8/quic/README.md#L46-L52), [TLS identity spec](https://github.com/libp2p/specs/blob/d017f46a3a526d13a6f15fcec023176b77bb0ee8/tls/tls.md#L41-L70), [Rust TLS source](https://github.com/libp2p/rust-libp2p/blob/7105dc9163976f9e748880f6b31a1c8e0bd3fa95/transports/tls/src/lib.rs#L40-L60), [QUIC configuration](https://github.com/libp2p/rust-libp2p/blob/7105dc9163976f9e748880f6b31a1c8e0bd3fa95/transports/quic/src/config.rs#L109-L130) | QUIC uses TLS identity certificates, not Noise. Current Rust source supports hybrid-only configuration; this is not verification of a released cross-language default or Go release. |
+| Matrix | [federation](https://github.com/matrix-org/matrix-spec/blob/a083d4eb7dc245f7eab5517326971be1b27a227d/content/server-server-api.md#L1-L35), [request authentication](https://github.com/matrix-org/matrix-spec/blob/a083d4eb7dc245f7eab5517326971be1b27a227d/content/server-server-api.md#L270-L350), [E2EE](https://github.com/matrix-org/matrix-spec/blob/a083d4eb7dc245f7eab5517326971be1b27a227d/content/client-server-api/modules/end_to_end_encryption.md#L180-L223) | Homeservers exchange signed events/transactions; clients distribute room keys and sync separately. Classical device signing/Curve25519 is not PQ authentication. |
+
+The GitHub latest-release records checked on the evidence date are
+[iroh v1.7.0](https://github.com/n0-computer/iroh/releases/tag/v1.7.0),
+[rust-libp2p v0.57.1](https://github.com/libp2p/rust-libp2p/releases/tag/v0.57.1)
+and [Matrix spec v1.19](https://github.com/matrix-org/matrix-spec/releases/tag/v1.19).
+Crucially, the inspected Rust libp2p branch API `require_post_quantum` is absent
+from [v0.57.1 QUIC config](https://github.com/libp2p/rust-libp2p/blob/v0.57.1/transports/quic/src/config.rs).
+Do not present that branch feature as a shipped release guarantee.
 
 No numerical handshake benchmark, 90% direct-connect claim, relay price,
 Matrix implementation market share, future PQ identity roadmap, or claimed Go,
@@ -67,6 +75,9 @@ check the pinned QUIC/rustls TLS 1.3 exporter behavior and test both directions.
 | Matrix homeservers | Durable event storage and client synchronization are useful for offline delivery | Different application/event model, server operation, metadata and key-distribution complexity. Potential mailbox alternative, not a transparent SSE tunnel. |
 | Existing tunnel / manual connection | Useful comparison baseline | Does not itself add device rights, PQ identity or durable offline delivery. Android coexistence must be tested rather than assumed. |
 
+Matrix [sync API schema](https://github.com/matrix-org/matrix-spec/blob/v1.19/data/api/client-server/sync.yaml#L19-L80)
+and [Megolm key distribution](https://github.com/matrix-org/matrix-spec/blob/a083d4eb7dc245f7eab5517326971be1b27a227d/content/client-server-api/modules/end_to_end_encryption.md#L1975-L1986)
+supply the concrete protocol references for the following comparison.
 Matrix federation replicates signed room events between participating homeservers
 over server-to-server HTTPS; it is not direct phone-to-laptop pairing. Olm
 pairwise device sessions use identity/one-time keys; encrypted to-device messages
@@ -105,11 +116,33 @@ No peer-supplied host, arbitrary URL or loopback port is accepted.
 | Operation | Exact proposed request shape | Required grant and loopback mapping |
 |---|---|---|
 | State | `{op:"state", request_id}` | `state.read`; projected state for permitted thread IDs, never raw global `/api/state` |
-| Thread | `{op:"thread", request_id, thread}` | `thread.read` and explicit thread membership; map to existing thread read after reauthorization |
+| Thread | `{op:"thread", request_id, thread}` | `thread.read` and explicit thread membership; map to `/api/messages?thread=<id>` semantics after reauthorization |
 | Events | `{op:"events", request_id, cursor}` | `events.read` plus thread membership; filtered equivalent of `/api/events`, including removal of global metadata |
 | Attachment read | `{op:"attachment", request_id, thread, attachment_id}` | `attachments.read`; resolve server-side thread ownership, never arbitrary `/uploads/*` traversal |
 | Upload | `{op:"upload", request_id, thread, name, size, sha256}` then bytes | `attachments.write`; explicit thread, 25 MiB maximum payload, safe basename, no overwrite or executable interpretation |
 | Send | `{op:"send", request_id, thread, text}` | Optional separately approved `messages.send`; ordinary message only, never implicit owner go-ahead, stop order or approval |
+
+The retained report's `/api/thread` name is not the inspected Board route:
+[web.py L711-L718](https://github.com/osnova-gmbh/board/blob/7e78ff51d7c501eb60ecf8d1d124c8f154502a04/board/web.py#L711-L718)
+serves `/api/messages?thread=...`; `/api/history?thread=...` paginates history.
+Current SSE publishes whole-page state then deltas, so filtering must occur
+before serialization, not after sending a full initial snapshot.
+
+Proposed response envelopes: `{v:1, request_id, ok:true, result}` or
+`{v:1, request_id, ok:false, error:{code}}`; error codes are `unauthenticated`,
+`forbidden`, `invalid`, `quota`, `offline`, `resync_required`, `conflict`.
+No existence details in unauthorized errors. State result is
+`{threads:[{id,title,status}], cursor}`; thread result is
+`{thread, messages:[{id,role,text,time}], cursor}`. Event frames are
+`{cursor,thread,type,payload}` with allowlisted message/status/attachment fields,
+never raw internal state. Upload result is `{attachment_id,thread,size,sha256}`;
+send result is `{receipt_id,state:"accepted"}` rather than a delivery claim.
+Read operations use GET and explicitly allowlisted query fields on the loopback
+adapter; upload/send use POST. File bodies are binary and control/send bodies
+are JSON. A 4-byte unsigned big-endian length prefixes each control frame.
+Request IDs are UUIDs; write deduplication is keyed by Board/device/generation/ID
+and body digest for 24 hours, with conflicting reuse rejected. This retention
+must be reconciled with any approved offline retry duration before implementation.
 
 No initial grant permits thread creation, policy/settings changes, credentials,
 permission/card answers, accept-as-done, dispatch, repository approvals, engine
@@ -155,7 +188,7 @@ operations and ungranted query fields are refused. No endpoint is added here.
 
 Security properties are separate: QUIC/TLS encrypts traffic; hybrid
 X25519MLKEM768 establishes transport keys; current endpoint signature identity
-is classical; scanned secret plus confirmation authenticates pairing; device
+is classical ([Ed25519 key source](https://github.com/n0-computer/iroh/blob/v1.7.0/iroh-base/src/key.rs#L15)); scanned secret plus confirmation authenticates pairing; device
 proof binds that relationship to a connection; Board grants authorize actions.
 A recorded secret, compromised device, malicious QR replacement or future break
 of classical signatures has different consequences. Hybrid KEX improves
@@ -265,11 +298,15 @@ lifetime. QUIC migration capability does not prove this embedding survives them.
 On reconnect perform fresh binding and grant checks, then resync cursors. Test
 sleep/wake and force-stop separately. Android Doze/background limits can suspend
 network access; a foreground service has user-visible and platform-policy costs
-and is not equivalent to reliable silent push. Required platform evidence is
+and is not equivalent to reliable silent push. Source-verified constraints are [PowerManager idle-mode documentation](https://github.com/aosp-mirror/platform_frameworks_base/blob/1cdfff555f4a21f71ccc978290e2e212e2f8b168/core/java/android/os/PowerManager.java#L2299-L2328)
+and [Service foreground notification/background restrictions](https://github.com/aosp-mirror/platform_frameworks_base/blob/1cdfff555f4a21f71ccc978290e2e212e2f8b168/core/java/android/app/Service.java#L690-L751).
+Additional platform references are
 [Android Doze guidance](https://developer.android.com/training/monitoring-device-state/doze-standby),
 [foreground service guidance](https://developer.android.com/develop/background-work/services/fgs),
 and [16 KiB page guidance](https://developer.android.com/guide/practices/page-sizes).
-These pages and exact SDK/NDK/ABI behavior must be reverified in the build gate;
+The developer.android.com pages could not be retrieved here (network proxy
+returned 403); they are explicitly unverified reading prerequisites rather than
+validated evidence. Exact SDK/NDK/ABI behavior must be verified in the build gate;
 no Android API-level support range, prebuilt Maven support or VPN coexistence is
 certified here. The proposed core does not request VpnService; Surfshark/5G
 coexistence still needs an authorized physical trial.
@@ -334,3 +371,16 @@ Implementation sequence, each separately authorized:
 
 This RFC changes documentation only. Existing application code, prompts, local
 listener exposure and worker/agent permissions remain unchanged.
+
+## Documentation validation record
+
+All cited GitHub source URLs were retrieved and line ranges checked against the
+inspected sources; the relative remote-boards link resolves in this worktree.
+The three Android developer-site references remain explicitly unverified due
+to network restrictions; AOSP source supports the general lifecycle claims.
+Local `node --check static/board.js`, encoding check and the strict telemetry
+review test passed (9 tests). Required ruff, mypy, pytest (including browser)
+and npm lint were attempted but unavailable because their executables were not
+installed in this environment. No packages or browsers were installed under
+this task's explicit no-install constraint. PR CI supplies independent repository
+checks; none of those checks constitutes the future operational trials above.
