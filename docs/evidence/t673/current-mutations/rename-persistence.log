@@ -1,0 +1,26 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______ Rename.test_user_normalizes_title_and_persists_only_title_change _______
+
+self = <test_thread_rename.Rename testMethod=test_user_normalizes_title_and_persists_only_title_change>
+
+    def test_user_normalizes_title_and_persists_only_title_change(self):
+        before = self.snapshot()["threads"]["T5"]
+        self.rename("  messaging   task 1:\n send ")
+        after = self.snapshot()["threads"]["T5"]
+>       self.assertEqual(after, {**before, "title": "messaging task 1: send"})
+E       AssertionError: {'cwd[123 chars]': 'idle', 'status': 'need', 'title': 'the work'} != {'cwd[123 chars]': 'idle', 'status': 'need', 'title': 'messaging task 1: send'}
+E         {'cwd': '/tmp/board-http-z3kwo6b0',
+E          'driver': 'board',
+E          'goal': 'g',
+E          'hold': {'by': 'user', 'why': 'test hold'},
+E          'id': 'T5',
+E          'run': 'idle',
+E          'status': 'need',
+E       -  'title': 'the work'}
+E       +  'title': 'messaging task 1: send'}
+
+tests/test_thread_rename.py:15: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_thread_rename.py::Rename::test_user_normalizes_title_and_persists_only_title_change
+1 failed in 6.07s

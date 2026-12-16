@@ -160,22 +160,47 @@ class Lifecycle(BoardCase):
         self.request("/api/stop-all", {}, origin=False, expected=403)
         self.request("/api/stop-all", {}, headers={"Origin": "https://evil.invalid"}, expected=403)
 
-    def test_sensitive_actions(self):
-        restarted = threading.Event()
-        with patch.object(self.web.runs, "restart_board", restarted.set):
-            for action, body in [("stop-all", {}), ("restart", {}), ("revoke", {"thread": "T", "tool": "Read"}),
-                                 ("clear", {"thread": "T"}), ("policy", {"preset": "strict"})]:
-                with self.subTest(action=action):
-                    self.api(action, body, auth=False, expected=403)
-                    if action == "policy":
-                        self.assertIn("fixed", self.api(action, body, expected=409)["error"])
-                        policy = self.data / "policy.json"
-                        policy.write_text(json.dumps(body), encoding="utf-8")
-                        with patch.dict(os.environ, BOARD_POLICY=str(policy)):
-                            self.assertEqual(self.api(action, body)["policy"]["preset"], "strict")
-                    else:
-                        self.assertTrue(self.api(action, body)["ok"])
-            self.assertTrue(restarted.wait(3))
+    def test_sensitive_actions_require_page_authority_and_persist_their_real_effects(self):
+        from board.db import SqliteBoardStore
+
+        self.store.state['threads']['T']['allowed'] = ['Read']
+        self.store.save_and_push()
+        repository = SqliteBoardStore(self.data / 'board.db')
+        before = repository.read_state()
+        actions = [('stop-all', {}), ('restart', {}), ('revoke', {'thread': 'T', 'tool': 'Read'}),
+                   ('clear', {'thread': 'T'}), ('policy', {'preset': 'strict'})]
+        for action, body in actions:
+            with self.subTest(action=action):
+                self.api(action, body, auth=False, expected=403)
+                self.assertEqual(repository.read_state(), before)
+        self.assertTrue(self.api('stop-all', {})['ok'])
+        self.assertTrue(self.api('revoke', {'thread': 'T', 'tool': 'Read'})['ok'])
+        self.assertEqual(repository.read_state()['threads']['T']['allowed'], [])
+        self.assertTrue(self.api('clear', {'thread': 'T'})['ok'])
+        saved = repository.read_state()
+        self.assertEqual(saved['messages'], [])
+        self.assertEqual(saved['threads']['T']['ccid'], '')
+        self.assertEqual(saved['threads']['T']['oldCcids'], ['old'])
+        archives = list((self.data / 'archive').glob('T-*.json'))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(json.loads(archives[0].read_text(encoding='utf-8'))['messages'], self.history)
+        self.assertIn('fixed', self.api('policy', {'preset': 'strict'}, expected=409)['error'])
+        policy = self.data / 'policy.json'
+        policy.write_text(json.dumps({'preset': 'strict'}), encoding='utf-8')
+        with patch.dict(os.environ, BOARD_POLICY=str(policy)):
+            self.assertEqual(self.api('policy', {'preset': 'strict'})['policy']['preset'], 'strict')
+        self.assertEqual(json.loads(policy.read_text(encoding='utf-8'))['preset'], 'strict')
+
+    def test_update_refuses_a_run_whose_process_identity_cannot_be_recovered(self):
+        thread = self.store.state['threads']['T']
+        thread.update(run='running', runId='lost-process')
+        thread.pop('pid', None)
+        self.store.save_and_push()
+        refusal = self.api('update-now', {}, expected=409)
+        self.assertIn('T run without a process id', refusal['error'])
+        self.assertEqual(self.api('state')['threads']['T']['run'], 'running')
+        from board import quiet
+        self.assertFalse(quiet.RESTARTING.is_set())
 
     def test_events(self):
         self.request("/api/events", auth=False, expected=401)

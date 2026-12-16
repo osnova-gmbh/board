@@ -154,7 +154,7 @@ def capture(page, screenshots, filename, view):
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 
 
-def check_waiting_tabs(page, screenshots):
+def check_waiting_tabs(page, screenshots, data):
     # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
     state = page.request.get("/api/state").json()
     expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
@@ -192,27 +192,29 @@ def check_waiting_tabs(page, screenshots):
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
     page.locator('[data-f="need"]').click()
-    sent = []
-
-    def resume_boundary(route):
-        # Observe the real UI command; release through HTTP while replacing only agent launch.
-        body = route.request.post_data_json
-        sent.append(body)
-        response = page.request.post("/api/threads/release", headers={"Origin": route.request.headers["origin"]},
-                                     data={"thread": body["thread"]})
-        assert response.ok
-        route.fulfill(json={"ok": True})
-
-    page.route("**/api/send", resume_boundary)
-    try:
+    with page.expect_response(lambda response: response.url.endswith("/api/send") and response.request.method == "POST") as sent:
         resume.click()
-        expect(resume).to_be_hidden()
-        assert sent == [{"thread": "T512", "text": "The hold is lifted: continue where you stopped."}]
-        state = page.request.get("/api/state").json()
-        assert "hold" not in state["threads"]["T512"]
-        assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
-    finally:
-        page.unroute("**/api/send", resume_boundary)
+    response = sent.value
+    assert response.ok, response.text()
+    assert response.request.post_data_json == {"thread": "T512", "text": "The hold is lifted: continue where you stopped."}
+    admitted = response.json()["id"]
+    expect(resume).to_be_hidden()
+    state = page.request.get("/api/state").json()
+    assert "hold" not in state["threads"]["T512"]
+    assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
+    # Wait for the real provider executable and background store writer, without
+    # saving on the test's behalf or intercepting the production request.
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        saved = SqliteBoardStore(data / "board.db").read_state()
+        calls = data / "provider/calls.jsonl"
+        runs = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
+        if (saved["threads"]["T512"].get("runId") and any(m["id"] == admitted for m in saved["messages"])
+                and any(call["kind"] == "run" and "The hold is lifted" in call["text"] for call in runs)):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("resume did not launch a provider process and persist its actual HTTP admission")
     page.locator('[data-f="need"]').click()
 
 
@@ -444,6 +446,9 @@ def test_board(tmp_path):
     state = json.loads(path.read_text(encoding="utf-8"))
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
     threads = state["threads"]
+    work = tmp_path / "work"
+    work.mkdir()
+    threads["T512"].update(cwd=str(work), engine="claude", kind="probe", probeDone=True)
     threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
     threads["T513"]["hold"] = {"by": "orchestrator", "why": "keep this cloud thread held", "stop": True}
     threads["T514"]["waitFor"] = {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": "2099-01-01T00:00:00Z"}],
@@ -454,7 +459,11 @@ def test_board(tmp_path):
     path.write_text(json.dumps(state), encoding="utf-8")
     errors, timings, samples = [], [], []
     record = os.getenv("BOARD_RECORD_UAT") == "1"
-    with server(tmp_path) as (url, log), sync_playwright() as pw:
+    from continuity.stand_in import make_claude
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
+    with server(tmp_path, claude=make_claude(tmp_path / "bin"),
+                overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, log), sync_playwright() as pw:
         env = os.environ.copy()
         if sys.platform == "linux":
             env.setdefault("FONTCONFIG_FILE", str(Path(__file__).with_name("fonts.conf")))
@@ -509,7 +518,7 @@ def test_board(tmp_path):
                     check_accept_layout(page)
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
-                    check_waiting_tabs(page, screenshots)
+                    check_waiting_tabs(page, screenshots, tmp_path)
                     check_grouping(page, screenshots)
                     check_threads(page, zombie, screenshots)
                     check_controls(page, screenshots)
@@ -846,7 +855,7 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
                                           record_video_dir=OUT / "projection-videos")
                 page = ctx.new_page()
-                page.goto("/")
+                page.goto("/", wait_until="domcontentloaded")
                 response = page.request.get("/api/state")
                 assert response.status == 200
                 state = response.json()
@@ -2118,6 +2127,113 @@ def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_p
 
 
 
+# Performance and timeout behavior stays in this browser module. The helper uses
+# production HTTP/store/processes, doubling only the external paid provider CLI.
+sys.path.insert(0, str(ROOT / "tests"))
+from test_relay_live import RelayBoard
+from test_server_restart_http import FullBoard
+from process_security import suspended_process
+
+
+class SendTimeout(RelayBoard):
+    def test_unresponsive_board_preserves_input_and_replays_once_after_recovery(self):
+        initial = 'Keep the actual run busy. FAKE-SLOW 120'
+        code, output = self.call('send', 'T5', initial)
+        self.assertEqual(code, 0, output)
+        self.addCleanup(self.request, '/api/threads/hold', {'thread': 'T5', 'why': 'test cleanup', 'stop': True})
+        text = 'Retain this follow-up through an actual HTTP timeout'
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                expect(page.locator('#msg')).to_be_enabled()
+                # Verify the real interpreter PID is this fixture's process (a
+                # Windows venv launcher may itself have a different PID).
+                self.assertTrue(self.evaluate('from board import peers; '
+                                             'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                             self.proc.pid, self.server_pid))
+                page.locator('#msg').fill(text)
+                with suspended_process(self.server_pid):
+                    with page.expect_request('**/api/send') as sent:
+                        page.locator('#msg').press('Enter')
+                    body = sent.value.post_data_json
+                    request_id = body['request_id']
+                    page.wait_for_function("""() => {
+                        const out = JSON.parse(localStorage.getItem('board.outbox') || '[]');
+                        return out.length === 1;
+                    }""", timeout=25000)
+                    outbox = page.evaluate("JSON.parse(localStorage.getItem('board.outbox'))")
+                    self.assertEqual((outbox[0]['text'], outbox[0]['request_id']), (text, request_id))
+                    expect(page.locator('#msg')).to_be_enabled()
+                    expect(page.locator('#orb')).to_be_enabled()
+                    OUT.mkdir(parents=True, exist_ok=True)
+                    capture(page, [], 'send-timeout-970.png', 'Actual send timeout')
+                page.reload(wait_until='domcontentloaded')
+                page.wait_for_function("JSON.parse(localStorage.getItem('board.outbox') || '[]').length === 0",
+                                       timeout=25000)
+                saved = self.snapshot()
+                followups = [m for m in saved['messages'] if m.get('text') == text]
+                self.assertEqual(len(followups), 1)
+                _, raw = self.request('/api/send', body, bearer=True)
+                self.assertEqual(json.loads(raw)['id'], followups[0]['id'])
+                self.assertEqual(len([m for m in self.snapshot()['messages'] if m.get('text') == text]), 1)
+                self.assertEqual(len([m for m in saved['messages'] if m.get('text') == initial]), 1)
+            finally:
+                browser.close()
+
+
+    def test_real_hung_upload_clears_busy_attachment_and_keeps_composer_usable(self):
+        code, output = self.call('send', 'T5', 'Actual busy run FAKE-SLOW 180')
+        self.assertEqual(code, 0, output)
+        self.addCleanup(self.request, '/api/threads/hold', {'thread': 'T5', 'why': 'test cleanup', 'stop': True})
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 390, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                page.locator('[data-f="working"]').click()
+                page.evaluate('document.fonts.ready')
+                transfer = page.evaluate_handle("""() => {
+                    const data = new DataTransfer();
+                    data.items.add(new File(['actual attachment bytes'], 'timeout.txt', {type:'text/plain'}));
+                    return data;
+                }""")
+                with suspended_process(self.server_pid):
+                    with page.expect_request('**/api/upload?**'):
+                        page.dispatch_event('.panel', 'drop', {'dataTransfer': transfer})
+                        expect(page.locator('#att-tray .busy')).to_have_count(1)
+                    with page.expect_request('**/api/pin'):
+                        page.locator('[data-pin="T5"]').click()
+                    expect(page.locator('#p-sub')).to_contain_text("didn't answer within 15 s", timeout=25000)
+                    expect(page.locator('#p-sub')).to_contain_text('look at the thread')
+                    # Wait for the shipped minute-long upload timeout, without
+                    # substituting fetch, AbortController, timers or handlers.
+                    expect(page.locator('#att-tray')).to_be_hidden(timeout=65000)
+                    expect(page.locator('#p-sub')).to_contain_text('attach it again')
+                    expect(page.locator('#msg')).to_be_enabled()
+                    expect(page.locator('#orb')).to_be_enabled()
+                    OUT.mkdir(parents=True, exist_ok=True)
+                    page.locator('#p-sub').scroll_into_view_if_needed()
+                    capture(page, [], 'upload-timeout-390.png', 'Actual upload timeout')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                with page.expect_response('**/api/upload?**') as response:
+                    page.dispatch_event('.panel', 'drop', {'dataTransfer': transfer})
+                self.assertEqual(response.value.status, 200)
+                uploaded = response.value.json()
+                expect(page.locator('#att-tray .att-chip:not(.busy)')).to_have_count(1)
+                self.assertEqual(Path(uploaded['path']).read_bytes(), b'actual attachment bytes')
+                expect(page.locator('#msg')).to_be_enabled()
+            finally:
+                browser.close()
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 def test_screens_table_order_actions_and_errors(tmp_path, width):
     threads = {"ORCH": dict(id="ORCH", title="Orchestrator", kind="orch", status="need", driver="board", run="idle")}
@@ -2193,3 +2309,39 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
         expect(rows).to_have_count(3)
         assert set(order()) == {"ORCH", "T4", "T5"}
         browser.close()
+
+
+class RestartMenu(FullBoard):
+    def test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft(self):
+        previous = self.until(self.server_pid, lambda pid: isinstance(pid, int))
+        draft = 'Keep this unsent draft through the actual menu restart'
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                page.locator('#msg').fill(draft)
+                page.locator('#menu-btn').click()
+                with page.expect_navigation(wait_until='domcontentloaded', timeout=40000):
+                    page.locator('[data-menu="restart"]').click()
+                    replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
+                    self.assertTrue(self.evaluate('from board import peers; '
+                                                 'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                                 self.proc.pid, replacement))
+                    with suspended_process(replacement):
+                        failed = page.wait_for_event('requestfailed',
+                                                     predicate=lambda request: request.url.endswith('/api/state'),
+                                                     timeout=12000)
+                        self.assertIn('ABORTED', failed.failure.upper())
+                expect(page).to_have_url(self.origin + '/#T5')
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                expect(page.locator('#msg')).to_have_value(draft)
+                expect(page.locator('#msg')).to_be_enabled()
+                self.assertEqual(self.request('/api/state')[0]['Content-Type'], 'application/json')
+                self.assertFalse(self.snapshot()['messages'])
+            finally:
+                browser.close()

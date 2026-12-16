@@ -1,0 +1,278 @@
+"""Permission policy, proof delivery and on-the-spot decisions through real HTTP and subprocesses."""
+import hashlib
+import json
+import secrets
+import time
+
+from fixtures.continuity.stand_in import FAKE, make_python_cli
+from http_board import HTTPBoard
+
+MERGE = 'gh pr merge 12 --merge'
+PROD = 'az containerapp update -n invoice-processor -g rg --image registry.example/app:2'
+OPENAI = 'curl -X POST https://api.openai.com/v1/responses -d @req.json'
+ALLOW = 'STEP: allow\nREASON: the task asks for this local project step and its checks passed'
+
+
+class PermissionBoard(HTTPBoard):
+    preset = 'hands-off'
+
+    def prepare_environment(self, env):
+        policy = self.data / 'case-policy.json'
+        policy.write_text(json.dumps({'preset': self.preset, 'production_names': ['invoice processor']}), encoding='utf-8')
+        (self.data / 'settings.json').write_text(json.dumps({'agents': 'claude', 'continuity': {}}), encoding='utf-8')
+        self.prompts = self.data / 'model-prompts.jsonl'
+        self.reply_file = self.data / 'model-reply.txt'
+        self.hold_file = self.data / 'hold-model'
+        self.reply_file.write_text(ALLOW, encoding='utf-8')
+        script = self.data / 'model.py'
+        script.write_text(f'''import json,os,pathlib,runpy,sys,time
+if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format')+1]=='json':
+    prompt=sys.stdin.read()
+    folder=pathlib.Path({str(self.prompts)!r}); folder.mkdir(exist_ok=True)
+    record=folder/(str(time.time_ns())+'-'+str(os.getpid())+'.json')
+    temporary=record.with_suffix('.tmp')
+    temporary.write_text(json.dumps({{'text':prompt,'argv':sys.argv[1:],'pid':os.getpid()}}),encoding='utf-8')
+    temporary.replace(record)
+    deadline=time.monotonic()+60
+    while pathlib.Path({str(self.hold_file)!r}).exists():
+        if time.monotonic()>deadline:raise RuntimeError('external model reply was not released')
+        time.sleep(0.05)
+    reply=pathlib.Path({str(self.reply_file)!r}).read_text(encoding='utf-8')
+    if reply=='CRASH':raise RuntimeError('external provider unavailable')
+    print(json.dumps({{'result':reply,'is_error':False,'total_cost_usd':0.001}}),flush=True)
+else:
+    runpy.run_path({str(FAKE)!r},run_name='__main__')
+''', encoding='utf-8')
+        env.update(BOARD_POLICY=str(policy), BOARD_CLAUDE=make_python_cli(self.data / 'bin', script, name='claude'),
+                   BOARD_SELF_UPDATE='0', BOARD_CLEANUP='0')
+
+    def prepare_seed(self, seed):
+        self.repo = self.data / 'repo'
+        self.repo.mkdir()
+        self.git(self.repo, 'init', '-b', 'main')
+        (self.repo / 'README.md').write_text('real permission test repository', encoding='utf-8')
+        (self.repo / '.env').write_text('EXAMPLE=1', encoding='utf-8')
+        self.git(self.repo, 'add', 'README.md')
+        self.git(self.repo, 'commit', '-m', 'initial')
+        thread = seed['threads']['T5']
+        thread.update(cwd=str(self.repo), engine='claude', goal='make the parser work', runId='r1', status='working')
+        if self._testMethodName == 'test_forged_orchestrator_grant_cannot_open_production':
+            thread['goAheads'] = {'orch': {'classes': ['production'], 'run': 'r1'}}
+        if self._testMethodName == 'test_secret_cards_and_always_allow_do_not_grant_user_steps':
+            thread['allowed'] = ['Bash']
+
+    def setUp(self):
+        super().setUp()
+        self.agent = self.caller('T5')
+        self.run_id = 'r1'
+        self.requests = {}
+        self.proofs = {}
+
+    def until(self, read, condition):
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            value = read()
+            if condition(value):
+                return value
+            time.sleep(0.05)
+        self.fail(f'permission flow did not settle: {value}')
+
+    def model_calls(self):
+        return [json.loads(path.read_text(encoding='utf-8')) for path in sorted(self.prompts.glob('*.json'))]
+
+    def reply(self, text):
+        self.reply_file.write_text(text, encoding='utf-8')
+
+    def ask(self, command, *, rid=None):
+        rid = rid or f'{len(self.requests) + 1:012x}'
+        if rid not in self.requests:
+            self.proofs[rid] = secrets.token_hex(16)
+            self.requests[rid] = {'id': rid, 'thread': 'T5', 'run': self.run_id, 'tool': 'Bash',
+                                  'input': {'command': command}, 'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+                                  'proof_sha256': hashlib.sha256(self.proofs[rid].encode()).hexdigest()}
+        self.post_as(self.agent, '/api/perm/ask', self.requests[rid], descendant=True)
+        return rid
+
+    def card(self, rid):
+        cards = [card for card in self.snapshot()['permissions'] if card['id'] == rid]
+        self.assertEqual(len(cards), 1, f'durable request {rid} is missing or duplicated')
+        return cards[0]
+
+    def settled(self, rid, state):
+        return self.until(lambda: self.card(rid), lambda card: card['state'] == state)
+
+    def answer(self, rid):
+        return json.loads(self.request(f'/api/perm/answer?id={rid}&proof={self.proofs[rid]}', auth=False)[1])
+
+    def allowed_merge(self):
+        rid = self.ask(MERGE)
+        self.settled(rid, 'allowed')
+        self.assertTrue(self.answer(rid)['allow'])
+        return rid
+
+
+class HandsOff(PermissionBoard):
+    def test_step_decision_records_real_prompt_and_reuses_only_its_grant(self):
+        self.hold_file.touch()
+        rid = self.ask(MERGE)
+        calls = self.until(self.model_calls, bool)
+        self.assertEqual(self.card(rid)['state'], 'deciding')
+        self.assertEqual(self.snapshot()['threads']['T5']['status'], 'working')
+        self.assertFalse(self.answer(rid)['answered'])
+        self.hold_file.unlink()
+        card = self.settled(rid, 'allowed')
+        self.assertEqual((card['auto'], card['by']), (True, 'orchestrator'))
+        self.assertEqual(card['policy']['classes'], ['merge-pr'])
+        for part in ('deciding ONE step', MERGE, 'merge-pr', 'make the parser work', 'STEP: allow | deny | user'):
+            self.assertIn(part, calls[0]['text'])
+        second = self.ask(MERGE)
+        self.assertEqual(self.settled(second, 'allowed')['by'], 'policy')
+        self.assertTrue(self.answer(second)['allow'])
+        self.assertEqual(len(self.model_calls()), 1)
+        entry = next(entry for entry in self.decisions() if entry.get('decision') == 'step')
+        self.assertEqual((entry['verdict'], entry['classes']), ('allow', ['merge-pr']))
+        self.assertFalse((self.data / 'decisions' / (second + '.json')).exists())
+
+    def test_production_is_user_card_and_orchestrator_cannot_answer_it(self):
+        rid = self.ask(PROD)
+        card = self.settled(rid, 'waiting')
+        self.assertEqual(card['policy']['classes'], ['production'])
+        self.assertIn('only you decide this', card['policy']['why'])
+        self.assertEqual(self.snapshot()['threads']['T5']['status'], 'need')
+        self.post_as(self.caller('ORCH'), '/api/cards/answer', {'thread': 'T5', 'id': rid, 'allow': True}, expected=403)
+        self.assertFalse(self.answer(rid)['answered'])
+
+    def test_forged_orchestrator_grant_cannot_open_production(self):
+        rid = self.ask(PROD)
+        self.settled(rid, 'waiting')
+        self.assertFalse(self.answer(rid)['answered'])
+
+    def test_user_production_yes_is_scoped_to_current_run(self):
+        self.request('/api/send', {'thread': 'T5', 'text': 'Deploy the new image to the invoice processor in production.', 'via': 'typed'}, bearer=True)
+        for command in (PROD, "ssh deploy@prod-box 'docker compose pull && docker compose up -d'",
+                        "ssh deploy@prod-box 'docker compose logs --tail 50; rm -f /tmp/old.tar'"):
+            rid = self.ask(command)
+            self.settled(rid, 'allowed')
+            self.assertTrue(self.answer(rid)['allow'])
+        old = self.agent
+        self.agent = self.caller('T5', run='r2')
+        self.run_id = 'r2'
+        self.post_as(old, '/api/perm/ask', self.requests[rid], expected=403, descendant=True)
+        rid = self.ask(PROD)
+        self.settled(rid, 'waiting')
+        self.assertFalse(self.answer(rid)['answered'])
+
+    def test_agent_owned_external_and_test_server_commands_are_allowed(self):
+        for command in (OPENAI, "ssh root@203.0.113.9 'docker compose up -d'"):
+            rid = self.ask(command)
+            self.assertEqual(self.settled(rid, 'allowed')['by'], 'policy')
+            self.assertTrue(self.answer(rid)['allow'])
+        self.assertFalse(self.model_calls())
+
+    def test_secret_cards_and_always_allow_do_not_grant_user_steps(self):
+        rid = self.ask('npm run build')
+        self.assertEqual(self.settled(rid, 'allowed')['by'], 'rule')
+        for command, kind in ((PROD, 'production'), ('npm publish', 'publish'),
+                              ('cat .env', 'change-credentials'), ('cat ~/.ssh/id_rsa', 'change-credentials')):
+            self.reply(f'STEP: user\nCLASS: {kind}\nREASON: this actual step needs the user')
+            rid = self.ask(command)
+            card = self.settled(rid, 'waiting')
+            self.assertFalse(card.get('auto'))
+            self.assertEqual(card['policy']['classes'], [kind])
+            self.assertFalse(self.answer(rid)['answered'])
+        self.assertEqual(self.card(rid)['policy']['classes'], ['change-credentials'])
+
+    def test_flagged_step_has_no_standing_grant_and_safe_rules_run_first(self):
+        rid = self.ask('ls -la')
+        self.assertEqual(self.settled(rid, 'allowed')['by'], 'rule')
+        self.assertFalse(self.model_calls())
+        for _ in range(2):
+            rid = self.ask('npm run build -- --force')
+            self.settled(rid, 'allowed')
+            self.assertTrue(self.answer(rid)['allow'])
+        self.assertEqual(len(self.model_calls()), 2)
+        self.assertFalse(self.snapshot()['threads']['T5'].get('goAheads'))
+
+    def test_step_grant_does_not_authorize_compound_commands(self):
+        self.allowed_merge()
+        rid = self.ask('npm ci && ' + MERGE)
+        card = self.settled(rid, 'denied')
+        self.assertTrue(card['auto'])
+        self.assertIn('by itself', card['message'])
+        self.assertFalse(self.answer(rid)['allow'])
+        self.assertEqual(len(self.model_calls()), 1)
+
+    def test_request_replay_is_durable_and_new_file_injection_is_refused(self):
+        rid = self.ask(PROD)
+        self.ask(PROD, rid=rid)
+        self.assertEqual(len(self.snapshot()['permissions']), 1)
+        self.request(f'/api/perm/answer?id={rid}&proof=wrong', auth=False, expected=403)
+        injected = self.data / 'pending' / 'abcdef123456.json'
+        injected.write_text(json.dumps({**self.requests[rid], 'id': injected.stem}), encoding='utf-8')
+        result = self.evaluate('from pathlib import Path; from board import permissions; '
+                               'print(json.dumps(permissions.take(Path(sys.argv[2]))))', injected)
+        self.assertEqual(result, '')
+        self.assertFalse(injected.exists())
+        self.assertEqual(len(self.snapshot()['permissions']), 1)
+        self.assertTrue(any(event.get('decision') == 'request-file-refused' for event in self.decisions()))
+
+    def test_explicit_deny_is_delivered_to_the_agent(self):
+        self.reply('STEP: deny\nREASON: the checks are still running\nSAY: Wait for the checks, then merge.')
+        rid = self.ask(MERGE)
+        card = self.settled(rid, 'denied')
+        self.assertIn('the checks are still running', card['message'])
+        self.assertIn('Wait for the checks', card['message'])
+        self.assertFalse(self.answer(rid)['allow'])
+        self.assertFalse(self.snapshot()['threads']['T5'].get('goAheads'))
+
+    def test_model_can_raise_a_user_class_but_cannot_invent_user_authority(self):
+        self.reply('STEP: user\nCLASS: spend-big\nREASON: this server costs far more than the limit per step')
+        rid = self.ask('hcloud server create --name big --type ccx63 --image ubuntu-24.04')
+        card = self.settled(rid, 'waiting')
+        self.assertEqual(card['policy']['classes'], ['spend-big'])
+        self.assertIn('passed this to you', card['policy']['why'])
+        self.assertEqual(self.snapshot()['threads']['T5']['status'], 'need')
+        self.reply('STEP: user\nCLASS: merge-pr\nREASON: better ask')
+        rid = self.ask(MERGE)
+        self.settled(rid, 'denied')
+        self.assertFalse(self.answer(rid)['allow'])
+
+    def test_unusable_replies_fail_closed_for_policy_and_flagged_steps(self):
+        self.reply('I am not sure what to do here.')
+        rid = self.ask(MERGE)
+        self.assertIn('NEEDS YOU', self.settled(rid, 'denied')['message'])
+        self.assertTrue(any(event.get('verdict') == 'ask-first' for event in self.decisions()))
+        self.reply('')
+        rid = self.ask('npm run build -- --force')
+        card = self.settled(rid, 'denied')
+        self.assertEqual(card['by'], 'orchestrator')
+        self.assertIn('Leave it out', card['message'])
+        self.assertFalse(self.answer(rid)['allow'])
+
+    def test_provider_crash_never_leaves_a_pending_step(self):
+        self.reply('CRASH')
+        rid = self.ask(MERGE)
+        self.settled(rid, 'denied')
+        self.assertFalse(self.answer(rid)['allow'])
+        self.assertEqual(len(self.model_calls()), 1)
+
+    def test_real_step_count_exhaustion_denies_without_an_extra_model_call(self):
+        cap = self.evaluate('from board import steps; print(json.dumps(steps.STEPS_PER_RUN))')
+        for number in range(cap):
+            rid = self.ask(f'npm run build -- --force --case {number}')
+            self.settled(rid, 'allowed')
+        rid = self.ask('npm run build -- --force --case over-cap')
+        self.settled(rid, 'denied')
+        self.assertFalse(self.answer(rid)['allow'])
+        self.assertEqual(len(self.model_calls()), cap)
+
+
+class Strict(PermissionBoard):
+    preset = 'strict'
+
+    def test_strict_keeps_every_step_as_a_user_card(self):
+        for command in (MERGE, OPENAI, 'hcloud server create --name t --type cx22 --image ubuntu-24.04', 'npm run build -- --force'):
+            rid = self.ask(command)
+            self.settled(rid, 'waiting')
+            self.assertFalse(self.answer(rid)['answered'])
+        self.assertFalse(self.model_calls())

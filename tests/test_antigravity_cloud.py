@@ -6,6 +6,7 @@ import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -14,6 +15,8 @@ TMP = pathlib.Path(TEMP.name)
 os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tests"))
+from fixtures.continuity.stand_in import make_python_cli
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
 from board import cloud, config, runs, store
@@ -28,14 +31,24 @@ ALIAS = "019f0000-0000-7000-8000-000000000004"
 
 class CliSupport(unittest.TestCase):
     def probe(self, version=("1.5.30", ""), help_=("", "--remote-agent"), acp=("", "--stdio"), returncode=0):
-        results = [subprocess.CompletedProcess(["agy"], returncode, stdout, stderr)
-                   for stdout, stderr in (version, help_, acp)]
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
+        receipt = folder / "calls.jsonl"
+        script = folder / "cli.py"
+        outputs = {"--version": version, "--help": help_, "acp --help": acp}
+        script.write_text(f"""import json,sys
+with open({str(receipt)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+out, err = {outputs!r}[" ".join(sys.argv[1:])]
+print(out)
+print(err, file=sys.stderr)
+raise SystemExit({returncode})
+""", encoding="utf-8")
+        executable = make_python_cli(folder / "bin", script, name="agy")
         antigravity_cloud._supports.cache_clear()
         self.addCleanup(antigravity_cloud._supports.cache_clear)
-        with mock.patch.object(antigravity_cloud.subprocess, "run", side_effect=results) as run:
-            supported = antigravity_cloud._supports("agy", 0.0)
-        self.assertEqual([call.args[0] for call in run.call_args_list],
-                         [["agy", "--version"], ["agy", "--help"], ["agy", "acp", "--help"]])
+        supported = antigravity_cloud._supports(executable, 0.0)
+        self.assertEqual([json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()],
+                         [["--version"], ["--help"], ["acp", "--help"]])
         return supported
 
     def test_windows_help_on_stderr_with_version_on_stdout(self):
@@ -115,7 +128,7 @@ class Placement(unittest.TestCase):
 
 class NativeBootstrap(unittest.TestCase):
     def setUp(self):
-        self.folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
         self.cfg = {"agy": "agy", "cwd": str(self.folder), "text": "actual task must never reach the terminal",
                     "stop_file": str(self.folder / "stop")}
 
@@ -179,7 +192,7 @@ class NativeBootstrap(unittest.TestCase):
 
 class StructuredTurns(unittest.TestCase):
     def setUp(self):
-        self.folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
         self.cfg = {"agy": "agy", "cwd": str(self.folder), "session": SID, "environment": "", "effort": "low",
                     "model": "gemini-4-neon-low", "text": "Unicode 雲\n" * 4000, "read_only": True,
                     "stop_file": str(self.folder / "stop")}
@@ -190,6 +203,9 @@ class StructuredTurns(unittest.TestCase):
         receipt = self.folder / "requests.jsonl"
         out_chunks = ["NEW ", "ANSWER 雲"] if chunks is None else list(chunks)
         script.write_text(f'''import json,os,sys
+with open({str(self.folder / 'launches.jsonl')!r}, "a", encoding="utf-8") as launches:
+    launches.write(json.dumps(sys.argv[1:]) + "\\n")
+assert sys.argv[1:3] == ["acp", "--stdio"], sys.argv
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stdin.reconfigure(encoding="utf-8",newline="")
 receipt={str(receipt)!r}
@@ -238,25 +254,40 @@ for line in sys.stdin:
         chunks: list[str] | None = None,
     ) -> tuple[int, list[dict[str, object]]]:
         script, receipt = self.fake(mode, chunks=chunks)
-        start = subprocess.Popen
-
-        def launch(args, **kw):
-            self.assertEqual(args[1:3], ["acp", "--stdio"])
-            return start([sys.executable, "-I", str(script)], **kw)
-
-        def emit(event):
-            self.events.append(event)
-            if callable(on_emit):
-                on_emit(event)
-
-        with mock.patch.object(relay.subprocess, "Popen", side_effect=launch) as launched, \
-                mock.patch.object(relay, "emit", side_effect=emit), mock.patch.object(relay, "bootstrap") as bootstrap:
+        launches = self.folder / "launches.jsonl"
+        before = len(launches.read_text(encoding="utf-8").splitlines()) if launches.exists() else 0
+        self.cfg["agy"] = make_python_cli(self.folder / "bin", script, name="agy")
+        config_path = self.folder / "runner.json"
+        config_path.write_text(json.dumps(self.cfg), encoding="utf-8")
+        lines = queue.Queue()
+        with (self.folder / "runner-errors.log").open("w", encoding="utf-8") as errors, subprocess.Popen(
+                [sys.executable, "-I", str(HERE / "antigravity_cloud_runner.py"), str(config_path)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8") as proc:
+            def read():
+                for line in proc.stdout:
+                    lines.put(line)
+                lines.put(None)
+            reader = threading.Thread(target=read)
+            reader.start()
             try:
-                result = relay.run(self.cfg)
+                while True:
+                    line = lines.get(timeout=60)
+                    if line is None:
+                        break
+                    event = json.loads(line)
+                    self.events.append(event)
+                    if callable(on_emit):
+                        on_emit(event)
+                result = proc.wait(timeout=10)
             finally:
-                bootstrap.assert_not_called()
-                self.assertEqual(launched.call_count, 1)
-        requests = [json.loads(s) for s in receipt.read_text(encoding="utf-8").splitlines()]
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                reader.join(timeout=5)
+                self.assertFalse(reader.is_alive(), "runner output reader leaked")
+                proc.stdout.close()
+        self.assertEqual(len(launches.read_text(encoding="utf-8").splitlines()), before + 1)
+        requests = [json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()]
         return result, requests
 
     def test_exact_input_and_subscription_auth_with_history_excluded_from_the_final_answer(self):
@@ -283,15 +314,18 @@ for line in sys.stdin:
         self.assertFalse(any(e.get("type") == "result" for e in self.events))
 
     def test_permission_requests_are_declined_instead_of_autoapproved(self):
-        with self.assertRaisesRegex(RuntimeError, "requested permission"):
-            self.run_fake("deny")
+        result, _ = self.run_fake("deny")
+        self.assertEqual(result, 1)
+        self.assertIn("requested permission", self.events[-1]["result"])
         receipt = [json.loads(s) for s in (self.folder / "requests.jsonl").read_text().splitlines()]
         reply = next(r for r in receipt if r.get("id") == 1000)
         self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "no"})
 
     def test_a_submission_error_never_retries_or_changes_to_local_execution(self):
-        with self.assertRaisesRegex(RuntimeError, "cloud unavailable"):
-            self.run_fake("fail")
+        result, requests = self.run_fake("fail")
+        self.assertEqual(result, 1)
+        self.assertIn("cloud unavailable", self.events[-1]["result"])
+        self.assertEqual(sum(r.get("method") == "session/prompt" for r in requests), 1)
 
     def test_acp_individual_quota_chunks_trigger_cloud_failover_with_is_error_false(self) -> None:
         from board import agents, continuity, decisions, ownbranches, summaries

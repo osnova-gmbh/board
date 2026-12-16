@@ -1,0 +1,12 @@
+[
+  {
+    "mutation": "real-launch",
+    "test": "tests/test_one_run_per_thread.py::OneRun::test_concurrent_requests_start_one_real_process_and_queue_the_other",
+    "exit": 1
+  },
+  {
+    "mutation": "card-persistence",
+    "test": "tests/test_cards_answer.py::CardsAnswer::test_allowed_and_denied_cards_persist_without_standing_grants",
+    "exit": 1
+  }
+]

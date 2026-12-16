@@ -1,0 +1,20 @@
+{
+  "base_revision": "6a401170e4e0a71803a847fa3bbc5dacd42f4a1b",
+  "test": "tests/browser/test_relay_provenance.py",
+  "direct_vision": "Inspected both rendered screenshots: readable user relay label on phone; forged user wording retains agent label on desktop; neither label is clipped or overlapping.",
+  "scope": "running chat messages; queued-message provenance is not claimed",
+  "screenshots": [
+    {
+      "file": "relay-provenance-390.png",
+      "width": 390,
+      "height": 1517,
+      "sha256": "9950a3c26f22986ac3a978368c739a3422eab98b9750029767c4bbc7b6940956"
+    },
+    {
+      "file": "agent-provenance-970.png",
+      "width": 970,
+      "height": 850,
+      "sha256": "bd6cbf0ce4317d9e315cb502fb292569297b5aa5207e000da8258cd394e5758b"
+    }
+  ]
+}

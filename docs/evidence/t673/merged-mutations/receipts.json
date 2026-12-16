@@ -1,0 +1,60 @@
+{
+  "revision": "a9894e88d59b1c72ef24d149ee4bb46966e97aa4",
+  "receipts": [
+    {
+      "mutation": "caller-identity",
+      "test": "test_thread_rename.py::Rename::test_unregistered_process_is_refused",
+      "exit": 1
+    },
+    {
+      "mutation": "rename-persistence",
+      "test": "test_thread_rename.py::Rename::test_user_normalizes_title_and_persists_only_title_change",
+      "exit": 1
+    },
+    {
+      "mutation": "title-normalization",
+      "test": "test_thread_rename.py::Rename::test_user_normalizes_title_and_persists_only_title_change",
+      "exit": 1
+    },
+    {
+      "mutation": "orchestrator-guard",
+      "test": "test_thread_rename.py::Rename::test_registered_work_agents_are_refused_even_with_browser_cookie",
+      "exit": 1
+    },
+    {
+      "mutation": "title-bound",
+      "test": "test_thread_rename.py::Rename::test_invalid_thread_and_title_boundaries",
+      "exit": 1
+    },
+    {
+      "mutation": "real-launch",
+      "test": "test_decision_admission_real.py::BudgetAllows::test_at_cap_the_real_decision_launches_one_child",
+      "exit": 1
+    },
+    {
+      "mutation": "card-persistence",
+      "test": "test_cards_answer.py::CardsAnswer::test_allowed_and_denied_cards_persist_without_standing_grants",
+      "exit": 1
+    },
+    {
+      "mutation": "merge-ownership",
+      "test": "test_cloud_merge.py::CloudMerge::test_green_owned_head_uses_real_policy_and_pinned_admin_command",
+      "exit": 1
+    },
+    {
+      "mutation": "merge-head-checks",
+      "test": "test_cloud_merge.py::CloudMerge::test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base",
+      "exit": 1
+    },
+    {
+      "mutation": "merge-worker",
+      "test": "test_cloud_merge.py::CloudMerge::test_actual_worker_enqueues_one_durable_outcome",
+      "exit": 1
+    },
+    {
+      "mutation": "new-file-gate",
+      "test": "test_permission_policy_http.py::HandsOff::test_request_replay_is_durable_and_new_file_injection_is_refused",
+      "exit": 1
+    }
+  ]
+}

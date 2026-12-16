@@ -1,0 +1,18 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__ CardsAnswer.test_allowed_and_denied_cards_persist_without_standing_grants ___
+
+self = <test_cards_answer.CardsAnswer testMethod=test_allowed_and_denied_cards_persist_without_standing_grants>
+
+    def test_allowed_and_denied_cards_persist_without_standing_grants(self):
+        self.answer(1)
+        self.answer(2, False)
+>       self.assertEqual(self.card(1)["state"], "allowed")
+E       AssertionError: 'waiting' != 'allowed'
+E       - waiting
+E       + allowed
+
+tests/test_cards_answer.py:55: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_cards_answer.py::CardsAnswer::test_allowed_and_denied_cards_persist_without_standing_grants
+1 failed in 2.35s

@@ -1,0 +1,55 @@
+{
+  "revision": "412304fdc3c5368f815174aaa4891bbc61797a41",
+  "receipts": [
+    {
+      "mutation": "caller-identity",
+      "test": "test_thread_rename.py::Rename::test_unregistered_process_is_refused",
+      "exit": 1
+    },
+    {
+      "mutation": "rename-persistence",
+      "test": "test_thread_rename.py::Rename::test_user_normalizes_title_and_persists_only_title_change",
+      "exit": 1
+    },
+    {
+      "mutation": "title-normalization",
+      "test": "test_thread_rename.py::Rename::test_user_normalizes_title_and_persists_only_title_change",
+      "exit": 1
+    },
+    {
+      "mutation": "orchestrator-guard",
+      "test": "test_thread_rename.py::Rename::test_registered_work_agents_are_refused_even_with_browser_cookie",
+      "exit": 1
+    },
+    {
+      "mutation": "title-bound",
+      "test": "test_thread_rename.py::Rename::test_invalid_thread_and_title_boundaries",
+      "exit": 1
+    },
+    {
+      "mutation": "real-launch",
+      "test": "test_one_run_per_thread.py::OneRun::test_concurrent_requests_start_one_real_process_and_queue_the_other",
+      "exit": 1
+    },
+    {
+      "mutation": "card-persistence",
+      "test": "test_cards_answer.py::CardsAnswer::test_allowed_and_denied_cards_persist_without_standing_grants",
+      "exit": 1
+    },
+    {
+      "mutation": "merge-ownership",
+      "test": "test_cloud_merge.py::CloudMerge::test_green_owned_head_uses_real_policy_and_pinned_admin_command",
+      "exit": 1
+    },
+    {
+      "mutation": "merge-head-checks",
+      "test": "test_cloud_merge.py::CloudMerge::test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base",
+      "exit": 1
+    },
+    {
+      "mutation": "merge-worker",
+      "test": "test_cloud_merge.py::CloudMerge::test_actual_worker_enqueues_one_durable_outcome",
+      "exit": 1
+    }
+  ]
+}

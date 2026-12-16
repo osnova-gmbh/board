@@ -1,0 +1,17 @@
+[
+  {
+    "mutation": "merge-ownership",
+    "test": "test_green_owned_head_uses_real_policy_and_pinned_admin_command",
+    "exit": 1
+  },
+  {
+    "mutation": "merge-head-checks",
+    "test": "test_fail_closed_for_unowned_protected_fork_stale_closed_and_other_base",
+    "exit": 1
+  },
+  {
+    "mutation": "merge-worker",
+    "test": "test_actual_worker_enqueues_one_durable_outcome",
+    "exit": 1
+  }
+]
