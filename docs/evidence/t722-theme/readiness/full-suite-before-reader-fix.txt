@@ -1,0 +1,29 @@
+__________________________________ test_board __________________________________
+[gw1] linux -- Python 3.12.14 /opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python
+tests/browser/test_ui_e2e.py:452: in test_board
+    response = page.goto("/", wait_until="domcontentloaded")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/sync_api/_generated.py:9875: in goto
+    self._sync(
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/_impl/_page.py:560: in goto
+    return await self._main_frame.goto(**locals_to_params(locals()))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/_impl/_frame.py:156: in goto
+    await self._channel.send(
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/_impl/_connection.py:76: in send
+    return await self._connection.wrap_api_call(
+/opt/codex/runtimes/codex-primary-runtime/dependencies/python/lib/python3.12/site-packages/playwright/_impl/_connection.py:632: in wrap_api_call
+    raise rewrite_error(error, f"{parsed_st['apiName']}: {error}") from None
+E   playwright._impl._errors.TimeoutError: Page.goto: Timeout 6000ms exceeded.
+E   Call log:
+E     - navigating to "http://127.0.0.1:48129/", waiting until "domcontentloaded"
+----------------------------- Captured stdout call -----------------------------
+made authority.md from its example: edit it freely, it stays out of git
+the board: http://127.0.0.1:48129
+[] 
+
+=========================== short test summary info ============================
+FAILED tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[1440-900]
+FAILED tests/browser/test_ui_e2e.py::test_theme_surfaces_and_persistence[390-844]
+FAILED tests/browser/test_ui_e2e.py::test_board - playwright._impl._errors.Ti...
+============= 3 failed, 37 passed, 5 warnings in 265.79s (0:04:25) =============
