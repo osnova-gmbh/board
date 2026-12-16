@@ -62,14 +62,17 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
 }
 
 # Banners an engine appends to a normal non-error assistant stream (often after > MAX_TEXT chars of partial output)
-# and closes with is_error=False. Anchored to the final non-empty line so ordinary prose discussing limits never matches.
+# and closes with is_error=False. Anchored to the tail of the output so ordinary prose discussing limits never matches.
 TRAILING_SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
     "antigravity": [
         ("limit", re.compile(
-            r"(?i)(?:^|\n)[ \t]*\u26a0\ufe0f?[ \t]*individual\s+quota\s+reached\b[^\n]{0,200}\s*$"
+            r"(?i)\u26a0\ufe0f?[ \t]*individual\s+quota\s+reached\b[^\n\"'`]{0,200}\s*$"
         )),
         ("limit", re.compile(
-            r"(?i)(?:^|\n)[ \t]*individual\s+quota\s+reached\.?(?:[ \t]+please\s+upgrade\s+your\s+subscription\b[^\n]{0,200})?\s*$"
+            r"(?i)(?:^|\n)[ \t]*individual\s+quota\s+reached\.?(?:[ \t]+please\s+upgrade\s+your\s+subscription\b[^\n\"'`]{0,200})?\s*$"
+        )),
+        ("limit", re.compile(
+            r"(?i)(?:^|\n|[.!?][ \t]*)[ \t]*individual\s+quota\s+reached\.?[ \t]+please\s+upgrade\s+your\s+subscription\b[^\n\"'`]{0,200}\s*$"
         )),
     ],
 }
