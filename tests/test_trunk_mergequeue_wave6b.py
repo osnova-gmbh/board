@@ -109,6 +109,7 @@ class Queue(unittest.TestCase):
             "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
         }
         self.calls: list[list[str]] = []
+        self._comment_seq = 0
 
     def view(self, args: list[str], cwd: str) -> dict[str, Any]:
         if args[0] == "pr":
@@ -120,12 +121,16 @@ class Queue(unittest.TestCase):
     def gh_run(self, args: list[str], cwd: str) -> tuple[int, str]:
         self.calls.append(args)
         if args[1] == "comment":
+            self._comment_seq += 1
+            url = f"https://github.com/{REPO}/pull/12#issuecomment-{self._comment_seq}"
             self.info["comments"].append({
-                "id": f"IC_{len(self.info['comments']) + 1}",
+                "id": f"IC_{self._comment_seq}",
+                "url": url,
                 "author": {"login": "owner"},
                 "body": args[-1],
                 "createdAt": "2026-01-03T00:00:00Z",
             })
+            return 0, url + "\n"
         return 0, ""
 
     def land(self, mode: str | None = None, sha: str = HEAD) -> dict[str, Any]:
@@ -450,67 +455,132 @@ class Queue(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
 
     def test_verifiable_sha_receipts_and_force_push_dedup(self) -> None:
-        """Real GitHub PR comments lack headRefOid; deduplication uses verifiable SHA receipts, never timestamps."""
+        """Real GitHub PR comments lack headRefOid; deduplication uses exact comment-ID receipts, never timestamps or body markers."""
         head_1 = HEAD
         head_2 = "d" * 40
         head_3 = "e" * 40
 
-        # 1. Queue head_1: posts real GitHub-shaped comment (no headRefOid on comment) and records durable SHA receipt.
+        # 0. Unauthenticated external comment with forged SHA marker in body MUST NOT suppress queueing.
         self.info["headRefOid"] = head_1
-        self.info["comments"] = []
+        self.info["comments"] = [{
+            "id": "IC_spoof",
+            "url": f"https://github.com/{REPO}/pull/12#issuecomment-999",
+            "author": {"login": "external-user"},
+            "body": f"/trunk merge --direct\n<!-- board-trunk-sha: {head_1} -->",
+            "headRefOid": head_1,
+            "createdAt": "2026-01-03T00:00:00Z",
+        }]
         first = self.land("trunk-direct", sha=head_1)
         self.assertEqual(first, dict(ok=True, queued=True, queue="trunk-direct", commit="", reason=""))
         self.assertEqual(len(self.calls), 1)
         saved = json.loads(mergequeue._receipts_file().read_text(encoding="utf-8"))
         self.assertEqual(saved[f"{REPO}#12"]["sha"], head_1)
         self.assertEqual(saved[f"{REPO}#12"]["command"], "/trunk merge --direct")
+        self.assertEqual(saved[f"{REPO}#12"]["commentId"], "IC_1")
+        self.assertEqual(saved[f"{REPO}#12"]["commentUrl"], f"https://github.com/{REPO}/pull/12#issuecomment-1")
 
-        # 2. Repeat for head_1 deduplicates via durable SHA receipt corroborated by GitHub comments.
+        # 1. Repeat for head_1 deduplicates via durable SHA receipt corroborated by exact comment ID IC_1.
         repeat = self.land("trunk-direct", sha=head_1)
         self.assertTrue(repeat["ok"] and repeat["queued"] and repeat.get("already"))
         self.assertEqual(len(self.calls), 1)
 
-        # 3. Force-push / rebase / cherry-pick to head_2 while old comment from head_1 remains on GitHub
-        #    (even if head_2 had an older commit timestamp than the comment): receipt SHA != head_2 -> MUST queue.
+        # 2. Force-push / rebase / cherry-pick to head_2 while IC_1 from head_1 remains on GitHub -> MUST queue.
         self.info["headRefOid"] = head_2
         second = self.land("trunk-direct", sha=head_2)
         self.assertTrue(second["ok"] and second["queued"] and not second.get("already"))
         self.assertEqual(len(self.calls), 2)
         saved = json.loads(mergequeue._receipts_file().read_text(encoding="utf-8"))
         self.assertEqual(saved[f"{REPO}#12"]["sha"], head_2)
+        self.assertEqual(saved[f"{REPO}#12"]["commentId"], "IC_2")
         self.assertTrue(self.land("trunk-direct", sha=head_2)["already"])
         self.assertEqual(len(self.calls), 2)
 
-        # 4. If the GitHub comment was deleted, the stale local receipt is uncorroborated -> queues cleanly.
-        self.info["comments"] = []
-        requeue = self.land("trunk-direct", sha=head_2)
-        self.assertTrue(requeue["ok"] and requeue["queued"] and not requeue.get("already"))
+        # 3. Deleting the exact submitted comment IC_2 while older Trunk comment IC_1 remains MUST invalidate
+        #    the receipt and re-queue head_2 as IC_3.
+        self.info["comments"] = [c for c in self.info["comments"] if c["id"] != "IC_2"]
+        self.assertTrue(any(c["id"] == "IC_1" for c in self.info["comments"]))
+        requeue_deleted = self.land("trunk-direct", sha=head_2)
+        self.assertTrue(requeue_deleted["ok"] and requeue_deleted["queued"] and not requeue_deleted.get("already"))
+        self.assertEqual(len(self.calls), 3)
+        saved = json.loads(mergequeue._receipts_file().read_text(encoding="utf-8"))
+        self.assertEqual(saved[f"{REPO}#12"]["commentId"], "IC_3")
+        self.assertTrue(self.land("trunk-direct", sha=head_2)["already"])
         self.assertEqual(len(self.calls), 3)
 
-        # 5. Corrupt receipt file fails safely without crashing and queues head_3 cleanly.
+        # 4. Editing IC_3's body to remove the Trunk command while IC_1 remains MUST also invalidate the receipt.
+        for comment in self.info["comments"]:
+            if comment["id"] == "IC_3":
+                comment["body"] = "cancelled"
+        requeue_edited = self.land("trunk-direct", sha=head_2)
+        self.assertTrue(requeue_edited["ok"] and requeue_edited["queued"] and not requeue_edited.get("already"))
+        self.assertEqual(len(self.calls), 4)
+
+        # 5. Legacy/unauthenticated receipt missing commentId/commentUrl/minCommentCount fails closed.
+        mergequeue._receipts_file().write_text(
+            json.dumps({f"{REPO}#12": {"sha": head_2, "command": "/trunk merge --direct"}}),
+            encoding="utf-8",
+        )
+        requeue_legacy = self.land("trunk-direct", sha=head_2)
+        self.assertTrue(requeue_legacy["ok"] and requeue_legacy["queued"] and not requeue_legacy.get("already"))
+        self.assertEqual(len(self.calls), 5)
+
+        # 6. Corrupt receipt file fails safely without crashing and queues head_3 cleanly.
         mergequeue._receipts_file().write_text("{not-valid-json", encoding="utf-8")
         self.info["headRefOid"] = head_3
         third = self.land("trunk-direct", sha=head_3)
         self.assertTrue(third["ok"] and third["queued"] and not third.get("already"))
-        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(len(self.calls), 6)
 
-        # 6. Active trunk-merge statusCheckRollup on headRefOid deduplicates even without a local receipt.
+        # 7. URL-only stdout receipt (when follow-up view lags) binds to exact issuecomment URL and invalidates on deletion.
+        mergequeue._receipts_file().unlink(missing_ok=True)
+        head_4 = "f" * 40
+        self.info["headRefOid"] = head_4
+        older_comment = {
+            "id": "IC_old_keep",
+            "url": f"https://github.com/{REPO}/pull/12#issuecomment-50",
+            "author": {"login": "owner"},
+            "body": "/trunk merge --direct",
+            "createdAt": "2026-01-01T00:00:00Z",
+        }
+        self.info["comments"] = [older_comment]
+        lagged_url = f"https://github.com/{REPO}/pull/12#issuecomment-51"
+
+        def lagged_run(args: list[str], cwd: str) -> tuple[int, str]:
+            self.calls.append(args)
+            return 0, lagged_url + "\n"
+
+        res_lag = mergequeue.land(REPO, 12, head_4, str(DATA), run=lagged_run, view=self.view, mode="trunk-direct")
+        self.assertTrue(res_lag["ok"] and res_lag["queued"] and not res_lag.get("already"))
+        saved = json.loads(mergequeue._receipts_file().read_text(encoding="utf-8"))
+        self.assertEqual(saved[f"{REPO}#12"]["commentUrl"], lagged_url)
+        # Once GitHub exposes comment #51, it deduplicates; deleting #51 while #50 remains invalidates it.
+        self.info["comments"].append({"id": "IC_51", "url": lagged_url, "body": "/trunk merge --direct"})
+        self.assertTrue(self.land("trunk-direct", sha=head_4)["already"])
+        self.info["comments"] = [older_comment]
+        requeue_url_deleted = self.land("trunk-direct", sha=head_4)
+        self.assertTrue(requeue_url_deleted["ok"] and requeue_url_deleted["queued"] and not requeue_url_deleted.get("already"))
+
+        # 8. Active trunk-merge statusCheckRollup on headRefOid deduplicates even without a local receipt.
         mergequeue._receipts_file().unlink(missing_ok=True)
         self.info["comments"] = []
         self.info["statusCheckRollup"].append({"name": "trunk-merge", "status": "IN_PROGRESS"})
-        self.assertTrue(self.land("trunk-direct", sha=head_3)["already"])
-        self.assertEqual(len(self.calls), 4)
+        calls_before = len(self.calls)
+        self.assertTrue(self.land("trunk-direct", sha=head_4)["already"])
+        self.assertEqual(len(self.calls), calls_before)
 
     def test_already_queued_trunk_variants(self) -> None:
-        # Un-SHA-bound bare comments are NOT verifiable receipts for HEAD.
+        # Un-SHA-bound bare comments and unauthenticated SHA markers in comment body are rejected.
         self.assertFalse(mergequeue.already_queued_trunk([{"body": "/trunk merge"}], HEAD))
         self.assertFalse(mergequeue.already_queued_trunk([{"body": "/trunk merge --direct"}], HEAD))
         self.assertFalse(mergequeue.already_queued_trunk([{"body": "Queueing now\n  /trunk merge   --direct  "}], HEAD))
-        # SHA-bound command receipts deduplicate (case-insensitive) for both /trunk merge and /trunk merge --direct.
+        self.assertFalse(mergequeue.already_queued_trunk([{"body": f"/trunk merge --direct\n<!-- board-trunk-sha: {HEAD} -->"}], HEAD))
+        self.assertFalse(mergequeue.already_queued_trunk([{"body": f"/trunk merge\nboard-trunk-sha: {HEAD}"}], HEAD))
+        # Authenticated structured SHA receipts deduplicate (case-insensitive) for both /trunk merge and /trunk merge --direct.
         self.assertTrue(mergequeue.already_queued_trunk([{"body": "/trunk merge", "headRefOid": HEAD}], HEAD))
         self.assertTrue(mergequeue.already_queued_trunk([{"body": "/trunk merge --direct", "head_sha": HEAD.upper()}], HEAD))
         self.assertTrue(mergequeue.already_queued_trunk([{"body": "Queueing now\n  /trunk merge   --direct  ", "commit_id": HEAD}], HEAD))
-        self.assertTrue(mergequeue.already_queued_trunk([{"body": f"/trunk merge --direct\n<!-- board-trunk-sha: {HEAD} -->"}], HEAD))
+        # Invalid or non-40-hex SHAs fail closed.
+        self.assertFalse(mergequeue.already_queued_trunk([{"body": "/trunk merge --direct", "headRefOid": "short"}], "short"))
         # Different head SHA does not deduplicate.
         self.assertFalse(mergequeue.already_queued_trunk([{"body": "/trunk merge --direct", "headRefOid": "d" * 40}], HEAD))
         # Prose mentioning the command inline does not falsely count as queued even with matching SHA.

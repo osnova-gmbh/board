@@ -20,7 +20,7 @@ _TRUNK_COMMANDS = frozenset({"/trunk merge", "/trunk merge --direct"})
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
-_RECEIPT_MARKER_RE = re.compile(r"board-trunk-sha:\s*([0-9a-f]{40})\b", re.IGNORECASE)
+_ISSUE_COMMENT_RE = re.compile(r"https?://\S+#issuecomment-(\d+)\b", re.IGNORECASE)
 
 
 def _parse_bool(value: Any) -> bool | None:
@@ -132,15 +132,124 @@ def _load_receipts() -> dict[str, dict[str, Any]]:
     return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
 
 
-def _record_receipt(repo: str, pr: int, sha: str, command: str) -> None:
+def _comment_id(comment: dict[str, Any]) -> str:
+    return str(comment.get("id") or comment.get("node_id") or "").strip()
+
+
+def _comment_url(comment: dict[str, Any]) -> str:
+    return str(comment.get("url") or comment.get("html_url") or "").strip()
+
+
+def _comment_url_id(text: str) -> str:
+    match = _ISSUE_COMMENT_RE.search(text or "")
+    return f"issuecomment-{match.group(1)}" if match else ""
+
+
+def _comment_tokens(comment: dict[str, Any]) -> set[str]:
+    tokens: set[str] = set()
+    cid = _comment_id(comment)
+    if cid:
+        tokens.add(cid)
+    url = _comment_url(comment)
+    if url:
+        tokens.add(url)
+        uid = _comment_url_id(url)
+        if uid:
+            tokens.add(uid)
+    return tokens
+
+
+def _output_comment_refs(out: str) -> tuple[str, str]:
+    """Extract (comment_id, comment_url) from `gh pr comment` stdout when present."""
+    text = (out or "").strip()
+    cid = ""
+    url = ""
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            cid = _comment_id(parsed)
+            url = _comment_url(parsed)
+    if not url:
+        match = _ISSUE_COMMENT_RE.search(text)
+        if match:
+            url = match.group(0)
+    return cid, url
+
+
+def _matching_trunk_comments(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        item for item in comments
+        if any(_is_trunk_merge_line(line) for line in (item.get("body") or "").splitlines())
+    ]
+
+
+def _resolve_submitted_comment(
+    before_comments: list[dict[str, Any]],
+    post_comments: list[dict[str, Any]],
+    out: str,
+    command: str,
+) -> tuple[str, str, int]:
+    """Bind the newly posted Trunk comment to its exact ID/URL (or count fallback only when IDs are absent)."""
+    out_id, out_url = _output_comment_refs(out)
+    out_uid = _comment_url_id(out_url)
+    before_tokens: set[str] = set()
+    for comment in before_comments:
+        before_tokens.update(_comment_tokens(comment))
+
+    after_matching = _matching_trunk_comments(post_comments)
+    exact_match: dict[str, Any] | None = None
+    if out_id or out_url or out_uid:
+        for comment in reversed(after_matching):
+            toks = _comment_tokens(comment)
+            if (out_id and out_id in toks) or (out_url and out_url in toks) or (out_uid and out_uid in toks):
+                exact_match = comment
+                break
+    if exact_match is None:
+        for comment in reversed(after_matching):
+            toks = _comment_tokens(comment)
+            if toks and toks.isdisjoint(before_tokens) and any(
+                " ".join(line.split()) == command for line in (comment.get("body") or "").splitlines()
+            ):
+                exact_match = comment
+                break
+
+    comment_id = _comment_id(exact_match) if exact_match is not None else out_id
+    comment_url = _comment_url(exact_match) if exact_match is not None else out_url
+    min_count = 0
+    if not comment_id and not comment_url:
+        before_matching = _matching_trunk_comments(before_comments)
+        min_count = max(len(after_matching), len(before_matching) + 1)
+    return comment_id, comment_url, min_count
+
+
+def _record_receipt(
+    repo: str,
+    pr: int,
+    sha: str,
+    command: str,
+    *,
+    comment_id: str = "",
+    comment_url: str = "",
+    min_comment_count: int = 0,
+) -> None:
     path = _receipts_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     receipts = _load_receipts()
-    receipts[_receipt_key(repo, pr)] = {
+    entry: dict[str, Any] = {
         "sha": sha.strip().lower(),
         "command": command,
         "queuedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }
+    if comment_id:
+        entry["commentId"] = comment_id
+    if comment_url:
+        entry["commentUrl"] = comment_url
+    if min_comment_count > 0:
+        entry["minCommentCount"] = min_comment_count
+    receipts[_receipt_key(repo, pr)] = entry
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -154,23 +263,30 @@ def _record_receipt(repo: str, pr: int, sha: str, command: str) -> None:
 def _item_sha(item: dict[str, Any]) -> str:
     for key in ("headRefOid", "head_sha", "commit_id", "sha"):
         raw = str(item.get(key) or "").strip().lower()
-        if raw:
+        if raw and _HEX_SHA_RE.fullmatch(raw):
             return raw
-    match = _RECEIPT_MARKER_RE.search(str(item.get("body") or ""))
-    return match.group(1).lower() if match else ""
+    return ""
 
 
-def _has_trunk_command(comments: list[dict[str, Any]]) -> bool:
-    return any(
-        any(_is_trunk_merge_line(line) for line in (item.get("body") or "").splitlines())
-        for item in comments
-    )
+def _comment_corroborates_receipt(comments: list[dict[str, Any]], rec: dict[str, Any]) -> bool:
+    matching = _matching_trunk_comments(comments)
+    if not matching:
+        return False
+    rec_id = str(rec.get("commentId") or "").strip()
+    rec_url = str(rec.get("commentUrl") or "").strip()
+    rec_uid = _comment_url_id(rec_url)
+    if rec_id or rec_url or rec_uid:
+        for comment in matching:
+            toks = _comment_tokens(comment)
+            if (rec_id and rec_id in toks) or (rec_url and rec_url in toks) or (rec_uid and rec_uid in toks):
+                return True
+        return False
+    raw_min = rec.get("minCommentCount")
+    return isinstance(raw_min, int) and not isinstance(raw_min, bool) and raw_min > 0 and len(matching) >= raw_min
 
 
 def _verified_receipts(repo: str, pr: int, comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return durable SHA receipts corroborated by a live Trunk merge comment on the PR."""
-    if not _has_trunk_command(comments):
-        return []
+    """Return durable SHA receipts corroborated by the exact submitted Trunk comment on the PR."""
     rec = _load_receipts().get(_receipt_key(repo, pr))
     if not isinstance(rec, dict):
         return []
@@ -178,13 +294,15 @@ def _verified_receipts(repo: str, pr: int, comments: list[dict[str, Any]]) -> li
     rec_cmd = str(rec.get("command") or "").strip()
     if not _HEX_SHA_RE.fullmatch(rec_sha) or not _is_trunk_merge_line(rec_cmd):
         return []
+    if not _comment_corroborates_receipt(comments, rec):
+        return []
     return [{"headRefOid": rec_sha, "body": rec_cmd}]
 
 
 def already_queued_trunk(comments: list[dict[str, Any]], head_sha: str) -> bool:
-    """Return True only for verifiable head-SHA evidence: active trunk-merge check or SHA-bound command receipt."""
+    """Return True only for verifiable head-SHA evidence: active trunk-merge check or authenticated SHA receipt."""
     target_sha = head_sha.strip().lower()
-    if not target_sha:
+    if not _HEX_SHA_RE.fullmatch(target_sha):
         return False
     for item in comments:
         if not isinstance(item, dict):
@@ -233,12 +351,27 @@ def land(repo: str, pr: int, sha: str, cwd: str, *, run: Callable, view: Callabl
             raw_comments = [c for c in info["comments"] if isinstance(c, dict)]
             receipts = _verified_receipts(repo, pr, raw_comments)
             checks = policy.latest_checks(info.get("statusCheckRollup"))
-            if already_queued_trunk(raw_comments + receipts + checks, sha):
+            if already_queued_trunk(receipts + checks, sha):
                 return {**result, "ok": True, "queued": True, "already": True}
             command = "/trunk merge --direct" if mode == "trunk-direct" else "/trunk merge"
             rc, out = run(["pr", "comment", *target, "--body", command], cwd)
             if not rc:
-                _record_receipt(repo, pr, sha, command)
+                out_id, _out_url = _output_comment_refs(out)
+                post_comments: list[dict[str, Any]] = []
+                if not out_id:
+                    post_info = view(["pr", "view", *target, "--json", "comments"], cwd)
+                    if isinstance(post_info, dict) and isinstance(post_info.get("comments"), list):
+                        post_comments = [c for c in post_info["comments"] if isinstance(c, dict)]
+                comment_id, comment_url, min_count = _resolve_submitted_comment(raw_comments, post_comments, out, command)
+                _record_receipt(
+                    repo,
+                    pr,
+                    sha,
+                    command,
+                    comment_id=comment_id,
+                    comment_url=comment_url,
+                    min_comment_count=min_count,
+                )
     elif mode in ("github", "direct"):
         flags = ["--auto", "--squash"] if mode == "github" else ["--admin", "--merge"]
         if mode == "direct" and pr_info and pr_info.get("ordinary"):
