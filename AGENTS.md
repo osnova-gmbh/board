@@ -8,15 +8,11 @@ Claude, Codex, Antigravity and Pi should follow these rules.
 - Release `store.lock` before subprocess or network I/O. Use `["git", *config.GIT_SAFE, ...]` for Git commands. Keep review engines read-only. Sanitize untrusted external text with `board/fence.py` before it enters prompts.
 - Formulate dispatch prompts using [issue-template](~/.agents/skills/issue-template/SKILL.md).
 - See [merge queue setup and red-main recovery](docs/merge-queue.md) before changing how PRs land.
-- Run these checks locally before pushing. Install Playwright and its Chromium browser for the browser suite.
+- Enable `.githooks` and run `scripts/pre_pr_check.py` before any push or PR (runs lint, pinned mypy, encoding/test-quality gates, strict telemetry, and all affected tests). Install Playwright Chromium for `tests/browser/`.
 
 ```sh
-ruff check .
-mypy
-node --check static/board.js
-python -I scripts/check_encoding.py
-BOARD_POLICY=strict python -I tests/test_signals_telemetry_review_wave5b.py
-pytest tests --ignore=tests/browser -q -p no:cacheprovider
+git config core.hooksPath .githooks
+python -I scripts/pre_pr_check.py
 pytest tests/browser/ -vs
 ```
 
