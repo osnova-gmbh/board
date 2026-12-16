@@ -1,0 +1,679 @@
+{
+  "audit_at": "2026-12-16T00:42:53Z",
+  "repo_head": "f03cdc91b7a7c945fd46f671cb0e6c1b32733977",
+  "real_engines_in_vm": {
+    "claude": null,
+    "codex": null,
+    "agy": null,
+    "pi": null
+  },
+  "scenarios": {
+    "S1_idle_single_message": {
+      "initial_view_is_screens": true,
+      "send_response": {
+        "ok": true,
+        "queued": true,
+        "id": "1c89b016fc"
+      },
+      "status_banner_after_idle_send": "",
+      "false_busy_banner_bug_reproduced": false,
+      "orch_ccid_persisted": true,
+      "message_final_state": "answered"
+    },
+    "S2_rapid_queue_auto_deliver_and_merge": {
+      "chat_queued_bubble_count": 2,
+      "chat_queued_lines": [
+        "M2 queued followup alpha with \u2026",
+        "M3 queued followup beta correc\u2026"
+      ],
+      "chat_has_edit_now_del_buttons": [
+        2,
+        2,
+        2
+      ],
+      "screen_midturn_mine_text": "YOUR 3 MESSAGES WAIT FOR AN ANSWER\n\nyou \u00b7 12:43 am m1 primary slow orchestrator task [sleep=4.5] \u00b7 running now\n\nyou \u00b7 12:43 am m2 queued followup alpha with longer text to inspect 30 char clipping [sleep=3.0] \u00b7 waits for the current run\n\nyou \u00b7 12:43 am m3 queued followup beta correction that will be merged into m2 \u00b7 waits for the current run",
+      "screen_has_queue_controls": {
+        "edit": 0,
+        "send_now": 0,
+        "remove": 0
+      },
+      "untouched_queue_auto_delivered": true,
+      "m3_merged_into_m2": true,
+      "screen_mine_during_merged_run": "YOUR MESSAGE WAITS FOR AN ANSWER\n\nyou \u00b7 12:43 am m2 queued followup alpha with longer text to inspect 30 char clipping [sleep=3.0] \u00b7 running now",
+      "m3_vanished_from_screen_mine_bug": false,
+      "m2_final_state": "answered",
+      "m3_final_state": "merged"
+    },
+    "S3A_queue_edit_and_remove": {
+      "edited_present": true,
+      "deleted_removed_from_payload": true,
+      "edited_delivered": true
+    },
+    "S3B_send_now_steerable_claude": {
+      "orch_runner_flag": true,
+      "orch_runner_engine": "claude",
+      "send_now_response": {
+        "ok": true,
+        "steered": true
+      },
+      "host_turn_state": "answered",
+      "steered_msg_state": "steered",
+      "steered_reply_captured": true,
+      "steered_reply_preview": "Steered reply acknowledged mid-turn without interrupting main task."
+    },
+    "S3C_send_now_nonsteerable_codex_exec": {
+      "steering_off_api": {
+        "code": 200,
+        "resp": {
+          "ok": true,
+          "steering": false
+        }
+      },
+      "engine": "codex",
+      "runner": false,
+      "steering": false,
+      "send_now_response": {
+        "ok": true,
+        "stopped": true
+      },
+      "host_turn_state": "stopped",
+      "urgent_msg_state": "answered"
+    },
+    "S3D_codex_steerable_auto_steer": {
+      "steering_on_api": {
+        "code": 200,
+        "resp": {
+          "ok": true,
+          "steering": true
+        }
+      },
+      "engine": "codex",
+      "runner": true,
+      "runnerEngine": "codex",
+      "send_response": {
+        "ok": true,
+        "queued": true,
+        "id": "ef5aad7207"
+      },
+      "auto_steered_without_clicking_send_now": true,
+      "mid_state": "steered",
+      "duplicate_reply_in_live_bubble": true,
+      "final_state": "steered",
+      "reply_captured": true
+    },
+    "run_a_console_errors": [],
+    "run_a_server_stderr_has_traceback": false,
+    "run_a_decisions_summary": [
+      {
+        "decision": "messages-merged",
+        "thread": "ORCH",
+        "reason": "messages queued for the orchestrator go into one run, read as one request"
+      }
+    ],
+    "S4_intake_fork_and_overlap_bug": {
+      "prime_ccid": "e13bb22c",
+      "prime_transcript_on_disk": true,
+      "intake_fork_decision_logged": true,
+      "intake_answered_decision_logged": true,
+      "intake_via_fork_flag": true,
+      "intake_falsely_labeled_stopped_when_main_ended": true,
+      "intake_live_bubble_hidden_when_main_ended": true,
+      "intake_final_state": "answered",
+      "for_the_main_run_relay_created": true,
+      "for_the_main_run_relay_state": "answered",
+      "fork_transcript_cleaned_up": true
+    },
+    "S5A_stop_all_freezes_queue": {
+      "orch_run_state": "idle",
+      "orch_hold": {
+        "why": "you stopped every agent (stop all agents)",
+        "by": "user",
+        "at": "2026-12-16T00:44:24Z",
+        "stop": true
+      },
+      "queued_msg_still_stuck_queued": true,
+      "queued_bubble_mentions_hold": false
+    },
+    "S5B_fail_start_strands_queue": {
+      "orch_run": "running",
+      "msg1_state": "running",
+      "msg1_answer_preview": "",
+      "msg2_state_after_1_5s": "steering",
+      "stranded_without_immediate_drain": false
+    },
+    "S6_mobile_390_chat_and_screen": {
+      "horizontal_overflow_midturn": false,
+      "horizontal_overflow_answered": false,
+      "queued_bubble_bbox": {
+        "x": 97.078125,
+        "y": 558.046875,
+        "width": 250.921875,
+        "height": 64
+      },
+      "final_orch_run": "idle"
+    },
+    "S7_fresh_default_orch_engine": {
+      "default_engine": "codex",
+      "default_steering": true
+    },
+    "S7_engine_capability_matrix": {
+      "claude_local": {
+        "can_intake": true,
+        "fork_source": [
+          "",
+          "the main run's conversation 11111111 is not on disk"
+        ],
+        "can_steer": true
+      },
+      "codex_exec_default": {
+        "can_intake": false,
+        "fork_source": [
+          "",
+          "the main run is not a local Claude run (codex)"
+        ],
+        "can_steer": false
+      },
+      "codex_app_server_steerable": {
+        "can_intake": false,
+        "fork_source": [
+          "",
+          "the main run is not a local Claude run (codex)"
+        ],
+        "can_steer": true
+      },
+      "cloud_claude": {
+        "can_intake": false,
+        "fork_source": [
+          "",
+          "the main run is not a local Claude run (cloud)"
+        ],
+        "can_steer": false
+      },
+      "cloud_codex": {
+        "can_intake": false,
+        "fork_source": [
+          "",
+          "the main run is not a local Claude run (cloud)"
+        ],
+        "can_steer": false
+      },
+      "cloud_antigravity": {
+        "can_intake": false,
+        "fork_source": [
+          "",
+          "the main run is not a local Claude run (cloud)"
+        ],
+        "can_steer": false
+      },
+      "pi_local": {
+        "can_intake": false,
+        "fork_source": [
+          "",
+          "the main run is not a local Claude run (pi)"
+        ],
+        "can_steer": true
+      },
+      "antigravity_local": {
+        "can_intake": false,
+        "fork_source": [
+          "",
+          "the main run is not a local Claude run (antigravity)"
+        ],
+        "can_steer": true
+      }
+    },
+    "S5B_true_fail_start_strands_queue": {
+      "orch_cloud": true,
+      "orch_run": "idle",
+      "msg1_state": "failed",
+      "msg1_answer": "the run couldn't start: no GitHub repository for its cloud session: its folder has no GitHub remote",
+      "msg2_state_after_1_2s": "merged",
+      "stranded_while_orch_idle": false
+    }
+  },
+  "artifacts": {
+    "png": [
+      {
+        "file": "01_desktop_1440_screen_idle_initial.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/01_desktop_1440_screen_idle_initial.png",
+        "scenario": "S1",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Initial load defaults to Screen mode on ORCH",
+        "bytes": 50991,
+        "sha256": "5f07f8c6d894d0667341caf3b33a7742458490851267dd88ad560202fd86af4c"
+      },
+      {
+        "file": "02_desktop_1440_screen_idle_send_false_busy.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/02_desktop_1440_screen_idle_send_false_busy.png",
+        "scenario": "S1",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Sending to idle ORCH shows false busy/queued status banner",
+        "bytes": 66262,
+        "sha256": "f8f0ebb0d7fa43b79919e8ae72598e0e363ce6f2fe1844ec095f7023a36d08a7",
+        "committed_path": "docs/research/t683-artifacts/png/02_desktop_1440_screen_idle_send_false_busy.png"
+      },
+      {
+        "file": "03_desktop_1440_chat_idle_answered.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/03_desktop_1440_chat_idle_answered.png",
+        "scenario": "S1",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Chat mode shows completed idle ORCH answer",
+        "bytes": 83864,
+        "sha256": "c75f4c9721b090ff94e588a20422279239dc92811efd4fd9993e3a039c722a83"
+      },
+      {
+        "file": "04_desktop_1440_chat_rapid_queued.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/04_desktop_1440_chat_rapid_queued.png",
+        "scenario": "S2",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Chat mode rapid back-to-back queued bubbles with 30-char clip and controls",
+        "bytes": 91533,
+        "sha256": "94f869f988bd02e97c6d9637252185b38b3fc531a31f1b9d8c5b5b18f87b967e",
+        "committed_path": "docs/research/t683-artifacts/png/04_desktop_1440_chat_rapid_queued.png"
+      },
+      {
+        "file": "05_desktop_1440_screen_midturn_queued.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/05_desktop_1440_screen_midturn_queued.png",
+        "scenario": "S2",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Screen mode mid-turn: .scr-mine lists M1+M2+M3 read-only with zero queue controls",
+        "bytes": 83407,
+        "sha256": "9fe23addd33b67e7437b64910f828cf59284531bfe25be4e8201e437422f9dde",
+        "committed_path": "docs/research/t683-artifacts/png/05_desktop_1440_screen_midturn_queued.png"
+      },
+      {
+        "file": "06_desktop_1440_screen_merged_vanished.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/06_desktop_1440_screen_merged_vanished.png",
+        "scenario": "S2",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Screen mode while M2 runs: merged message M3 vanished from .scr-mine",
+        "bytes": 66943,
+        "sha256": "bccfaa632f92391ef801dc90fcddc18c42ee736b6893a8f5b3114d4bb038b820",
+        "committed_path": "docs/research/t683-artifacts/png/06_desktop_1440_screen_merged_vanished.png"
+      },
+      {
+        "file": "07_desktop_1440_chat_merged_answered.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/07_desktop_1440_chat_merged_answered.png",
+        "scenario": "S2",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Chat mode after untouched queue auto-delivered and merged M2+M3 answered",
+        "bytes": 91811,
+        "sha256": "1856b14c635bc62495eff054ce4acb6025682a38cd1200f342d75cef7fd76b74"
+      },
+      {
+        "file": "08_desktop_1440_chat_queue_edit_delete.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/08_desktop_1440_chat_queue_edit_delete.png",
+        "scenario": "S3A",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Chat mode after inline Edit saved and second queued item Removed",
+        "bytes": 90023,
+        "sha256": "98baaaeaa07247177ee026b8f30cd131687f0905fb84a68ac278dda8091e50da",
+        "committed_path": "docs/research/t683-artifacts/png/08_desktop_1440_chat_queue_edit_delete.png"
+      },
+      {
+        "file": "09_desktop_1440_chat_send_now_steerable_live.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/09_desktop_1440_chat_send_now_steerable_live.png",
+        "scenario": "S3B",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Send Now on steerable local Claude steers mid-turn without killing run",
+        "bytes": 93101,
+        "sha256": "194b5240ad082bdc7b1c13553256e6ebb28ee4163153bb47b3a1d607b72ab776"
+      },
+      {
+        "file": "10_desktop_1440_chat_steered_replied.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/10_desktop_1440_chat_steered_replied.png",
+        "scenario": "S3B",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Steered message shows inline mid-turn reply AND original turn answered cleanly",
+        "bytes": 88821,
+        "sha256": "dd89426ce49efac9b2643f387bc194021b59834478277f72a30d1a66ebcd82b2",
+        "committed_path": "docs/research/t683-artifacts/png/10_desktop_1440_chat_steered_replied.png"
+      },
+      {
+        "file": "11_desktop_1440_chat_codex_send_now_kills_turn.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/11_desktop_1440_chat_codex_send_now_kills_turn.png",
+        "scenario": "S3C",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Send Now on non-steerable Codex (codex exec) hard-kills live ORCH turn (stopped)",
+        "bytes": 89598,
+        "sha256": "97f61ab90a31e00d74a48d93b3cd6b0231d71837101690b7ef20bcfb28b9aa5f"
+      },
+      {
+        "file": "12_desktop_1440_chat_codex_autosteer.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/12_desktop_1440_chat_codex_autosteer.png",
+        "scenario": "S3D",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Codex steering=True auto-steers normal message immediately without queue/settle",
+        "bytes": 87999,
+        "sha256": "980fd3f5073ae5d7afc62e4b2cf99151b562221462fb0a01083f6defcd2861c4"
+      },
+      {
+        "file": "13_desktop_1440_chat_intake_fork_running.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/13_desktop_1440_chat_intake_fork_running.png",
+        "scenario": "S4",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Parallel intake-fork actively running beside busy main ORCH turn",
+        "bytes": 94049,
+        "sha256": "d3ffc24ee6f4b1615772f6eebdf682d1331c62cf67b79b9989928684c0c54cb7",
+        "committed_path": "docs/research/t683-artifacts/png/13_desktop_1440_chat_intake_fork_running.png"
+      },
+      {
+        "file": "14_desktop_1440_chat_intake_falsely_stopped_bug.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/14_desktop_1440_chat_intake_falsely_stopped_bug.png",
+        "scenario": "S4",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "BUG: main turn ended -> still-running intake message falsely displays 'stopped' & hides live bubble",
+        "bytes": 97968,
+        "sha256": "cb5f799ccd201ceaaaa59f58ff73b5a76ce7900f0f60696938d072a7bae0b15b",
+        "committed_path": "docs/research/t683-artifacts/png/14_desktop_1440_chat_intake_falsely_stopped_bug.png"
+      },
+      {
+        "file": "15_desktop_1440_chat_intake_fork_completed.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/15_desktop_1440_chat_intake_fork_completed.png",
+        "scenario": "S4",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "Intake-fork finished and answered + FOR THE MAIN RUN relay delivered",
+        "bytes": 97680,
+        "sha256": "147555d4a98b0184ea22bcf4b1042a53a2647c38b5ea6139fd103bdef411306f",
+        "committed_path": "docs/research/t683-artifacts/png/15_desktop_1440_chat_intake_fork_completed.png"
+      },
+      {
+        "file": "16_desktop_1440_chat_stop_held_frozen_queue.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/16_desktop_1440_chat_stop_held_frozen_queue.png",
+        "scenario": "S5A",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "After stop-all: ORCH is idle with hold.stop=True, queued message frozen showing plain 'waiting'",
+        "bytes": 110650,
+        "sha256": "d0944f9712842669031330ced9479ee2bc7bec3e0c78d816c9db72760ccf8de3",
+        "committed_path": "docs/research/t683-artifacts/png/16_desktop_1440_chat_stop_held_frozen_queue.png"
+      },
+      {
+        "file": "17_desktop_1440_chat_fail_start_stranded.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/17_desktop_1440_chat_fail_start_stranded.png",
+        "scenario": "S5B",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "fail_start leaves ORCH idle with queued message stranded (no immediate drain)",
+        "bytes": 80241,
+        "sha256": "99f13b10dcb808a72f21f1d540822c9c0ab1aedf4b70fde93f45111cc4cea49a"
+      },
+      {
+        "file": "18_mobile_390_screen_initial.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/18_mobile_390_screen_initial.png",
+        "scenario": "S6_Mobile",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "note": "Mobile 390x844 initial Screen mode",
+        "bytes": 25943,
+        "sha256": "48ee5ed75216b914d1a29b3db1b98296af1edafadae83288c1d61e2bf26c2e09"
+      },
+      {
+        "file": "19_mobile_390_screen_midturn_queued.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/19_mobile_390_screen_midturn_queued.png",
+        "scenario": "S6_Mobile",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "note": "Mobile 390x844 Screen mode mid-turn with .scr-mine (no queue buttons)",
+        "bytes": 40224,
+        "sha256": "b1b3db32cc4e6a3f414e13b88ec5fc708e5da272aae3b7cf59b8d5aea518c85c",
+        "committed_path": "docs/research/t683-artifacts/png/19_mobile_390_screen_midturn_queued.png"
+      },
+      {
+        "file": "20_mobile_390_chat_midturn_queued.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/20_mobile_390_chat_midturn_queued.png",
+        "scenario": "S6_Mobile",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "note": "Mobile 390x844 Chat mode mid-turn showing queued bubble & Edit/SendNow/Remove controls",
+        "bytes": 53993,
+        "sha256": "d30ad090e110538c3bd09ed4d109b238c462eb0c31af5a46fbb4f09bec841cd8",
+        "committed_path": "docs/research/t683-artifacts/png/20_mobile_390_chat_midturn_queued.png"
+      },
+      {
+        "file": "21_mobile_390_chat_answered.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/21_mobile_390_chat_answered.png",
+        "scenario": "S6_Mobile",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "note": "Mobile 390x844 Chat mode after auto-delivery completed",
+        "bytes": 60494,
+        "sha256": "f0bff331043025f3ffda8af52a0dccc6c40b40c0b1fbff560c55f015fee3caff"
+      },
+      {
+        "file": "22_desktop_1440_chat_codex_exec_send_now_kills.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/22_desktop_1440_chat_codex_exec_send_now_kills.png",
+        "scenario": "S3C_CodexExec",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "VERIFIED LIVE: Send Now on codex exec (steering=false) hard-kills live ORCH turn ('stopped')",
+        "bytes": 96745,
+        "sha256": "933754138e33706998d2d5cfee6b16b0de6549a266aafe74ad267c15889a948b",
+        "committed_path": "docs/research/t683-artifacts/png/22_desktop_1440_chat_codex_exec_send_now_kills.png"
+      },
+      {
+        "file": "23_desktop_1440_chat_codex_appserver_autosteer.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/23_desktop_1440_chat_codex_appserver_autosteer.png",
+        "scenario": "S3D_CodexAppServer",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "VERIFIED LIVE: Codex steering=true auto-steers normal message immediately & duplicates reply in live bubble",
+        "bytes": 88660,
+        "sha256": "a346b4b2e304defb81e8e15ce30b64da68a6ceeb7101f50e7c6beea31f76735f",
+        "committed_path": "docs/research/t683-artifacts/png/23_desktop_1440_chat_codex_appserver_autosteer.png"
+      },
+      {
+        "file": "24_desktop_1440_chat_cloud_fail_start_stranded.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/png/24_desktop_1440_chat_cloud_fail_start_stranded.png",
+        "scenario": "S5B_CloudFailStart",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "note": "VERIFIED LIVE: Cloud fail_start marks M1 failed & ORCH idle while M2 stays stranded in 'queued'",
+        "bytes": 90011,
+        "sha256": "3dc4899ae338365bc5e02cf66691afa20b193f2d45de97c62050594fdfb13202",
+        "committed_path": "docs/research/t683-artifacts/png/24_desktop_1440_chat_cloud_fail_start_stranded.png"
+      }
+    ],
+    "video": [
+      {
+        "file": "desktop_1440_orch_queue_steer.webm",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/desktop_1440_orch_queue_steer.webm",
+        "scenario": "S1-S3D",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "bytes": 8124108,
+        "sha256": "a82029807686ee317599b234a7f9a13689164841e368731901a1f88c65c9604e"
+      },
+      {
+        "file": "desktop_1440_intake_and_stop_held.webm",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/desktop_1440_intake_and_stop_held.webm",
+        "scenario": "S4-S5A",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "bytes": 3900790,
+        "sha256": "9c70d3b4202c6e24d2484f2ec6ca70fe59eee6c05c471551cde866a2272c6c41"
+      },
+      {
+        "file": "mobile_390_orch_screen_chat.webm",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/mobile_390_orch_screen_chat.webm",
+        "scenario": "S6_Mobile",
+        "viewport": {
+          "width": 390,
+          "height": 844
+        },
+        "bytes": 1166766,
+        "sha256": "d32138c5108d6f10c9270d35eefea00b2a0445054117af37424f54eeb40d56fa"
+      },
+      {
+        "file": "desktop_1440_codex_exec_and_appserver.webm",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video/desktop_1440_codex_exec_and_appserver.webm",
+        "scenario": "S3C-S3D",
+        "viewport": {
+          "width": 1440,
+          "height": 900
+        },
+        "bytes": 2400146,
+        "sha256": "b5ec5cdfed9d56221178896f800b02486ed23f7bfd062d17b9e526f160c05cec"
+      }
+    ],
+    "video_frames": [
+      {
+        "file": "desktop_main_f1_1.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f1_1.0s.png",
+        "bytes": 176895,
+        "sha256": "15f2853d780f0a3b2dc5a04e4ab47549a78de2c5d92aacf861f9c1f2f2d63289"
+      },
+      {
+        "file": "desktop_main_f2_6.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f2_6.0s.png",
+        "bytes": 254785,
+        "sha256": "b1b27658abd62d437091f28ba86e09472300d87ffc55ad7852e2d9a339aeeaf0"
+      },
+      {
+        "file": "desktop_main_f3_12.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f3_12.0s.png",
+        "bytes": 277697,
+        "sha256": "f6134d0f2e1ff7889790fdd22f1eaee60b54a66b425fa12658455dcb63dc1765"
+      },
+      {
+        "file": "desktop_main_f4_22.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f4_22.0s.png",
+        "bytes": 300906,
+        "sha256": "474f4a7076888e9ece66ef55c711b8500e178bff003d5eede9357045723e79f8"
+      },
+      {
+        "file": "desktop_main_f5_32.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_main_f5_32.0s.png",
+        "bytes": 295332,
+        "sha256": "6b32623f4598c1bf8d92a42656b7a77a1a74ad2fc05e85dbdf80e093b012a69c"
+      },
+      {
+        "file": "desktop_intake_f1_2.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f1_2.0s.png",
+        "bytes": 252353,
+        "sha256": "af7d32ce9f32d9a93b3bbb7d326ff4775487ca9fb51ff0d738fe58aa261322f2"
+      },
+      {
+        "file": "desktop_intake_f2_5.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f2_5.0s.png",
+        "bytes": 282954,
+        "sha256": "2aa7b23c5f96d95eecee653b61d6862709c15c7b728a699a04e42aa15142b451"
+      },
+      {
+        "file": "desktop_intake_f3_8.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f3_8.0s.png",
+        "bytes": 327022,
+        "sha256": "688465bbe71c5eec8cd0bc945689feb074991f81c92244d9dbcdd3f0f0bdd18a"
+      },
+      {
+        "file": "desktop_intake_f4_11.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_intake_f4_11.0s.png",
+        "bytes": 301517,
+        "sha256": "3cd504988893f7ad1e7f847ab38ea37e85e074245710ea33a503b06fa41797fb"
+      },
+      {
+        "file": "mobile_390_f1_1.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/mobile_390_f1_1.0s.png",
+        "bytes": 69918,
+        "sha256": "15848d64eff6180228960faf81e75a87ec6ea8fe2beceb3768a84124c47884af"
+      },
+      {
+        "file": "mobile_390_f2_4.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/mobile_390_f2_4.0s.png",
+        "bytes": 186807,
+        "sha256": "0a9d7fbcc003baa37a12b1ef5410a3eeec544c3bb308a0bb5fcc908997b6a160"
+      },
+      {
+        "file": "mobile_390_f3_8.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/mobile_390_f3_8.0s.png",
+        "bytes": 205056,
+        "sha256": "86bda1aef60e3818223cd5b5c12b036857a8f166c9672ce3f6281df102e79b25"
+      },
+      {
+        "file": "desktop_codex_f1_2.0s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_codex_f1_2.0s.png",
+        "bytes": 255053,
+        "sha256": "56e1921c569b025812baece9ac8c9a2bfc266fb7599cc659ef23c0f8a129ffe3"
+      },
+      {
+        "file": "desktop_codex_f2_5.5s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_codex_f2_5.5s.png",
+        "bytes": 321765,
+        "sha256": "81dfda0dd1192a07c97b96cca4af08e4cd3c08ce0bd378cefdb041dac0fcd10c"
+      },
+      {
+        "file": "desktop_codex_f3_10.5s.png",
+        "path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/video_frames/desktop_codex_f3_10.5s.png",
+        "bytes": 289269,
+        "sha256": "d30548327956dfc99deee6dad1c48d494d579e3a0c8d66139645beb01542cca7"
+      }
+    ]
+  }
+}
