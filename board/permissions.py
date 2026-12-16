@@ -352,6 +352,25 @@ def step_text(req: dict[str, Any], limit: int = 3000) -> str:
 
 
 DECISION_INPUT_LIMIT = 16000
+TOOL_NAME_LIMIT = 200
+INPUT_LIMIT_MESSAGE = ("The complete tool input exceeds the decision limit of 16000 characters. "
+                       "No step was run; a clipped preview cannot establish its scope.")
+
+
+def request_limit_error(req: dict[str, Any]) -> str:
+    """Reject incomplete generic evidence before routing, persistence or a resumed decision."""
+    if req.get("inputIncomplete"):
+        return "The complete tool input is unavailable. This step was not run."
+    tool = req.get("tool")
+    if isinstance(tool, str) and len(tool) > TOOL_NAME_LIMIT:
+        return "The tool name exceeds the limit of 200 characters. This step was not run."
+    if tool not in ("Bash", "PowerShell", *policy.FILE_TOOLS):
+        try:
+            if len(fence.json_text(req.get("input") or {})) > DECISION_INPUT_LIMIT:
+                return INPUT_LIMIT_MESSAGE
+        except (TypeError, ValueError, RecursionError):
+            return "The complete tool input cannot be represented as JSON. This step was not run."
+    return ""
 
 
 def decision_text(req: dict[str, Any]) -> str:
@@ -585,10 +604,9 @@ def route(t: dict[str, Any] | None, req: dict[str, Any]) -> tuple[str, dict[str,
       ("card", {...})          the user's card
     A step whose card got no answer earlier in this run gets no second card: it would wait as long again.
     Under the lock."""
+    if error := request_limit_error(req):
+        return "deny", {"message": error, "by": "input limit"}
     what, more = _route(t, req)
-    if what == "orchestrator" and len(decision_text(req)) > DECISION_INPUT_LIMIT:
-        return "deny", {"message": "The complete tool input exceeds the decision limit of 16000 characters. "
-                        "No step was run; a clipped preview cannot establish its scope.", "by": "input limit"}
     if what == "card" and t is not None:
         quiet = unanswered_of(str(req.get("thread") or ""), str(req.get("run") or "") or grants.run_now(t), step_text(req),
                               (more.get("policy") or {}).get("classes") or ())
@@ -919,6 +937,12 @@ def take_request(raw: dict[str, Any], f: pathlib.Path | None = None) -> str:
         return ""
     if f is None and not re.fullmatch(r"[0-9a-f]{64}", str(req.get("proof_sha256") or "")):
         return ""                                    # over HTTP only the bridge that keeps the secret can ask
+    if error := request_limit_error(req):
+        if f is not None:
+            answer_file(req, False, error)             # an older file bridge still needs its bounded denial
+            f.unlink(missing_ok=True)
+            return "deny"
+        return ""                                    # no partial card or unbounded denied input is persisted
     memo = look_ahead(req)
     with store.lock:
         if again := next((p for p in store.state["permissions"] if p["id"] == req["id"]), None):
