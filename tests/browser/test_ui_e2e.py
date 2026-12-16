@@ -683,6 +683,16 @@ def test_orch_lost_receipt(tmp_path):
         browser.close()
 
 
+def measured_contrast(ink, background):
+    def luminance(rgb):
+        values = [v / 255 for v in rgb]
+        return sum((v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4) * weight
+                   for v, weight in zip(values, (.2126, .7152, .0722), strict=True))
+
+    a, b = sorted((luminance(ink), luminance(background)))
+    return round((b + .05) / (a + .05), 3)
+
+
 def theme_contrast(page, selector, minimum=4.5):
     """Measure rendered ink against composited ancestor backgrounds, including snoozed opacity."""
     samples = page.locator(selector).evaluate_all("""nodes => {
@@ -698,15 +708,9 @@ def theme_contrast(page, selector, minimum=4.5):
       });
     }""")
 
-    def luminance(rgb):
-        values = [v / 255 for v in rgb]
-        return sum((v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4) * weight
-                   for v, weight in zip(values, (.2126, .7152, .0722), strict=True))
-
     assert samples, selector
     for sample in samples:
-        a, b = sorted((luminance(sample["ink"]), luminance(sample["bg"])))
-        sample["ratio"] = round((b + .05) / (a + .05), 3)
+        sample["ratio"] = measured_contrast(sample["ink"], sample["bg"])
         assert sample["ratio"] >= minimum, sample
     return samples
 
@@ -755,6 +759,7 @@ def test_theme_before_app_script(tmp_path, saved, query, blocked, want):
         button.focus()
         button.press("Enter")
         expect(page.locator("html")).to_have_class("" if want == "dark" else "dark")
+        expect(page.locator('meta[name="theme-color"]')).to_have_attribute("content", "#f4f2eb" if want == "dark" else "#090b09")
         ctx.close()
         browser.close()
 
@@ -822,6 +827,16 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
             page.locator("#menu-btn").hover()
             assert hover == page.locator("#menu-btn").evaluate("el=>getComputedStyle(el).backgroundColor")
             page.mouse.move(0, 0)
+            # Preserve the old small-text regression using the actual cascade in both palettes.
+            palette = page.evaluate("""() => {
+                const s=getComputedStyle(document.documentElement);
+                return Object.fromEntries(['muted','head','paper','table','btn'].map(k=>[k,s.getPropertyValue('--'+k).trim().slice(1)]));
+            }""")
+            for fg in ("muted", "head"):
+                for bg in ("paper", "table", "btn"):
+                    ratio = measured_contrast(list(bytes.fromhex(palette[fg])), list(bytes.fromhex(palette[bg])))
+                    assert ratio >= 4.5, (theme, fg, bg, ratio)
+                    contrasts.append({"selector": f"{theme}: {fg} on {bg}", "ratio": ratio})
             prefix = f"theme-{theme}-{width}"
 
             def shot(view, prefix=prefix):
@@ -844,17 +859,27 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
                 rect = control.bounding_box()
                 assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width and rect["y"] >= 0 and rect["y"] + rect["height"] <= height, rect
             contrast(".row-name,.row-now,.row-goal,.row-miss,.row-wait,.row-why,.row-dim,.row-id,.row-snooze,.pill,.tab,.number")
+            if theme == "dark":
+                expect(page.locator("#accept-done")).to_have_css("background-color", "rgb(224, 133, 95)")
             contrast("#accept-done", 7)
             page.locator("#accept-done").hover()
+            if theme == "dark":
+                expect(page.locator("#accept-done")).to_have_css("background-color", "rgb(236, 157, 124)")
             contrast("#accept-done", 7)
             page.locator('[data-f="all"]').click()
             page.locator("#group-batches").click()
             expect(page.locator(".batch-topic")).to_contain_text("Evening review")
+            page.locator(".batch-topic").scroll_into_view_if_needed()
             shot("batches")
             contrast(".batch-topic,.batch-prog")
             page.locator("#group-batches").click()
             if page.locator("#panel-view").get_attribute("data-view") == "chat":
                 page.locator("#panel-view").click()
+            snooze = page.locator('#rows [data-snooze-open="T508"]')
+            snooze.click()
+            expect(page.locator(".snooze-menu")).to_be_visible()
+            shot("snooze")
+            page.locator("#rows [data-t=ORCH] .row-name").click()
             page.locator('[data-t="T503"] .row-name').click()
             expect(page.locator("#conv .perm").first).to_be_visible()
             expect(page.locator("#conv .md-code")).to_contain_text("ready for review")
@@ -887,6 +912,8 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
             expect(page.locator(".st-row")).to_be_visible()
             shot("stats")
             contrast(".st-label,.st-val,.st-sub,.dash-chip,.dash-note")
+            page.locator(".dash-svg").scroll_into_view_if_needed()
+            shot("stats-chart")
             page.locator("#dash-open").click()
             if theme == "dark":
                 assert page.evaluate("localStorage.getItem('theme')") == "dark"
