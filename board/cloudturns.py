@@ -24,6 +24,7 @@ WAIT = ("Cloud request unresolved: the remote turn may still be running. "
 FULL_RECEIPT_KEEP_S = 30 * 86400
 COMPACT_BATCH = 500
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+_HASH_PAIR = re.compile(r"^([0-9a-f]{64})-([0-9a-f]{64})(?:-[0-9]+)?$")
 
 
 def _hash(value: str) -> str:
@@ -98,11 +99,11 @@ def _mtime_iso(path: pathlib.Path) -> str:
 def _legacy_index_broken(data_dir: pathlib.Path) -> bool:
     db = _index_file(data_dir)
     fence = db.with_suffix(".required")
-    if not fence.exists():
+    if not os.path.lexists(fence):
         return False
     if _linked(fence) or _linked(db.parent):
         return True
-    if not db.exists() or _linked(db):
+    if not os.path.lexists(db) or _linked(db):
         return True
     try:
         board_db.SqliteBoardStore.read_legacy_cloud_receipt_index(db, fence)
@@ -115,7 +116,7 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
     """Migrate legacy data/cloud-requests/* files and history.sqlite3 into board.db's runs table.
 
     Legacy files are unlinked only after the SQLite transaction commits. Symlinks, unsafe
-    directories, and corrupted replay fences fail closed and are never silently discarded.
+    directories, damaged archives and corrupted replay fences fail closed and are never silently discarded.
     """
     base = data_dir if data_dir is not None else config.STATE_FILE.parent
     root = base / "cloud-requests"
@@ -150,7 +151,8 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                         "run_id": str(rec.get("run") or ""), "message_id": str(rec.get("message") or ""),
                         "kind": "message", "state": str(rec.get("status") or "completed"),
                         "provider": str(rec.get("provider") or "codex"),
-                        "created_at": stamp, "updated_at": stamp, "released_at": stamp, "payload_json": payload,
+                        "created_at": stamp, "updated_at": stamp, "released_at": stamp,
+                        "payload_json": payload, "compacted": 1,
                     })
                 elif kind == "run":
                     batch.append({
@@ -158,7 +160,8 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                         "run_id": str(rec.get("run") or ""), "message_id": str(rec.get("message") or ""),
                         "kind": "run", "state": str(rec.get("status") or "abandoned"),
                         "provider": str(rec.get("provider") or "codex"),
-                        "created_at": stamp, "updated_at": stamp, "released_at": stamp, "payload_json": payload,
+                        "created_at": stamp, "updated_at": stamp, "released_at": stamp,
+                        "payload_json": payload, "compacted": 1,
                     })
             if batch:
                 repository.import_legacy_cloud_runs(batch)
@@ -172,26 +175,40 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
     if collected_dir.is_dir() and not _linked(collected_dir):
         col_files: list[pathlib.Path] = []
         col_rows: list[dict[str, Any]] = []
+        damaged_col_rows: list[dict[str, Any]] = []
         for entry in sorted(collected_dir.glob("*.json")):
             if _linked(entry):
                 continue
-            try:
-                rec = json.loads(entry.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(rec, dict):
-                continue
             stamp = _mtime_iso(entry)
-            th = entry.stem.split("-", 1)[0]
+            pair = _HASH_PAIR.fullmatch(entry.stem)
+            th = pair.group(1) if pair else entry.stem.split("-", 1)[0]
+            col_rec: Any = None
+            try:
+                raw = entry.read_text(encoding="utf-8", errors="replace")
+                col_rec = json.loads(raw)
+            except (OSError, ValueError):
+                col_rec = None
+            if not isinstance(col_rec, dict):
+                if pair and not repository.cloud_message_seen(th, pair.group(2)):
+                    damaged_col_rows.append({
+                        "id": f"msg:{th}-{pair.group(2)}", "thread_id": "", "thread_hash": th,
+                        "run_id": "", "message_id": "", "kind": "message", "state": "damaged",
+                        "provider": "codex", "created_at": stamp, "updated_at": stamp,
+                        "released_at": stamp, "payload_json": board_db.canonical({"damaged_collected": True}),
+                    })
+                continue
             col_files.append(entry)
             col_rows.append({
-                "id": f"msg:{entry.stem}", "thread_id": str(rec.get("thread") or ""), "thread_hash": th,
-                "run_id": str(rec.get("run") or ""), "message_id": str(rec.get("message") or ""),
-                "kind": "message", "state": str(rec.get("status") or "completed"),
-                "provider": str(rec.get("provider") or "codex"),
+                "id": f"msg:{entry.stem}", "thread_id": str(col_rec.get("thread") or ""), "thread_hash": th,
+                "run_id": str(col_rec.get("run") or ""), "message_id": str(col_rec.get("message") or ""),
+                "kind": "message", "state": str(col_rec.get("status") or "completed"),
+                "provider": str(col_rec.get("provider") or "codex"),
                 "created_at": stamp, "updated_at": stamp,
-                "released_at": str(rec.get("at") or stamp), "payload_json": board_db.canonical(rec),
+                "released_at": str(col_rec.get("at") or stamp), "payload_json": board_db.canonical(col_rec),
             })
+        if damaged_col_rows:
+            safe_damaged = repository.import_legacy_cloud_runs(damaged_col_rows)
+            migrated += sum(1 for ok in safe_damaged if ok)
         if col_rows:
             safe = repository.import_legacy_cloud_runs(col_rows)
             for entry, ok in zip(col_files, safe, strict=True):
@@ -199,40 +216,85 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
                     entry.unlink(missing_ok=True)
                     migrated += 1
 
-    # 3. Legacy abandoned/* archives (both released and in-progress abandoning).
+    # 3. Legacy abandoned/* archives (both released, in-progress abandoning, and damaged).
     abandoned_dir = root / "abandoned"
     if abandoned_dir.is_dir() and not _linked(abandoned_dir):
         for archive in sorted(abandoned_dir.iterdir()):
             if not archive.is_dir() or _linked(archive):
                 continue
+            pair = _HASH_PAIR.fullmatch(archive.name)
+            th = pair.group(1) if pair else archive.name.split("-", 1)[0]
+            rh = pair.group(2) if pair else ""
+            run_key = f"{th}-{rh}" if pair else archive.name
             audit_file = archive / "request.json"
             released_file = archive / "released.json"
             archive_rec: dict[str, Any] = {}
             rel: dict[str, Any] = {}
-            try:
-                if audit_file.is_file() and not _linked(audit_file):
-                    parsed = json.loads(audit_file.read_text(encoding="utf-8"))
-                    if isinstance(parsed, dict):
-                        archive_rec = parsed
-                if released_file.is_file() and not _linked(released_file):
-                    parsed_rel = json.loads(released_file.read_text(encoding="utf-8"))
-                    if isinstance(parsed_rel, dict):
-                        rel = parsed_rel
-            except (OSError, ValueError):
-                continue
+            audit_damaged = False
+            released_damaged = False
+            if os.path.lexists(audit_file):
+                if _linked(audit_file) or not audit_file.is_file():
+                    audit_damaged = True
+                else:
+                    try:
+                        parsed = json.loads(audit_file.read_text(encoding="utf-8"))
+                        if isinstance(parsed, dict):
+                            archive_rec = parsed
+                        else:
+                            audit_damaged = True
+                    except (OSError, ValueError):
+                        audit_damaged = True
+            if os.path.lexists(released_file):
+                if _linked(released_file) or not released_file.is_file():
+                    released_damaged = True
+                else:
+                    try:
+                        parsed_rel = json.loads(released_file.read_text(encoding="utf-8"))
+                        if isinstance(parsed_rel, dict):
+                            rel = parsed_rel
+                        else:
+                            released_damaged = True
+                    except (OSError, ValueError):
+                        released_damaged = True
+            is_damaged = audit_damaged or released_damaged
             if not archive_rec and not rel:
+                if not pair:
+                    continue
+                if repository.get_cloud_run_record(th, rh) is not None:
+                    continue
+                stamp = _mtime_iso(archive)
+                safe = repository.import_legacy_cloud_runs([{
+                    "id": f"run:{run_key}", "thread_id": "", "thread_hash": th,
+                    "run_id": "", "message_id": "", "kind": "run", "state": "damaged",
+                    "provider": "codex", "created_at": stamp, "updated_at": stamp,
+                    "released_at": None,
+                    "payload_json": board_db.canonical({"damaged_archive": True, "archive": archive.name}),
+                }])
+                if safe and safe[0]:
+                    migrated += 1
                 continue
-            th = archive.name.split("-", 1)[0]
-            stamp = _mtime_iso(released_file if released_file.is_file() else audit_file)
-            released_at = str(rel.get("at") or stamp) if rel else None
-            state = str(archive_rec.get("status") or ("abandoned" if released_at else "abandoning"))
-            if released_at and state == "abandoning":
-                state = "abandoned"
+            stamp = _mtime_iso(released_file if released_file.is_file() else (audit_file if audit_file.is_file() else archive))
+            if released_damaged:
+                released_at: str | None = None
+                state = "damaged"
+            else:
+                released_at = str(rel.get("at") or stamp) if rel else None
+                state = str(archive_rec.get("status") or ("abandoned" if released_at else "abandoning"))
+                if released_at and state == "abandoning":
+                    state = "abandoned"
+            if is_damaged and pair:
+                existing = repository.get_cloud_run_record(th, rh)
+                if existing is not None and (released_at is None or existing["released_at"] is not None):
+                    continue
             merged = {**rel, **archive_rec} if archive_rec else dict(rel)
+            if audit_damaged:
+                merged["damaged_audit"] = True
+            if released_damaged:
+                merged["damaged_released"] = True
             run_id = str(merged.get("run") or "")
             tid = str(merged.get("thread") or "")
             rows_to_add: list[dict[str, Any]] = [{
-                "id": f"run:{archive.name}", "thread_id": tid, "thread_hash": th,
+                "id": f"run:{run_key}", "thread_id": tid, "thread_hash": th,
                 "run_id": run_id, "message_id": str(merged.get("message") or ""),
                 "kind": "run", "state": state, "provider": str(merged.get("provider") or "codex"),
                 "created_at": stamp, "updated_at": stamp, "released_at": released_at,
@@ -253,6 +315,8 @@ def migrate_legacy(data_dir: pathlib.Path | None = None, *, raise_on_corrupt_ind
             if not safe or not safe[0]:
                 continue
             migrated += 1
+            if is_damaged:
+                continue
             payloads: list[pathlib.Path] = []
             can_clean = True
             for entry in archive.iterdir():
@@ -353,7 +417,7 @@ def has_guard(tid_or_path: str | pathlib.Path) -> bool:
     """True when the thread currently holds an active cloud-request guard in board.db."""
     path = tid_or_path if isinstance(tid_or_path, pathlib.Path) else guard(tid_or_path)
     _ensure_migrated(path)
-    if path.exists():
+    if os.path.lexists(path) or (os.path.lexists(path.parent) and _linked(path.parent)):
         return True  # unsafe/unmigrated legacy guard fails closed
     return _store_for(path).has_active_cloud_guard(path.name)
 
@@ -457,11 +521,13 @@ def legacy_receipt(tid: str, thread: dict[str, Any]) -> dict[str, Any] | None:
 def guard_version(path: pathlib.Path) -> str:
     """Snapshot of this exact guard, including a torn/missing payload; no request text is authority."""
     _ensure_migrated(path)
-    if path.exists():
-        if _linked(path) or _linked(path.parent):
+    if os.path.lexists(path.parent) and _linked(path.parent):
+        raise ValueError("unsafe guard location")
+    if os.path.lexists(path):
+        if _linked(path):
             raise ValueError("unsafe guard location")
         for entry in sorted(path.iterdir()):
-            if entry.is_symlink() or entry.is_dir():
+            if _linked(entry) or entry.is_dir():
                 raise ValueError("unsafe guard contents")
     row = _store_for(path).get_active_cloud_guard(path.name)
     digest = hashlib.sha256()
@@ -671,9 +737,16 @@ def claim(cfg: dict[str, Any]) -> pathlib.Path | None:
     tid = str(cfg.get("thread") or "")
     run_id = str(cfg.get("run") or "")
     message_id = str(cfg.get("message") or "")
-    if path.exists():
+    root = path.parent
+    if os.path.lexists(path) or (os.path.lexists(root) and _linked(root)):
         raise FileExistsError("unsafe legacy guard blocks submission")
-    if _legacy_index_broken(data_dir) or collected(path, message_id).exists():
+    collected_dir = root / "collected"
+    abandoned_dir = root / "abandoned"
+    if ((os.path.lexists(collected_dir) and _linked(collected_dir))
+            or (os.path.lexists(abandoned_dir) and _linked(abandoned_dir))
+            or _legacy_index_broken(data_dir)
+            or os.path.lexists(collected(path, message_id))
+            or os.path.lexists(abandoned_run(path, run_id))):
         raise FileExistsError("this Board message has replay protection or unavailable history; submission blocked")
     record: dict[str, Any] = {k: cfg.get(k, "") for k in ("thread", "message", "run", "session", "model", "environment")}
     watcher_started = peers.started(os.getpid())
@@ -704,8 +777,12 @@ def seen(path: pathlib.Path, message: str) -> bool:
     _ensure_migrated(path)
     if _store_for(path).cloud_message_seen(path.name, _hash(message)):
         return True
+    root = path.parent
     marker = collected(path, message)
-    return marker.exists() or _legacy_index_broken(data_dir)
+    return (os.path.lexists(marker)
+            or (os.path.lexists(root) and _linked(root))
+            or (os.path.lexists(marker.parent) and _linked(marker.parent))
+            or _legacy_index_broken(data_dir))
 
 
 def retired(path: pathlib.Path, run: str) -> bool:
@@ -713,7 +790,15 @@ def retired(path: pathlib.Path, run: str) -> bool:
     if _store_for(path).cloud_run_retired(path.name, _hash(run)):
         return True
     archive = abandoned_run(path, run)
-    return (archive / "released.json").exists()
+    rel = archive / "released.json"
+    if (not rel.is_file() or _linked(rel) or _linked(archive)
+            or _linked(archive.parent) or _linked(path.parent)):
+        return False
+    try:
+        parsed = json.loads(rel.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(parsed, dict)
 
 
 def compact(now: float | None = None) -> int:

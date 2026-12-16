@@ -62,6 +62,14 @@ def page_view() -> dict[str, Any]:
     return {"on": b["on"], "every_min": b["every_min"], "last": b.get("last") if isinstance(b.get("last"), dict) else None}
 
 
+def fast_view() -> dict[str, Any]:
+    """Lock-free read of round configuration for /api/run-settings so Settings never blocks on store.lock."""
+    raw = store.state.get("orchRounds")
+    b = dict(raw) if isinstance(raw, dict) else {}
+    on = b.get("on") if isinstance(b.get("on"), bool) else True
+    return {"on": on, "every_min": every(b.get("every_min"))}
+
+
 def set_rounds(on: Any = None, every_min: Any = None) -> dict[str, Any]:
     """The page's settings: on/off and the interval in minutes (MIN_EVERY..MAX_EVERY). Under the lock."""
     b = box()
@@ -417,16 +425,19 @@ def record(result: str, now_s: float, waits: int = 0) -> None:
 def run_round(now_s: float | None = None, force: bool = False) -> str | None:
     """One round when it is due (force: now). Returns the text sent to ORCH, or None."""
     now_s = time.time() if now_s is None else now_s
+    held_skip = False
     with store.lock:
         o = store.state["threads"].get("ORCH")
         if not o or not (force or due(now_s)):
             return None
         if holds.hold_of(o):
             record("skipped: the orchestrator is on hold", now_s)
-            store.save_and_push()
-            return None
-        if orch_busy():
+            held_skip = True
+        elif orch_busy():
             return None                              # it runs once ORCH's run is over: lastAt stays, so it is still due
+    if held_skip:
+        store.save_and_push()
+        return None
     with store.lock:
         recovered = reconcile_handoffs(now_s)
     if recovered:

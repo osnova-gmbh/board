@@ -21,7 +21,7 @@ LAYER = {
     "core": "senders db startwhen_models quiet cleanup storage fence shapes config store textrules stops ghcalls periods usage stats generations quality statscache statsview tokenstats measurements cycle scorecard statsimport cloudturns",
     "authority": "actor policy permissions grants useronly peers ownbranches drivers classifier mobile_auth",
     "engines": "agents steer",
-    "orchestration": "delivery local_worktree adopt followups cloudmerge cloudobserve pr_recovery pr_sweep mergequeue trunk_webhooks skills_check runs orch intake limits holds waits startwhen ciwatch continuity selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches",
+    "orchestration": "delivery local_worktree adopt followups cloudmerge cloudobserve pr_recovery pr_sweep mergequeue trunk_webhooks skills_check runs orch intake limits holds waits startwhen ciwatch continuity selfupdate probes steps threads status discard cloud events orders decider decisions brakes summaries reviewgate reviews visual_review rounds prompts buttons batches watchdog",
     "surface": "filelinks relay web payload pagefiles app runsettings",
 }
 LAYER_OF = {m: layer for layer, names in LAYER.items() for m in names.split()}

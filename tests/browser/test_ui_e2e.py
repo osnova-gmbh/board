@@ -162,43 +162,44 @@ def check_waiting_tabs(page, screenshots, data):
     assert "T512" in expected["need"]
     assert "T513" in expected["need"]
     assert "T514" in expected["waiting"]
-    resume = page.get_by_role("button", name="resume held", exact=True)
-    expect(resume).to_be_visible()
-    expect(page.locator(".toolbar #resume-held")).to_have_count(0)
+    expect(page.locator("table #resume-held")).to_have_count(0)
+    expect(page.locator("#waiting-actions")).to_have_count(0)
     assert expected["waiting"]
     assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
     for key, tids in expected.items():
-        page.locator(f'[data-f="{key}"]').click()
+        if key in ("done",):
+            with page.expect_response("**/api/threads?tab=done"):
+                page.locator(f'[data-f="{key}"]').click()
+        else:
+            page.locator(f'[data-f="{key}"]').click()
         rows = page.locator("#rows tr[data-t]")
         assert rows.first.get_attribute("data-t") == "ORCH"
         assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
         expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
         if key == "waiting":
-            expect(resume).to_be_hidden()
             capture(page, screenshots, "11_desktop_1440_waiting.png", "waiting")
             desktop_viewport = page.viewport_size
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.locator('[data-f="waiting"]')).to_have_attribute("aria-selected", "true")
             assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
-            expect(resume).to_be_hidden()
             capture(page, screenshots, "12_mobile_390_waiting.png", "waiting mobile")
             page.set_viewport_size(desktop_viewport)
-        elif key == "need":
-            expect(resume).to_be_visible()
-        else:
-            expect(resume).to_be_hidden()
     total = sum(len(tids) for tids in expected.values())
     expect(page.locator("#n-all")).to_have_text(str(total))
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
     page.locator('[data-f="need"]').click()
-    with page.expect_response(lambda response: response.url.endswith("/api/send") and response.request.method == "POST") as sent:
+    page.locator("#menu-btn").click()
+    page.get_by_role("menuitem", name="Settings", exact=True).click()
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+    resume = page.get_by_role("button", name=re.compile(r"^Resume all held"))
+    expect(resume).to_be_visible()
+    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST") as sent:
         resume.click()
     response = sent.value
     assert response.ok, response.text()
-    assert response.request.post_data_json == {"thread": "T512", "text": "The hold is lifted: continue where you stopped."}
-    admitted = response.json()["id"]
-    expect(resume).to_be_hidden()
+    assert response.json()["resumed"] == ["T512"]
+    page.locator("#who-x").click()
     state = page.request.get("/api/state").json()
     assert "hold" not in state["threads"]["T512"]
     assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
@@ -209,7 +210,7 @@ def check_waiting_tabs(page, screenshots, data):
         saved = SqliteBoardStore(data / "board.db").read_state()
         calls = data / "provider/calls.jsonl"
         runs = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
-        if (saved["threads"]["T512"].get("runId") and any(m["id"] == admitted for m in saved["messages"])
+        if (saved["threads"]["T512"].get("runId")
                 and any(call["kind"] == "run" and "The hold is lifted" in call["text"] for call in runs)):
             break
         time.sleep(0.05)
@@ -407,7 +408,11 @@ def check_push(page, url):
     expect(row).to_be_visible()
     origin = page.evaluate("performance.timeOrigin")
     page.evaluate("""() => boardStream.addEventListener('message', e => {
-        if (JSON.parse(e.data).threads?.set?.T509?.status === 'done') window.receivedStatus = true;
+        const msg = JSON.parse(e.data);
+        if (msg.threads?.set?.T509?.status === 'done'
+            || (msg.threads?.del?.includes('T509') && msg.tabCounts?.done === 501)) {
+            window.receivedStatus = true;
+        }
     })""")
     response = page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T509", "status": "done"})
     assert response.status == 200
@@ -668,7 +673,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             page.on("request", read_policy)
             page.locator("#menu-btn").click()
             expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
-            expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
+            expect(page.get_by_role("menuitem", name="restart board (same code)", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
             expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
@@ -761,14 +766,27 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         for width in (viewport_width,):
             page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
+            boxes = []
             for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
                 page.get_by_role("tab", name=tab, exact=True).click()
                 page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
                 assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+                box = page.locator("#who").bounding_box()
+                assert box is not None
+                boxes.append((tab, box["y"], box["x"], box["x"] + box["width"]))
+                assert page.locator(f"#who [data-settings-tab='{tab}']").evaluate("el => getComputedStyle(el).fontFamily").startswith('"DM Sans"')
+                if slug == "limits":
+                    for h3_font in page.locator("#who .settings-card h3").evaluate_all("els => els.map(e => getComputedStyle(e).fontFamily)"):
+                        assert "Newsreader" not in h3_font and h3_font.startswith('"DM Sans"')
                 capture(page, screenshots, f"settings-{width}-{slug}.png", f"Settings: {tab}")
                 if slug == "limits":
                     page.locator("#settings-paths").scroll_into_view_if_needed()
                     capture(page, screenshots, f"settings-{width}-paths.png", "Settings: Never Touch Paths")
+            base_y, base_x, base_r = boxes[0][1], boxes[0][2], boxes[0][3]
+            for tab_name, ty, tx, tr in boxes[1:]:
+                assert abs(ty - base_y) <= 1.5, f"{tab_name} top shifted: {ty} vs {base_y}"
+                assert abs(tx - base_x) <= 1.5, f"{tab_name} left shifted: {tx} vs {base_x}"
+                assert abs(tr - base_r) <= 1.5, f"{tab_name} right shifted: {tr} vs {base_r}"
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
@@ -2031,6 +2049,11 @@ def test_proposal_buttons_and_left_hand_shortcuts(tmp_path):
         press_and_verify_send("T915", "x", "T915: run fifth action")
         press_and_verify_send("T916", "c", "T916: run sixth action")
         press_and_verify_send("T917", "a", "T917: run primary action")
+        # Pressing A after focusing #scr-feed must never draw a focus-visible outline around the card deck.
+        page.locator("#scr-feed").focus()
+        page.wait_for_timeout(80)
+        assert page.locator("#scr-feed").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+        capture(page, [], "proposal-shortcuts-after-a.png", "screens")
 
         # Complete thread in Screens: Accept is slot 0 (A) and fits cleanly; pressing A marks it done.
         open_card("T918")
@@ -2058,6 +2081,8 @@ def test_proposal_buttons_and_left_hand_shortcuts(tmp_path):
             page.keyboard.press("a")
         assert resp.value.status == 200
         assert page.request.get("/api/state").json()["threads"]["T919"]["status"] == "done"
+        page.locator("#conv").focus()
+        assert page.locator("#conv").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
         browser.close()
 
 
@@ -2355,3 +2380,107 @@ class RestartMenu(FullBoard):
                 self.assertFalse(self.snapshot()['messages'])
             finally:
                 browser.close()
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, height):
+    OUT.mkdir(parents=True, exist_ok=True)
+    stamp = "2026-12-16T15:00:00Z"
+    tid = "T10"
+    state = {
+        "threads": {
+            "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "run": "idle", "updated": stamp},
+            tid: {"id": tid, "title": "Panel cleanup check", "status": "need", "driver": "board", "run": "idle",
+                  "updated": stamp, "needs": "Confirm the fix?",
+                  "options": [{"label": "Ship it", "text": "Ship it", "rec": True}]},
+        },
+        "messages": [
+            {"id": "m1", "thread": tid, "at": "2026-12-16T14:50:00Z", "answeredAt": "2026-12-16T14:51:00Z",
+             "state": "answered", "text": "Fix the panel layout", "answer": "Applied first pass.\nDONE: First pass\nLEFT: Verify\nNEEDS YOU: none\nGOAL REACHED: no",
+             "title": "First pass", "subtitle": "Ready", "summary": "Applied first pass."},
+            {"id": "order", "thread": tid, "at": "2026-12-16T14:51:00Z", "answeredAt": "2026-12-16T14:52:00Z",
+             "state": "answered", "from_agent": True, "decider": "orchestrator", "ref": "ord999",
+             "text": "Orchestrator: INTERNAL ORDER", "answer": "Checked the layout."},
+            {"id": "m2", "thread": tid, "at": "2026-12-16T14:52:00Z", "answeredAt": "2026-12-16T14:53:00Z",
+             "state": "answered", "by_orch": True, "decider": "engine", "orch_kind": "continue", "ref": "dec999",
+             "text": "Decision: INTERNAL KITCHEN PROMPT MUST NOT APPEAR IN PANEL",
+             "orch_reason": "Failed Ubuntu checks remain actionable.",
+             "answer": "Cleaned internal noise.\nDONE: Cleaned noise\nLEFT: Confirm\nNEEDS YOU: Confirm the fix?\nGOAL REACHED: no",
+             "title": "Panel Ready", "subtitle": "Confirm the fix?", "summary": "Cleaned internal noise."},
+            {"id": "m3", "thread": tid, "at": "2026-12-16T14:54:00Z", "answeredAt": "2026-12-16T14:54:00Z",
+             "state": "answered", "review": "quality", "by_orch": True, "orch_kind": "review",
+             "text": "Independent quality review (14:54)", "answer": "VERDICT: pass"},
+        ],
+        "permissions": [],
+    }
+    SqliteBoardStore(tmp_path / "board.db").write_state(state)
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": height})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto(f"/#{tid}")
+        expect(page.locator("#conv")).to_contain_text("Fix the panel layout")
+        expect(page.locator("#conv")).to_contain_text("Cleaned internal noise.")
+        expect(page.locator("#conv")).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
+        expect(page.locator("#conv")).not_to_contain_text("decision engine")
+        expect(page.locator("#conv")).not_to_contain_text("INTERNAL ORDER")
+        expect(page.locator("#conv")).to_contain_text("Checked the layout.")
+        expect(page.locator("#conv")).not_to_contain_text("ord999")
+        expect(page.locator("#conv")).not_to_contain_text("dec999")
+        expect(page.locator("#conv")).not_to_contain_text("Independent quality review (14:54)")
+        capture(page, [], f"kitchen-hidden-chat-{width}.png", "work chat")
+
+        page.locator("#panel-view").click()
+        expect(page.locator("#screens")).to_contain_text("Panel Ready")
+        earlier = page.locator(f'details[data-full="scr-hist:{tid}"]').first
+        earlier.locator("summary").click()
+        hist = page.locator(f'[data-history="{tid}"]').first
+        expect(hist).to_contain_text("Fix the panel layout")
+        expect(hist).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
+        expect(hist).not_to_contain_text("decision engine")
+        expect(hist).not_to_contain_text("INTERNAL ORDER")
+        expect(hist).to_contain_text("Checked the layout.")
+        expect(hist).not_to_contain_text("ord999")
+        expect(hist).not_to_contain_text("dec999")
+        capture(page, [], f"kitchen-hidden-screens-{width}.png", "work history")
+        browser.close()
+
+
+def test_late_send_receipt_preserves_streamed_message(tmp_path):
+    from continuity.stand_in import make_claude
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
+    thread = dict(id="T10", title="Delayed receipt", cwd=str(tmp_path), engine="claude",
+                  driver="board", status="working", run="idle", updated="2026-01-01T00:00:00Z")
+    SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[]))
+    with server(tmp_path, claude=make_claude(tmp_path / "bin"),
+                overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url)
+        # Delay only the receipt. The real server, runner and SSE connection keep working.
+        page.add_init_script("""localStorage.setItem('board.view','chat');
+            const originalFetch = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await originalFetch(...args);
+                if (args[0] === '/api/send') await new Promise(resolve => window.releaseReceipt = resolve);
+                return response;
+            };""")
+        page.goto("/#T10")
+        page.locator("#msg").fill("Check receipt ordering")
+        with page.expect_response("**/api/send") as response:
+            page.locator("#orb").click()
+        receipt = response.value.json()["message"]
+        assert receipt["state"] == "queued"
+        question = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="q"]')
+        answer = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="a"]')
+        expect(answer).to_be_attached(timeout=12000)
+        expect(question).to_be_attached()
+        page.evaluate("window.releaseReceipt()")
+        expect(page.locator("#msg")).to_have_value("")
+        # Sending from Needs You may return the panel to the orchestrator.
+        page.locator('.tab[data-f="all"]').click()
+        page.locator('#rows [data-t="T10"] .row-name').click()
+        expect(question).to_be_attached()
+        expect(answer).to_be_attached()
+        expect(page.locator("#conv .queued")).to_have_count(0)
+        browser.close()

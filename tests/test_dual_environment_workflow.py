@@ -384,6 +384,8 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
             board_env.start_env(missing, wait_s=1.0)
         self.assertFalse(missing.exists())
 
+        test_port = _free_port()
+        (self.main_dir / ".env").write_text(f"BOARD_PORT={test_port}\nBOARD_DATA=./data\n", encoding="utf-8")
         r = subprocess.run(
             [sys.executable, "-I", str(ROOT / "scripts" / "board_env.py"), "status", "--dir", str(self.main_dir)],
             capture_output=True,
@@ -393,7 +395,7 @@ class DualEnvironmentWorkflowTests(unittest.TestCase):
             timeout=15,
         )
         payload = json.loads(r.stdout)
-        self.assertEqual(payload["port"], 7820)
+        self.assertEqual(payload["port"], test_port)
         self.assertFalse(payload["running"])
         self.assertEqual(payload["git"]["head"], self.v1)
         self.assertEqual(payload["git"]["branch"], "main")

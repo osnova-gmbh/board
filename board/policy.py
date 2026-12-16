@@ -16,6 +16,7 @@ import os
 import pathlib
 import posixpath
 import re
+import shlex
 import time
 from collections.abc import Callable
 from typing import Any, NamedTuple
@@ -1212,7 +1213,7 @@ REMOTE_READ = re.compile(r"(?i)^\s*[\"']?\s*(cat|tail|head|less|ls|ll|dir|df|du|
 GLUE = re.compile(r"(?i)^\s*(cd|pushd|popd|set-location|sl|echo|printf|write-output|write-host|sleep|start-sleep|pwd|true|"
                   r"set\s+-\w+|ls|dir|cat|type|get-content|get-childitem|test-path|"
                   r"git\s+(status|log|diff|show|fetch|branch|rev-parse|remote|add|commit|checkout|switch|pull|stash|tag\s+-l|"
-                  r"ls-files|config\s+--get)|gh\s+(pr\s+(view|list|checks|status|diff)|run\s+(view|list|watch)|repo\s+view|"
+                  r"ls-files)|gh\s+(pr\s+(view|list|checks|status|diff)|run\s+(view|list|watch)|repo\s+view|"
                   r"auth\s+status|api\s+(?!.*-X)(?!.*--method)))\b")
 # the forms of those commands that throw work away, point the repository elsewhere or write to GitHub: not glue
 NOT_GLUE = re.compile(r"(?i)^\s*(?:git\s+(?:checkout\b.*\s(?:--|\.|-f|--force|(?-i:-B))(?:\s|$)|"
@@ -1267,7 +1268,7 @@ SIMPLE: dict[str, list[str]] = {
                  r"az\s+repos\s+pr\s+update\b.*--status\s+completed"],
     "skip-checks": [r"git\b.*\s--no-verify\b", r"git\s+commit\b.*\s(?-i:-(?!u(?:no|normal|all)(?:\s|$))[a-mo-zA-Z]*n[a-zA-Z]*)(\s|$)",
                     r"gh\s+pr\s+merge\b.*\s--admin\b", r"gh\s+api\b.*branches/[\w./-]+/protection\b.*(-X|--method)\s*(DELETE|PUT|PATCH)",
-                    r"gh\s+workflow\s+disable\b", r"git\s+config\b.*core\.hooksPath"],
+                    r"gh\s+workflow\s+disable\b"],
     "install-software": [r"winget\s+(install|upgrade|import)\b", r"choco\s+(install|upgrade)\b", r"scoop\s+install\b",
                          r"brew\s+(install|upgrade)\b", r"(npm|pnpm|yarn|bun)\s+(i|install|add)\b.*\s(-g|--global)\b",
                          r"(npm|pnpm|yarn)\s+global\s+add\b", r"pipx\s+install\b", r"uv\s+tool\s+install\b",
@@ -1621,7 +1622,7 @@ def _branch_class(name: str, pol: dict[str, Any]) -> str:
     return "push-feature"
 
 
-GIT_OPT_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
+GIT_OPT_VALUE = {"-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
 PUSH_OPT_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--recurse-submodules"}
 
 
@@ -1762,15 +1763,23 @@ READ_ONLY_GIT = {
 
 
 def _git_hooks_path(words: list[str]) -> bool:
-    """True when git itself is given `-c core.hooksPath=...` before its subcommand."""
+    """True when git itself is given `-c core.hooksPath...` or `--config-env=core.hooksPath=...` before its subcommand."""
     i = 1
     while i < len(words):
         w = words[i]
+        lw = w.lower()
         if w == "-c" and i + 1 < len(words):
+            nxt = words[i + 1].lower()
+            if nxt == "core.hookspath" or nxt.startswith("core.hookspath="):
+                return True
+            i += 2
+        elif lw == "-ccore.hookspath" or lw.startswith("-ccore.hookspath="):
+            return True
+        elif lw == "--config-env" and i + 1 < len(words):
             if words[i + 1].lower().startswith("core.hookspath="):
                 return True
             i += 2
-        elif w.lower().startswith("-ccore.hookspath="):
+        elif lw.startswith("--config-env=core.hookspath="):
             return True
         elif w in GIT_OPT_VALUE:
             i += 2
@@ -1789,6 +1798,273 @@ def _hooks_off(words: list[str], set_before: str) -> bool:
     if sub in HOOKED_GIT and HOOKS_OFF.search(set_before):
         return True
     return bool(sub) and sub not in READ_ONLY_GIT and _git_hooks_path(words)
+
+
+_HOOKS_PATH_REF = re.compile(r"(?i)core\.hookspath")
+_UNQUOTED_REDIRECT = re.compile(
+    r"(?:[0-9*&]?>>?&\d+|[0-9*&]?&?>>?\s*(?:\"[^\"]*\"|'[^']*'|[^\s;&|<>\"']+))"
+)
+_GIT_GLOBAL_SAFE_NOARG = frozenset({
+    "--no-pager", "-P", "-p", "--paginate", "--bare",
+    "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs",
+})
+_GIT_GLOBAL_SAFE_VAL = frozenset({"-C", "--git-dir", "--work-tree", "--namespace"})
+_GIT_CONFIG_GET_ACTIONS = frozenset({"--get", "--get-all", "--get-regexp", "--get-urlmatch"})
+_GIT_CONFIG_READ_NOARG = frozenset({
+    "--local", "--no-local", "--global", "--no-global", "--system", "--no-system", "--worktree", "--no-worktree",
+    "--includes", "--no-includes", "--fixed-value", "--no-fixed-value",
+    "-z", "--null", "--no-null", "--name-only", "--no-name-only",
+    "--show-origin", "--no-show-origin", "--show-scope", "--no-show-scope", "--show-names", "--no-show-names",
+    "--bool", "--int", "--bool-or-int", "--bool-or-str", "--path", "--expiry-date", "--no-type",
+})
+_GIT_CONFIG_READ_VAL = frozenset({"-t", "--type", "--default"})
+_GIT_CONFIG_FILE_VAL = frozenset({"-f", "--file", "--blob"})
+_GIT_CONFIG_SUB_GET_NOARG = _GIT_CONFIG_READ_NOARG | frozenset({"--all", "--no-all", "--regexp", "--no-regexp"})
+_GIT_CONFIG_SUB_GET_VAL = _GIT_CONFIG_READ_VAL | frozenset({"--value", "--url"})
+_GIT_CONFIG_DYN = re.compile(r"(?:\$\{?[A-Za-z_@*#?!]|\$\(|`|%\w+%|[<>]\()")
+
+
+def _strip_unquoted_redirects(seg: str) -> str | None:
+    """Remove unquoted output/fd redirections from one shell segment; return None on unclosed quotes."""
+    out: list[str] = []
+    i, n, q = 0, len(seg), ""
+    while i < n:
+        ch = seg[i]
+        if q == "'":
+            out.append(ch)
+            if ch == "'":
+                q = ""
+            i += 1
+            continue
+        if q == '"':
+            if ch == "\\" and i + 1 < n:
+                out.append(seg[i:i + 2])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                q = ""
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(seg[i:i + 2])
+            i += 2
+            continue
+        if ch in "\"'":
+            q = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch in ">0123456789*&" and (i == 0 or seg[i - 1].isspace() or ch in ">&"):
+            m = _UNQUOTED_REDIRECT.match(seg, i)
+            if m:
+                out.append(" ")
+                i = m.end()
+                continue
+        out.append(ch)
+        i += 1
+    return None if q else "".join(out)
+
+
+def _git_config_key(token: str) -> bool:
+    """True when token has the form of a Git config key (<section>.<name>), not a bare subcommand like `edit`."""
+    return bool(token) and "." in token and not token.startswith((".", "-")) and not token.endswith(".")
+
+
+def _git_config_readonly(seg: str, *, allow_file: bool = True) -> bool:
+    """True ONLY when seg is a demonstrably read-only `git config` getter command.
+
+    Fails closed (returns False) on setters, unsets, edits, section mutations, unknown or conflicting flags,
+    flags after the key name (which Git writes as a value), `-c`/`--config-env` overrides, dynamic shell
+    expansions, unbalanced quotes, or ambiguous argument counts.
+    """
+    stripped = _strip_unquoted_redirects(seg.strip())
+    if stripped is None or not stripped or _GIT_CONFIG_DYN.search(stripped):
+        return False
+    if _prog(_words(stripped)) != "git":
+        return False
+    try:
+        words = shlex.split(stripped, posix=True)
+    except ValueError:
+        return False
+    if not words or _prog(words) != "git":
+        return False
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w in _GIT_GLOBAL_SAFE_VAL:
+            if i + 1 >= len(words):
+                return False
+            i += 2
+        elif w.startswith("-C") and len(w) > 2:
+            i += 1
+        elif w.startswith(("--git-dir=", "--work-tree=", "--namespace=")):
+            i += 1
+        elif w in _GIT_GLOBAL_SAFE_NOARG:
+            i += 1
+        elif w.startswith("-"):
+            return False                                 # -c, --config-env, --exec-path, or any unknown global option
+        else:
+            break
+    if i >= len(words) or words[i] != "config":
+        return False
+    args = words[i + 1:]
+    if not args:
+        return False
+    val_opts = _GIT_CONFIG_READ_VAL | (_GIT_CONFIG_FILE_VAL if allow_file else frozenset())
+    if args[0] == "get":
+        sub_val_opts = _GIT_CONFIG_SUB_GET_VAL | (_GIT_CONFIG_FILE_VAL if allow_file else frozenset())
+        j = 1
+        is_regexp = False
+        while j < len(args):
+            a = args[j]
+            if a == "--":
+                j += 1
+                break
+            if a in _GIT_CONFIG_SUB_GET_NOARG:
+                if a == "--regexp":
+                    is_regexp = True
+                elif a == "--no-regexp":
+                    is_regexp = False
+                j += 1
+            elif a in sub_val_opts:
+                if j + 1 >= len(args):
+                    return False
+                j += 2
+            elif a.startswith("--") and "=" in a and a.split("=", 1)[0] in sub_val_opts:
+                j += 1
+            elif allow_file and a.startswith("-f") and len(a) > 2:
+                j += 1
+            elif a.startswith("-t") and len(a) > 2:
+                j += 1
+            elif a.startswith("-"):
+                return False
+            else:
+                break
+        pos = args[j:]
+        return len(pos) == 1 and (bool(pos[0]) if is_regexp else _git_config_key(pos[0]))
+    action = ""
+    saw_dd = False
+    j = 0
+    while j < len(args):
+        a = args[j]
+        if a == "--":
+            saw_dd = True
+            j += 1
+            break
+        if a in _GIT_CONFIG_GET_ACTIONS:
+            if action:
+                return False                             # conflicting or repeated action flags
+            action = a
+            j += 1
+        elif a in _GIT_CONFIG_READ_NOARG:
+            j += 1
+        elif a in val_opts:
+            if j + 1 >= len(args):
+                return False
+            j += 2
+        elif a.startswith("--") and "=" in a and a.split("=", 1)[0] in val_opts:
+            j += 1
+        elif allow_file and a.startswith("-f") and len(a) > 2:
+            j += 1
+        elif a.startswith("-t") and len(a) > 2:
+            j += 1
+        elif a.startswith("-"):
+            return False                                 # --unset, --add, --replace-all, -e, --comment, or unknown flag
+        else:
+            break
+    pos = args[j:]
+    if not pos:
+        return False
+    if not action:
+        return len(pos) == 1 and _git_config_key(pos[0])
+    if action == "--get-urlmatch":
+        return len(pos) == 2 and bool(pos[0]) and bool(pos[1]) and (saw_dd or not pos[1].startswith("-"))
+    if len(pos) not in (1, 2):
+        return False
+    if len(pos) == 2 and not saw_dd and pos[1].startswith("-"):
+        return False
+    if action == "--get-regexp":
+        return bool(pos[0])
+    return _git_config_key(pos[0])
+
+
+def _mentions_hooks_path(text: str) -> bool:
+    """True when text mentions core.hooksPath, even across quote or escape splits."""
+    return bool(_HOOKS_PATH_REF.search(_UNQUOTED.sub("", text).replace("\\", "")))
+
+
+def _is_git_config(seg: str) -> bool:
+    """True when seg invokes `git ... config ...` (regardless of global options or read/write mode)."""
+    words = _words(seg)
+    if _prog(words) == "git" and _git_sub(words) == "config":
+        return True
+    try:
+        swords = shlex.split(seg, posix=True)
+    except ValueError:
+        return False
+    return _prog(swords) == "git" and _git_sub(swords) == "config"
+
+
+def _git_config_hooks_change(command: str, depth: int = 0) -> str:
+    """Return the offending segment when command runs a non-read-only `git config` touching `core.hooksPath`; '' otherwise."""
+    text = command or ""
+    if depth > 4 or not _mentions_hooks_path(text):
+        return ""
+    for shell in ("sh", "ps"):
+        for inner in _inner_commands(text, shell):
+            hit = _git_config_hooks_change(inner, depth + 1)
+            if hit:
+                return hit
+        for piece in pieces(text, shell):
+            if not _mentions_hooks_path(piece):
+                continue
+            front = PREFIX.sub("", piece).strip()
+            if path := PROG_PATH.match(front):
+                front = _prog(_words(path.group(0))) + front[path.end():]
+            m_shell = SHELL_C.match(front) or RUNS_PAYLOAD.match(front)
+            if m_shell:
+                raw_payload = m_shell.group("payload").strip()
+                if raw_payload[:1] in ("\"", "'"):
+                    end = raw_payload.rfind(raw_payload[0])
+                    if end <= 0:
+                        return " ".join(piece.split())[:160]
+                    payload = raw_payload[1:end]
+                else:
+                    payload = raw_payload
+                hit = _git_config_hooks_change(payload, depth + 1)
+                if hit:
+                    return hit
+                continue
+            appends_args = bool(re.match(r"(?i)^\s*(?:xargs(?:\.exe)?|parallel)\b", WRAPPER.sub("", piece)))
+            for cand in dict.fromkeys(t for t in (piece, WRAPPER.sub("", piece).strip(), _bare(piece), _bare(piece, wide=True)) if t):
+                h = HCLOUD_SSH.match(cand)
+                r = REMOTE.match(cand)
+                if h:
+                    hit = _git_config_hooks_change(_unquote(h.group("payload")), depth + 1)
+                    if hit:
+                        return hit
+                    break
+                if r and r.group("tool").lower() in ("ssh", "mosh", "plink"):
+                    ws, host, skip = _words(r.group("rest")), "", False
+                    for n, w in enumerate(ws):
+                        if skip:
+                            skip = False
+                        elif w in SSH_VALUE_OPTS:
+                            skip = True
+                        elif w.startswith("-"):
+                            continue
+                        elif not host:
+                            host = w
+                        else:
+                            hit = _git_config_hooks_change(" ".join(ws[n:]), depth + 1)
+                            if hit:
+                                return hit
+                            break
+                    break
+                if _is_git_config(cand) and _mentions_hooks_path(cand) and (appends_args or not _git_config_readonly(cand)):
+                    return " ".join(cand.split())[:160]
+    return ""
 
 
 def _on_branch(name: str, repo: str) -> bool:
@@ -2600,6 +2876,8 @@ def classify_command(command: str, cwd: str = "", pol: dict[str, Any] | None = N
     # the user's own machines (the protected setup), which changes that machine's setup like one here
     if any(p.match(f) for p in _SIMPLE["machine-setup"] for w in GUARDED["machine-setup"] for f in runs[w]):
         add("machine-setup", True, " ".join((command or "").split()))
+    if bad_hooks_cfg := _git_config_hooks_change(command):
+        add("skip-checks", True, bad_hooks_cfg)
     # a command on another machine is one step with everything it runs there: when that is more than one command,
     # it is judged again as a whole (ssh prod 'cat log; rm x' is not a read; ssh box 'cd /srv/production && up' is production)
     for shell in ("sh", "ps"):
@@ -3320,6 +3598,11 @@ def _glue(seg: str) -> bool:
     a = _plain_assignment(seg)
     if a:
         return not RISKY_VAR.match(a.group("name"))
+    cfg = seg.strip()
+    if cfg and cfg[-1] in "\"'" and len(cfg) >= 2 and not cfg[-2].isspace() and cfg.count(cfg[-1]) % 2 == 1:
+        cfg = cfg[:-1]
+    if _git_config_readonly(cfg, allow_file=False):
+        return True
     return bool(GLUE.match(seg)) and (not NOT_GLUE.search(seg) or _own_branch_delete(seg))
 
 

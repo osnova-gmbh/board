@@ -40,6 +40,9 @@ class Reconnect(unittest.TestCase):
                     "environment": "saved-env", "text": "work", "stop_file": str(self.folder / "stop"),
                     "request_guard": str(cloudturns.guard(self.tid)), "thread": self.tid, "message": "m1", "run": "r1"}
         self.addCleanup(lambda: shutil.rmtree(cloudturns.guard(self.tid), ignore_errors=True))
+        p = mock.patch.object(cloudobserve.summaries, "summarize_then_settle")
+        self.mock_summarize = p.start()
+        self.addCleanup(p.stop)
 
     def _clear_active_guard(self):
         th = hashlib.sha256(self.tid.encode()).hexdigest()
@@ -600,7 +603,44 @@ class Reconnect(unittest.TestCase):
         with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)):
             cloudobserve.observe(self.tid, "client")
         self.assertEqual(self.msg["answer"], "finished")
-        self.assertFalse(path.exists())
+        self.assertFalse(cloudturns.has_guard(path))
+
+    def test_reconcile_collected_leaves_new_claim_intact_during_history_read(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, turn="original")
+        cloudturns.completed(path)
+        self.thread.update(runId="r1", needs=cloudturns.WAIT)
+        before = dict(self.thread), dict(self.msg)
+
+        def read_with_claim(*args):
+            # A second relay acquires the SQLite guard while history is in flight.
+            self.cfg.update(run="r2", message="m2")
+            self.dead_claim()
+            return json.dumps({"session": "remote", "history": [
+                {"turn": {"id": "original", "status": "completed"}, "items": [
+                    {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "old result"}}]}]})
+
+        with mock.patch.object(cloudobserve, "read", side_effect=read_with_claim):
+            self.assertFalse(cloudobserve._reconcile_collected(self.tid, "client"))
+        self.assertEqual(cloudturns.get_guard(path)["run"], "r2")
+        self.assertEqual((self.thread, self.msg), before)
+
+    def test_collected_reference_persists_ownership_check_without_merge_request(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, turn="original")
+        cloudturns.completed(path)
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "original", "status": "completed"}, "items": [
+                {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer",
+                 "text": "See https://github.com/example/project/pull/42"}}]}]}
+        with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)), \
+                mock.patch.object(cloudobserve.cloudmerge, "_attribute_references"):
+            self.assertTrue(cloudobserve._reconcile_collected(self.tid, "client"))
+        saved = store.board_store().read_state()["messages"][0]
+        self.assertTrue(saved["ownershipChecked"])
+        self.assertNotIn("mergeAsked", saved)
 
     def test_reconcile_collected_recovers_queued_message_and_clears_stale_needs(self):
         self.dead_claim()
@@ -611,9 +651,19 @@ class Reconnect(unittest.TestCase):
         result = {"session": "remote", "history": [
             {"turn": {"id": "original", "status": "completed"}, "items": [
                 {"turnId": "original", "item": {"type": "agentMessage", "phase": "final_answer", "text": "DONE: synced\nLEFT: nothing\nNEEDS YOU: none\nGOAL REACHED: yes"}}]}]}
-        with mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)):
+        handle = cloudobserve.cloudmerge.handle
+
+        def check_durable(tid, msg):
+            saved = store.board_store().read_state()["messages"]
+            self.assertEqual(next(m for m in saved if m["id"] == msg["id"])["answer"], msg["answer"])
+            return handle(tid, msg)
+
+        with mock.patch.object(store, "background", True), \
+                mock.patch.object(cloudobserve, "read", return_value=json.dumps(result)), \
+                mock.patch.object(cloudobserve.cloudmerge, "handle", side_effect=check_durable) as handled:
             changed = cloudobserve._reconcile_collected(self.tid, "client")
         self.assertTrue(changed)
+        handled.assert_called_once_with(self.tid, self.msg)
         self.assertEqual(self.msg["state"], "answered")
         self.assertIn("DONE: synced", self.msg["answer"])
         self.assertIn(self.thread["needs"], ("", "none"))
@@ -654,7 +704,37 @@ class Reconnect(unittest.TestCase):
         cloudobserve.observe(self.tid, str(shim))
         self.assertEqual(self.msg["state"], "answered")
         self.assertIn("DONE: fixed mobile nav", self.msg["answer"])
-        self.assertFalse(path.exists())
+        self.assertFalse(cloudturns.has_guard(path))
+
+    def test_collected_answer_triggers_summary(self):
+        self.dead_claim()
+        path = cloudturns.guard(self.tid)
+        cloudturns.receipt(path, client_message="cli-sum-1")
+        self.msg.update(text="Check status", ref="sum12345")
+        self.thread["runId"] = "r1"
+        result = {"session": "remote", "history": [
+            {"turn": {"id": "turn-sum", "status": "completed"}, "items": [
+                {"turnId": "turn-sum", "item": {"type": "userMessage", "text": "Check status\n\n(message sum12345: begin your reply)"}},
+                {"turnId": "turn-sum", "item": {"type": "agentMessage", "phase": "final_answer", "text": "DONE: checked\nLEFT: none\nNEEDS YOU: none\nGOAL REACHED: yes"}}]},
+        ]}
+        script = self.folder / "observe_sum_cli.py"
+        script.write_text(f"import json\nprint(json.dumps({json.dumps(result)}))\n", encoding="utf-8")
+        if os.name == "nt":
+            shim = self.folder / "observe_sum_cli.cmd"
+            shim.write_text(f'@"{sys.executable}" -I "{script}" %*\r\n', encoding="utf-8")
+        else:
+            shim = self.folder / "observe_sum_cli"
+            shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{script}" "$@"\n', encoding="utf-8")
+            shim.chmod(0o755)
+        self.mock_summarize.reset_mock()
+        cloudobserve.observe(self.tid, str(shim))
+        for _ in range(50):
+            if self.mock_summarize.called:
+                break
+            import time
+            time.sleep(0.02)
+        self.assertTrue(self.msg.get("summarizing"))
+        self.mock_summarize.assert_called_once_with(self.msg)
 
     def test_keep_orch_buttons_on_finished_message_never_blocks_cloudobserve_flush(self):
         from board import db as board_db
