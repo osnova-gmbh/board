@@ -87,31 +87,16 @@ def _own_board(request):
     yield
 
 
-_SCENARIO_SNAPSHOTS = {
-    # These module-scoped synthetic boards reset memory and reuse message IDs.
-    # Dedicated disk/HTTP fixtures own their database lifecycle separately.
-    "test_batches.py", "test_cloud_threads.py", "test_cloud_turn_reconnect.py", "test_continuity.py",
-    "test_decide_and_ask.py", "test_decision_engine.py", "test_fewer_questions.py", "test_limits.py",
-    "test_orch_discard.py", "test_orch_intake.py", "test_policy_flow.py", "test_queue_delivery.py",
-    "test_queued_message_and_card.py", "test_review_engine_fallback.py", "test_review_gate.py",
-    "test_review_limit.py", "test_scenarios.py", "test_status_and_routing.py", "test_steering.py",
-    "test_stop_projection.py", "test_t649_reviews.py", "test_undecided_answers.py", "test_wait_and_prose_close.py",
-    "test_yes_from_words.py",
-}
-
-
 @pytest.fixture(autouse=True)
 def _own_snapshot(request):
     # Legacy scenario suites reset their in-memory dictionaries and reuse IDs
     # such as m0 in each test. Clear their previous real snapshot between cases:
     # an earlier test's finished history must not become the next case's input.
     # Use the real store's supported clear operation, not a bypass of its guard.
-    if request.path.name not in _SCENARIO_SNAPSHOTS:
-        return
     # Use the suite's actual store reference: some suites import other test
     # helpers while collecting, which can replace the sys.modules snapshot.
     store = getattr(request.module, "store", None)
-    if store is not None:
+    if callable(getattr(store, "board_store", None)):
         config = store.config
         path = config.STATE_FILE.with_name("board.db")
         if path.exists():
