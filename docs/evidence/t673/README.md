@@ -636,3 +636,32 @@ replay test to fail: a repeated signed request returned 200 instead of 403.
 Receipt: `relay-mutations/replay-rejection.log`. Production source was restored,
 the detached worktree diff verified empty, and that worktree removed before
 this evidence commit. No mutant is retained or pushed in the task history.
+
+### Native CI findings, navigation and further routing replacement
+
+Windows at `c129057b`'s merge head completed the replacement step with 192
+passes, 205 subtests and two failures. The worktree path assertion compared
+Windows 8.3 and long spellings of the same directory; it now verifies actual
+filesystem identity with samefile. The process-inspection fixture's OWNER
+RIGHTS ACE did not deny querying on that runner; the real child DACL now denies
+Everyone the actual query/VM-read rights. Its inaccessible-attribution
+precondition is retained, not skipped. Linux checks for both fixes passed in
+2.29 seconds; native Windows must rerun before claiming that ACL result.
+
+The full local run pinned to `6a401170` passed 4,065 core tests and 4,941
+subtests, with 20 existing skips and six expected failures in 799.17 seconds.
+Its browser run had 52 passes and one load-event navigation timeout in the stop
+projection case. That case now waits for DOMContentLoaded and its actual
+existing page/API assertions instead of unrelated resource completion. Both
+viewport/restart cases passed on retry in 20.91 seconds; no full newer browser
+pass is claimed.
+
+Fifteen further decision-routing cases now use actual decision functions,
+production HTTP views, canonical SQLite and real child processes. Only paid
+model transport and the external CLI are doubled. The fixture records actual
+external child receipts instead of replacing start_run. It joins production
+watchdogs through their actual polling period and seeds the canonical baseline
+before non-mutating refusal checks. Initial validation caught those cleanup and
+baseline mistakes (12 pass/3 fail); after correction all 15 passed in 60.57
+seconds. Matched synthetic cases are removed only after those passes. Remaining
+retries, probes, review lifecycle and other decision cases are still pending.

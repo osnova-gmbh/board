@@ -215,7 +215,7 @@ if sys.platform == 'win32':
     kernel.GetCurrentProcess.restype=wintypes.HANDLE
     kernel.LocalFree.argtypes=[wintypes.LPVOID]
     descriptor=wintypes.LPVOID()
-    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW('D:(D;;0x1000;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)',1,ctypes.byref(descriptor),None):
+    if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW('D:(D;;0x1410;;;WD)(A;;GA;;;SY)(A;;GA;;;BA)',1,ctypes.byref(descriptor),None):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         if not advapi.SetKernelObjectSecurity(kernel.GetCurrentProcess(),4,descriptor):

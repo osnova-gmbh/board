@@ -54,7 +54,7 @@ class Assessment(StateCase):
         self.change({'board/parse.py': 20, 'tests/test_parse.py': 20})
         a = self.assess()
         self.assertEqual((a['size'], a['green'], a['sensitive'], a['reviews']), ('small', True, False, []))
-        self.assertEqual(a['measure']['where'], str(self.worktree).replace('\\', '/'))
+        self.assertTrue(self.worktree.samefile(a['measure']['where']))
         self.assertIsNone(self.reviewgate.gate('T1', self.t).get('review'))
 
     def test_non_repository_is_small(self):

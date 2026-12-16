@@ -850,7 +850,7 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
                                           record_video_dir=OUT / "projection-videos")
                 page = ctx.new_page()
-                page.goto("/")
+                page.goto("/", wait_until="domcontentloaded")
                 response = page.request.get("/api/state")
                 assert response.status == 200
                 state = response.json()
