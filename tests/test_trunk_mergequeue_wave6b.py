@@ -27,7 +27,7 @@ HEAD = "a" * 40
 
 
 def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str = "",
-                          ref_branch: str = "", ui_changed: bool = False) -> dict:
+                          ref_branch: str = "", ui_changed: bool = False, windows_changed: bool = False) -> dict:
     """Evaluate checks.yml trigger matching, concurrency cancellation, and job/status names."""
     triggers: dict[str, Any] = workflow_doc["on"] if "on" in workflow_doc else workflow_doc[True]
     triggered = False
@@ -77,6 +77,8 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
             return head_ref.startswith("trunk-merge/")
         if e == "needs.lint.outputs.ui == 'true'":
             return ui_changed
+        if e == "needs.lint.outputs.windows == 'true'":
+            return windows_changed
         raise AssertionError(f"Unsupported expression token in checks.yml: {e!r}")
 
     cancel_expr = str(workflow_doc["concurrency"]["cancel-in-progress"])
@@ -145,10 +147,10 @@ class Queue(unittest.TestCase):
         doc = yaml.safe_load(workflow)
         self.assertIsInstance(doc, dict)
         triggers = doc.get("on") if "on" in doc else doc[True]
-        push_branches = (triggers.get("push") or {}).get("branches") or []
-        self.assertEqual(push_branches, ["main"])
+        self.assertNotIn("push", triggers)
         self.assertIn("pull_request", triggers)
         self.assertIn("merge_group", triggers)
+        self.assertIn("workflow_dispatch", triggers)
 
         shard_job = doc["jobs"]["tests-ubuntu-shard"]
         self.assertEqual(shard_job.get("name"), "tests-ubuntu-shard (${{ matrix.shard }}/3)")
@@ -173,13 +175,13 @@ class Queue(unittest.TestCase):
         self.assertEqual(ubuntu_step.get("if"), "needs.tests-ubuntu-shard.result != 'success'")
         self.assertEqual(ubuntu_step.get("run"), "exit 1")
 
-        # Trunk/main/merge_group keep the named `tests (windows-latest)` blocking status via a fast
-        # Windows-critical smoke suite (~1m), while full Windows coverage runs in nightly-windows.yml.
+        # Trunk/merge_group/workflow_dispatch keep the named `tests (windows-latest)` blocking status via a
+        # path-filtered Windows-critical smoke suite (~1m), while full Windows coverage runs in nightly-windows.yml.
         self.assertNotIn("tests-windows-shard", doc["jobs"])
         win_smoke_job = doc["jobs"]["tests-windows"]
         self.assertEqual(win_smoke_job.get("name"), "tests (windows-latest)")
         self.assertEqual(win_smoke_job["runs-on"], "windows-latest")
-        self.assertNotIn("needs", win_smoke_job)
+        self.assertEqual(win_smoke_job.get("needs"), "lint")
         win_smoke_cmd = "\n".join(str(step.get("run", "")) for step in win_smoke_job["steps"])
         self.assertIn("scripts/test_shard.py", win_smoke_cmd)
         self.assertIn("--windows-smoke", win_smoke_cmd)
@@ -252,18 +254,26 @@ class Queue(unittest.TestCase):
         required_statuses = trunk_cfg["merge"]["required_statuses"]
         self.assertEqual(required_statuses, ["lint", "ui-gate", "tests (ubuntu-latest)", "tests (windows-latest)"])
 
-        # Trunk creates temporary draft PRs on trunk-merge/pr-*; push must NOT trigger a duplicate run.
+        # Trunk creates temporary draft PRs on trunk-merge/pr-*; push to trunk-merge/** or main must NOT trigger.
         trunk_branch = "trunk-merge/pr-580/11111111-2222-3333-4444-555555555555"
         push_trunk = _eval_checks_workflow(doc, event_name="push", ref_branch=trunk_branch)
         self.assertFalse(push_trunk["triggered"])
+        push_main = _eval_checks_workflow(doc, event_name="push", ref_branch="main")
+        self.assertFalse(push_main["triggered"])
 
-        # Trunk temporary PR triggers ONCE via pull_request and reports all 4 required statuses even without UI edits.
-        pr_trunk = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=False)
+        # Trunk temporary PR runs path filtering so docs/backend PRs skip UI/Windows jobs without cancelling.
+        pr_trunk = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=False, windows_changed=False)
         self.assertTrue(pr_trunk["triggered"])
         self.assertFalse(pr_trunk["cancel_in_progress"])
-        self.assertEqual(set(pr_trunk["statuses"]), set(required_statuses))
+        self.assertEqual(pr_trunk["statuses"], ["lint", "tests (ubuntu-latest)"])
 
-        # Regular PR keeps Linux-only parallel tests + UI path filtering and cancels superseded runs.
+        pr_trunk_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=True, windows_changed=False)
+        self.assertEqual(pr_trunk_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
+
+        pr_trunk_win = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=False, windows_changed=True)
+        self.assertEqual(pr_trunk_win["statuses"], ["lint", "tests (ubuntu-latest)", "tests (windows-latest)"])
+
+        # Regular PR keeps path filtering and cancels superseded runs.
         pr_docs = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/docs-only", ui_changed=False)
         self.assertTrue(pr_docs["triggered"])
         self.assertTrue(pr_docs["cancel_in_progress"])
@@ -272,16 +282,16 @@ class Queue(unittest.TestCase):
         pr_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/ui", ui_changed=True)
         self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
 
-        # Push to main, merge_group, and workflow_dispatch run all 4 required statuses without cancelling in progress.
-        for ev, ref_branch in (("push", "main"), ("merge_group", ""), ("workflow_dispatch", "")):
-            res = _eval_checks_workflow(doc, event_name=ev, ref_branch=ref_branch)
+        # merge_group and workflow_dispatch run all 4 required statuses without cancelling in progress.
+        for ev in ("merge_group", "workflow_dispatch"):
+            res = _eval_checks_workflow(doc, event_name=ev)
             self.assertTrue(res["triggered"])
             self.assertFalse(res["cancel_in_progress"])
             self.assertEqual(set(res["statuses"]), set(required_statuses))
 
-        # lint path detection is skipped on trunk-merge/** so ui-gate never depends on changed paths there.
+        # lint path detection runs on all pull_request events including trunk-merge/**.
         paths_step = next(step for step in doc["jobs"]["lint"]["steps"] if step.get("id") == "paths")
-        self.assertEqual(paths_step["if"], "github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')")
+        self.assertEqual(paths_step["if"], "github.event_name == 'pull_request'")
 
         # docs/merge-queue.md stays aligned with .trunk/trunk.yaml required statuses.
         merge_queue_doc = (ROOT / "docs/merge-queue.md").read_text(encoding="utf-8")
@@ -780,3 +790,44 @@ class Queue(unittest.TestCase):
             server.shutdown()
             worker.join()
             server.server_close()
+
+    def test_ejection_invalidates_receipt_and_allows_requeue(self) -> None:
+        first = self.land("trunk-direct", sha=HEAD)
+        self.assertTrue(first["ok"] and first["queued"] and not first.get("already"))
+        self.assertTrue(self.land("trunk-direct", sha=HEAD)["already"])
+        # Trunk ejects the PR after the receipt comment -> receipt no longer suppresses re-queueing.
+        self.info["comments"].append({
+            "id": "IC_eject",
+            "author": {"login": "trunk-io"},
+            "body": "❌ This pull request was removed from the merge queue because it failed tests.",
+        })
+        second = self.land("trunk-direct", sha=HEAD)
+        self.assertTrue(second["ok"] and second["queued"] and not second.get("already"))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_pr_sweep_queue_uses_extended_gh_memo_budget(self) -> None:
+        import time as _time
+        from board import ghcalls, pr_sweep, reviewgate
+        observed = []
+        pr = {
+            "number": 12, "state": "OPEN", "headRefOid": HEAD, "headRefName": "feat/mine",
+            "baseRefName": "main", "isCrossRepository": False, "isDraft": False,
+            "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+            "autoMergeRequest": None, "comments": [],
+            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
+        }
+
+        def fake_json(caller, args, **kw):
+            memo = policy._GH_MEMO.get()
+            if args[:2] == ["pr", "view"] and "-R" in args:
+                observed.append((memo is not None, (memo["deadline"] - _time.monotonic()) if memo else 0.0))
+                return None
+            return pr
+
+        with (
+            patch.object(reviewgate, "setting_on", return_value=False),
+            patch.object(ghcalls, "json_call", side_effect=fake_json),
+        ):
+            self.assertFalse(pr_sweep.queue(REPO, str(DATA), pr, ""))
+        self.assertTrue(observed and observed[0][0])
+        self.assertGreater(observed[0][1], 20.0)

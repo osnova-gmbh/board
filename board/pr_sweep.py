@@ -57,8 +57,11 @@ def classify(p, now, tracked):
     ci = reviewgate.ci_of(checks)
     age = max(0, now - (store.ts(p.get("updatedAt")) or store.ts(p.get("createdAt")) or now))
     queue = trunk_webhooks.parse_pr_status("", p)["status"]
+    unqueued_s = 60 * threshold("pr_unqueued_minutes", 10)
     if tracked.get("head") == p["headRefOid"] and queue == "open":
-        queue = tracked.get("state")
+        # Do not let a stale local "queued" record hide an ejection once unqueued age passes with no live Trunk check.
+        if tracked.get("state") != "queued" or age < unqueued_s:
+            queue = tracked.get("state")
     if p.get("mergeable") == "CONFLICTING" or p.get("mergeStateStatus") == "DIRTY":
         return "merge conflict", age
     if queue in ("removed", "failed"):
@@ -69,7 +72,7 @@ def classify(p, now, tracked):
         return "", age
     if ci == "green" and p.get("mergeable") == "MERGEABLE":
         latest = max((store.ts(c.get("completedAt")) for c in checks), default=0)
-        if min(age, now - latest) >= 60 * threshold("pr_unqueued_minutes", 10):
+        if min(age, now - latest) >= unqueued_s:
             return "green and unqueued", age
     if age >= 3600 * threshold("pr_stale_hours", 24):
         return "stale", age
@@ -110,6 +113,14 @@ def evidence(repo, cwd, p, reason):
             break
     if reason == "merge conflict":
         lines.insert(0, conflicts(repo, cwd, p))
+    elif reason == "Trunk ejection":
+        info = ghcalls.json_call("ciwatch", ["pr", "view", str(p["number"]), "-R", repo, "--json",
+            "number,state,headRefOid,headRefName,comments,statusCheckRollup"])
+        if isinstance(info, dict):
+            parsed = trunk_webhooks.parse_pr_status(repo, info)
+            for val in (parsed.get("reason"), parsed.get("temp_pr_url"), parsed.get("trunk_url")):
+                if val:
+                    lines.append(str(val))
     return fence.block("GitHub evidence", "\n".join(lines)[:3000], fence.new_marker()) if lines else ""
 
 
@@ -175,24 +186,40 @@ def queue(repo, cwd, p, tid):
         return False
     if gate.keys() & {"stop", "checks_required"}:
         return False
-    info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
-        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup"])
-    if (not isinstance(info, dict) or info.get("state") != "OPEN" or info.get("headRefOid") != head
-            or info.get("headRefName") != p["headRefName"] or info.get("isCrossRepository") is not False
-            or info.get("isDraft") is not False or info.get("mergeable") != "MERGEABLE" or info.get("autoMergeRequest")
-            or info.get("baseRefName") != p["baseRefName"] or info.get("reviewDecision") == "CHANGES_REQUESTED"
-            or info.get("mergeStateStatus") in ("DIRTY", "DRAFT", "UNKNOWN")):
+    with policy.gh_memo(timeout_s=30.0):
+        info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
+            "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,comments,statusCheckRollup"])
+        if (not isinstance(info, dict) or info.get("state") != "OPEN" or info.get("headRefOid") != head
+                or info.get("headRefName") != p["headRefName"] or info.get("isCrossRepository") is not False
+                or info.get("isDraft") is not False or info.get("mergeable") != "MERGEABLE" or info.get("autoMergeRequest")
+                or info.get("baseRefName") != p["baseRefName"] or info.get("reviewDecision") == "CHANGES_REQUESTED"
+                or info.get("mergeStateStatus") in ("DIRTY", "DRAFT", "UNKNOWN")):
+            return False
+        parsed = trunk_webhooks.parse_pr_status(repo, info)
+        if parsed["status"] == "queued":
+            trunk_webhooks.record_queued(
+                repo, number, head_sha=head, branch=p["headRefName"], tid=tid, source="pr_sweep",
+                trunk_url=parsed["trunk_url"], temp_pr=parsed["temp_pr"], temp_pr_url=parsed["temp_pr_url"],
+                park=False, log=False,
+            )
+            return True
+        if parsed["status"] in ("removed", "failed"):
+            repair(repo, cwd, p, "Trunk ejection", f"{repo}#{number}", tid)
+            return False
+        mode = "trunk-direct" if repo == BOARD_REPO else "direct"
+        # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
+        if mode == "direct" and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
+            return False
+        if policy.repo_identity(cwd) != repo or not own(repo):
+            return False
+        rules = [r for r in policy.rules_for(cwd, repo) if "admin-merge" in r["allow"]]
+        why, _ = cloudmerge.landing_gate(repo, number, head, cwd, p["baseRefName"], rules, info, mode, info)
+    if why:
+        if "does not contain the current" in why:
+            repair(repo, cwd, p, "behind base with overlapping changes", f"{repo}#{number}", tid)
         return False
-    mode = "trunk-direct" if repo == BOARD_REPO else "direct"
-    # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
-    if mode == "direct" and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
-        return False
-    if policy.repo_identity(cwd) != repo or not own(repo):
-        return False
-    rules = [r for r in policy.rules_for(cwd, repo) if "admin-merge" in r["allow"]]
-    why, _ = cloudmerge.landing_gate(repo, number, head, cwd, p["baseRefName"], rules, info, mode, info)
     with store.lock:
-        if why or not enabled() or not idle(tid):
+        if not enabled() or not idle(tid):
             return False
     return cloudmerge.land_verified(tid, repo, number, head, cwd, mode, info)["ok"]
 
