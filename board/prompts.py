@@ -22,6 +22,7 @@ GOAL REACHED: <yes or no: is the thread's real goal fully reached; "no" while yo
 CHECKPOINT: <none | approach | quality | security | release>
 OPTION: <short button label> | <the exact message the user would send>
 OPTION: <short button label> | <the exact message the user would send>
+Use those exact literal labels (DONE:, LEFT:, NEEDS YOU:, GOAL REACHED:, CHECKPOINT:) — never substitute paraphrased labels like STATUS: COMPLETE or REMAINING WORK: none.
 A button label is 2-4 plain words, at most 30 characters ("Push the fix", "Run the review"); the details go in the message.
 Give 1-3 OPTION lines: the most useful next steps, best first. Prefer steps that build or use the thing. Give them also
 when the goal is reached (what the user does with the result: open it, use it, the follow-up you name), and never an
@@ -37,6 +38,16 @@ CHECKPOINT says whether this is a decision point that deserves an independent re
 - approach: you are choosing or changing the design, adding a component or dependency, or you are going in circles.
 - security: the work touches auth, secrets, permissions, network exposure, or input from outside.
 - none: an ordinary step. Be honest: an outside reviewer will check your work at these points."""
+
+CLOSING_FORMAT_REMINDER = (
+    "Board: your answer looks complete, but it omitted the literal closing lines required by the board. "
+    "Do not redo work or run extra reviews; reply in one short message ending with these exact literal lines:\n"
+    "DONE: <short result>\n"
+    "LEFT: nothing   (or list anything still open)\n"
+    "NEEDS YOU: nothing   (or what only the user can decide)\n"
+    "GOAL REACHED: yes   (or no if anything is still open)\n"
+    "CHECKPOINT: none"
+)
 
 
 # The sentences of RULES that say who may do what. Under the strict policy as shipped they stand as written; under
