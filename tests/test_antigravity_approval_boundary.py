@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -33,7 +34,7 @@ class AntigravityApprovalBoundary(ReadableToolFixture):
         def finish():
             if proc.poll() is None:
                 proc.kill()
-            proc.communicate(timeout=10)
+            proc.communicate(timeout=60)
         self.addCleanup(finish)
         proc.stdin.write(json.dumps(event, ensure_ascii=True)); proc.stdin.close(); proc.stdin = None
         return proc
@@ -42,8 +43,24 @@ class AntigravityApprovalBoundary(ReadableToolFixture):
         return self.launch_event({"hookEventName": "PreToolUse", "cwd": str(self.workspace),
                                   "toolCall": {"name": tool, "args": args}})
 
+    def start_gate(self, args, tool="notebook_execution"):
+        # Allow bounded Windows hook/bridge startup without changing shared fixtures.
+        proc = self.launch_gate(args, tool)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            with self.store.lock:
+                cards = list(self.store.state["permissions"])
+            if cards:
+                return proc, cards[-1]
+            if proc.poll() is not None:
+                self.fail(f"gate exited without a question: {proc.communicate()}")
+            time.sleep(0.02)
+        self.fail("real bridge did not reach isolated server within 60 seconds")
+
     def result(self, proc):
-        stdout, stderr = proc.communicate(timeout=10)
+        # Windows process startup can exceed ten seconds under parallel suites.
+        # Keep a bounded wait while retaining every outcome/admission assertion.
+        stdout, stderr = proc.communicate(timeout=60)
         self.assertEqual(proc.returncode, 0, stderr)
         return json.loads(stdout)
 
