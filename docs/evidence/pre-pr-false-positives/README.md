@@ -19,7 +19,7 @@ Use a disposable output directory inside the workspace. Install the packages in 
 ```sh
 python -m playwright install chromium
 PYTEST_XDIST_AUTO_NUM_WORKERS=2 python docs/evidence/pre-pr-false-positives/probe.py \
-  --repo . --out .scratch/benign-probe --timeout 600
+  --repo . --out .scratch/benign-probe --timeout 900
 ```
 
 This machine blocked the Playwright download at `cdn.playwright.dev` (HTTP 403). The installed `/usr/bin/chromium` (156.0.8078.79) was used instead, with `BOARD_CHROMIUM=/usr/bin/chromium`. To satisfy the gate's browser-presence check, its expected Chromium executable was a symlink to that real system binary:
@@ -29,9 +29,12 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
     executable = Path(p.chromium.executable_path)
-    executable.parent.mkdir(parents=True, exist_ok=True)
-    executable.symlink_to('/usr/bin/chromium')  # only when no downloaded executable exists
+    if not executable.exists():
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.symlink_to('/usr/bin/chromium')
 ```
+
+For the system-browser fallback, also set `export BOARD_CHROMIUM=/usr/bin/chromium` before the normal reproduction command. The archived first pass used 180-second limits, corrected trials used 600 seconds, and the full-cost completion pass uses 900 seconds.
 
 To measure the selected browser batch independently of earlier unit/static failures:
 
@@ -39,7 +42,7 @@ To measure the selected browser batch independently of earlier unit/static failu
 BOARD_CHROMIUM=/usr/bin/chromium PYTEST_XDIST_AUTO_NUM_WORKERS=2 \
 python docs/evidence/pre-pr-false-positives/probe.py --repo . \
   --out .scratch/benign-browser-component --scenarios static_comment \
-  --browser-component-only --timeout 600
+  --browser-component-only --timeout 900
 ```
 
 To retry individual scenarios, use a fresh `--out` and `--scenarios docs_skill web_comment`. The `SCENARIOS` dictionary gives the exact appended/new bytes. Cache-path cases use harmless placeholder artifacts; they test path/status handling, not coverage or bytecode parsing. Tracked edits are also preserved as unified diffs; new/ignored artifacts have their exact content in the edit manifest. All applied edits remain in disposable clones, which are reset and cleaned at the end. Ignored tool caches are intentionally retained. The final tracked/untracked status is recorded separately.

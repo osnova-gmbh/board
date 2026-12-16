@@ -66,7 +66,7 @@ def main():
     parser.add_argument('--repo', type=Path, required=True)
     parser.add_argument('--revision', default='768541c5c2942f581ba702aeaddd33663a4a7fc6')
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--timeout', type=int, default=600)
+    parser.add_argument('--timeout', type=int, default=900)
     parser.add_argument('--browser-component-only', action='store_true',
                         help='Measure selected browser batch independently of static/unit failures.')
     parser.add_argument('--scenarios', nargs='+', choices=list(SCENARIOS), default=list(SCENARIOS))
