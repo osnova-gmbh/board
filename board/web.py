@@ -699,6 +699,12 @@ class H(BaseHTTPRequestHandler):
                 store.clear_expired_snoozes()
                 page = payload.page_state(store.state)
             self._json(200, page)
+        elif url.path == "/api/threads/cloud-request":
+            from . import cloudturns
+            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            with store.lock:
+                result = cloudturns.request_info(tid)
+            self._json(200, result)
         elif url.path == "/api/messages":
             # all of one thread's messages: the page asks when the user opens its earlier messages
             tid = (parse_qs(url.query).get("thread") or [""])[0]
@@ -1227,6 +1233,26 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": why})
             store.save_and_push()
             return self._json(200, {"ok": True, **out})
+        if self.path == "/api/threads/cloud-request/abandon":
+            # This route is not agent-accessible. Neither agent text nor a source=user field is authority.
+            if not self._authed:
+                return self._json(403, {"error": "only the board page may abandon a cloud request"})
+            if body.get("acknowledge_remote_unknown") is not True:
+                return self._json(400, {"error": "acknowledge that remote execution may still be running"})
+            from . import cloudturns
+            with store.lock:
+                why = cloudturns.abandon(thread_id, str(body.get("run") or ""), str(body.get("reason") or ""),
+                                         str(body.get("version") or ""))
+            if why:
+                return self._json(409, {"error": why})
+            store.save_and_push()
+            # Admission may be released only after the user hold and stopped messages reach disk.
+            store.flush()
+            with store.lock:
+                why = cloudturns.finish_abandon(thread_id, str(body.get("run") or ""))
+            if why:
+                return self._json(409, {"error": why})
+            return self._json(200, {"ok": True, "remote_status": "unknown", "held": True, "submitted": False})
         if self.path == "/api/threads/cloud":
             # the user's "run in the cloud" / "run on this PC" (board/cloud.py), from the page or the orchestrator. No
             # other agent moves a thread, not even its own: the board can't tell that the user asked it to, and a

@@ -247,6 +247,12 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
     hand-over); False for the threads it leaves alone (ORCH, probes, reviews, a thread on hold). Under the lock."""
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("hold") or t.get("held"):
         return False
+    from . import cloudturns
+    blocked = cloudturns.reason(tid, t, str(msg.get("id") or ""))
+    if blocked:
+        t["needs"] = blocked
+        t.pop("limit", None)
+        return False
     tries = int(msg.get("retryTry") or 0)
     if tries >= len(RETRY_SECS_RUN):
         broke_off_again(tid, t, msg, tries + 1, why_text)
@@ -305,6 +311,12 @@ def resume_due(now: str | None = None) -> list[str]:
             t = store.state["threads"].get(tid)
             msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg")), None)
             if not t or not msg or t.get("limit") != lim or tid in store.procs:
+                continue
+            from . import cloudturns
+            blocked = cloudturns.reason(tid, t, str(msg.get("id") or ""))
+            if blocked:
+                t["needs"] = blocked
+                t.pop("limit", None)
                 continue
             if t.get("hold") or (lim.get("what") == "decision" and lim.get("decisionRevision", 0) != t.get("decisionRevision", 0)):
                 t.pop("limit", None)
