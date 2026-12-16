@@ -234,7 +234,7 @@ def main(lines=None):
             continue
         try:
             msg = json.loads(line)
-        except Exception:
+        except ValueError:
             continue
         if not isinstance(msg, dict):
             continue

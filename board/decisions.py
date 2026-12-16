@@ -1,4 +1,5 @@
 """The decision engine: exactly one decision for every finished run, checked against the hard rules and carried out."""
+import logging
 import re
 import threading
 import time
@@ -1616,8 +1617,9 @@ def redecide_waiting(why: str, only: list[str] | None = None, review_msg_id: str
                         decide_next(tid, last, summary, expected_revision=last.get("reviewRevision", 0))
                     else:
                         decide_next(tid, last, summary)
-            except Exception:
-                pass                                 # decide_next logs its own failures
+            except Exception as error:
+                logging.getLogger(__name__).warning("work failed (%s)", type(error).__name__)
+                # decide_next logs its own failures
             finally:
                 _again.discard(tid)
                 with store.lock:

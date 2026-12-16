@@ -1,5 +1,6 @@
 """The HTTP side: the board page, the API routes (class H) and server-sent events. Only on 127.0.0.1."""
 import copy
+import logging
 import gzip
 import hashlib
 import hmac
@@ -73,8 +74,8 @@ def warm_stats() -> None:
     """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
     try:
         _stats_payload("week", "engine", {d: [] for d in usage.DIMS})
-    except Exception:
-        pass
+    except Exception as error:
+        logging.getLogger(__name__).warning("warm_stats failed (%s)", type(error).__name__)
 
 
 # The only POST endpoints a caller without the session may use (ORCH's curl, helper scripts): sending a message (marked
@@ -639,8 +640,10 @@ class H(BaseHTTPRequestHandler):
                     except queue.Empty:
                         self.wfile.write(b"event: ping\ndata: 1\n\n")
                     self.wfile.flush()
-            except Exception:
-                pass
+            except (ConnectionError, TimeoutError) as error:
+                logging.getLogger(__name__).debug("SSE client disconnected (%s)", type(error).__name__)
+            except Exception as error:
+                logging.getLogger(__name__).warning("SSE stream failed (%s)", type(error).__name__)
             finally:
                 with store.lock:
                     payload.feed.unsubscribe(q)

@@ -1006,7 +1006,7 @@ def _read_run(tid, msg, pid, log_path, act, watch, resume=False):
             live[:] = _trim_live(live)
         try:
             ev = json.loads(line)
-        except Exception:
+        except ValueError:
             continue
         if isinstance(ev, dict):
             if expected:
@@ -1735,7 +1735,7 @@ def _restart_board():
 
 def kill_tree(p):
     """Explicit stop/cancellation: kill the full tree, including jobs detached for restart."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         contained = peers.terminate_job(p.pid)
         try:
             if subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, timeout=15).returncode == 0:

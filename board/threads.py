@@ -230,7 +230,7 @@ def history(t, limit=40):
         for raw in f:
             try:
                 e = json.loads(raw)
-            except Exception:
+            except ValueError:
                 continue
             if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
                 continue

@@ -96,7 +96,7 @@ def census(tree, counts):
     for name, fn in helpers.items():
         if name.startswith("test_"):
             inspect_test(fn, {})
-    classes = {}
+    classes: dict[str, dict[str, ast.FunctionDef | ast.AsyncFunctionDef]] = {}
     for cls in tree.body:
         if isinstance(cls, ast.ClassDef):
             methods = {}
@@ -118,7 +118,7 @@ def changed(base, head):
     files = {}
     for path in filter(None, paths.split("\0")):
         diff = git("diff", "--no-color", "-U0", start, head, "--", path)
-        added = set()
+        added: set[int] = set()
         for first, size in re.findall(r"^@@ -[0-9,]+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
             added.update(range(int(first), int(first) + int(size or 1)))
         files[path] = git("show", f"{head}:{path}"), added
@@ -131,6 +131,7 @@ def main():
     parser.add_argument("base", nargs="?", default="origin/main")
     parser.add_argument("head", nargs="?", default="HEAD")
     args = parser.parse_args()
+    files: dict[str, tuple[str, set[int]]]
     if args.audit:
         lines = 0
         files = {str(p): (p.read_text(encoding="utf-8"), set()) for p in (ROOT / "tests").glob("test_*.py")}
@@ -144,7 +145,9 @@ def main():
         if added:
             for node in ast.walk(tree):
                 check = assertion(node)
-                if check is not None and any(i in added for i in range(node.lineno, node.end_lineno + 1)):
+                if check is not None and isinstance(node, (ast.stmt, ast.expr)) and any(
+                    i in added for i in range(node.lineno, (node.end_lineno or node.lineno) + 1)
+                ):
                     added_checks.append(check)
     print("Tests:", ", ".join(f"{key}={value}" for key, value in counts.items()))
     if not args.audit:

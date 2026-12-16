@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ['BOARD_DATA'] = tempfile.mkdtemp(prefix='board-t625-')
@@ -64,8 +65,9 @@ def test_gemini_review_args():
 def test_workflow_filter(tmp_path, path, ui):
     # Exercise the actual workflow shell with NUL-delimited git output.
     workflow = (ROOT / '.github/workflows/checks.yml').read_text()
-    run = workflow.split('      - id: paths\n', 1)[1].split('        run: |\n', 1)[1].split('      - run:', 1)[0]
-    script = '\n'.join(line[10:] for line in run.splitlines())
+    workflow_config = yaml.safe_load(workflow)
+    paths_step = next(step for step in workflow_config['jobs']['lint']['steps'] if step.get('id') == 'paths')
+    script = paths_step['run']
     subprocess.run(['git', *config.GIT_SAFE, 'init', str(tmp_path)], check=True, capture_output=True)
     for key, value in [('user.name', 'Test'), ('user.email', 'test@example.com')]:
         subprocess.run(['git', *config.GIT_SAFE, '-C', str(tmp_path), 'config', key, value], check=True)
@@ -83,8 +85,8 @@ def test_workflow_filter(tmp_path, path, ui):
                             env={**os.environ, 'RUNNER_TEMP': tmp_path.as_posix(), 'GITHUB_OUTPUT': output.as_posix()})
     assert result.returncode == 0, result.stderr + result.stdout
     assert ('ui=true' in output.read_text()) == ui
-    assert "if: github.event_name != 'pull_request' || needs.lint.outputs.ui == 'true'" in workflow
-    assert 'ui: ${{ steps.paths.outputs.ui }}' in workflow
+    assert "needs.lint.outputs.ui == 'true'" in workflow_config['jobs']['ui-gate']['if']
+    assert workflow_config['jobs']['lint']['outputs']['ui'] == '${{ steps.paths.outputs.ui }}'
 
 
 def test_keyframe_fallback():

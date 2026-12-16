@@ -398,7 +398,7 @@ def _probe(port: int, deadline: float) -> None:
 
 
 def _stop_canary(proc: subprocess.Popen[bytes]) -> None:
-    if os.name == "nt":
+    if sys.platform == "win32":
         with suppress(OSError, subprocess.SubprocessError):
             subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, timeout=5)
     else:

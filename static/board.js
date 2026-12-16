@@ -904,9 +904,9 @@
       } });
     // the new board has a new page token: reload once it answers again
     async function backAfterRestart(){
-      const t0=Date.now(); await new Promise(r=>setTimeout(r,1500));
+      const t0=Date.now(); await new Promise(r=>{setTimeout(r,1500);});
       while(Date.now()-t0<60000){ try{ const r=await fetchWithin("/api/state",{cache:"no-store"},3000); if(r.ok||r.status===401||r.status===403){ saveDrafts(); if(sel) history.replaceState(null,"","#"+sel); location.reload(); return; } }catch(_){}   // a check that hangs is dropped after 3 s, so the loop keeps its minute
-        await new Promise(r=>setTimeout(r,1000)); }
+        await new Promise(r=>{setTimeout(r,1000);}); }
       say("the board didn't come back within a minute: start it with start-board.cmd.");
     }
     btn.addEventListener("click",()=>{ if(!menu.hidden) loadUpdate(); });
