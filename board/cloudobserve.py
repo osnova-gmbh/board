@@ -5,6 +5,7 @@ import pathlib
 import subprocess
 import threading
 import time
+from typing import Any
 
 from . import cloud, cloudmerge, cloudturns, config, delivery, store, textrules
 from .engines import codex_cloud
@@ -44,7 +45,7 @@ def match(record, data):
     return None
 
 
-def pre_receipt_turn(record, data):
+def pre_receipt_turn(record: dict[str, Any], data: Any) -> tuple[str, str | None] | None:
     """For pre-patch sessions lacking turn/client_message: only when --board-observe confirms every remote turn is
     completed (zero inProgress or other non-completed turns), return (newest_turn_id, final_answer_or_None)."""
     if record.get("turn") or record.get("client_message"):
@@ -136,17 +137,23 @@ def _apply_history(tid, info, record, data, ready=None):
             pre_turn_id, pre_answer = pre_receipt
             if msg and msg.get("state") == "stopped" and (t.get("cutOff") != msg["id"] or msg.get("answer") != store.CUT_OFF_ANSWER):
                 return
-            prev_answers = {
-                textrules.split_closing(str(m.get("answer") or "")).strip()
-                for m in store.state["messages"]
-                if (m.get("thread") == tid and m.get("state") == "answered"
-                    and m is not msg and m.get("id") != record["message"]
-                    and m.get("supersedes") != record["message"])
-            }
-            if pre_answer and textrules.split_closing(pre_answer).strip() not in prev_answers:
-                answer = pre_answer
-            else:
+            if not msg or msg.get("state") == "deleted" or (msg.get("state") == "answered" and msg.get("observedRun") != info["run"]):
                 reconcile_only = True
+            else:
+                prev_answers: set[str] = set()
+                for m in store.state["messages"]:
+                    if (m.get("thread") == tid and m.get("state") == "answered"
+                            and m is not msg and m.get("id") != record["message"]
+                            and m.get("supersedes") != record["message"]):
+                        raw = str(m.get("answer") or "")
+                        if raw.strip():
+                            prev_answers.add(raw.strip())
+                            prev_answers.add(textrules.split_closing(raw).strip())
+                if (pre_answer and pre_answer.strip() not in prev_answers
+                        and textrules.split_closing(pre_answer).strip() not in prev_answers):
+                    answer = pre_answer
+                else:
+                    reconcile_only = True
         if reconcile_only:
             t.pop("observingCloud", None)
             if str(t.get("needs") or "").startswith((cloudturns.WAIT, "Observing active Codex Cloud turn")):

@@ -1054,7 +1054,7 @@ class SqliteBoardStore:
                     continue
                 keep: tuple[str, ...] = (
                     ("thread", "message", "run", "status", "at") if kind == "message"
-                    else ("thread", "run", "session", "provider", "by", "reason", "at", "remote_status", "status")
+                    else ("thread", "run", "session", "provider", "by", "reason", "at", "remote_status", "status", "turn")
                 )
                 minimal = {k: record[k] for k in keep if k in record}
                 minimal["_compact"] = True

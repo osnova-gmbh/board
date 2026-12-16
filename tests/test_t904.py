@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -195,6 +196,21 @@ def test_pid_reuse_guard_and_watcher_liveness(tmp_path: Path) -> None:
             assert me_started is not None
             cloudturns.receipt(guard, watcher_pid=os.getpid(), watcher_started=me_started - 1)
             assert cloudturns.request_info(tid)["can_abandon"] is True
+
+            # Bool values (subclass of int) must never be accepted as PIDs or start timestamps.
+            t.update(pid=2 ** 30 + 9, pidStarted=12345)
+            cloudturns.receipt(guard, watcher_pid=True, watcher_started=None)
+            assert cloudturns.request_info(tid)["can_abandon"] is False
+            cloudturns.receipt(guard, watcher_pid=False, watcher_started=None)
+            assert cloudturns.request_info(tid)["can_abandon"] is False
+            # Live watcher with boolean watcher_started/pidStarted must NOT trigger false PID-reuse mismatch.
+            t.update(pid=child.pid, pidStarted=True)
+            cloudturns.receipt(guard, watcher_pid=child.pid, watcher_started=True)
+            assert cloudturns.request_info(tid)["can_abandon"] is False
+            cloudturns.receipt(guard, watcher_pid=child.pid, watcher_started=False)
+            assert cloudturns.request_info(tid)["can_abandon"] is False
+            cloudturns.receipt(guard, watcher_pid=child.pid, watcher_started=None)
+            assert cloudturns.request_info(tid)["can_abandon"] is False
         finally:
             if child.stdin:
                 child.stdin.close()
@@ -208,8 +224,10 @@ def test_windows_owner_access_fast_path_and_caching(tmp_path: Path) -> None:
     """agents.owner_access skips recursive icacls /grant when effective access exists and caches folder checks."""
     fast_dir = tmp_path / "cogit-core"
     owner_only_dir = tmp_path / "owner-only"
+    admin_only_dir = tmp_path / "admin-only"
     fast_dir.mkdir()
     owner_only_dir.mkdir()
+    admin_only_dir.mkdir()
 
     extra_env: dict[str, str] = {"USERNAME": "alice"}
     posix_check = ""
@@ -229,9 +247,13 @@ def test_windows_owner_access_fast_path_and_caching(tmp_path: Path) -> None:
             if "/grant" in sys.argv:
                 print("processed file:", folder)
                 raise SystemExit(0)
-            if pathlib.Path(folder).name == "cogit-core":
+            name = pathlib.Path(folder).name
+            if name == "cogit-core":
                 print(folder + r" NT AUTHORITY\\Authenticated Users:(I)(M)")
                 print(r"               BUILTIN\\Administrators:(I)(F)")
+                print(r"               BUILTIN\\Users:(I)(RX)")
+            elif name == "admin-only":
+                print(folder + r" BUILTIN\\Administrators:(I)(F)")
                 print(r"               BUILTIN\\Users:(I)(RX)")
             else:
                 print(folder + r" OWNER RIGHTS:(OI)(CI)(F)")
@@ -252,28 +274,43 @@ def test_windows_owner_access_fast_path_and_caching(tmp_path: Path) -> None:
         calls = pathlib.Path({str(invocations)!r}).read_text(encoding="utf-8").splitlines()
         assert len(calls) == 3, calls
         assert "/grant" in calls[2] and f"*{{sid}}:(OI)(CI)(M)" in calls[2], calls
+
+        # Administrators-only folder requires /grant when unelevated, and skips /grant when elevated.
+        assert agents.owner_access({str(admin_only_dir)!r}, sid=sid, admin_enabled=False) is True
+        calls = pathlib.Path({str(invocations)!r}).read_text(encoding="utf-8").splitlines()
+        assert len(calls) == 5 and "/grant" in calls[4], calls
+        assert agents.owner_access({str(admin_only_dir)!r}, sid=sid, admin_enabled=True) is True
+        calls = pathlib.Path({str(invocations)!r}).read_text(encoding="utf-8").splitlines()
+        assert len(calls) == 6 and "/grant" not in calls[5], calls
         """
     else:
         posix_check = f"""
         agents._OWNER_ACCESS_CACHE.clear()
         assert agents.owner_access({str(fast_dir)!r}) is True
-        key = (os.path.normcase(str(pathlib.Path({str(fast_dir)!r}).resolve())), agents.user_sid())
+        key = (os.path.normcase(str(pathlib.Path({str(fast_dir)!r}).resolve())), agents.user_sid(), agents._is_elevated_admin())
         assert key in agents._OWNER_ACCESS_CACHE and agents._OWNER_ACCESS_CACHE[key][1] is True
         assert agents.owner_access({str(fast_dir)!r}) is True
         """
 
     body = textwrap.dedent("""
         import pathlib
-        # Direct ACL parser verification for English, German, read-only, OWNER RIGHTS, and DENY ACEs.
-        sid = "S-1-5-21-100-200-300-1001"
+        # Direct ACL parser verification for English, German, read-only, OWNER RIGHTS, UAC Admin, anchored SID, and DENY ACEs.
+        sid = "S-1-5-21-100-200-300-100"
         assert agents._acl_grants_access(r"C:\\cogit\\cogit-core NT AUTHORITY\\Authenticated Users:(I)(M)", sid, "alice")
-        assert agents._acl_grants_access(r"C:\\cogit\\cogit-core BUILTIN\\Administrators:(I)(F)", sid, "alice")
+        assert not agents._acl_grants_access(r"C:\\cogit\\cogit-core BUILTIN\\Administrators:(I)(F)", sid, "alice", admin_enabled=False)
+        assert agents._acl_grants_access(r"C:\\cogit\\cogit-core BUILTIN\\Administrators:(I)(F)", sid, "alice", admin_enabled=True)
         assert agents._acl_grants_access(r"C:\\cogit\\cogit-core NT-AUTORITÄT\\Authentifizierte Benutzer:(I)(OI)(CI)(M)", sid, "alice")
         assert agents._acl_grants_access(r"C:\\work PC\\alice:(OI)(CI)(M)", sid, "alice")
+        assert agents._acl_grants_access(r"C:\\work *S-1-5-21-100-200-300-100:(OI)(CI)(M)", sid, "alice")
+        assert not agents._acl_grants_access(r"C:\\work *S-1-5-21-100-200-300-1001:(OI)(CI)(M)", sid, "alice")
+        assert not agents._acl_grants_access(r"C:\\work S-1-5-21-100-200-300-1002:(OI)(CI)(M)", sid, "alice")
         assert not agents._acl_grants_access(r"C:\\Temp\\acl-1 OWNER RIGHTS:(OI)(CI)(F)", sid, "alice")
         assert not agents._acl_grants_access(r"C:\\ro BUILTIN\\Users:(I)(RX)", sid, "alice")
         deny_acl = "C:\\\\deny PC\\\\alice:(DENY)(M)\\nNT AUTHORITY\\\\Authenticated Users:(I)(M)"
         assert not agents._acl_grants_access(deny_acl, sid, "alice")
+        # Under UAC, an Administrators DENY ACE still denies even when unelevated (USE_FOR_DENY_ONLY).
+        admin_deny = "C:\\\\deny BUILTIN\\\\Administrators:(DENY)(M)\\nNT AUTHORITY\\\\Authenticated Users:(I)(M)"
+        assert not agents._acl_grants_access(admin_deny, sid, "alice", admin_enabled=False)
     """) + "\n" + textwrap.dedent(posix_check)
     _run_board(tmp_path, body, extra_env=extra_env)
 
@@ -437,6 +474,94 @@ def test_pre_receipt_completed_board_observe_handling(tmp_path: Path) -> None:
         assert cloudturns.has_guard(tid)
         assert m1["state"] == "stopped"
     """)
+
+    # Case 5: split_closing normalization prevents duplicating an already-saved prior answer whose closing lines
+    # were normalized by textrules.split_closing() when stored.
+    data4 = tmp_path / "case5"
+    data4.mkdir()
+    _run_board(data4, f"""
+        import json, pathlib
+        from board import textrules
+        payload_file = pathlib.Path({str(observe_payload)!r})
+        tid = "T_PRE4"
+        raw_prior = "Shipped fix. DONE: fixed LEFT: nothing **Goal reached:** yes"
+        t = {{"id": tid, "cloud": True, "cloudProvider": "codex", "cloudSid": "sess-pre4",
+             "run": "idle", "runId": "r4", "status": "need", "driver": "board",
+             "cwd": str(config.DATA), "needs": cloudturns.WAIT, "cutOff": "m2"}}
+        m1 = {{"id": "m1", "thread": tid, "state": "answered", "text": "first",
+              "answeredAt": store.now(), "answer": textrules.split_closing(raw_prior)}}
+        m2 = {{"id": "m2", "thread": tid, "state": "stopped", "text": "second",
+              "answeredAt": store.now(), "answer": store.CUT_OFF_ANSWER}}
+        store.state.update(threads={{tid: t}}, messages=[m1, m2])
+        store.flush()
+
+        guard = cloudturns.guard(tid)
+        cloudturns.claim({{"thread": tid, "message": "m2", "run": "r4", "session": "sess-pre4", "request_guard": str(guard)}})
+        cloudturns.receipt(guard, watcher_pid={DEAD_PID})
+        payload_file.write_text(json.dumps({{
+            "session": "sess-pre4",
+            "history": [
+                {{"turn": {{"id": "turn-1", "status": "completed"}}, "items": [
+                    {{"turnId": "turn-1", "item": {{"type": "agentMessage", "phase": "final_answer", "text": raw_prior}}}}
+                ]}},
+            ],
+        }}), encoding="utf-8")
+        {step}
+        assert not cloudturns.has_guard(tid)
+        assert not t.get("hold")
+        assert cloudturns.reason(tid, t) == ""
+        answered = [m for m in store.load()["messages"] if m.get("state") == "answered"]
+        assert len(answered) == 1 and answered[0]["id"] == "m1"
+        assert t.get("cutOff") == "m2"
+    """)
+
+    # Case 6 & 7: Pre-receipt when msg is already answered (without observedRun) reconciles and retires the guard
+    # without overwriting the answer, and cloudturns.compact() compacts the aged observer-reconciled row in board.db.
+    data5 = tmp_path / "case6"
+    data5.mkdir()
+    _run_board(data5, f"""
+        import json, pathlib, time
+        payload_file = pathlib.Path({str(observe_payload)!r})
+        tid = "T_PRE5"
+        t = {{"id": tid, "cloud": True, "cloudProvider": "codex", "cloudSid": "sess-pre5",
+             "run": "idle", "runId": "r5", "status": "need", "driver": "board",
+             "cwd": str(config.DATA), "needs": cloudturns.WAIT}}
+        m1 = {{"id": "m1", "thread": tid, "state": "answered", "text": "first",
+              "answeredAt": store.now(), "answer": "Original answer already recorded"}}
+        store.state.update(threads={{tid: t}}, messages=[m1])
+        store.flush()
+
+        guard = cloudturns.guard(tid)
+        cloudturns.claim({{"thread": tid, "message": "m1", "run": "r5", "session": "sess-pre5", "request_guard": str(guard)}})
+        cloudturns.receipt(guard, watcher_pid={DEAD_PID})
+        payload_file.write_text(json.dumps({{
+            "session": "sess-pre5",
+            "history": [
+                {{"turn": {{"id": "turn-9", "status": "completed"}}, "items": [
+                    {{"turnId": "turn-9", "item": {{"type": "agentMessage", "phase": "final_answer", "text": "Different remote text"}}}}
+                ]}},
+            ],
+        }}), encoding="utf-8")
+        {step}
+        assert not cloudturns.has_guard(tid)
+        assert not t.get("hold")
+        assert cloudturns.reason(tid, t) == ""
+        assert m1["answer"] == "Original answer already recorded"
+        assert cloudturns.retired(guard, "r5") is True
+
+        # Compact aged observer-reconciled run rows in board.db and verify replay identity + turn are retained.
+        assert cloudturns.compact(now=time.time() + cloudturns.FULL_RECEIPT_KEEP_S + 60) >= 1
+        assert cloudturns.retired(guard, "r5") is True
+    """)
+    with sqlite3.connect(data5 / "board.db") as conn:
+        rows = conn.execute("SELECT state, payload_json FROM runs WHERE kind='run' AND run_id='r5'").fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == "reconciled"
+    saved_meta = json.loads(rows[0][1])
+    assert saved_meta["_compact"] is True
+    assert saved_meta["by"] == "observer"
+    assert saved_meta["status"] == "reconciled"
+    assert saved_meta["turn"] == "turn-9"
 
 
 def test_http_server_accepts_immediately_while_startup_deferred_runs(tmp_path: Path) -> None:
