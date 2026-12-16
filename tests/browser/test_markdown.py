@@ -89,6 +89,15 @@ def test_live_markdown(tmp_path, width):
         for dark in (False, True):
             page.locator('html').evaluate('(el, dark) => el.classList.toggle("dark", dark)', dark)
             summary = page.locator('#conv .sum-body')
+            palette = summary.evaluate("""el => { const s=getComputedStyle(el); return ['ink','muted','paper'].map(k=>s.getPropertyValue('--'+k).trim()); }""")
+            def luminance(color):
+                values = [int(color[n:n+2], 16)/255 for n in (1, 3, 5)]
+                values = [v/12.92 if v <= .04045 else ((v+.055)/1.055)**2.4 for v in values]
+                return sum(v*w for v, w in zip(values, [.2126, .7152, .0722], strict=True))
+            for color in palette[:2]:
+                fg, bg = luminance(color), luminance(palette[2])
+                assert (max(fg, bg)+.05)/(min(fg, bg)+.05) >= 4.5
+
             assert_markdown(summary)
             file_link = summary.locator('[data-fpath="board/web.py#L67"]')
             expect(file_link).to_have_attribute('data-fok', '1')

@@ -721,3 +721,10 @@ html.dark{color-scheme:dark;--table:#181a18;--paper:#242721;--ink:#eeeee7;--mute
 /* Thread-table phone column hiding must not hide Markdown table columns. */
 .md-t th:nth-child(n),.md-t td:nth-child(n){display:table-cell;width:auto}
 html.dark{--orange:#dfa480;--orange-dark:#dfa480;--warn-ink:#edb797;--warn-bg:#3c2d24;--warn-line:#79543d}
+
+html.dark{--btn:#30372c;--btn-hover:#3c4736;--btn-line:#75846b;--row:#454b40;--green-dark:#c4d9bd}
+html.dark .table-container{background:var(--table)}
+html.dark tbody tr.orch,html.dark tbody tr:hover{background:var(--field)}
+html.dark .key{background:var(--btn);border-color:var(--btn-line)}
+html.dark .key:hover:not(:disabled){background:var(--btn-hover)}
+html.dark .act.primary{color:var(--paper)}
