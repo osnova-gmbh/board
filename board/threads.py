@@ -225,32 +225,6 @@ def history_page(t, before="", limit=40):
 
     limit = max(1, min(100, int(limit)))
     with store.lock:
-<<<<<<< HEAD
-        board_start = min((m["at"] for m in store.state["messages"] if m["thread"] == t["id"]), default=None)
-    out = []
-    size = p.stat().st_size
-    with open(p, "rb") as f:
-        if size > 30_000_000:            # very long conversations: the tail is enough for the last 40
-            f.seek(size - 30_000_000)
-            f.readline()
-        for raw in f:
-            try:
-                e = json.loads(raw)
-            except ValueError:
-                continue
-            if e.get("type") not in ("user", "assistant") or e.get("isSidechain") or e.get("isMeta"):
-                continue
-            ts = (e.get("timestamp") or "")[:19] + "Z"
-            if board_start and ts >= board_start:
-                continue
-            c = (e.get("message") or {}).get("content")
-            parts = [c] if isinstance(c, str) else [b.get("text", "") for b in (c or []) if isinstance(b, dict) and b.get("type") == "text"]
-            text = REMINDER.sub("", "\n".join(x for x in parts if x)).strip()
-            if not text or text.startswith(("<command-", "<local-command", "[Request interrupted")):
-                continue
-            out.append({"role": e["type"], "at": ts, "text": text[:6000]})
-    return out[-limit:]
-=======
         t = copy.deepcopy(t)
         live = copy.deepcopy([m for m in store.state["messages"] if m.get("thread") == t["id"]])
         permissions = copy.deepcopy([p for p in store.state["permissions"] if p.get("thread") == t["id"]])
