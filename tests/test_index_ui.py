@@ -1242,7 +1242,8 @@ class Screens(unittest.TestCase):
         ]
         perms = [{"id": "p1", "thread": "T3", "tool": "Bash", "input": {"command": "make test"}, "at": "2026-01-01T11:00:00Z",
                   "state": "waiting", "policy": {"why": "a command is yours"}}]
-        return f"S={{threads:{json.dumps(dict(ORCH=th.pop('ORCH'), **th))},messages:{json.dumps(msgs)},permissions:{json.dumps(perms)}}};"
+        th = {"ORCH": th["ORCH"], **th}
+        return f"S={{threads:{json.dumps(th)},messages:{json.dumps(msgs)},permissions:{json.dumps(perms)}}};"
 
     def feed(self, pin="null"):
         return f"scrFeed(Object.values(S.threads),new Map(),{pin})"

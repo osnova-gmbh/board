@@ -1014,7 +1014,10 @@
   // and "started" or "queued" was never shown at all)
   let errTimer=null, note=null;
   function status(text,err,ms){ clearTimeout(errTimer); note=text?{text:String(text),err:!!err,until:Date.now()+(ms||(err?9000:4000))}:null;
-    if(note) errTimer=setTimeout(()=>{ note=null; showNote(); },note.until-Date.now()); showNote(); }
+    if(note) errTimer=setTimeout(()=>{ note=null; showNote(); },note.until-Date.now()); showNote();
+    // On a phone the table is below the panel. Bring a failed row action into view.
+    if(note?.err&&view==="screens"&&matchMedia("(max-width:820px)").matches)
+      document.querySelector(".panel").scrollIntoView({block:"start"}); }
   function showNote(base){ const v=$("p-sub"); if(!v) return; if(base!=null) v.dataset.base=base;
     const n=note&&Date.now()<note.until?note:null; v.textContent=n?n.text:(v.dataset.base||""); v.style.color=n&&n.err?"var(--warn-ink)":""; v.classList.toggle("said",!!n); v.classList.toggle("error",!!n&&n.err); }
 
@@ -1725,7 +1728,7 @@
     const ac=e.target.closest("[data-act-cont]"); if(ac){ e.stopPropagation(); ac.disabled=true; try{ await scrPost(ac.dataset.actCont,"/api/continue",{thread:ac.dataset.actCont}); }catch(err){ ac.disabled=false; status(err.message,true); } return; }
     const ast=e.target.closest("[data-act-stop]"); if(ast){ e.stopPropagation(); const tid=ast.dataset.actStop; ast.disabled=true; stopAsked.set(tid,Date.now()); renderTable();
       try{ await scrPost(tid,"/api/stop",{thread:tid},SLOW_WAIT); status(tid+": stopping. it ends its turn first."); }catch(err){ stopAsked.delete(tid); renderTable(); status(err.message,true); } return; }
-    const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ status(err.message,true); } return; }
+    const ap=e.target.closest("[data-act-perm]"); if(ap){ e.stopPropagation(); ap.disabled=true; try{ await scrPost(ap.closest("[data-t]")?.dataset.t,"/api/permission",{id:ap.dataset.actPerm,allow:ap.dataset.allow==="1",always:false}); }catch(err){ ap.disabled=false; status(err.message,true); } return; }
     const ao=e.target.closest("[data-act-opt]"); if(ao){ e.stopPropagation(); const t=S.threads[ao.dataset.thread]; const o=t&&(t.options||[])[+ao.dataset.actOpt]; if(!o) return;
       if(sel!==t.id){ selectThread(t.id); } sendOpt(t.id,o.text||o.label); return; }
     // "decide again" on a waiting row or under an open thread's answer; an older server has no /api/redecide (404)
@@ -2033,12 +2036,12 @@
     { const sw=$("panel-view"); if(sw){ sw.setAttribute("aria-pressed",String(on)); sw.dataset.view=on?"chat":"screens"; } }
     for(const id of scrSnoozedAway) if(snoozed(S.threads[id])) scrSnoozedAway.delete(id);
     if(!on) return;
-    if(!force&&!scrFresh&&!scrList.some(s=>S.threads[s.tid]&&scrHidden(S.threads[s.tid]))&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
+    if(!force&&!scrFresh&&scrTouch&&Date.now()-scrScrollAt<500){ if(!scrTimer) scrTimer=setTimeout(()=>{ scrTimer=null; scrRender(); },550); return; }
     const at=scrIndex(), anchor=scrList[at], aKey=anchor?.key;
     const following=scrFollowing.get(anchor?.tid)||scrNext(scrList,at);
     // Use current state even when a history response precedes the next table redraw.
     const rows=groupRows(visibleThreads()).filter(t=>t.id).map(t=>S.threads[t.id]).filter(Boolean);
-    if(!scrFresh&&scrPin&&scrList.some(s=>s.tid===scrPin&&!s.head)) scrPin=null;
+    if(!scrFresh&&scrPin&&(scrPin!==sel||scrList.some(s=>s.tid===scrPin&&!s.head))) scrPin=null;
     const pin=scrPin&&S.threads[scrPin];
     scrList=scrFeed(rows,scrDone,pin,filter);
     // Reload must not turn a dismissed card back into an explicit selection.

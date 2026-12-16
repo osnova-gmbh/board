@@ -1949,7 +1949,7 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
         threads[tid] = dict(id=tid, title=f"Review export {i}", complete=True, status="need", driver="board",
                             run="idle", updated=f"2026-01-02T10:0{i}:00Z")
         messages.append(dict(id=f"m{i}", thread=tid, state="answered", at=f"2026-01-01T10:0{6-i}:00Z",
-                             title=f"Export {i} ready", summary="Totals verified", answer="All rows matched."))
+                             title=f"Export {i} ready", summary="Totals verified", answer="All rows matched.\nDONE: Verified\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"))
     threads["T2"]["pinned"] = "2026-01-01T12:00:00Z"
     (tmp_path / "state.json").write_text(json.dumps(dict(threads=threads, messages=messages, permissions=[],
                                                         orchRounds={"on": False})), encoding="utf-8")
@@ -1992,7 +1992,6 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
             page.route("**/api/status", lambda route, *, reason=reason: route.fulfill(status=409, json={"error": reason}), times=1)
             button.click()
             expect(page.locator("#p-sub")).to_contain_text(reason)
-            page.locator(".panel").evaluate("el => el.scrollIntoView({block:'start'})")
             expect(page.locator("#p-sub")).to_be_in_viewport()
             active("T5")
             expect(button).to_be_enabled()
