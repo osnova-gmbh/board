@@ -243,7 +243,7 @@ REATTACH = []
 _known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
-        m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
+        m = next((m for m in reversed(state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
         if m and not t.get("pid"):
             # its start was under way when the board stopped: its process id was never saved. A process of it that
             # runs is found by its mark (board/adopt.py) and re-attached; never continued beside it as cut off
@@ -252,8 +252,11 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
                 t["pid"], t["log"], t["runId"] = got
                 t["pidStarted"] = peers.started(got[0])
                 _known.add(got[0])
-        if m and t.get("pid") and t.get("log") and not gone(t):
-            REATTACH.append((tid, m, t["pid"], t["log"]))
+        _pid = t.get("pid")
+        _log_dead = (isinstance(_pid, int) and bool(t.get("log"))
+                     and not pathlib.Path(str(t["log"])).is_file() and _alive(_pid) is False)
+        if m and _pid and t.get("log") and not gone(t) and not _log_dead:
+            REATTACH.append((tid, m, _pid, t["log"]))
         else:
             t["run"] = "idle"
             if m:                                # its process ended while no board was there to read it: the board
