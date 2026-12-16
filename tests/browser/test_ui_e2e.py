@@ -527,11 +527,20 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                "waitFor": {"text": "external report", "conds": [{"at": future}], "set": stamp},
                "parked": {"on": "outside", "note": "report", "at": stamp}},
     }
+    patches.update({
+        "T10": {"waitingReview": "T12", "complete": True, "needs": "old question",
+                "parked": {"on": "you", "note": "old park", "at": stamp}},
+        "T11": {"waitingProbe": "T13", "needs": "waiting for probe T13"},
+    })
     expected = {"T1": ("hold", "user"), "T2": ("hold", "orchestrator"), "T3": ("needs", "orchestrator"),
                 "T4": ("wait", "board"), "T5": ("wait", "board"), "T6": ("hold", "user"),
                 "T7": ("needs", "user"), "T8": ("wait", "board"), "T9": ("hold", "user")}
+    expected.update({"T10": ("wait", "board"), "T11": ("wait", "board")})
     threads = {tid: {"id": tid, "title": f"Projection {tid}", "status": "need", "driver": "board",
                      "run": "idle", "updated": stamp, **patch} for tid, patch in patches.items()}
+    for child, kind in (("T12", "review"), ("T13", "probe")):
+        threads[child] = {"id": child, "kind": kind, "status": "need", "driver": "board", "run": "idle",
+                          "hold": {"by": "user", "why": "isolated child", "at": stamp}}
     # Keep the real event loop running without launching an unrelated provider.
     threads["ORCH"] = {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
                        "hold": {"by": "user", "why": "isolated projection trial", "at": stamp}}
@@ -563,6 +572,9 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                     assert state["threads"][tid]["tab"] == "waiting"
                     for key in patches[tid]:
                         assert stable(state["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
+                for tid, kind, child in (("T10", "review", "T12"), ("T11", "probe", "T13")):
+                    assert state["threads"][tid]["effective"]["kind"] == kind
+                    assert child in state["threads"][tid]["effective"]["why"]
                 disk = json.loads(path.read_text(encoding="utf-8"))
                 assert all("effective" not in t for t in disk["threads"].values())
                 for tid, patch in patches.items():
