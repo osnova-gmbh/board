@@ -805,13 +805,15 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
     path = tmp_path / "state.json"
     state = json.loads(path.read_text(encoding="utf-8"))
     state["threads"]["T503"]["title"] = "Review customer export permissions"
+    state["threads"]["T503"]["cwd"] = str(tmp_path)
+    (tmp_path / "theme-notes.md").write_text("# Export review\n\nReady for review.\n\n```python\nprint('verified')\n```\n", encoding="utf-8")
     state["batches"] = {"theme-batch": {"id": "theme-batch", "topic": "Evening review"}}
     for tid in ("T507", "T509"):
         state["threads"][tid]["batch"] = "theme-batch"
     state["threads"]["T508"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
     state["messages"].append({"id": "theme-code", "thread": "T503", "state": "answered", "at": state["threads"]["T503"]["updated"],
                               "answeredAt": state["threads"]["T503"]["updated"],
-                              "text": "Inspect the export", "answer": "Export verified.\n\n```python\nprint('ready for review')\n```"})
+                              "text": "Inspect the export", "answer": "Export verified. See `theme-notes.md`.\n\n```python\nprint('ready for review')\n```"})
     path.write_text(json.dumps(state), encoding="utf-8")
     screenshots, contrasts, errors = [], [], []
     with theme_permission_run(tmp_path, state), server(tmp_path) as (url, _), sync_playwright() as pw:
@@ -900,6 +902,12 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
             page.locator(".panel").evaluate("el=>el.scrollIntoView({block:'start'})")
             shot("permission-chat")
             contrast(".perm,.perm code,.md-code,#msg,.full-cp .cp")
+            page.locator('#conv .flink[data-fpath="theme-notes.md"]').click()
+            expect(page.locator("#fv")).to_be_visible()
+            expect(page.locator(".fv-md h2")).to_have_text("Export review")
+            shot("file-reader")
+            contrast(".fv-btn,.fv-md,.fv-where,.fv-md .md-code")
+            page.locator("#fv-x").click()
             page.locator("#panel-view").click()
             expect(page.locator("#screens")).to_be_visible()
             page.locator("#scr-feed").press("Home")
@@ -913,7 +921,7 @@ def test_theme_surfaces_and_persistence(tmp_path, width, height):
             for tab, suffix in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
                 page.get_by_role("tab", name=tab, exact=True).click()
                 shot("settings-" + suffix)
-                contrast(".settings-tabs button,.settings-card h3,.settings-field input,.settings-field select,.usage-engine small,.settings-footer .button")
+                contrast(".settings-tabs button,.settings-card h3,.settings-field input,.settings-field select,.usage-engine small,.settings-footer .button,.decisions-preset,.decisions-preset span")
                 for control in page.locator(".settings-tabs button,#who-x,#settings-save").all():
                     rect = control.bounding_box()
                     assert rect and rect["x"] >= 0 and rect["x"] + rect["width"] <= width and rect["y"] >= 0 and rect["y"] + rect["height"] <= height, rect
