@@ -402,6 +402,8 @@ def _start_run(tid, msg):
             t.update(run="idle", status="need", needs=why, updated=store.now())
         store.save_and_push()
         return
+    if not t.get("cwd"):
+        return fail_start(tid, msg, "the thread has no working folder")
     if not local_worktree.prepare(tid, t, msg):
         return
     orch_cloud: tuple[bool, str] | None = None

@@ -167,7 +167,7 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
             msg["state"] = "answered"
             continue
         msg["state"] = "stopped"
-        if phase == "running" and msg.get("id") and isinstance(thread, dict):
+        if phase == "running" and msg.get("id") and isinstance(thread, dict) and thread.get("cwd"):
             msg["answer"] = store.CUT_OFF_ANSWER
             msg["answeredAt"] = msg.get("answeredAt") or store.now()
             if (thread.get("status") != "done" and thread.get("kind") != "probe"
