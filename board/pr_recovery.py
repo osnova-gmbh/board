@@ -22,10 +22,11 @@ def track(repo, pr, tid, branch, base):
 
 
 def review_required(repo, pr, tid, head):
-    if not SqliteBoardStore.repaired(config.DATA, repo, pr, tid):
-        return False
+    repaired = SqliteBoardStore.repaired(config.DATA, repo, pr, tid)
     with store.lock:
         t = store.state["threads"].get(tid) or {}
+        if t.get("adoptedPr") != f"{repo}#{pr}" and not repaired:
+            return False
         seen = (t.get("reviewOk") or {}).get("quality") or {}
         return not any(s.get("kind") == "pr" and str(s.get("pr")) == str(pr) and s.get("head") == head
                        and str(s.get("repo")).lower() == repo.lower() for s in seen.get("src", []))
@@ -63,10 +64,13 @@ def reconcile(row, now):
     repo, pr, tid = row["repo"], row["pr"], row["tid"]
     with store.lock:
         t = dict(store.state["threads"].get(tid) or {})
+    from . import pr_sweep
+    if not pr_sweep.enabled() or pr_sweep.excluded(repo) or t.get("adoptedPr"):
+        return
     if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
         return
     info = ghcalls.json_call("pr_recovery", ["pr", "view", str(pr), "-R", repo, "--json",
-        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,statusCheckRollup"], timeout=12)
+        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup"], timeout=12)
     if not isinstance(info, dict):
         return
     if info.get("state") in ("CLOSED", "MERGED"):
@@ -74,11 +78,11 @@ def reconcile(row, now):
         return
     head = str(info.get("headRefOid") or "")
     if (info.get("state") != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft")
-            or info.get("headRefName") != row["branch"] or info.get("baseRefName") != row["base"]
+            or row["branch"].startswith("exp/") or info.get("headRefName") != row["branch"] or info.get("baseRefName") != row["base"]
             or not re.fullmatch("[0-9a-f]{40}", head)):
         return
     ci = reviewgate.ci_of(policy.latest_checks(info.get("statusCheckRollup")))
-    reason = ("merge conflict" if info.get("mergeable") == "CONFLICTING" else
+    reason = ("merge conflict" if info.get("mergeable") == "CONFLICTING" or info.get("mergeStateStatus") == "DIRTY" else
               "failed CI" if ci == "red" else "Trunk ejection" if head == row["ejected"] else "")
     if not reason and (not row["attempts"] or row["reviewed"] == head or ci != "green" or info.get("mergeable") != "MERGEABLE"):
         return
@@ -158,7 +162,10 @@ def discover():
                 for branch in ownbranches.of(tid):
                     if branch and not PROTECTED.match(branch):
                         owners[branch] = "" if branch in owners else tid
+        from . import pr_sweep
         for repo, owners in claims.items():
+            if pr_sweep.excluded(repo):
+                continue
             page = 1
             while owners:
                 items = ghcalls.json_call("pr_recovery", ["api", f"repos/{repo}/pulls?state=open&per_page=100&page={page}"], timeout=12)
@@ -204,6 +211,9 @@ def worker():
 
 def tick():
     global _next
+    from . import pr_sweep
+    if not pr_sweep.enabled():
+        return
     if time.monotonic() >= _next and _lock.acquire(False):
         _next = time.monotonic() + 30
         threading.Thread(target=worker, daemon=True).start()
