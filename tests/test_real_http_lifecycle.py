@@ -172,6 +172,25 @@ class Lifecycle(BoardCase):
         self.assertEqual(visible["updated"], self.history[-1]["at"])
         self.assertEqual(self.api("messages?thread=T")["messages"], self.history)
 
+    def test_paged_full_history(self):
+        messages = [dict(id=f"h{i:03}", thread="T", state="answered", at=f"2026-12-15T12:{i:02}:00Z",
+                         text=f"question {i}", answer="answer " + "x" * 7000) for i in range(55)]
+        self.store.state["messages"] = messages[30:]
+        archive = self.data / "archive"
+        archive.mkdir()
+        (archive / "clean.json").write_text(json.dumps({"thread": "T", "messages": messages[:30]}), encoding="utf-8")
+        page = self.api("history?thread=T")
+        self.assertEqual(len(page["messages"]), 40)
+        self.assertEqual(page["messages"][0]["id"], "h054")
+        older = self.api("history?thread=T&before=" + page["next"])
+        self.assertEqual(len(older["messages"]), 15)
+        self.assertIsNone(older["next"])
+        combined = page["messages"] + older["messages"]
+        self.assertEqual(len({m["id"] for m in combined}), 55)
+        self.assertTrue(all(len(m["answer"]) > 6000 for m in combined))
+        self.api("history?thread=T&before=broken", expected=400)
+        self.api("history?thread=missing", expected=404)
+
     def test_upload(self):
         self.api("upload", expected=404)
         content = b"\x00\xffhello"
