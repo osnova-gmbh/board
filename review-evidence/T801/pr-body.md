@@ -1,0 +1,5 @@
+Independent security evidence for PR 721 at e56047e0d7abfb197c472d9841deacc997dad070. CONCERNS: malformed fence text can erase an action within a generic JSON string before the approval engine sees it. The isolated real gate/HTTP reproduction and full source trace are retained in review-evidence/T801/README.md. No implementation changed and no payload action ran.
+
+This review is stale: PR 721 moved to 782357ecc19343116ac610001713daec09722d39 while reviewing. No assessment of the new head or go-ahead is implied. T793 owns remediation. Required /api/send delivery failed with connection refused; ORCH's delivery action is retained in the report.
+
+Validation: supplied 5 gate/HTTP tests passed; independent size controls and peer HTTP authority trial passed; codex gate 35, yes-from-words 46, fence 16, step failover 13 and strict boundaries 52 passed. The independent evidence-preservation regression intentionally fails at the reviewed head. Initial policy-dependent boundary failure and unavailable pytest are retained. Full repository/browser checks were not run for review-only artifacts. Do not merge this evidence PR as implementation approval.
