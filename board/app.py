@@ -145,15 +145,44 @@ def redecide_cut_off() -> list[str]:
 
 
 def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None:
-    """Finish messages stranded by a crash unless their run is still live."""
+    """Finish messages stranded by a crash unless their run is still live, marking un-reattached interrupted runs
+    across all engines for safe auto-resume unless held/done/probe or blocked by an active remote turn."""
+    threads_map = state.get("threads") or {}
     for msg in state.get("messages") or []:
         if not isinstance(msg, dict) or msg.get("state") not in ("running", "intake"):
             continue
         tid = str(msg.get("thread") or "")
-        thread = state["threads"].get(tid) or {}
-        if thread.get("run") != "running" and tid not in reattached:
-            msg["state"] = "answered" if msg.get("answer") else "stopped"
-            msg.pop("live", None)
+        thread = threads_map.get(tid)
+        dead_running = isinstance(thread, dict) and thread.get("run") == "running" and tid not in reattached and store.gone(thread)
+        not_running = (not isinstance(thread, dict) or thread.get("run") != "running") and tid not in reattached
+        if not (not_running or dead_running):
+            continue
+        phase = msg.get("state")
+        if dead_running and isinstance(thread, dict):
+            thread["run"] = "idle"
+            if thread.get("status") == "working":
+                thread["status"] = "need"
+        msg.pop("live", None)
+        if msg.get("answer"):
+            msg["state"] = "answered"
+            continue
+        msg["state"] = "stopped"
+        if phase == "running" and msg.get("id") and isinstance(thread, dict) and thread.get("cwd"):
+            msg["answer"] = store.CUT_OFF_ANSWER
+            msg["answeredAt"] = msg.get("answeredAt") or store.now()
+            if (thread.get("status") != "done" and thread.get("kind") != "probe"
+                    and thread.get("driver") in ("board", None)):
+                thread["cutOff"] = msg["id"]
+
+
+def _run_startup_deferred() -> None:
+    """Run post-bind startup recovery asynchronously so HTTP serving accepts connections immediately."""
+    from . import cloudobserve
+    for fn in (continue_cut_off, redecide_cut_off, trunk_webhooks.reconcile_startup, cloudobserve.tick):
+        try:
+            fn()
+        except Exception as exc:
+            print(f"startup deferred {fn.__name__}: {type(exc).__name__}: {exc}", flush=True)
 
 
 def main() -> None:
@@ -174,13 +203,14 @@ def main() -> None:
         print("made the orchestrator's row", flush=True)
     with store.lock:                              # the orchestrator's intake run from before: its messages wait again
         from . import delivery
-        delivery.backfill()
         intake.recover_at_start()
         reconcile_startup_state(store.state, {str(r[0]) for r in store.REATTACH})
+        delivery.backfill()
         pending_summaries = []
         for _tid, _t in store.state["threads"].items():   # threads whose last run was stopped get "continue" / "where did you stop?"
             _lm = next((m for m in reversed(store.state["messages"]) if m["thread"] == _tid and m["state"] not in ("deleted", "queued")), None)
             if _lm and _lm["state"] in ("stopped", "failed") and _t.get("run") != "running" and not _t.get("cutOff") \
+                    and not cloudturns.reason(_tid, _t) \
                     and not any(o.get("label") == "continue" for o in (_t.get("options") or [])):
                 _st = time.strftime("%H:%M")
                 _t["options"] = ([{"label": "continue", "text": f"Continue where you stopped ({_st}).", "rec": True},
@@ -259,9 +289,6 @@ def main() -> None:
     for tid, m, pid, log in store.REATTACH:
         store.procs[tid] = type("P", (), {"pid": pid})()
         threading.Thread(target=runs.read_run, args=(tid, m, pid, pathlib.Path(log), True), daemon=True).start()
-    continue_cut_off()
-    redecide_cut_off()
-    trunk_webhooks.reconcile_startup()
     with store.lock:
         payload.feed.update(store.state)
     threading.Thread(target=web.warm_stats, daemon=True, name="warm-stats").start()
@@ -270,6 +297,7 @@ def main() -> None:
         store.start_writer()
         web.resume_answers()
     quiet.STARTED.set()
+    threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()
     srv.serve_forever()
 
