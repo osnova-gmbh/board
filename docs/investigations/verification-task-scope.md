@@ -187,3 +187,26 @@ the entire suite; it was explicitly interrupted (exit 130) and is not counted as
 validation. Restarted all non-browser tests without that override, using CI's
 pytest-xdist loadfile isolation with four workers. Separately reran the required
 strict telemetry command with BOARD_POLICY=strict: 9 passed.
+
+## Final local validation
+
+- Full non-browser suite with CI-supported loadfile process isolation:
+  **3733 passed, 2 skipped, 6 xfailed, 4714 subtests passed in 232.55s**.
+  The existing skips/expected failures were not silently changed or added here.
+- Full browser suite: **15 passed in 104.75s**, real installed Chromium/FFmpeg.
+- Ruff, mypy (106 source files), JavaScript syntax, encoding, diff whitespace and
+  strict telemetry (9 tests) passed.
+- Test logs: `/tmp/t733-nonbrowser-final.log`, `/tmp/t733-browser-final.log`.
+  Earlier failed/interrupted invocations are retained under the unsuffixed names.
+- A final fetch found current origin/main `a628a3b6`. Diff against the tested
+  `3010dac` baseline showed no changes to textrules.py, decisions.py,
+  summaries.py, prompts.py or the decision/orchestrator prompts. Landed provider
+  recovery and other unrelated work were inspected for overlap and left alone.
+- Exactly the required task worktree exists in addition to the untouched
+  original checkout (`8f04deb4`, branch work). The feature branch contains only
+  directly relevant tests, supplied evidence fixtures and this investigation.
+
+This is an investigation-only delivery. It supplies regression evidence without
+claiming a production scope fix or the historical cause of either parked mark.
+A green PR would validate these tests/documentation, not prove host state or
+provider behavior. Actual main CI has not been claimed for this branch.
