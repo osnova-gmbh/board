@@ -321,9 +321,14 @@ def _refuse_incomplete(rid: str) -> bool:
             return False
         # This is an explicit denial, never a clipped request that could later be approved.
         req.update(input={}, inputIncomplete=True, state="denied", auto=True, by="input limit", message=error)
-        if isinstance(req.get("tool"), str) and len(req["tool"]) > permissions.TOOL_NAME_LIMIT:
+        if not isinstance(req.get("tool"), str):
+            req["tool"] = "(invalid tool name)"
+        elif len(req["tool"]) > permissions.TOOL_NAME_LIMIT:
             req["tool"] = "(over-limit tool name)"
         _done(req, False)
+        entry = {"thread": req.get("thread"), "decision": "step", "verdict": "deny", "source": "input limit",
+                 "reason": error, "inputs": {"run": req.get("run"), "request": rid}}
+    store.log_decision(entry)
     store.save_and_push()
     return True
 

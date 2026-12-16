@@ -39,6 +39,7 @@ class ApprovalMetadataBoundary(ReadableToolFixture):
                 self.responses.clear()
                 stdout = self.finish_blocked(self.launch_gate(args, tool))
                 self.assertEqual(json.loads(stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+                self.assertIn("16000" if args else "200", stdout, "the real bridge must retain the size-denial reason")
                 self.assertIn(("/api/perm/ask", 413), self.responses)
                 self.assertEqual(self.store.state["permissions"], [])
                 self.store.save_and_push()
