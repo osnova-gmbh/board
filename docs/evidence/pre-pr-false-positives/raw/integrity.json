@@ -1,4 +1,5 @@
 {
+  "only_evidence_files_changed": true,
   "scenario_count": 16,
   "exact_edit_records": 15,
   "counts_match_raw_selections": true,
