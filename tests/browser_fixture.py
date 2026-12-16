@@ -1,10 +1,12 @@
 """Run generated UI fixtures over loopback, including on hosts without file URL support."""
 import contextlib
+import os
 import pathlib
 import queue
 import secrets
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CSS = pathlib.Path(__file__).resolve().parents[1] / "static" / "board.css"
@@ -62,11 +64,43 @@ def serve(page, *, report=False):
             server.shutdown()
 
 
-def render(page, args):
+def _render_once(page, launch_args, timeout=45.0):
     with serve(page, report=True) as (url, result):
-        with subprocess.Popen([*args, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as browser:
-            try:
-                html = result.get(timeout=30)
-                return subprocess.CompletedProcess(args, 0, html, "")
-            finally:
+        browser = subprocess.Popen([*launch_args, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise queue.Empty
+                try:
+                    html = result.get(timeout=min(0.5, remaining))
+                    return subprocess.CompletedProcess(launch_args, 0, html, "")
+                except queue.Empty:
+                    if browser.poll() is not None:
+                        try:
+                            html = result.get_nowait()
+                            return subprocess.CompletedProcess(launch_args, 0, html, "")
+                        except queue.Empty:
+                            raise
+        finally:
+            if browser.poll() is None:
                 browser.terminate()
+                try:
+                    browser.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    browser.kill()
+                    browser.wait(timeout=5)
+
+
+def render(page, args):
+    launch_args = list(args)
+    if os.name != "nt" and "--disable-dev-shm-usage" not in launch_args:
+        launch_args.insert(1, "--disable-dev-shm-usage")
+    for attempt in range(2):
+        try:
+            return _render_once(page, launch_args)
+        except queue.Empty:
+            if attempt == 1:
+                raise
+    raise queue.Empty
