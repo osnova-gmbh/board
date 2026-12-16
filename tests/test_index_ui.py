@@ -2029,3 +2029,20 @@ class BatchGroups(unittest.TestCase):
         self.assertIn("if(t.head) return batchHead(t.head);", PAGE)
         self.assertIn('const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }', PAGE)
         self.assertRegex(CSS, r"tr\.batch-head td\{")
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class FollowupsAndOrchFolding(unittest.TestCase):
+    def test_no_blue_followups_card_in_chat(self):
+        self.assertNotIn("html.push(followBlock(t))", PAGE)
+        self.assertNotRegex(CSS, r"\.screen\.followups\{")
+        self.assertNotIn("#eef2f6", CSS)
+        self.assertNotIn("#17232c", CSS)
+
+    def test_orch_prompt_messages_fold_in_details(self):
+        self.assertIn('<div class="message orch"><details data-full="${esc(m.id)}:orch"', PAGE)
+
+    def test_followups_digest_appears_in_screens_card(self):
+        self.assertIn('lines.push(scrLine("Found: "+f.found))', PAGE)
+        self.assertIn('lines.push(scrLine("Recommends: "+f.recommends))', PAGE)
+        self.assertIn('lines.push(scrLine("Costs: "+f.costs))', PAGE)
