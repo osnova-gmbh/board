@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import time
+from typing import Any
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,7 @@ sys.path.insert(0, sys.argv[1])
 from board import app, config, ownbranches, reviewgate, status, store, summaries, textrules, web
 repo = pathlib.Path(sys.argv[2])
 repo.mkdir()
-def git(*args):
+def git(*args: str) -> str:
     return subprocess.run(["git", *config.GIT_SAFE, "-C", str(repo), *args],
                           check=True, capture_output=True, text=True).stdout.strip()
 git("init", "-b", "main")
@@ -66,7 +67,7 @@ server.serve_forever()
 '''
 
 
-def test_retained_reports_and_conservative_guards_over_real_board_http(tmp_path):
+def test_retained_reports_and_conservative_guards_over_real_board_http(tmp_path: Path) -> None:
     closing = "\nDONE: checks recorded\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
     audit = (PACKET / "T670-report.md").read_text(encoding="utf-8")
     cases = {
@@ -92,7 +93,7 @@ def test_retained_reports_and_conservative_guards_over_real_board_http(tmp_path)
         "T667": "Fix cloud branch ownership and enforce live verification. Real Behavioral Tests & Live Verification.",
     }
     repo = tmp_path / "disposable-repo"
-    state = {"threads": {}, "messages": [], "permissions": []}
+    state: dict[str, Any] = {"threads": {}, "messages": [], "permissions": []}
     for tid, (answer, note, expected) in cases.items():
         state["threads"][tid] = dict(id=tid, title=tid, status="need", complete=True,
                                      run="idle" if expected or tid == "T667" else "running",
