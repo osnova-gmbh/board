@@ -27,6 +27,9 @@ def stamp(ago_s=0):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, cookie=True, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
@@ -216,9 +219,10 @@ class Send(Base):
 
     def test_the_users_own_message_is_always_sent(self):
         threads.enqueue("T01", "Decision: fix the tests", by_orch=True, orch_kind="continue")
-        code, _out = post("/api/send", {"thread": "T01", "text": "stop and tell me where you are"})
+        code, _out = post("/api/send", {"thread": "T01", "via": "typed", "text": "stop and tell me where you are"})
         self.assertEqual(code, 200)
         self.assertEqual(len(self.open_msgs()), 2)
+        self.assertEqual(self.open_msgs()[-1]["principal"], "user")
 
     def test_a_stop_order_is_never_held(self):
         threads.enqueue("T01", "Decision: fix the tests", by_orch=True, orch_kind="continue")
