@@ -402,6 +402,8 @@ def _start_run(tid, msg):
             t.update(run="idle", status="need", needs=why, updated=store.now())
         store.save_and_push()
         return
+    if not t.get("cwd"):
+        return fail_start(tid, msg, "the thread has no working folder")
     if not local_worktree.prepare(tid, t, msg):
         return
     orch_cloud: tuple[bool, str] | None = None
@@ -532,7 +534,10 @@ def usage_limit(log):
     return textrules.usage_limit_at(tail)
 
 
-def pid_alive(pid):
+def pid_alive(pid, started=None):
+    """True while process `pid` is still running. When `started` (from peers.started) is given, a PID now held by a
+    different process (different start timestamp, e.g. Windows PID reuse) counts as gone."""
+    alive = False
     if sys.platform == "win32":                       # (sys.platform, not os.name: mypy then checks each branch on its own OS)
         # ask Windows directly (OpenProcess + exit code), not `tasklist`: on a busy PC tasklist sometimes fails, and one
         # failed check made the board think a working agent had died ("broke off"), then start a second, clashing run
@@ -540,31 +545,53 @@ def pid_alive(pid):
         k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
         h = k32.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
         if not h:
-            return ctypes.GetLastError() == 5  # type: ignore[attr-defined]  # access denied: it exists; anything else: it's gone
-        try:
-            code = ctypes.c_ulong()
-            if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
-                return True                                   # can't tell: never declare a run dead on a failed check
-            return code.value == 259                          # STILL_ACTIVE
-        finally:
-            k32.CloseHandle(h)
-    try:
-        if os.waitpid(pid, os.WNOHANG)[0] == pid:   # our own child that exited: reap it (a zombie still answers kill 0)
-            return False
-    except ChildProcessError:
-        # A previous board's child can remain a zombie when PID 1 does not reap it.
-        if sys.platform == "linux":
+            alive = ctypes.GetLastError() == 5  # type: ignore[attr-defined]  # access denied: it exists; anything else: it's gone
+        else:
             try:
-                stat = pathlib.Path(f"/proc/{pid}/stat").read_bytes()
-                if stat.rpartition(b") ")[2].startswith(b"Z "):
-                    return False
+                code = ctypes.c_ulong()
+                if not k32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    alive = True                                   # can't tell: never declare a run dead on a failed check
+                else:
+                    alive = code.value == 259                      # STILL_ACTIVE
+            finally:
+                k32.CloseHandle(h)
+    else:
+        reaped = False
+        try:
+            if os.waitpid(pid, os.WNOHANG)[0] == pid:   # our own child that exited: reap it (a zombie still answers kill 0)
+                reaped = True
+        except ChildProcessError:
+            # A previous board's child can remain a zombie when PID 1 does not reap it.
+            if sys.platform == "linux":
+                try:
+                    stat = pathlib.Path(f"/proc/{pid}/stat").read_bytes()
+                    if stat.rpartition(b") ")[2].startswith(b"Z "):
+                        reaped = True
+                except OSError:
+                    pass
+        if not reaped:
+            try:
+                os.kill(pid, 0)
+                alive = True
             except OSError:
-                pass
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
+                alive = False
+    if not alive:
         return False
+    if started is not None:
+        actual = peers.started(int(pid))
+        if actual is not None and actual != started:
+            return False
+    return True
+
+
+def _pid_alive(pid, started=None):
+    """Call pid_alive with started when available, staying compatible with 1-arg test stubs."""
+    if started is not None:
+        try:
+            return bool(pid_alive(pid, started=started))
+        except TypeError:
+            pass
+    return bool(pid_alive(pid))
 
 
 ABANDONED: set[int] = set()     # runs the board closed whose process would not go away: their reading ends anyway
@@ -584,11 +611,17 @@ def _lines(data: bytes, pos: int):
         yield ln
 
 
-def tail(path, pid, start=0):
+def tail(path, pid, start=0, started=None):
     """Yield lines from the log while the agent runs, then the rest once it exits (or once the board gave up on it).
     From byte `start` on (a run re-attached after a restart goes on where the board before it stopped). Read as bytes:
     a text file's position can't be counted on, and each line says where it ends (Line.end)."""
-    with open(path, "rb") as f:
+    try:
+        f = open(path, "rb")
+    except FileNotFoundError:
+        if not _pid_alive(pid, started):
+            return
+        raise
+    with f:
         f.seek(start)
         pos, buf, idle = start, b"", 0
         while True:
@@ -607,7 +640,7 @@ def tail(path, pid, start=0):
                 continue
             idle += 1
             # the agent counts as gone only when two checks a second apart agree
-            if idle % 10 == 0 and not pid_alive(pid) and (bool(time.sleep(1)) or not pid_alive(pid)):  # type: ignore[func-returns-value]
+            if idle % 10 == 0 and not _pid_alive(pid, started) and (bool(time.sleep(1)) or not _pid_alive(pid, started)):  # type: ignore[func-returns-value]
                 yield from _lines(buf + f.read(), pos)
                 return
             time.sleep(0.2)
@@ -1095,7 +1128,17 @@ def _read_run(
             held = None
         store.save_soon()
 
-    for line in (tail(log_path, pid, start) if start else tail(log_path, pid)):
+    with store.lock:
+        _t_cur = store.state["threads"].get(tid) or {}
+        pid_started = _t_cur.get("pidStarted") if _t_cur.get("pid") == pid else None
+    if pid_started is not None:
+        try:
+            _stream = tail(log_path, pid, start, started=pid_started)
+        except TypeError:
+            _stream = tail(log_path, pid, start) if start else tail(log_path, pid)
+    else:
+        _stream = tail(log_path, pid, start) if start else tail(log_path, pid)
+    for line in _stream:
         end = getattr(line, "end", None)
         quiet = end is not None and end <= upto
         if behind and not quiet:
@@ -1595,7 +1638,7 @@ def _read_run(
         # pause, before it is the user's (11 Dec: the user had to press "continue" on every one)
         retry = None
         if (current and msg.get("brokeOff") and not msg.get("limit") and not t.get("limit") and not nxt and not hands_back
-                and tid != "ORCH" and not stop_held(t) and t.get("status") != "done"):
+                and (tid != "ORCH" or resume) and not stop_held(t) and t.get("status") != "done"):
             n = int(msg.get("autoRetry") or 0) + 1        # a board continue that broke off again counts on
             if n <= len(AUTO_BACKOFF):
                 retry = (AUTO_BACKOFF[n - 1], n)
