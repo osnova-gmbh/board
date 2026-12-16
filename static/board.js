@@ -2010,7 +2010,7 @@
   // left and right: one card, clamped to the deck; home and end: the first and the last card;
   // enter: the preselected button
   function scrStep(d,key){ const f=$("scr-feed"); if(!f) return; scrActions(scrIndex());
-    if(key==="Home") return scrGo(0,true); if(key==="End") return scrGo(scrList.length-1,true);
+    if(key==="Home") return scrGo(0,false); if(key==="End") return scrGo(scrList.length-1,false);
     if(key==="Enter"){ const b=$("scr-actions").querySelector('.scr-b[aria-current="true"]:not(:disabled)'); if(b) b.click(); return; }
     scrGo(scrIndex()+d,false); }   // a step lands at once: no run-out to wait for (13 Dec: switching between cards felt slow)
   { const box=$("screens"), feed=$("scr-feed");

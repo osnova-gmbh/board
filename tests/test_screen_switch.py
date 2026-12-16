@@ -36,9 +36,9 @@ class StepsAreLight(unittest.TestCase):
     @unittest.skipUnless(NODE, "node is not installed")
     def test_steps_by_key_land_at_once(self):
         got = run("const $=()=>({}), scrIndex=()=>2, scrActions=()=>{}, steps=[];"
-                  "const scrGo=(i,smooth)=>steps.push([i,smooth]);" + func("scrStep") +
-                  "scrStep(1,'ArrowRight'); scrStep(-1,'ArrowLeft'); console.log(JSON.stringify(steps));")
-        self.assertEqual(got, [[3, False], [1, False]])
+                  "const scrList=Array(4), scrGo=(i,smooth)=>steps.push([i,smooth]);" + func("scrStep") +
+                  "scrStep(1,'ArrowRight'); scrStep(-1,'ArrowLeft'); scrStep(0,'Home'); scrStep(0,'End'); console.log(JSON.stringify(steps));")
+        self.assertEqual(got, [[3, False], [1, False], [0, False], [3, False]])
 
     @unittest.skipUnless(NODE, "node is not installed")
     def test_markSel_changes_two_rows_only(self):
