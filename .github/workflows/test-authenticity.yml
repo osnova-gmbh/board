@@ -40,4 +40,4 @@ jobs:
       - name: All non-browser tests
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with playwright --with pip --with pyyaml python -m pytest tests --ignore=tests/browser -n 2 --dist loadfile -q -p no:cacheprovider
       - name: All browser tests
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with playwright --with pip --with pyyaml python -m pytest tests/browser -n 2 --dist loadfile -v -p no:cacheprovider
+        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with playwright --with pip --with pyyaml python -m pytest tests/browser -n 2 --dist worksteal -v -p no:cacheprovider

@@ -196,7 +196,7 @@ class Lifecycle(BoardCase):
         thread.update(run='running', runId='lost-process')
         thread.pop('pid', None)
         self.store.save_and_push()
-        refusal = self.api('restart', {}, expected=409)
+        refusal = self.api('update-now', {}, expected=409)
         self.assertIn('T run without a process id', refusal['error'])
         self.assertEqual(self.api('state')['threads']['T']['run'], 'running')
         from board import quiet
