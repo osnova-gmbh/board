@@ -1,5 +1,9 @@
 """Land a checked head directly or hand it to the configured merge queue."""
+import json
 import os
+import pathlib
+import re
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -10,10 +14,13 @@ from . import config, policy
 
 # Serialize the read/comment pair across cloud workers. Never hold store.lock during gh calls.
 _TRUNK_LOCK = threading.Lock()
+_MISSING = object()
 TRUNK_MODES = ("trunk", "trunk-direct")
 _TRUNK_COMMANDS = frozenset({"/trunk merge", "/trunk merge --direct"})
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
+_HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+_RECEIPT_MARKER_RE = re.compile(r"board-trunk-sha:\s*([0-9a-f]{40})\b", re.IGNORECASE)
 
 
 def _parse_bool(value: Any) -> bool | None:
@@ -41,12 +48,19 @@ def _normalize_mode(value: str) -> str:
 
 
 def _configured(repo: str, settings: dict) -> str:
-    value = settings.get("merge_queue", "direct")
+    value: Any = settings.get("merge_queue", "direct")
     if isinstance(value, dict):
         repos = value.get("repos")
         if not isinstance(repos, dict):
             repos = {}
-        value = next((v for k, v in repos.items() if k.lower() == repo.lower()), value.get("default", "direct"))
+        matched = next((v for k, v in repos.items() if k.lower() == repo.lower()), _MISSING)
+        if matched is not _MISSING:
+            value = "" if matched is None else matched
+        else:
+            default = value.get("default", "direct")
+            value = "" if default is None else default
+    elif value is None:
+        value = ""
     return _normalize_mode(os.getenv("BOARD_MERGE_QUEUE") or str(value))
 
 
@@ -56,8 +70,8 @@ def _configured_trunk_direct(repo: str, settings: dict) -> bool:
     if isinstance(raw, dict):
         repos = raw.get("repos")
         if isinstance(repos, dict):
-            matched = next((v for k, v in repos.items() if k.lower() == repo.lower()), None)
-            if matched is not None:
+            matched = next((v for k, v in repos.items() if k.lower() == repo.lower()), _MISSING)
+            if matched is not _MISSING:
                 return _parse_bool(matched) is True
         return _parse_bool(raw.get("default", False)) is True
     return _parse_bool(raw) is True
@@ -99,69 +113,88 @@ def _is_trunk_merge_line(line: str) -> bool:
     return " ".join(line.split()) in _TRUNK_COMMANDS
 
 
-def _parse_ts(value: Any) -> datetime | None:
-    if not isinstance(value, str) or not value.strip():
-        return None
-    text = value.strip()
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
+def _receipts_file() -> pathlib.Path:
+    return config.DATA / "trunk-queue-receipts.json"
+
+
+def _receipt_key(repo: str, pr: int) -> str:
+    return f"{repo.strip().lower()}#{int(pr)}"
+
+
+def _load_receipts() -> dict[str, dict[str, Any]]:
+    path = _receipts_file()
     try:
-        dt = datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=UTC)
-    return dt.astimezone(UTC)
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v for k, v in raw.items() if isinstance(v, dict)}
 
 
-def _item_sha(item: dict) -> str:
-    return str(item.get("headRefOid") or item.get("head_sha") or item.get("commit_id") or "").strip().lower()
+def _record_receipt(repo: str, pr: int, sha: str, command: str) -> None:
+    path = _receipts_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    receipts = _load_receipts()
+    receipts[_receipt_key(repo, pr)] = {
+        "sha": sha.strip().lower(),
+        "command": command,
+        "queuedAt": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    }
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(receipts, handle, sort_keys=True)
+        os.replace(tmp_name, path)
+    except Exception:
+        pathlib.Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
-def _comments_for_head(info: dict, head_sha: str) -> list[dict]:
+def _item_sha(item: dict[str, Any]) -> str:
+    for key in ("headRefOid", "head_sha", "commit_id", "sha"):
+        raw = str(item.get(key) or "").strip().lower()
+        if raw:
+            return raw
+    match = _RECEIPT_MARKER_RE.search(str(item.get("body") or ""))
+    return match.group(1).lower() if match else ""
+
+
+def _has_trunk_command(comments: list[dict[str, Any]]) -> bool:
+    return any(
+        any(_is_trunk_merge_line(line) for line in (item.get("body") or "").splitlines())
+        for item in comments
+    )
+
+
+def _verified_receipts(repo: str, pr: int, comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return durable SHA receipts corroborated by a live Trunk merge comment on the PR."""
+    if not _has_trunk_command(comments):
+        return []
+    rec = _load_receipts().get(_receipt_key(repo, pr))
+    if not isinstance(rec, dict):
+        return []
+    rec_sha = str(rec.get("sha") or "").strip().lower()
+    rec_cmd = str(rec.get("command") or "").strip()
+    if not _HEX_SHA_RE.fullmatch(rec_sha) or not _is_trunk_merge_line(rec_cmd):
+        return []
+    return [{"headRefOid": rec_sha, "body": rec_cmd}]
+
+
+def already_queued_trunk(comments: list[dict[str, Any]], head_sha: str) -> bool:
+    """Return True only for verifiable head-SHA evidence: active trunk-merge check or SHA-bound command receipt."""
     target_sha = head_sha.strip().lower()
-    raw_commits = info.get("commits")
-    commits = raw_commits if isinstance(raw_commits, list) else []
-    head_ts: datetime | None = None
-    all_ts: list[datetime] = []
-    for commit in commits:
-        if not isinstance(commit, dict):
-            continue
-        ts = _parse_ts(commit.get("committedDate"))
-        if ts is not None:
-            all_ts.append(ts)
-            if str(commit.get("oid") or "").strip().lower() == target_sha:
-                head_ts = ts
-    since = max(all_ts) if (head_ts is not None and all_ts) else head_ts
-    scoped: list[dict] = []
-    for comment in info.get("comments") or []:
-        if not isinstance(comment, dict):
-            continue
-        sha = _item_sha(comment)
-        if sha:
-            if sha == target_sha:
-                scoped.append(comment)
-            continue
-        created = _parse_ts(comment.get("createdAt"))
-        if created is None:
-            if not comment.get("createdAt"):
-                scoped.append(comment)
-            continue
-        if since is not None and created >= since:
-            scoped.append(comment)
-    return scoped
-
-
-def already_queued_trunk(comments: list[dict], head_sha: str) -> bool:
-    """Accept current-head check contexts and comments scoped to this head by the caller."""
-    target_sha = head_sha.strip().lower()
+    if not target_sha:
+        return False
     for item in comments:
+        if not isinstance(item, dict):
+            continue
         sha = _item_sha(item)
         if sha and sha != target_sha:
             continue
         if _trunk(item) and (item.get("status") or item.get("state")) in ("PENDING", "QUEUED", "IN_PROGRESS", "RUNNING"):
             return True
-        if any(_is_trunk_merge_line(line) for line in (item.get("body") or "").splitlines()):
+        if sha == target_sha and any(_is_trunk_merge_line(line) for line in (item.get("body") or "").splitlines()):
             return True
     return False
 
@@ -194,15 +227,18 @@ def land(repo: str, pr: int, sha: str, cwd: str, *, run: Callable, view: Callabl
         if pr_info and trunk_running(pr_info, sha):
             return {**result, "ok": True, "queued": True, "already": True}
         with _TRUNK_LOCK:
-            info = view(["pr", "view", *target, "--json", "headRefOid,comments,commits,statusCheckRollup"], cwd)
+            info = view(["pr", "view", *target, "--json", "headRefOid,comments,statusCheckRollup"], cwd)
             if not isinstance(info, dict) or info.get("headRefOid") != sha or not isinstance(info.get("comments"), list):
                 return {**result, "reason": "Could not verify Trunk comments for the requested head"}
-            comments = _comments_for_head(info, sha)
+            raw_comments = [c for c in info["comments"] if isinstance(c, dict)]
+            receipts = _verified_receipts(repo, pr, raw_comments)
             checks = policy.latest_checks(info.get("statusCheckRollup"))
-            if already_queued_trunk(comments + checks, sha):
+            if already_queued_trunk(raw_comments + receipts + checks, sha):
                 return {**result, "ok": True, "queued": True, "already": True}
             command = "/trunk merge --direct" if mode == "trunk-direct" else "/trunk merge"
             rc, out = run(["pr", "comment", *target, "--body", command], cwd)
+            if not rc:
+                _record_receipt(repo, pr, sha, command)
     elif mode in ("github", "direct"):
         flags = ["--auto", "--squash"] if mode == "github" else ["--admin", "--merge"]
         rc, out = run(["pr", "merge", *target, *flags, "--match-head-commit", sha], cwd)
