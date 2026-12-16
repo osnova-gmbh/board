@@ -617,7 +617,8 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
             page.add_style_tag(content=':root{--sans:"DejaVu Sans",sans-serif}')
         row = page.locator('#rows [data-t="T510"]')
         button = row.locator(".accept-button")
-        button.scroll_into_view_if_needed()
+        # Trial clicks re-resolve detached rows during SSE redraws; a scroll handle does not.
+        button.click(trial=True)
         capture(page, screenshots, f"accept-row-{capture_width}.png", "row accept")
         assert_accept_text_fits(button)
         expect(button).to_have_text("accept")
@@ -634,7 +635,7 @@ def test_accept_row_and_orchestrator_fit(tmp_path, width, font_mode):
         button = card.locator(".accept-button")
         expect(button).to_have_count(1)
         expect(button).to_contain_text("ReconcileInvoiceTotalsAfterRefunds")
-        button.scroll_into_view_if_needed()
+        button.click(trial=True)
         capture(page, screenshots, f"accept-orchestrator-{capture_width}.png", "orchestrator accept")
         if width == 970:
             bulk = page.locator("#accept-done")
