@@ -2121,6 +2121,7 @@ def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_p
 # production HTTP/store/processes, doubling only the external paid provider CLI.
 sys.path.insert(0, str(ROOT / "tests"))
 from test_relay_live import RelayBoard
+from test_server_restart_http import FullBoard
 from process_security import suspended_process
 
 
@@ -2136,6 +2137,7 @@ class SendTimeout(RelayBoard):
             try:
                 page = browser.new_page(viewport={'width': 970, 'height': 850})
                 page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
                 if not page.locator('#conv').is_visible():
                     page.locator('#panel-view').click()
                 expect(page.locator('#msg')).to_be_enabled()
@@ -2158,6 +2160,8 @@ class SendTimeout(RelayBoard):
                     self.assertEqual((outbox[0]['text'], outbox[0]['request_id']), (text, request_id))
                     expect(page.locator('#msg')).to_be_enabled()
                     expect(page.locator('#orb')).to_be_enabled()
+                    OUT.mkdir(parents=True, exist_ok=True)
+                    capture(page, [], 'send-timeout-970.png', 'Actual send timeout')
                 page.reload(wait_until='domcontentloaded')
                 page.wait_for_function("JSON.parse(localStorage.getItem('board.outbox') || '[]').length === 0",
                                        timeout=25000)
@@ -2168,6 +2172,52 @@ class SendTimeout(RelayBoard):
                 self.assertEqual(json.loads(raw)['id'], followups[0]['id'])
                 self.assertEqual(len([m for m in self.snapshot()['messages'] if m.get('text') == text]), 1)
                 self.assertEqual(len([m for m in saved['messages'] if m.get('text') == initial]), 1)
+            finally:
+                browser.close()
+
+
+    def test_real_hung_upload_clears_busy_attachment_and_keeps_composer_usable(self):
+        code, output = self.call('send', 'T5', 'Actual busy run FAKE-SLOW 180')
+        self.assertEqual(code, 0, output)
+        self.addCleanup(self.request, '/api/threads/hold', {'thread': 'T5', 'why': 'test cleanup', 'stop': True})
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 390, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                page.locator('[data-f="working"]').click()
+                transfer = page.evaluate_handle("""() => {
+                    const data = new DataTransfer();
+                    data.items.add(new File(['actual attachment bytes'], 'timeout.txt', {type:'text/plain'}));
+                    return data;
+                }""")
+                with suspended_process(self.server_pid):
+                    with page.expect_request('**/api/upload?**'):
+                        page.dispatch_event('.panel', 'drop', {'dataTransfer': transfer})
+                        expect(page.locator('#att-tray .busy')).to_have_count(1)
+                    with page.expect_request('**/api/pin'):
+                        page.locator('[data-pin="T5"]').click()
+                    expect(page.locator('#p-sub')).to_contain_text("didn't answer within 15 s", timeout=25000)
+                    expect(page.locator('#p-sub')).to_contain_text('look at the thread')
+                    # Wait for the shipped minute-long upload timeout, without
+                    # substituting fetch, AbortController, timers or handlers.
+                    expect(page.locator('#att-tray')).to_be_hidden(timeout=65000)
+                    expect(page.locator('#p-sub')).to_contain_text('attach it again')
+                    expect(page.locator('#msg')).to_be_enabled()
+                    expect(page.locator('#orb')).to_be_enabled()
+                    OUT.mkdir(parents=True, exist_ok=True)
+                    page.locator('#p-sub').scroll_into_view_if_needed()
+                    capture(page, [], 'upload-timeout-390.png', 'Actual upload timeout')
+                with page.expect_response('**/api/upload?**') as response:
+                    page.dispatch_event('.panel', 'drop', {'dataTransfer': transfer})
+                self.assertEqual(response.value.status, 200)
+                uploaded = response.value.json()
+                expect(page.locator('#att-tray .att-chip:not(.busy)')).to_have_count(1)
+                self.assertEqual(Path(uploaded['path']).read_bytes(), b'actual attachment bytes')
+                expect(page.locator('#msg')).to_be_enabled()
             finally:
                 browser.close()
 
@@ -2247,3 +2297,39 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
         expect(rows).to_have_count(3)
         assert set(order()) == {"ORCH", "T4", "T5"}
         browser.close()
+
+
+class RestartMenu(FullBoard):
+    def test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft(self):
+        previous = self.until(self.server_pid, lambda pid: isinstance(pid, int))
+        draft = 'Keep this unsent draft through the actual menu restart'
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                page.locator('#msg').fill(draft)
+                page.locator('#menu-btn').click()
+                with page.expect_navigation(wait_until='domcontentloaded', timeout=40000):
+                    page.locator('[data-menu="restart"]').click()
+                    replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
+                    self.assertTrue(self.evaluate('from board import peers; '
+                                                 'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                                 self.proc.pid, replacement))
+                    with suspended_process(replacement):
+                        failed = page.wait_for_event('requestfailed',
+                                                     predicate=lambda request: request.url.endswith('/api/state'),
+                                                     timeout=12000)
+                        self.assertIn('ABORTED', failed.failure.upper())
+                expect(page).to_have_url(self.origin + '/#T5')
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                expect(page.locator('#msg')).to_have_value(draft)
+                expect(page.locator('#msg')).to_be_enabled()
+                self.assertEqual(self.request('/api/state')[0]['Content-Type'], 'application/json')
+                self.assertFalse(self.snapshot()['messages'])
+            finally:
+                browser.close()
