@@ -152,7 +152,8 @@
       const char=mark[0], nested=[]; let j=start;
       while(j<text.length){
         const rest=text.slice(j), code=rest.match(/^(`+)([^\n]*?)\1(?!`)/), link=rest.match(/^\[[^\]\n]+\]\([^\n]*?\)/), bare=bareAt(text,j);
-        if(code||link||bare){ j+=(code?.[0]||link?.[0]||bare).length; continue; }
+        if(code||link){ j+=(code?.[0]||link[0]).length; continue; }
+        if(bare){ let size=bare.length; while(size&&bare[size-1]===char) size--; j+=size; continue; }
         if(text[j]==='\\'&&j+1<text.length){ j+=2; continue; }
         if(text[j]!==char){ j++; continue; }
         let count=1; while(text[j+count]===char) count++;

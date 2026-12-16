@@ -62,6 +62,7 @@ class Markdown(unittest.TestCase):
             ('*italic and **bold***', '<em>italic and <b>bold</b></em>'),
             ('***both***', '<b><em>both</em></b>'),
             ('___both___', '<b><em>both</em></b>'),
+            ('*https://example.com/_asset_/report*', '<em><a href="https://example.com/_asset_/report" target="_blank" rel="noopener noreferrer">https://example.com/_asset_/report</a></em>'),
         ):
             self.assertEqual(render(source), '<div class="md-p">' + expected + '</div>')
 

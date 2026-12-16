@@ -7,12 +7,16 @@ from playwright.sync_api import expect, sync_playwright
 
 from test_ui_e2e import OUT, build, capture, server
 
-MARKDOWN = '''# Compact heading
+MARKDOWN = r'''# Compact heading
 ## Section
 ### Detail
 #### Small detail
 
 **bold** *italic* _also italic_ ~~removed~~ foo_bar_baz `inline`
+
+**bold with *nested italic*** and *italic with **nested bold*** and ***both***
+
+C:\_cache\report.txt https://example.com/_asset_/report
 
 - first item
   continuation
@@ -43,7 +47,11 @@ print("safe <script>")
 def assert_markdown(scope):
     expect(scope.locator('.md-h1')).to_have_text('Compact heading')
     expect(scope.locator('.md-h4')).to_have_text('Small detail')
-    expect(scope.locator('em')).to_have_count(2)
+    expect(scope.locator('em')).to_have_count(5)
+    expect(scope.locator('b > em').first).to_have_text('nested italic')
+    expect(scope.locator('em > b')).to_have_text('nested bold')
+    expect(scope.locator('[data-fpath]')).to_contain_text(['C:\\_cache\\report.txt', 'source'])
+    expect(scope.locator('a[href="https://example.com/_asset_/report"]')).to_have_text('https://example.com/_asset_/report')
     expect(scope.locator('del')).to_have_text('removed')
     expect(scope.locator('ul ol ul li')).to_contain_text('deep item')
     expect(scope.locator('blockquote li')).to_contain_text('quoted list')
