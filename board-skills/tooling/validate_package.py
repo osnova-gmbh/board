@@ -128,7 +128,7 @@ def _unquote_yaml_scalar(raw: str) -> str:
     # Reject ambiguous plain values; quoting makes their string intent explicit.
     if (
         value.lower() in {"", "~", "null", "true", "false", "yes", "no", "on", "off", ".nan", ".inf", "+.inf", "-.inf"}
-        or re.match(r"^[+-]?(?:[0-9]|\.[0-9])", value)
+        or re.fullmatch(r"[+-]?(?:0[xob][0-9a-fA-F_]+|[0-9_]+(?::[0-9_]+)*(?:\.[0-9_]*)?(?:[eE][+-]?[0-9]+)?|\.[0-9_]+(?:[eE][+-]?[0-9]+)?)", value)
         or value.startswith(("[", "{", "!", "&", "*", "|", ">"))
     ):
         raise ValueError(f"evals.yaml: expected a string scalar; quote {value!r} if intended as text")
