@@ -233,8 +233,6 @@ class SqliteBoardStore:
                     kept.add(rid)
                     tid = item.get("thread") if item.get("thread") in threads else None
                     if table == "messages":
-                        if item.get("deliveryId"):
-                            self._delivery(con, item)
                         message_order.append(rid)
                         message_metadata[rid] = {k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}
                         if rid in old and message_finished(previous := json.loads(old[rid][1])):
@@ -245,6 +243,8 @@ class SqliteBoardStore:
                             continue  # order and presentation never rewrite a finished row
                     if rid in old and old[rid] == (seq, body, tid):
                         continue
+                    if table == "messages" and item.get("deliveryId"):
+                        self._delivery(con, item)
                     con.execute(f"INSERT INTO {table} (id, thread_id, seq, state, created_at, body_json) VALUES (?, ?, ?, ?, ?, ?) "  # noqa: S608 -- fixed table names
                                 "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, seq=excluded.seq, state=excluded.state, "
                                 "created_at=excluded.created_at, body_json=excluded.body_json",

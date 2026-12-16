@@ -6,7 +6,7 @@ import subprocess
 import threading
 import time
 
-from . import cloud, cloudmerge, cloudturns, config, store, textrules
+from . import cloud, cloudmerge, cloudturns, config, delivery, store, textrules
 from .engines import codex_cloud
 
 _busy = threading.Lock()
@@ -70,7 +70,7 @@ def observe(tid, exe):
         if not refused:
             raise
         data = {}
-    if refused and waiting_since and time.time() - waiting_since >= 120:
+    if refused and waiting_since and time.time() - waiting_since >= delivery.OBSERVE_SECONDS:
         ready = cloud.available_providers()
     answer = None if refused else match(record, data)
     with store.lock:
@@ -81,7 +81,6 @@ def observe(tid, exe):
         if t.get("hold") or t.get("runId") != info["run"]:
             return
         if refused:
-            from . import delivery
             delivery.resolve(tid, info, record, data, ready)
             return
         if not answer:

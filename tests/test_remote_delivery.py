@@ -10,7 +10,7 @@ import threading
 from http.server import ThreadingHTTPServer
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-TEXT = "ONLY the top header · green\n[attached: header.png]"
+TEXT = "  ONLY the top header · green\n[attached: header.png]\n"
 
 
 def test_rejected_then_recovered(tmp_path):

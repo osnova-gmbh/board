@@ -1655,6 +1655,8 @@ class H(BaseHTTPRequestHandler):
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
                            **self._flags()}       # not the user: see do_POST
+                    if t.get("cloud") and self._user() and text == message_text.strip():
+                        msg["text"] = message_text
                     if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
                         msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
                     if sender and sender not in ("ORCH", peers.UNKNOWN):

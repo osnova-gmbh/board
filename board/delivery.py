@@ -7,6 +7,7 @@ from . import cloudturns, holds, store, textrules
 
 WAIT = "Queued · waiting for remote turn"
 REFUSAL = "Error: remote thread already has an active turn"
+OBSERVE_SECONDS = 120
 
 
 def owner(m):
@@ -94,7 +95,8 @@ def resolve(tid, info, record, data, ready):
     from . import continuity
     t = store.state["threads"][tid]
     msg = next((m for m in store.state["messages"] if m["thread"] == tid and m["id"] == record["message"]), None)
-    if not msg or msg["state"] != "queued" or not msg.get("remoteWait") or rejected(tid, t, msg) != record:
+    if (not msg or msg["state"] != "queued" or not msg.get("remoteWait") or rejected(tid, t, msg) != record
+            or info.get("run") != record.get("run") or not t.get("cloud") or t.get("hold") or t.get("held")):
         return
     history = data.get("history") if isinstance(data, dict) and data.get("session") == record["session"] else None
     turns = [p["turn"] for p in history] if (isinstance(history, list) and all(
@@ -107,7 +109,7 @@ def resolve(tid, info, record, data, ready):
         return
     terminal = bool(turns) and all(r.get("id") and r.get("status") in ("completed", "failed", "interrupted") for r in turns)
     if not terminal or (msg.get("blockingTurn") and not any(r["id"] == msg["blockingTurn"] for r in turns)):
-        if ready is None or time.time() - msg.get("remoteWait", time.time()) < 120:
+        if ready is None or time.time() - msg["remoteWait"] < OBSERVE_SECONDS:
             return
         if not continuity.failover(tid, t, msg, {"engine": "codex", "kind": "observation"}, available_cloud=ready):
             if not msg.get("alerted"):
