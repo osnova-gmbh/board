@@ -570,7 +570,12 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
                            capture_output=True, text=True, timeout=15)
     assert child.returncode == 0, child.stderr
     guard = Path(cfg["request_guard"])
-    record = json.loads((guard / "request.json").read_text())
+    assert not (guard / "request.json").exists()
+    th = hashlib.sha256(b"T509").hexdigest()
+    db_store = SqliteBoardStore(tmp_path / "board.db")
+    guard_row = db_store.get_active_cloud_guard(th)
+    assert guard_row is not None
+    record = json.loads(guard_row["payload_json"])
     launch = tmp_path / "runs" / "T509-r1"
     launch.mkdir(parents=True, exist_ok=True)
     native = {**cfg, "codex": "unused", "standalone": False, "cwd": str(tmp_path), "text": "work",
@@ -581,10 +586,13 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
     log_path.write_text("")
     thread.update(pid=record["watcher_pid"], log=str(log_path))
     path.write_text(json.dumps(state), encoding="utf-8")
-    if damage == "torn":
-        (guard / "request.json").write_text("{")
-    elif damage == "empty":
-        (guard / "request.json").unlink()
+    if damage in ("torn", "empty"):
+        import sqlite3
+        with sqlite3.connect(tmp_path / "board.db") as con:
+            con.execute(
+                "UPDATE runs SET payload_json=? WHERE thread_hash=? AND kind='guard' AND state='active'",
+                ("{" if damage == "torn" else "", th),
+            )
     with server(tmp_path) as (url, _log), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         context = browser.new_context()
@@ -599,7 +607,7 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         anonymous.dispose()
         stale = context.request.post(url + "/api/threads/cloud-request/abandon", data={**body, "run": "stale"},
                                      headers={"Origin": url})
-        assert stale.status == 409 and guard.exists()
+        assert stale.status == 409 and db_store.has_active_cloud_guard(th)
         page.locator('[data-f="need"]').click()
         page.locator('tr[data-t="T509"]').click(button="right")
         control = page.get_by_role("menuitem", name="abandon local cloud wait", exact=True)
@@ -621,10 +629,11 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         assert saved["threads"]["T509"]["hold"]["why"] == "wait for my decision"
         assert next(m for m in saved["messages"] if m["id"] == "queued-native-work")["state"] == "stopped"
         assert saved["threads"]["T509"]["cloudSid"] == "remote"
-        assert not guard.exists()
-        archive = guard.parent / "abandoned" / (guard.name + "-" + hashlib.sha256(b"r1").hexdigest())
-        assert json.loads((archive / "request.json").read_text())["remote_status"] == "unknown"
-        assert (archive / "guard" / "request.json").is_file()
+        assert not db_store.has_active_cloud_guard(th)
+        assert not (tmp_path / "cloud-requests").exists()
+        run_row = db_store.get_cloud_run_record(th, hashlib.sha256(b"r1").hexdigest())
+        assert run_row is not None and run_row["state"] == "abandoned" and run_row["released_at"]
+        assert json.loads(run_row["payload_json"])["remote_status"] == "unknown"
         assert log_path.read_text() == ""
         context.close()
         browser.close()
