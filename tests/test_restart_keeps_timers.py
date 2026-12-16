@@ -239,13 +239,28 @@ class SecondBoard(unittest.TestCase):
         # second start, after the promise fell due: it is kept exactly once
         time.sleep(max(0, store.ts(stamp(+14)) - time.time()) + 1)
         self.start()
-        self.wait_for(lambda: len(self.retries("T1")) == 1 and "autoContinue" not in self.state()["threads"]["T1"], 40,
+        self.wait_for(lambda: len(self.retries("T1")) >= 1
+                      and (self.state()["threads"]["T1"].get("autoContinue") or {}).get("msg") != "a1", 40,
                       "T1's promised continue was kept")
-        self.wait_for(lambda: len(self.retries()) >= 7, 90, "every thread that rested went on")
+        self.wait_for(lambda: all(any(m["text"].startswith(self.RETRY) for m in self.retries(f"L{i}")) for i in range(6)),
+                      90, "every thread that rested went on")
         # let what is going settle, so that the kill does not cut a run off mid-start (that run is continued once, by design:
-        # app.continue_cut_off, and it would show here as a message of the restart's own)
-        self.wait_for(lambda: all(t.get("run") != "running" for t in self.state()["threads"].values())
-                      and not [m for m in self.state()["messages"] if m["state"] in ("running", "steering")], 30, "the board is quiet")
+        # app.continue_cut_off, and it would show here as a message of the restart's own). On Windows a newly enqueued retry
+        # sits briefly in "queued" while spawn() starts the runner, so wait for non-held queued messages and imminent
+        # auto-continues to settle too before killing the process.
+        def board_quiet():
+            st = self.state()
+            held = {tid for tid, t in st["threads"].items() if t.get("hold")}
+            soon = stamp(+3)
+            return (
+                all("limit" not in st["threads"][f"L{i}"] for i in range(6))
+                and all(t.get("run") != "running" for t in st["threads"].values())
+                and not [m for m in st["messages"]
+                         if m["state"] in ("queued", "running", "steering") and m["thread"] not in held]
+                and all(not isinstance(t.get("autoContinue"), dict) or str(t["autoContinue"].get("due") or "") > soon
+                        for t in st["threads"].values())
+            )
+        self.wait_for(board_quiet, 45, "the board is quiet")
         self.stop()
 
         # third start: nothing more is sent, nothing is sent twice

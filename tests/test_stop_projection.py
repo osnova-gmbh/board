@@ -103,8 +103,10 @@ def test_replay_preserves_consumers_and_disk(monkeypatch):
         assert row["legacy"]["orch"] == fixtures[row["case"]]["legacy"]["orch"]
         assert row["legacy"]["rounds"][0][0] == "handoff"
         fixtures[row["case"]]["legacy"] = row["legacy"]
-    # Golden wording was recorded on 2026-12-15 UTC; keep replay independent of host timezone and wall-clock date.
-    monkeypatch.setattr(orch.time, "localtime", lambda secs=None: time.gmtime(1797292800 if secs is None else secs))
+    # Golden wording was captured on 15 Dec in UTC. Freeze no-argument localtime
+    # too: patching time.time does not freeze the C clock used by localtime().
+    monkeypatch.setattr(orch.time, "localtime", lambda seconds=None: time.gmtime(
+        NOW + 86400 if seconds is None else seconds))
     for case in fixtures:
         t = copy.deepcopy(case["thread"])
         store.state = {"threads": {"T2": t}, "messages": [], "permissions": []}
