@@ -107,4 +107,36 @@ uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 75%]
 uuuu..uuuuuuu.uuuuuuu.uuuuuu..............uuuuuu...........s............ [ 76%]
 ..............................uu...........uuuuu.......................u [ 78%]
 .u.u..u...u.uu.......................uu....u..u......................... [ 79%]
-....................................
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+............................uu..................uu...................... [ 85%]
+.....uuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuu...uuuuu...uu..uu.uuuuuuuuu.....uuu [ 85%]
+u...................................uuuuu.uu............................ [ 87%]
+................................................................uuu..... [ 89%]
+........................................................................ [ 91%]
+.........uu..uuu.uuu....uuu............................................. [ 92%]
+...........uuuuuuuuuuuuuu..................................uuuuuuu...... [ 93%]
+........uuuuuuuuuuuuuuuuuuuu.uu..uuuuuuuuuuuuuuuuuuuuuu..uuuuuuuuuuuu... [ 94%]
+u.u............................uuuuuu.uuuuuuuuuuu...u...u............... [ 95%]
+...................................................................u.uu. [ 97%]
+...uuuuuuuu..uuu..uu.................................................... [ 98%]
+.......................................                                  [100%]
+=================================== FAILURES ===================================
+___________________ Speed.test_a_long_instruction_reads_fast ___________________
+[gw1] linux -- Python 3.12.14 /tmp/t800-review-venv/bin/python
+
+self = <test_guard_reads_prohibitions.Speed testMethod=test_a_long_instruction_reads_fast>
+
+    def test_a_long_instruction_reads_fast(self):
+        text = " ".join(FORBIDS + STILL_HELD)
+        text = (text * (30000 // len(text) + 1))[:30000]
+        pol = self.force("hands-off")
+        t = time.perf_counter()
+        useronly.user_classes(text, pol)
+>       self.assertLess(time.perf_counter() - t, 1.0)
+E       AssertionError: 1.4172628849999 not less than 1.0
+
+tests/test_guard_reads_prohibitions.py:321: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_guard_reads_prohibitions.py::Speed::test_a_long_instruction_reads_fast
+1 failed, 3856 passed, 2 skipped, 6 xfailed, 4742 subtests passed in 421.71s (0:07:01)
