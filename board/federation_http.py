@@ -1,9 +1,10 @@
 """Dedicated opt-in HTTP listener for /remote/v1/* federation endpoints.
 
 Bound only when federation is explicitly enabled with a non-zero remote_port. Never serves the
-browser UI, never accepts browser cookies, and fails closed on every missing or invalid Ed25519
-signature. Supports both direct /remote/v1/* requests and wrapped cogit.core Go Messaging Gateway
-envelopes on /remote/v1/gateway/deliver.
+browser UI, never accepts browser cookies, blocks local Board agent subprocesses, bounds
+concurrency and socket read timeouts, enforces per-operation least-privilege authorization,
+binds gateway operations to Ed25519 signatures, signs receipts with the node's Ed25519 key,
+and reconciles committed remote writes into live Board state.
 """
 from __future__ import annotations
 
@@ -17,31 +18,48 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import db, fence
+from . import db, fence, intake, mobile_auth, peers, store
 from .federation import QuotaDigestManager
-from .federation_crypto import HEADER, FederationKeyStore, ReplayCache, verify_envelope, verify_request
+from .federation_crypto import (
+    HEADER,
+    FederationKeyStore,
+    ReplayCache,
+    sign_receipt,
+    verify_envelope,
+    verify_request,
+)
 
 MAX_REMOTE_BODY = 1024 * 1024  # 1 MiB
-WRITE_ROLES = frozenset({"master", "manager", "owner"})
-READ_ROLES = frozenset({"master", "manager", "owner", "peer"})
+READ_ROLES = frozenset({"peer", "manager", "master", "owner"})
+OP_ROLES: dict[str, frozenset[str]] = {
+    "command.noop": frozenset({"manager", "master", "owner"}),
+    "thread.create": frozenset({"manager", "master", "owner"}),
+    "thread.update": frozenset({"manager", "master", "owner"}),
+    "thread.status": frozenset({"manager", "master", "owner"}),
+    "thread.send": frozenset({"manager", "master", "owner"}),
+    "thread.delete": frozenset({"owner"}),
+}
+
+
+def _sanitize_remote_value(value: Any, marker: str) -> Any:
+    """Recursively strip forged prompt-fence lookalikes from untrusted remote strings, dicts, and lists."""
+    if isinstance(value, str):
+        return fence.clean(value, marker)
+    if isinstance(value, dict):
+        return {k: _sanitize_remote_value(v, marker) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_remote_value(v, marker) for v in value]
+    return value
 
 
 def _sanitize_remote_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Strip forged prompt-fence lookalikes from untrusted remote string fields."""
     marker = fence.new_marker()
-    out: dict[str, Any] = {}
-    for k, v in payload.items():
-        if isinstance(v, str):
-            out[k] = fence.clean(v, marker)
-        elif isinstance(v, dict):
-            out[k] = _sanitize_remote_payload(v)
-        else:
-            out[k] = v
-    return out
+    out = _sanitize_remote_value(payload, marker)
+    return out if isinstance(out, dict) else {}
 
 
 class RemoteFederationServer(ThreadingHTTPServer):
-    """Dedicated ThreadingHTTPServer serving /remote/v1/* with Ed25519 authentication."""
+    """Dedicated ThreadingHTTPServer serving /remote/v1/* with bounded concurrency and read timeouts."""
 
     daemon_threads = True
     allow_reuse_address = sys.platform != "win32"
@@ -54,22 +72,62 @@ class RemoteFederationServer(ThreadingHTTPServer):
         repository: db.SqliteBoardStore,
         key_store: FederationKeyStore,
         quota_manager: QuotaDigestManager | None = None,
+        node_private_key_b64: str = "",
         gateway_auth_token: str = "",
+        gateway_recipient_id: str = "",
+        max_concurrent: int = 32,
+        request_timeout_s: float = 5.0,
         enforce_start_time: bool = True,
+        mutation_hook: Callable[[dict[str, Any]], None] | None = None,
         post_commit_hook: Callable[[RemoteFederationHandler, dict[str, Any], bool], None] | None = None,
     ) -> None:
         self.board_id = board_id
         self.repository = repository
         self.key_store = key_store
         self.quota_manager = quota_manager
+        self.node_private_key_b64 = node_private_key_b64
         self.gateway_auth_token = gateway_auth_token
+        self.expected_recipient_id = gateway_recipient_id or f"board:{board_id}"
+        self.max_concurrent = max(1, int(max_concurrent))
+        self.request_timeout_s = max(0.2, float(request_timeout_s))
+        self._conn_slots = threading.BoundedSemaphore(self.max_concurrent)
         self.replay_cache = ReplayCache()
         self.started_at = time.time() if enforce_start_time else None
+        self.mutation_hook = mutation_hook
         self.post_commit_hook = post_commit_hook
         super().__init__(server_address, RemoteFederationHandler)
 
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._conn_slots.acquire(blocking=False):
+            try:
+                body = b'{"error":"server_busy"}'
+                resp = (
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Type: application/json\r\n"
+                    b"Connection: close\r\n"
+                    + f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
+                    + body
+                )
+                request.sendall(resp)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._conn_slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._conn_slots.release()
+
     def handle_error(self, request: Any, client_address: Any) -> None:
-        if isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+        if isinstance(sys.exc_info()[1], (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, TimeoutError)):
             return
         super().handle_error(request, client_address)
 
@@ -79,17 +137,51 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
 
     server: RemoteFederationServer  # type: ignore[assignment]
 
+    def setup(self) -> None:
+        super().setup()
+        try:
+            self.connection.settimeout(self.server.request_timeout_s)
+        except OSError:
+            pass
+
     def log_message(self, format: str, *args: Any) -> None:
         return
 
-    def _send_json(self, status: int, body: dict[str, Any]) -> None:
-        raw = json.dumps(body, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+    def _sign_if_configured(self, body: dict[str, Any]) -> dict[str, Any]:
+        if self.server.node_private_key_b64 and "receipt_signature" not in body:
+            signed = dict(body)
+            signed["receipt_signature"] = sign_receipt(self.server.node_private_key_b64, self.server.board_id, signed)
+            return signed
+        return body
+
+    def _send_json(self, status: int, body: dict[str, Any], *, sign: bool = False) -> None:
+        out = self._sign_if_configured(body) if (sign and status == 200) else body
+        raw = json.dumps(out, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
+
+    def _refuse_local_agent(self) -> bool:
+        """Refuse callers from Board agent subprocesses on loopback connections."""
+        client = getattr(self, "client_address", None)
+        addr = getattr(self.server, "server_address", None)
+        if not isinstance(client, tuple) or not isinstance(addr, tuple):
+            return False
+        if not mobile_auth.is_loopback(client):
+            return False
+        with store.lock:
+            roots = peers.run_roots(store.state, store.procs)
+            ipid = intake.pid()
+            if ipid:
+                roots[ipid] = intake.LANE
+        caller = peers.agent_of(int(client[1]), int(addr[1]), roots)
+        if caller not in ("", None):
+            self._send_json(403, {"error": "board agent runs may not call federation endpoints"})
+            return True
+        return False
 
     def _read_body(self) -> bytes | None:
         if self.headers.get("Transfer-Encoding"):
@@ -105,13 +197,20 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             return None
         if size == 0:
             return b""
-        data = self.rfile.read(size)
+        try:
+            data = self.rfile.read(size)
+        except (TimeoutError, OSError):
+            self.close_connection = True
+            self._send_json(408, {"error": "request read timeout"})
+            return None
         if len(data) != size:
             self._send_json(400, {"error": "incomplete request body"})
             return None
         return data
 
     def _auth_direct(self, method: str, body: bytes, allowed_roles: frozenset[str]) -> tuple[Any, bool]:
+        if self._refuse_local_agent():
+            return None, False
         sig = str(self.headers.get(HEADER) or "")
         if not sig:
             self._send_json(401, {"error": "missing federation signature"})
@@ -140,6 +239,12 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         request_id = str(cmd.get("request_id") or "").strip()
         if not op or not thread_id or not request_id:
             return 400, {"error": "op, thread_id, and request_id are required"}, False
+        allowed_for_op = OP_ROLES.get(op)
+        if allowed_for_op is None:
+            return 400, {"error": f"unsupported remote operation: {op}"}, False
+        if key.role not in allowed_for_op:
+            return 403, {"error": f"role {key.role!r} is not permitted for operation {op!r}"}, False
+
         expected_rev_raw = cmd.get("expected_rev")
         expected_rev: int | None
         if expected_rev_raw is None:
@@ -148,9 +253,14 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             expected_rev = expected_rev_raw
         else:
             return 400, {"error": "expected_rev must be an integer or null"}, False
+
         expires_at = cmd.get("expires_at")
-        if expires_at is not None and not isinstance(expires_at, str):
-            return 400, {"error": "expires_at must be an ISO timestamp string"}, False
+        if expires_at is not None:
+            try:
+                expires_at = db.parse_strict_utc(expires_at)
+            except ValueError as exc:
+                return 400, {"error": str(exc)}, False
+
         payload = cmd.get("payload")
         if payload is None:
             payload = {}
@@ -164,7 +274,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             "payload": clean_payload,
         }
         try:
-            receipt, replayed = self.server.repository.apply_remote_command(
+            receipt, replayed, mutation = self.server.repository.apply_remote_command_ex(
                 board_id=self.server.board_id,
                 scope=thread_id,
                 principal_id=key.principal.id,
@@ -183,6 +293,8 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             }, False
         except db.IdempotencyConflict as exc:
             return 409, {"error": exc.code, "request_id": request_id}, False
+        except PermissionError as exc:
+            return 403, {"error": str(exc)}, False
         except TimeoutError:
             return 410, {"error": "expired", "request_id": request_id}, False
         except KeyError as exc:
@@ -193,6 +305,12 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             return exc.status, {"error": exc.code}, False
         except OSError as exc:
             return 503, {"error": f"storage_unavailable: {exc}"}, False
+
+        if not replayed and mutation is not None and self.server.mutation_hook is not None:
+            try:
+                self.server.mutation_hook(mutation)
+            except Exception as exc:
+                print(f"federation live state reconciliation: {type(exc).__name__}: {exc}", flush=True)
 
         return 200, {**receipt, "replayed": replayed}, replayed
 
@@ -210,7 +328,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 "ok": True,
                 "board_id": self.server.board_id,
                 "latest_change_seq": self.server.repository.latest_change_seq(),
-            })
+            }, sign=True)
             return
 
         if path == "/remote/v1/changes":
@@ -220,13 +338,14 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             except ValueError:
                 self._send_json(400, {"error": "invalid after or limit parameter"})
                 return
-            rows, latest = self.server.repository.read_changes(after_seq=after, limit=limit)
+            rows, latest, has_more = self.server.repository.read_changes_page(after_seq=after, limit=limit)
             self._send_json(200, {
                 "board_id": self.server.board_id,
                 "after": after,
                 "latest_seq": latest,
+                "has_more": has_more,
                 "changes": rows,
-            })
+            }, sign=True)
             return
 
         if path.startswith("/remote/v1/threads/") and path.endswith("/messages"):
@@ -252,7 +371,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 "rev": rev,
                 "thread": body,
                 "messages": messages,
-            })
+            }, sign=True)
             return
 
         if path == "/remote/v1/quota":
@@ -260,7 +379,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "quota digests disabled"})
                 return
             digest = self.server.quota_manager.latest_local_digest() or self.server.quota_manager.compute_local_digest()
-            self._send_json(200, {"board_id": self.server.board_id, "digest": digest})
+            self._send_json(200, {"board_id": self.server.board_id, "digest": digest}, sign=True)
             return
 
         self._send_json(404, {"error": "not found"})
@@ -272,7 +391,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
 
         if path == "/remote/v1/commands":
-            key, ok = self._auth_direct("POST", raw, WRITE_ROLES)
+            key, ok = self._auth_direct("POST", raw, READ_ROLES)
             if not ok:
                 return
             try:
@@ -286,7 +405,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             code, body, replayed = self._execute_command(key, cmd)
             if code == 200 and self.server.post_commit_hook is not None:
                 self.server.post_commit_hook(self, body, replayed)
-            self._send_json(code, body)
+            self._send_json(code, body, sign=(code == 200))
             return
 
         if path == "/remote/v1/gateway/deliver":
@@ -296,6 +415,8 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def _handle_gateway_deliver(self, raw: bytes) -> None:
+        if self._refuse_local_agent():
+            return
         expected_tok = self.server.gateway_auth_token
         if expected_tok:
             presented = str(self.headers.get("Authorization") or "")
@@ -315,10 +436,20 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "missing signed inner payload"})
             return
 
+        operation = str(gw_msg.get("operation") or "").strip()
+        recipient_id = str(gw_msg.get("recipient_id") or "").strip()
+        idempotency_key = str(gw_msg.get("idempotency_key") or "").strip()
+        if recipient_id != self.server.expected_recipient_id:
+            self._send_json(403, {"error": "gateway recipient mismatch"})
+            return
+
         key, envelope, err = verify_envelope(
             packet,
             self.server.board_id,
             self.server.key_store.resolve,
+            expected_operation=operation,
+            expected_recipient_id=recipient_id,
+            expected_idempotency_key=idempotency_key,
             replay_cache=self.server.replay_cache,
             min_ts=self.server.started_at,
         )
@@ -326,29 +457,36 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             self._send_json(401, {"error": err})
             return
 
-        operation = str(gw_msg.get("operation") or "")
-        inner_op = str(envelope.get("op") or "")
+        inner_op = str(envelope.get("op") or "").strip()
 
-        if operation == "board.changes.pull" or inner_op == "changes.pull":
+        if operation == "board.changes.pull":
+            if inner_op != "changes.pull":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
             if key.role not in READ_ROLES:
                 self._send_json(403, {"error": "forbidden"})
                 return
             after = int(envelope.get("after") or 0)
             limit = min(500, max(1, int(envelope.get("limit") or 200)))
-            rows, latest = self.server.repository.read_changes(after_seq=after, limit=limit)
+            rows, latest, has_more = self.server.repository.read_changes_page(after_seq=after, limit=limit)
+            inner_receipt = self._sign_if_configured({
+                "board_id": self.server.board_id,
+                "after": after,
+                "latest_seq": latest,
+                "has_more": has_more,
+                "changes": rows,
+            })
             self._send_json(200, {
                 "status": "delivered",
                 "recipient_http_status": 200,
-                "receipt": {
-                    "board_id": self.server.board_id,
-                    "after": after,
-                    "latest_seq": latest,
-                    "changes": rows,
-                },
+                "receipt": inner_receipt,
             })
             return
 
-        if operation == "board.thread.messages" or inner_op == "thread.messages":
+        if operation == "board.thread.messages":
+            if inner_op != "thread.messages":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
             if key.role not in READ_ROLES:
                 self._send_json(403, {"error": "forbidden"})
                 return
@@ -364,20 +502,24 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 return
             body, rev = found
             messages = self.server.repository.read_thread_messages(tid, limit=limit)
+            inner_receipt = self._sign_if_configured({
+                "board_id": self.server.board_id,
+                "thread_id": tid,
+                "rev": rev,
+                "thread": body,
+                "messages": messages,
+            })
             self._send_json(200, {
                 "status": "delivered",
                 "recipient_http_status": 200,
-                "receipt": {
-                    "board_id": self.server.board_id,
-                    "thread_id": tid,
-                    "rev": rev,
-                    "thread": body,
-                    "messages": messages,
-                },
+                "receipt": inner_receipt,
             })
             return
 
-        if operation == "board.quota.digest" or inner_op == "quota.digest":
+        if operation == "board.quota.digest":
+            if inner_op != "quota.digest":
+                self._send_json(400, {"error": "gateway operation disagrees with inner op"})
+                return
             if key.role not in READ_ROLES:
                 self._send_json(403, {"error": "forbidden"})
                 return
@@ -389,15 +531,16 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 })
                 return
             digest = self.server.quota_manager.latest_local_digest() or self.server.quota_manager.compute_local_digest()
+            inner_receipt = self._sign_if_configured({"board_id": self.server.board_id, "digest": digest})
             self._send_json(200, {
                 "status": "delivered",
                 "recipient_http_status": 200,
-                "receipt": {"board_id": self.server.board_id, "digest": digest},
+                "receipt": inner_receipt,
             })
             return
 
-        if key.role not in WRITE_ROLES:
-            self._send_json(403, {"error": f"role {key.role!r} is not permitted for commands"})
+        if not operation.startswith("board.command.") or operation != f"board.command.{inner_op}":
+            self._send_json(400, {"error": "gateway operation disagrees with inner command op"})
             return
 
         code, body, replayed = self._execute_command(key, envelope)
@@ -410,11 +553,12 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             "rejected" if code in (400, 401, 403, 404, 422) else
             "retry"
         )
+        inner_receipt = self._sign_if_configured(body) if code == 200 else body
         self._send_json(200, {
             "status": gw_status,
             "recipient_http_status": code,
             "replayed": replayed,
-            "receipt": body,
+            "receipt": inner_receipt,
         })
 
 
@@ -426,8 +570,13 @@ def start_server(
     repository: db.SqliteBoardStore,
     key_store: FederationKeyStore,
     quota_manager: QuotaDigestManager | None = None,
+    node_private_key_b64: str = "",
     gateway_auth_token: str = "",
+    gateway_recipient_id: str = "",
+    max_concurrent: int = 32,
+    request_timeout_s: float = 5.0,
     enforce_start_time: bool = True,
+    mutation_hook: Callable[[dict[str, Any]], None] | None = None,
     post_commit_hook: Callable[[RemoteFederationHandler, dict[str, Any], bool], None] | None = None,
 ) -> RemoteFederationServer:
     """Start a RemoteFederationServer on a background daemon thread and return it."""
@@ -437,8 +586,13 @@ def start_server(
         repository=repository,
         key_store=key_store,
         quota_manager=quota_manager,
+        node_private_key_b64=node_private_key_b64,
         gateway_auth_token=gateway_auth_token,
+        gateway_recipient_id=gateway_recipient_id,
+        max_concurrent=max_concurrent,
+        request_timeout_s=request_timeout_s,
         enforce_start_time=enforce_start_time,
+        mutation_hook=mutation_hook,
         post_commit_hook=post_commit_hook,
     )
     threading.Thread(target=srv.serve_forever, daemon=True, name=f"federation-http-{board_id}").start()
