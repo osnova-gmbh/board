@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import test_orch_intake as fixture
-from board import agents, continuity, intake, store
+
+agents, continuity, intake, store = fixture.agents, fixture.intake.continuity, fixture.intake, fixture.store
 
 
 class IntakeFailover(fixture.Base):
