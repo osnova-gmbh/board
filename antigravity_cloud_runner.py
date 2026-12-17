@@ -312,9 +312,17 @@ def turn(cfg: dict[str, Any], env: dict[str, str], marker: str) -> int:
         if result.get("stopReason") != "end_turn":
             raise RuntimeError("Antigravity ended without completing: " + str(result.get("stopReason")))
         usage = result.get("usage") or {}
+        in_tok = int(usage.get("inputTokens") or 0)
+        out_tok = int(usage.get("outputTokens") or 0)
+        cached_tok = int(usage.get("cachedReadTokens") or 0)
+        thought_tok = int(usage.get("thoughtTokens") or 0)
+        new_in = max(0, in_tok - cached_tok) if in_tok >= cached_tok else in_tok
+        if any((in_tok, out_tok, cached_tok, thought_tok)):
+            emit({"type": "board.usage", "model": cfg.get("model") or "", "scope": "delta",
+                  "in": new_in, "cw": 0, "out": out_tok + thought_tok, "cr": cached_tok, "usd": None})
         emit({"type": "result", "is_error": False, "result": acp.answer,
-              "usage": {"input_tokens": usage.get("inputTokens", 0), "output_tokens": usage.get("outputTokens", 0),
-                        "cache_read_input_tokens": usage.get("cachedReadTokens", 0)}})
+              "usage": {"input_tokens": in_tok, "output_tokens": out_tok,
+                        "cache_read_input_tokens": cached_tok, "thought_tokens": thought_tok}})
         return 0
     finally:
         emit({"type": "board.remote-request", "pending": False})

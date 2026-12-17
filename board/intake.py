@@ -485,6 +485,7 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
     with store.lock:
         cur = running()
         forked = bool(cur and cur.get("run") == rid and cur.get("fork"))
+    tokens = usage.TokenCount(fresh=not forked)
     for line in runs.tail(log_path, pid_):
         try:
             ev = json.loads(line)
@@ -492,6 +493,7 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
             continue
         if not isinstance(ev, dict):
             continue
+        tokens.see(ev)
         ty = ev.get("type")
         if ty == "board.finished":
             break
@@ -531,7 +533,7 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
                         if cur is not None and cur.get("run") == rid:
                             cur["forkSid"] = seen
     sid = sid or seen
-    usage.record_end(rid, {"state": "failed" if final is None or errored else "answered", "cost": cost})
+    usage.record_end(rid, {"state": "failed" if final is None or errored else "answered", "cost": cost}, tokens)
     try:
         finish(rid, msgs, final, cost, sid, errored, used)
     finally:

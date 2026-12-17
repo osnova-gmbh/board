@@ -1010,7 +1010,10 @@ def _carry(run_id, off, final, live, cost, errored, told, codex_sid, agy_sid, re
             "uses": {k: [n, _small(i)] for k, (n, i) in list(refused.uses.items())[-CARRY_USES:]},
             "tokens": {"total": tokens.claude, "turns": tokens.turns, "since": dict(tokens.since) if tokens.since is not None else None,
                        "use": {k: v.copy() for k, v in tokens.use.items()}, "useOk": tokens.use_ok,
-                       "lastCum": dict(tokens.last_cum), "agentTurns": tokens.agent_turns},
+                       "lastCum": dict(tokens.last_cum), "agentTurns": tokens.agent_turns,
+                       "fresh": tokens.fresh, "resumedCodex": tokens.resumed_codex, "codexCum": tokens.codex_cum,
+                       "sessionId": tokens.session_id, "modelHint": tokens.model_hint,
+                       "seenBoardUsage": tokens.seen_board_usage, "useSource": tokens.use_source},
             "remotePending": act.remote_pending,
             "tools": sorted(act.tools)[:200], "finished": bool(act.finished_at), "commanded": bool(act.command_at),
             "pending": {k: dict(v) for k, v in watch.pending.items()}, "inReport": sorted(watch.in_report)}
@@ -1069,6 +1072,15 @@ def _restore(carry, tokens, act, watch):
     tokens.turns, tokens.agent_turns = int(tk.get("turns") or 0), int(tk.get("agentTurns") or 0)
     tokens.since = None if tk.get("since") is None else {str(k): float(v) for k, v in tk["since"].items()}
     tokens.last_cum = {str(k): float(v) for k, v in (tk.get("lastCum") or {}).items()}
+    if "fresh" in tk:
+        tokens.fresh = bool(tk["fresh"])
+    if "resumedCodex" in tk:
+        tokens.resumed_codex = bool(tk["resumedCodex"])
+    tokens.codex_cum = bool(tk.get("codexCum"))
+    tokens.session_id = str(tk.get("sessionId") or "")
+    tokens.model_hint = str(tk.get("modelHint") or "")
+    tokens.seen_board_usage = bool(tk.get("seenBoardUsage"))
+    tokens.use_source = str(tk.get("useSource") or "")
     act.tools = {str(x) for x in carry.get("tools") or []}
     act.remote_pending = bool(carry.get("remotePending"))
     if carry.get("finished"):
@@ -1122,7 +1134,8 @@ def _read_run(
     final, live, cost = None, [], None
     errored = False                                # the run itself ended in an error (Claude's is_error result)
     call_id = call_kind = ""
-    run_id, told, tokens = usage.run_id_of(log_path), False, usage.TokenCount()
+    helper_calls: dict[str, dict[str, Any]] = {}
+    run_id, told = usage.run_id_of(log_path), False
     refused = classifier.Seen()                     # steps Claude's own safety check refused (board/classifier.py)
     codex_sid = ""                                  # Codex's session: its file says the model and effort it ran with
     cloud_run = bool(store.state["threads"][tid].get("cloud"))
@@ -1130,10 +1143,14 @@ def _read_run(
         _t_start = store.state["threads"].get(tid) or {}
         _start_cloud = cloud.provider(_t_start) if _t_start.get("cloud") else ""
         _start_eng = "cloud" if _start_cloud == engines.CLAUDE else (_start_cloud or str(_t_start.get("engine") or engines.CLAUDE))
+        is_fresh = (not bool(_t_start.get("ccid")) and not bool(_t_start.get("cloudSession"))) or _t_start.get("kind") == "review" or bool(msg.get("review"))
+        resumed_codex = bool(engines.engine_of(_t_start) == engines.CODEX and (_t_start.get("codex_sid") or (_t_start.get("cloud") and _t_start.get("cloudSession"))))
+        init_session = str(_t_start.get("cloudSession") or _t_start.get("codex_sid") or "")
         run_account_gen = _run_account_gen.pop(run_id, None)
         if run_account_gen is None and not resume:
             run_account_gen = continuity.account_generation(_start_eng)
         run_started_at = str(msg.get("startedAt") or ("" if resume else store.now()))
+    tokens = usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session)
     local_codex = not cloud_run and engines.engine_of(store.state["threads"][tid]) == engines.CODEX
     sandbox_down = False
     cloud_driver = engines.get(engines.CLOUD)
@@ -1155,8 +1172,11 @@ def _read_run(
             refused = _seen_of(carry)
             call_id = str(carry.get("helperCallId") or "")
             call_kind = str(carry.get("helperCallKind") or "")
+            if isinstance(carry.get("helperCalls"), dict):
+                helper_calls = {str(k): dict(v) for k, v in carry["helperCalls"].items() if isinstance(v, dict)}
         except (KeyError, TypeError, ValueError, AttributeError):
-            start, carry, tokens, act.tools, watch.pending, watch.in_report = 0, None, usage.TokenCount(), set(), {}, set()
+            start, carry, tokens, act.tools, watch.pending, watch.in_report = (
+                0, None, usage.TokenCount(fresh=is_fresh, resumed_codex=resumed_codex, session_id=init_session), set(), {}, set())
     # re-attached with no place saved (a board before this one kept none, or it doesn't fit): the part of the log that
     # is there now is read once to know what the run said ("quiet"), without saves, ledger lines, reminders or
     # decisions for each old line. Steered messages' replies are still put in (once each: they are kept as they were)
@@ -1170,6 +1190,8 @@ def _read_run(
                               tokens, act, watch)
             if call_id:
                 snapshot.update(helperCallId=call_id, helperCallKind=call_kind)
+            if helper_calls:
+                snapshot["helperCalls"] = {k: dict(v) for k, v in list(helper_calls.items())[-32:]}
             if expected:
                 snapshot["skills"] = {"called": sorted(turn.called), "ids": sorted(turn.ids),
                                       "failed": turn.failed, "ended": turn.ended}
@@ -1291,20 +1313,46 @@ def _read_run(
         elif ev.get("type") == "board.engine":            # the engine's own report of its model and effort (Pi)
             if not quiet:
                 usage.seen(run_id, ev)
-        elif ev.get("type") == "board.usage" and ev.get("kind") and isinstance(ev.get("modelUsage"), dict):
+        elif ev.get("type") == "board.usage" and ev.get("kind") and (isinstance(ev.get("modelUsage"), dict) or isinstance(ev.get("usage"), dict)):
             if not quiet:
                 helper = usage.TokenCount(fresh=True)
-                helper.see({"type": "result", "modelUsage": ev["modelUsage"]})
-                usage.record_call_use(str(ev["kind"]), {"engine": usage.engine_of(store.state["threads"].get(tid) or {}),
-                                      "model": next(iter(ev["modelUsage"]), "")}, helper, tid, call_id if call_kind == ev["kind"] else "")
-                if call_kind == ev["kind"]:
+                if isinstance(ev.get("modelUsage"), dict):
+                    helper.see({"type": "result", "modelUsage": ev["modelUsage"]})
+                    ev_model = next(iter(ev["modelUsage"]), "")
+                else:
+                    ev_model = str(ev.get("model") or "")
+                    helper.see({"type": "result", "model": ev_model, "usage": ev["usage"]})
+                ev_cid = str(ev.get("callId") or (call_id if call_kind == ev["kind"] else ""))
+                meta = helper_calls.pop(ev_cid, {}) if ev_cid else {}
+                helper_engine = str(ev.get("engine") or meta.get("engine") or usage.engine_of(store.state["threads"].get(tid) or {}))
+                usage.record_call_use(str(ev["kind"]), {"engine": helper_engine, "model": ev_model or str(meta.get("model") or "")},
+                                      helper, tid, ev_cid)
+                if ev_cid and ev_cid == call_id:
+                    call_id = call_kind = ""
+                elif not ev.get("callId") and call_kind == ev["kind"]:
+                    call_id = call_kind = ""
+                with store.lock:
+                    keep_place()
+        elif ev.get("type") == "board.call_end" and ev.get("kind"):
+            if not quiet:
+                ev_cid = str(ev.get("callId") or (call_id if call_kind == ev["kind"] else ""))
+                meta = helper_calls.pop(ev_cid, {}) if ev_cid else {}
+                helper_engine = str(ev.get("engine") or meta.get("engine") or usage.engine_of(store.state["threads"].get(tid) or {}))
+                usage.record_call_end(ev_cid, str(ev["kind"]), {"engine": helper_engine},
+                                      outcome=str(ev.get("outcome") or "error"), reason=str(ev.get("reason") or ""), thread=tid)
+                if ev_cid and ev_cid == call_id:
                     call_id = call_kind = ""
                 with store.lock:
                     keep_place()
         elif ev.get("type") == "board.call" and isinstance(ev.get("facts"), dict):   # a runner's own short engine call
             if not quiet:
                 call_kind = str(ev.get("kind") or "call")
-                call_id = usage.record_call(call_kind, ev["facts"], thread=tid)
+                call_id = usage.record_call(call_kind, ev["facts"], thread=tid, call_id=ev.get("callId"))
+                helper_calls[call_id] = {"kind": call_kind, "engine": str(ev["facts"].get("engine") or ""),
+                                         "model": str(ev["facts"].get("model") or "")}
+                if len(helper_calls) > 64:
+                    for old_k in list(helper_calls)[:-32]:
+                        helper_calls.pop(old_k, None)
                 with store.lock:
                     keep_place()
         elif ev.get("type") == "board.model":             # steer_runner.py: Opus planned, the run goes on on Sonnet
@@ -1884,6 +1932,14 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         models = list(end.data["model_usage"] or {}) if end is not None else []
         if models:                                       # the model it really ran on, as Claude reports it
             usage.seen(rid, {"type": "board.engine", "model": models[0]})
+    tokens = usage.TokenCount()
+    for line in raw.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            tokens.see(ev)
     with store.lock:
         store.procs.pop(tid, None)
         refresh_local_running()
@@ -1898,7 +1954,7 @@ def _compact_wait(tid, msg, p, log_path, before, orch_row):
         t["status"], t["needs"] = before["status"] or "need", before["needs"] or ""
         t.setdefault("compactions", []).append({"at": store.now(), "ok": ok, "hard": orch_row})
         nxt = _next_queued(tid)
-    usage.record_end(rid, msg)
+    usage.record_end(rid, msg, tokens)
     store.save_and_push()
     if nxt:
         start_run(tid, nxt)

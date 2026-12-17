@@ -70,10 +70,19 @@ def reconcile(row, now):
     if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
         return
     info = ghcalls.json_call("pr_recovery", ["pr", "view", str(pr), "-R", repo, "--json",
-        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup"], timeout=12)
+        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,createdAt,mergedAt,mergeCommit"], timeout=12)
     if not isinstance(info, dict):
         return
+    from . import measurements
+    ep = str(t.get("episodeId") or tid)
+    measurements.emit_pr_observation(repo, int(pr), thread=tid, episode_id=ep, info=info, source="GitHub")
     if info.get("state") in ("CLOSED", "MERGED"):
+        if info.get("state") == "MERGED":
+            mc = info.get("mergeCommit")
+            commit = str(mc.get("oid") or "") if isinstance(mc, dict) else ""
+            merged_at = store.ts(info.get("mergedAt")) or now
+            measurements.emit_merge_and_allocations(repo, int(pr), thread=tid, episode_id=ep, commit=commit,
+                                                    merged_at=merged_at, source="GitHub")
         SqliteBoardStore.finish_pr(config.DATA, repo, pr)
         return
     head = str(info.get("headRefOid") or "")

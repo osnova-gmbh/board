@@ -110,8 +110,9 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""
-    from . import pr_recovery, winverify
+    from . import measurements, pr_recovery, winverify
     pr_recovery.track(repo, pr, tid, branch, default)
+    measurements.emit_pr_observation(repo, pr, thread=tid, episode_id=str(t.get("episodeId") or tid), info=info, source="GitHub")
     if pr_recovery.review_required(repo, pr, tid, sha):
         return "the repaired head needs an independent quality review before landing", ""
     win_why = winverify.merge_gate_reason(tid, repo, pr, sha, info)
@@ -164,6 +165,12 @@ def land_verified(tid, repo, pr, sha, cwd, mode, info):
         store.log_decision({"thread": tid or "BOARD", "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
                             "queue": res["queue"], "source": "rule", "repo": repo, "pr": pr,
                             "head": sha, "commit": res["commit"]})
+        if not res["queued"]:
+            from . import measurements
+            with store.lock:
+                ep = str((store.state["threads"].get(tid) or {}).get("episodeId") or tid or "")
+            measurements.emit_merge_and_allocations(
+                repo, int(pr), thread=str(tid or ""), episode_id=ep, commit=str(res.get("commit") or ""), source="GitHub")
         if res["queued"] and mergequeue.is_trunk_mode(res["queue"]):
             from . import trunk_webhooks
             trunk_webhooks.record_queued(
