@@ -79,6 +79,8 @@ def effective_state(t: Mapping[str, Any], now: float, facts: Facts = NO_FACTS) -
                       sw, sw.get("blocked") or sw.get("text"))
     if obj("waitFor"):
         return result("wait", "condition", "board", obj("waitFor"))
+    if obj("slotWait"):
+        return result("wait", "slot", "board", obj("slotWait"))
     if t.get("held"):
         return result("needs", "start", "user", {}, "legacy proposal awaits start or discard")
     if t.get("waitingReview") or t.get("waitingProbe"):

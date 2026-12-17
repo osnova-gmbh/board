@@ -87,6 +87,15 @@ def log(entry: dict[str, Any]) -> None:
             f.write(json.dumps(entry) + "\n")
     except OSError as e:
         print("updates log:", type(e).__name__, e, flush=True)
+    event_name = str(entry.get("event") or "").strip()
+    if event_name:
+        from . import lifecycle
+        details: dict[str, Any] = {
+            k: (str(entry[k])[:12] if k in ("old", "new") else entry[k])
+            for k in ("old", "new", "why", "by", "restart", "note")
+            if k in entry and entry[k] not in (None, "")
+        }
+        lifecycle.record(f"selfupdate.{event_name}", principal="board:selfupdate", details=details)
 
 
 def last_applied() -> float:
@@ -486,10 +495,14 @@ def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
 
 def mark_lkg() -> bool:
     """Only promote the release we actually observed serving."""
-    return bool(START and START == _rev("HEAD")
-                and _git("symbolic-ref", "--short", "-q", "HEAD") == (0, BRANCH)
-                and _git("status", "--porcelain", "--untracked-files=no") == (0, "")
-                and _git("tag", "-f", "lkg-live", START)[0] == 0)
+    ok = bool(START and START == _rev("HEAD")
+              and _git("symbolic-ref", "--short", "-q", "HEAD") == (0, BRANCH)
+              and _git("status", "--porcelain", "--untracked-files=no") == (0, "")
+              and _git("tag", "-f", "lkg-live", START)[0] == 0)
+    if ok:
+        from . import lifecycle
+        lifecycle.record("selfupdate.lkg", principal="board:selfupdate", details={"sha": START[:12]})
+    return ok
 
 
 def rollback_to(sha: str) -> bool:
@@ -678,12 +691,27 @@ def health_info() -> dict[str, Any]:
     branch = ""
     dirty = False
     if (REPO / ".git").exists():
-        rc_head, head = _git_safe("rev-parse", "--verify", "-q", "HEAD^{commit}")
-        folder = head if rc_head == 0 else ""
-        rc_br, br_out = _git_safe("symbolic-ref", "--short", "-q", "HEAD")
-        branch = br_out if rc_br == 0 else ("HEAD" if folder else "")
-        rc_st, dirty_out = _git_safe("status", "--porcelain", "--untracked-files=no")
-        dirty = bool(rc_st == 0 and dirty_out)
+        rc, out = _git_safe("status", "--porcelain=v2", "--branch", "--untracked-files=no")
+        if rc == 0:
+            for line in out.splitlines():
+                if line.startswith("# branch.oid "):
+                    oid = line[len("# branch.oid "):].strip()
+                    if oid and oid != "(initial)":
+                        folder = oid
+                elif line.startswith("# branch.head "):
+                    head_name = line[len("# branch.head "):].strip()
+                    branch = "HEAD" if head_name == "(detached)" else head_name
+                elif line and not line.startswith("#"):
+                    dirty = True
+            if not branch and folder:
+                branch = "HEAD"
+        else:
+            rc_head, head = _git_safe("rev-parse", "--verify", "-q", "HEAD^{commit}")
+            folder = head if rc_head == 0 else ""
+            rc_br, br_out = _git_safe("symbolic-ref", "--short", "-q", "HEAD")
+            branch = br_out if rc_br == 0 else ("HEAD" if folder else "")
+            rc_st, dirty_out = _git_safe("status", "--porcelain", "--untracked-files=no")
+            dirty = bool(rc_st == 0 and dirty_out)
     from . import storage
     effective_mode = mode()
     return {
