@@ -234,7 +234,8 @@ def test_lifecycle_milestones_and_restart_when_idle_cli_persist_in_board_db(tmp_
         info1 = json.loads(chk1.stdout)
         assert info1["ok"] is True
         assert info1["idle"] is False
-        assert info1["busy"] == ["T_LIVE"]  # T_CARD is waiting on a permission card so it does not block!
+        assert info1["busy"] == ["T_CARD", "T_LIVE"]  # permission-blocked live runners must still count as busy!
+        assert info1["permission_waiting"] == ["T_CARD"]
         assert info1["can_safe_restart"] is True
 
         # CLI record milestone (simulating scripts/restart-when-idle.ps1).
@@ -277,6 +278,237 @@ def test_lifecycle_milestones_and_restart_when_idle_cli_persist_in_board_db(tmp_
         if sleeper.poll() is None:
             sleeper.kill()
             sleeper.wait(timeout=5)
+
+
+def test_permission_blocked_live_runner_counts_as_busy_never_idle(tmp_path: pathlib.Path) -> None:
+    """A live runner waiting on a permission card must NOT make check-idle report idle=True or running=0,
+    preventing restart-when-idle.ps1 from falling through to Stop-Process -Force and killing it."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    env = dict(os.environ, BOARD_DATA=str(data_dir), BOARD_CANARY="0")
+    sleeper = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE)
+    try:
+        setup = subprocess.run(
+            [sys.executable, "-I", "-c", textwrap.dedent(f"""\
+                import sys
+                sys.path.insert(0, {str(ROOT)!r})
+                from board import store
+
+                store.state["threads"]["T_PERM"] = {{
+                    "id": "T_PERM", "title": "Waiting on permission card",
+                    "run": "running", "pid": {sleeper.pid}, "status": "working",
+                }}
+                store.state["permissions"].append({{"id": "perm-1", "thread": "T_PERM", "state": "waiting"}})
+                store.flush(cache=False)
+            """)],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=30,
+        )
+        assert setup.returncode == 0, setup.stderr
+
+        chk = subprocess.run(
+            [sys.executable, "-I", str(ROOT / "board" / "lifecycle.py"), "check-idle", "--data", str(data_dir)],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=20,
+        )
+        assert chk.returncode == 0, chk.stderr
+        info = json.loads(chk.stdout)
+        assert info["ok"] is True
+        assert info["idle"] is False
+        assert info["running"] == 1
+        assert info["busy"] == ["T_PERM"]
+        assert info["permission_waiting"] == ["T_PERM"]
+        assert info["can_safe_restart"] is True
+    finally:
+        if sleeper.stdin:
+            sleeper.stdin.close()
+        if sleeper.poll() is None:
+            sleeper.terminate()
+            sleeper.wait(timeout=5)
+
+
+def test_restart_preserves_completed_answer_already_checkpointed_at_eof(tmp_path: pathlib.Path) -> None:
+    """If the old Board already read and checkpointed a completed answer at exact log EOF (logOffset == file size)
+    and the runner exited during the restart gap, startup must re-attach and commit that answer instead of losing it."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    logs_dir = data_dir / "logs"
+    logs_dir.mkdir()
+    log_path = logs_dir / "T_EOF-run-eof.jsonl"
+    result_line = json.dumps({
+        "type": "result",
+        "is_error": False,
+        "result": "Completed answer already checkpointed at EOF.",
+        "total_cost_usd": 0.04,
+    }) + "\n"
+    log_path.write_text(result_line, encoding="utf-8")
+    eof_offset = log_path.stat().st_size
+
+    exited = subprocess.Popen([sys.executable, "-I", "-c", "pass"])
+    exited.wait(timeout=10)
+
+    env = dict(os.environ, BOARD_DATA=str(data_dir), BOARD_CANARY="0")
+    out_file = tmp_path / "eof-out.json"
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", textwrap.dedent(f"""\
+            import json, pathlib, sys
+            sys.path.insert(0, {str(ROOT)!r})
+            from board import runs, store
+
+            tid, run_id = "T_EOF", "run-eof"
+            t = {{
+                "id": tid, "title": "EOF checkpointed completion", "cwd": {str(tmp_path)!r},
+                "run": "running", "runId": run_id, "status": "working",
+                "pid": {exited.pid}, "log": {str(log_path)!r},
+                "logOffset": {eof_offset}, "logOffsetRun": run_id,
+            }}
+            m = {{
+                "id": "m-eof", "thread": tid, "text": "finish task", "state": "running",
+                "at": store.now(), "startedAt": store.now(),
+            }}
+            store.state["threads"][tid] = t
+            store.state["messages"].append(m)
+            store.state["logCarry"] = {{
+                tid: {{
+                    "run": run_id, "offset": {eof_offset},
+                    "final": "Completed answer already checkpointed at EOF.",
+                    "live": ["Completed answer already checkpointed at EOF."],
+                    "cost": 0.04, "errored": False, "told": True,
+                    "sessionA": "", "sessionB": "", "refused": {{}}, "uses": {{}},
+                    "tokens": {{"total": None, "turns": 0, "since": None, "use": {{}}, "useOk": True, "lastCum": {{}}, "agentTurns": 0}},
+                    "remotePending": False, "tools": [], "finished": True, "commanded": False,
+                    "pending": {{}}, "inReport": [],
+                }},
+            }}
+            store.flush(cache=False)
+
+            store.reload_after_claim()
+            reattached_ids = [r[0] for r in store.REATTACH]
+            assert tid in reattached_ids, f"expected {{tid}} in REATTACH, got {{reattached_ids}}"
+            _, msg_loaded, pid_loaded, log_loaded = next(r for r in store.REATTACH if r[0] == tid)
+            runs.read_run(tid, msg_loaded, pid_loaded, pathlib.Path(log_loaded), resume=True)
+
+            pathlib.Path({str(out_file)!r}).write_text(json.dumps({{
+                "reattached_ids": reattached_ids,
+                "msg_state": msg_loaded["state"],
+                "msg_answer": msg_loaded.get("answer") or "",
+                "thread_run": store.state["threads"][tid]["run"],
+                "cut_off": store.state["threads"][tid].get("cutOff"),
+            }}), encoding="utf-8")
+        """)],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=45,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    res = json.loads(out_file.read_text(encoding="utf-8"))
+    assert "T_EOF" in res["reattached_ids"]
+    assert res["msg_state"] == "answered"
+    assert res["msg_answer"] == "Completed answer already checkpointed at EOF."
+    assert res["thread_run"] == "idle"
+    assert not res["cut_off"]
+
+
+def test_failed_restart_resumes_paused_log_readers_without_losing_output(tmp_path: pathlib.Path) -> None:
+    """When restart_board() fails mid-handoff (e.g. unable to open board-server.log / spawn replacement),
+    paused read_run() threads must automatically resume reading live logs and finalize their runs normally."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    logs_dir = data_dir / "logs"
+    logs_dir.mkdir()
+    log_path = logs_dir / "T_FAIL_RESTART-r1.jsonl"
+    gate = tmp_path / "release.flag"
+
+    # Real runner process: writes line 1 immediately, waits for gate file, then writes final answer and exits.
+    runner_script = textwrap.dedent(f"""\
+        import json, pathlib, time
+        log = pathlib.Path({str(log_path)!r})
+        gate = pathlib.Path({str(gate)!r})
+        with log.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({{"type": "assistant", "message": {{"content": [{{"type": "text", "text": "before failed restart"}}]}}}}) + "\\n")
+            f.flush()
+            deadline = time.monotonic() + 30
+            while not gate.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            f.write(json.dumps({{"type": "result", "is_error": False, "result": "completed after failed restart"}}) + "\\n")
+            f.flush()
+    """)
+    runner = subprocess.Popen([sys.executable, "-I", "-c", runner_script])
+    env = dict(os.environ, BOARD_DATA=str(data_dir), BOARD_CANARY="0")
+    out_file = tmp_path / "failed-restart-out.json"
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-c", textwrap.dedent(f"""\
+                import json, pathlib, sys, threading, time
+                sys.path.insert(0, {str(ROOT)!r})
+                from board import config, quiet, runs, store
+
+                tid = "T_FAIL_RESTART"
+                log_path = pathlib.Path({str(log_path)!r})
+                gate = pathlib.Path({str(gate)!r})
+                t = {{
+                    "id": tid, "title": "Live across failed restart", "cwd": {str(tmp_path)!r},
+                    "run": "running", "runId": "r1", "status": "working",
+                    "pid": {runner.pid}, "log": str(log_path),
+                }}
+                m = {{
+                    "id": "m-fr", "thread": tid, "text": "keep streaming", "state": "running",
+                    "at": store.now(), "startedAt": store.now(),
+                }}
+                store.state["threads"][tid] = t
+                store.state["messages"].append(m)
+                store.procs[tid] = type("P", (), {{"pid": {runner.pid}}})()
+
+                reader = threading.Thread(target=runs.read_run, args=(tid, m, {runner.pid}, log_path), daemon=True)
+                reader.start()
+
+                # Wait until reader has ingested the first streamed line.
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline and "before failed restart" not in (m.get("live") or ""):
+                    time.sleep(0.05)
+                assert "before failed restart" in (m.get("live") or "")
+
+                # Force a genuine OS error during _restart_board() AFTER _wait_readers_paused() pauses readers:
+                # turning board-server.log into a directory causes open(..., "a") to raise OSError.
+                blocker = config.LOGS / "board-server.log"
+                blocker.mkdir(parents=True, exist_ok=True)
+                raised_type = ""
+                try:
+                    runs.restart_board(wait_s=2.0, reason="simulated-failure")
+                except OSError as exc:
+                    raised_type = type(exc).__name__
+                finally:
+                    blocker.rmdir()
+
+                assert raised_type, "restart_board must propagate the OSError"
+                assert not quiet.RESTARTING.is_set(), "RESTARTING must clear after failed restart"
+
+                # Release the runner so it writes the final answer and exits; the re-attached reader must capture it.
+                gate.write_text("go", encoding="utf-8")
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    with store.lock:
+                        if m.get("state") == "answered" and t.get("run") == "idle":
+                            break
+                    time.sleep(0.05)
+                assert m.get("state") == "answered", f"re-attached reader did not complete run: state={{m.get('state')!r}}"
+                assert t.get("run") == "idle", f"thread did not return to idle: run={{t.get('run')!r}}"
+
+                pathlib.Path({str(out_file)!r}).write_text(json.dumps({{
+                    "raised_type": raised_type,
+                    "msg_state": m["state"],
+                    "msg_answer": m.get("answer") or "",
+                    "thread_run": t["run"],
+                }}), encoding="utf-8")
+            """)],
+            cwd=ROOT, env=env, capture_output=True, text=True, timeout=45,
+        )
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        res = json.loads(out_file.read_text(encoding="utf-8"))
+        assert res["msg_state"] == "answered"
+        assert res["msg_answer"] == "completed after failed restart"
+        assert res["thread_run"] == "idle"
+    finally:
+        gate.write_text("go", encoding="utf-8")
+        if runner.poll() is None:
+            runner.terminate()
+            runner.wait(timeout=5)
 
 
 def test_real_http_restart_records_lifecycle_events_in_board_db(tmp_path: pathlib.Path) -> None:

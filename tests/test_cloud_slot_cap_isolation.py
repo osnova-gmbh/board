@@ -241,3 +241,163 @@ def test_provider_running_environment_limit_isolates_only_rejected_thread_into_w
     assert res["t01_run"] == "running" and res["t01_in_procs"] is True
     assert res["quota_cls"]["kind"] == "quota"
     assert res["slot_cls"] == {}
+
+
+def test_successful_cloud_answer_mentioning_slot_wait_is_not_discarded_or_retried(tmp_path: pathlib.Path) -> None:
+    """A successful cloud answer discussing 'waiting for free cloud slot' or 'running-environment limit' in prose
+    must be committed as answered — never discarded, requeued, or put into slotWait."""
+    log_path = tmp_path / "t20-success.jsonl"
+    answer_text = (
+        "Implemented cloud slot isolation: the 16th Antigravity thread now stays queued with "
+        "'waiting for free cloud slot (antigravity: 15/15 running)' when hitting the running-environment limit.\n"
+        "DONE: Cloud slot wait isolates the 16th thread cleanly.\n"
+        "LEFT: nothing\n"
+        "NEEDS YOU: nothing"
+    )
+    log_path.write_text(
+        json.dumps({"type": "result", "is_error": False, "result": answer_text, "total_cost_usd": 0.02}) + "\n",
+        encoding="utf-8",
+    )
+    exited = subprocess.Popen([sys.executable, "-I", "-c", "pass"])
+    exited.wait(timeout=10)
+
+    res = _run_isolated(tmp_path, f"""
+        import pathlib
+        from board import continuity, runs, status, store
+
+        t20 = {{
+            "id": "T20", "title": "Prose mentioning slot wait", "cwd": {str(tmp_path)!r},
+            "engine": "antigravity", "cloud": True, "cloudProvider": "antigravity",
+            "run": "running", "runId": "r20", "status": "working", "pid": {exited.pid}, "log": {str(log_path)!r},
+        }}
+        m20 = {{
+            "id": "m20", "thread": "T20", "text": "summarize slot cap fix", "state": "running",
+            "at": store.now(), "startedAt": store.now(),
+        }}
+        store.state["threads"]["T20"] = t20
+        store.state["messages"].append(m20)
+        store.procs["T20"] = type("P", (), {{"pid": {exited.pid}}})()
+
+        runs.read_run("T20", m20, {exited.pid}, pathlib.Path({str(log_path)!r}))
+
+        OUT.write_text(json.dumps({{
+            "t20_run": t20["run"],
+            "t20_slotWait": t20.get("slotWait"),
+            "m20_state": m20["state"],
+            "m20_answer": m20.get("answer") or "",
+            "agy_out": continuity.is_out("antigravity"),
+            "t20_tab": status.board_tab(t20, store.state["messages"], []),
+        }}), encoding="utf-8")
+    """, settings={"cloud_runs_max": {"antigravity": 15}})
+
+    assert res["t20_run"] == "idle"
+    assert res["t20_slotWait"] is None
+    assert res["m20_state"] == "answered"
+    assert "waiting for free cloud slot" in res["m20_answer"]
+    assert "running-environment limit" in res["m20_answer"]
+    assert res["agy_out"] is False
+
+
+def test_cloud_slot_fifo_wakeup_starts_oldest_waiting_thread_first(tmp_path: pathlib.Path) -> None:
+    """When a cloud slot frees up, free_slots() wakes waiting threads in strict FIFO order (oldest slotWait.since first),
+    leaving newer waiters cleanly queued until the next slot frees."""
+    res = _run_isolated(tmp_path, f"""
+        import pathlib, subprocess, sys
+        from board import runs, status, store
+
+        # Cap antigravity cloud slots at 2 and occupy both with real live processes.
+        live_procs = []
+        started_order = []
+        orig_start_run = runs.start_run
+
+        def fake_start_run(tid, msg):
+            # Occupy a real slot in store.procs so capacity() reflects the newly woken thread immediately.
+            p = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"])
+            live_procs.append(p)
+            with store.lock:
+                t = store.state["threads"][tid]
+                t["run"], t["pid"] = "running", p.pid
+                t.pop("slotWait", None)
+                msg["state"] = "running"
+                store.procs[tid] = p
+            started_order.append(tid)
+
+        try:
+            for i in range(1, 3):
+                tid = f"T{{i:02d}}"
+                p = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(30)"])
+                live_procs.append(p)
+                store.state["threads"][tid] = {{
+                    "id": tid, "title": tid, "cwd": {str(tmp_path)!r},
+                    "engine": "antigravity", "cloud": True, "cloudProvider": "antigravity",
+                    "run": "running", "status": "working", "pid": p.pid,
+                }}
+                store.procs[tid] = p
+
+            # Queue 3 overflow threads with deliberately unsorted IDs vs chronological since timestamps:
+            # T_Z waited earliest, T_A second, T_M third.
+            waiters = [
+                ("T_M", "2026-12-17T10:03:00Z"),
+                ("T_Z", "2026-12-17T10:01:00Z"),
+                ("T_A", "2026-12-17T10:02:00Z"),
+            ]
+            for tid, since in waiters:
+                t = {{
+                    "id": tid, "title": tid, "cwd": {str(tmp_path)!r},
+                    "engine": "antigravity", "cloud": True, "cloudProvider": "antigravity",
+                    "run": "idle", "status": "working",
+                }}
+                m = {{"id": "m-" + tid, "thread": tid, "text": "work", "state": "queued", "at": since}}
+                store.state["threads"][tid] = t
+                store.state["messages"].append(m)
+                assert runs.waits_for_slot(tid, m) is True
+                t["slotWait"]["since"] = since
+
+            runs.start_run = fake_start_run
+
+            # Free 1 slot (T01 ends) -> ONLY T_Z (oldest since) must wake.
+            store.procs.pop("T01")
+            store.state["threads"]["T01"]["run"] = "idle"
+            woke1 = runs.free_slots(freed_provider="antigravity")
+            after1_waiting = sorted(tid for tid, t in store.state["threads"].items() if t.get("slotWait"))
+
+            # Free 1 more slot (T02 ends) -> ONLY T_A (second oldest) must wake.
+            store.procs.pop("T02")
+            store.state["threads"]["T02"]["run"] = "idle"
+            woke2 = runs.free_slots(freed_provider="antigravity")
+            after2_waiting = sorted(tid for tid, t in store.state["threads"].items() if t.get("slotWait"))
+
+            # Free T_Z -> T_M (newest) finally wakes.
+            store.procs.pop("T_Z")
+            store.state["threads"]["T_Z"]["run"] = "idle"
+            woke3 = runs.free_slots(freed_provider="antigravity")
+            after3_waiting = sorted(tid for tid, t in store.state["threads"].items() if t.get("slotWait"))
+
+            OUT.write_text(json.dumps({{
+                "woke1": woke1,
+                "woke2": woke2,
+                "woke3": woke3,
+                "started_order": started_order,
+                "after1_waiting": after1_waiting,
+                "after2_waiting": after2_waiting,
+                "after3_waiting": after3_waiting,
+            }}), encoding="utf-8")
+        finally:
+            runs.start_run = orig_start_run
+            for p in live_procs:
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+    """, settings={"cloud_runs_max": {"antigravity": 2}})
+
+    assert res["woke1"] == ["T_Z"]
+    assert res["after1_waiting"] == ["T_A", "T_M"]
+    assert res["woke2"] == ["T_A"]
+    assert res["after2_waiting"] == ["T_M"]
+    assert res["woke3"] == ["T_M"]
+    assert res["after3_waiting"] == []
+    assert res["started_order"] == ["T_Z", "T_A", "T_M"]
+

@@ -711,6 +711,8 @@ def _lines(data: bytes, pos: int):
 _readers_lock = threading.Lock()
 _readers_zero = threading.Condition(_readers_lock)
 _active_readers = 0
+_restart_in_progress = False
+_paused_for_restart: list[tuple[str, dict[str, Any], int, pathlib.Path]] = []
 
 
 def _restarting() -> bool:
@@ -760,12 +762,12 @@ def tail(path, pid, start=0, started=None):
                 continue
             idle += 1
             # the agent counts as gone only when two checks a second apart agree
-            if idle % 10 == 0 and not _pid_alive(pid, started) and (bool(time.sleep(1)) or not _pid_alive(pid, started)):  # type: ignore[func-returns-value]
+            if idle % 10 == 0 and not _pid_alive(pid, started) and (bool(quiet.RESTARTING.wait(1)) or not _pid_alive(pid, started)):
                 if _restarting():
                     return
                 yield from _lines(buf + f.read(), pos)
                 return
-            time.sleep(0.2)
+            quiet.RESTARTING.wait(0.2)
 
 
 SUMMARY_LINE = re.compile(r"(?m)^\W*DONE:")       # a run's report: the board reads its DONE / LEFT / NEEDS YOU lines
@@ -1244,8 +1246,11 @@ def _read_run(
             refused = _seen_of(carry)
             call_id = str(carry.get("helperCallId") or "")
             call_kind = str(carry.get("helperCallKind") or "")
+            slot_full_provider = str(carry.get("slotFullProvider") or "")
+            slot_full_reason = str(carry.get("slotFullReason") or "")
         except (KeyError, TypeError, ValueError, AttributeError):
             start, carry, tokens, act.tools, watch.pending, watch.in_report = 0, None, usage.TokenCount(), set(), {}, set()
+            slot_full_provider = slot_full_reason = ""
     # re-attached with no place saved (a board before this one kept none, or it doesn't fit): the part of the log that
     # is there now is read once to know what the run said ("quiet"), without saves, ledger lines, reminders or
     # decisions for each old line. Steered messages' replies are still put in (once each: they are kept as they were)
@@ -1259,6 +1264,8 @@ def _read_run(
                               tokens, act, watch)
             if call_id:
                 snapshot.update(helperCallId=call_id, helperCallKind=call_kind)
+            if slot_full_reason:
+                snapshot.update(slotFullProvider=slot_full_provider, slotFullReason=slot_full_reason)
             if expected:
                 snapshot["skills"] = {"called": sorted(turn.called), "ids": sorted(turn.ids),
                                       "failed": turn.failed, "ended": turn.ended}
@@ -1503,11 +1510,21 @@ def _read_run(
             if live:
                 msg["live"] = "\n".join(live)[-4000:]
             keep_place()
+        with _readers_zero:
+            if _restart_in_progress:
+                _paused_for_restart.append((tid, msg, pid, pathlib.Path(log_path)))
         return
     if behind:
         caught_up()                         # the run ended while no board read it: all of its log was the old part
+    _final_is_error = bool(errored or (final or "").startswith("the run ended with an error:"))
+    _slot_from_text = bool(
+        _final_is_error
+        and final
+        and len(final) <= continuity.MAX_TEXT
+        and wording.CLOUD_SLOT_LIMIT.search(final)
+    )
     if (cloud_run and msg.get("state") != "stopped" and not msg.get("stalled")
-            and (slot_full_reason or (final and wording.CLOUD_SLOT_LIMIT.search(final)))):
+            and (slot_full_reason or _slot_from_text)):
         reason_slot = slot_full_reason or textrules.short(final or "cloud VM limit reached", 200)
         requeued_provider = ""
         with store.lock:
@@ -2126,7 +2143,11 @@ _restart_lock = threading.Lock()
 
 
 def restart_board(wait_s: float = 10.0, *, reason: str = ""):
+    global _restart_in_progress
     with _restart_lock:
+        with _readers_zero:
+            _restart_in_progress = True
+            _paused_for_restart.clear()
         quiet.RESTARTING.set()
         try:
             left = quiet.wait_quiet(wait_s)
@@ -2138,10 +2159,25 @@ def restart_board(wait_s: float = 10.0, *, reason: str = ""):
             _restart_board(reason=reason)  # RESTARTING keeps new work out; never hold store.lock across subprocess I/O
         finally:
             quiet.RESTARTING.clear()
+            with _readers_zero:
+                _restart_in_progress = False
+                to_resume = list(_paused_for_restart)
+                _paused_for_restart.clear()
+                _readers_zero.notify_all()
+            seen_tids: set[str] = set()
+            for tid, msg, pid, log_path in to_resume:
+                if tid in seen_tids:
+                    continue
+                seen_tids.add(tid)
+                with store.lock:
+                    t = store.state["threads"].get(tid) or {}
+                    still_active = t.get("run") == "running" and msg.get("state") == "running"
+                if still_active:
+                    threading.Thread(target=read_run, args=(tid, msg, pid, log_path, True), daemon=True).start()
 
 
 def _restart_board(*, reason: str = ""):
-    """Save, detach jobs, spawn replacement (overlapped Python startup), flush final SQLite snapshot,
+    """Save, spawn replacement (overlapped Python startup), detach jobs, flush final SQLite snapshot,
     record handoff milestone, release port/lock, and exit. The new process waits on claim() for
     board.lock before calling store.reload_after_claim(), guaranteeing serialized SQLite handoff."""
     from . import app, lifecycle, selfupdate
@@ -2151,7 +2187,6 @@ def _restart_board(*, reason: str = ""):
     store.save_and_push()
     if store.background:
         store.flush(isolate_conflicts=True)
-    peers.detach_for_restart()
     runtime = config.DATA / "runtime"
     runtime.mkdir(parents=True, exist_ok=True)
     config.LOGS.mkdir(parents=True, exist_ok=True)
@@ -2179,10 +2214,11 @@ def _restart_board(*, reason: str = ""):
             except OSError as exc:
                 if os.name != "nt" or getattr(exc, "winerror", None) != 5:
                     raise
-                # An enclosing job may forbid breakaway. Our own run jobs are already detached.
+                # An enclosing job may forbid breakaway. Our own run jobs are detached below.
                 subprocess.Popen(command, cwd=str(config.HERE),
                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                  creationflags=flags, close_fds=True, env=env)
+        peers.detach_for_restart()
         if was_background:
             store.stop_writer()
         else:

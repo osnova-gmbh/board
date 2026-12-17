@@ -20,7 +20,7 @@ SAYS_USAGE_LIMIT = re.compile(r"(?i)usage limit")
 # NEVER an account-wide usage/quota outage that should poison or fail over other running threads.
 CLOUD_SLOT_LIMIT = re.compile(
     r"(?i)(?:running[- ]environment limit|max(?:imum)?\s+(?:number\s+of\s+)?running\s+(?:cloud\s+)?environments"
-    r"|concurrent\s+(?:cloud\s+)?(?:environments?|vms?|sandboxes?)\s+limit|waiting for a? ?free cloud slot)"
+    r"|concurrent\s+(?:cloud\s+)?(?:environments?|vms?|sandboxes?)\s+limit)"
 )
 
 SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {

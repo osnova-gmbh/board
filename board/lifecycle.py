@@ -189,6 +189,7 @@ def inspect_idle(data_dir: pathlib.Path) -> dict[str, Any]:
         if isinstance(p, dict) and p.get("state") == "deciding"
     ]
     busy: list[str] = []
+    permission_waiting: list[str] = []
     blockers: list[str] = []
     for tid, t in state["threads"].items():
         if not isinstance(t, dict):
@@ -202,10 +203,10 @@ def inspect_idle(data_dir: pathlib.Path) -> dict[str, Any]:
             busy.append(str(tid))
             blockers.append(f"pidless:{tid}")
             continue
-        if str(tid) in on_card:
-            continue
         if _pid_alive(pid):
             busy.append(str(tid))
+            if str(tid) in on_card:
+                permission_waiting.append(str(tid))
     if deciding_cards:
         blockers.append(f"deciding-cards:{len(deciding_cards)}")
     return {
@@ -214,6 +215,7 @@ def inspect_idle(data_dir: pathlib.Path) -> dict[str, Any]:
         "can_safe_restart": len(blockers) == 0,
         "running": len(busy),
         "busy": sorted(busy),
+        "permission_waiting": sorted(permission_waiting),
         "blockers": blockers,
     }
 

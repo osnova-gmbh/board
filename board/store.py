@@ -345,8 +345,23 @@ def prepare_startup_state() -> None:
             _log_dead = (isinstance(_pid, int) and bool(_log)
                          and not pathlib.Path(_log).is_file() and _alive(_pid) is False)
             _offset = t.get("logOffset") if t.get("logOffsetRun") == t.get("runId") and isinstance(t.get("logOffset"), int) else 0
+            _carry_map_raw = state.get("logCarry")
+            _carry_raw = _carry_map_raw.get(tid) if isinstance(_carry_map_raw, dict) else None
+            _carry: dict[str, Any] | None = _carry_raw if isinstance(_carry_raw, dict) else None
+            _carry_matches = bool(
+                _carry is not None
+                and _carry.get("run") == t.get("runId")
+                and type(_carry.get("offset")) is int
+                and _carry.get("offset") == _offset
+            )
+            _carry_completed = bool(
+                _carry is not None
+                and _carry_matches
+                and (_carry.get("final") or _carry.get("finished") or _carry.get("errored") or _carry.get("slotFullReason"))
+            )
             _still_live = not gone(t) and not _log_dead
-            _finished_in_gap = bool(_log and not _still_live and _log_has_unread_completion(_log, _offset))
+            _scan_from = _offset if _carry_matches else 0
+            _finished_in_gap = bool(_log and not _still_live and (_carry_completed or _log_has_unread_completion(_log, _scan_from)))
             if m and _pid and _log and (_still_live or _finished_in_gap):
                 REATTACH.append((tid, m, _pid, _log))
             else:
