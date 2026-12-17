@@ -2366,6 +2366,17 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
 
 
 class RestartMenu(FullBoard):
+    def server_pid(self):
+        from board import peers
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as conn:
+            client_port = conn.getsockname()[1]
+            for _ in range(5):
+                pid = peers.owner(self.port, client_port)
+                if isinstance(pid, int) and pid > 0:
+                    return pid
+                time.sleep(.05)
+        return None
+
     def test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft(self):
         previous = self.until(self.server_pid, lambda pid: isinstance(pid, int))
         draft = 'Keep this unsent draft through the actual menu restart'
@@ -2382,9 +2393,8 @@ class RestartMenu(FullBoard):
                 with page.expect_navigation(wait_until='domcontentloaded', timeout=40000):
                     page.locator('[data-menu="restart"]').click()
                     replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
-                    self.assertTrue(self.evaluate('from board import peers; '
-                                                 'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
-                                                 self.proc.pid, replacement))
+                    from board import peers
+                    self.assertIn(self.proc.pid, peers.ancestry(replacement) or [])
                     with suspended_process(replacement):
                         failed = page.wait_for_event('requestfailed',
                                                      predicate=lambda request: request.url.endswith('/api/state'),
