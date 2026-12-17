@@ -43,11 +43,13 @@ RECONCILE_TIMEOUT_S = 30
 
 TRUNK_PARK_WHY = "waiting for Trunk Merge Queue"
 
-_PR_URL_RE = re.compile(r"https?://(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)\b", re.I)
-_TRUNK_URL_RE = re.compile(r"https://app\.trunk\.io/[^\s)\]>\"']+", re.I)
+_PR_URL_RE = re.compile(r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/(\d+)\b", re.I)
+_TRUNK_URL_RE = re.compile(r"https://app\.trunk\.io/[A-Za-z0-9_./%-]+", re.I)
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _TEMP_PR_TEXT_RE = re.compile(
     r"(?i)(?:testing\s+(?:on\s+)?PR|temp(?:orary)?\s+(?:testing\s+)?PR|draft\s+PR|trunk-merge/pr-\d+[^\n]*?#)"
-    r"\s*(?:\[#(\d+)\]\((https?://(?:www\.)?github\.com/[\w.-]+/[\w.-]+/pull/\d+)\)|#(\d+))"
+    r"\s*(?:\[#(\d+)\]\((https?://(?:www\.)?github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/\d+)\)|#(\d+))"
 )
 _HASH_PR_RE = re.compile(r"(?<!\w)#(\d{1,7})\b")
 _TRUNK_CHECK_RE = re.compile(r"(?i)^(?:trunk-merge|trunk merge queue\b)")
@@ -57,7 +59,6 @@ _TRUNK_REMOVED_TEXT_RE = re.compile(
 _TRUNK_QUEUED_TEXT_RE = re.compile(
     r"(?i)(?:running tests on this pull request|waiting to start tests|submitted to the merge queue|queued for merge|testing on PR|🧪|⏳)"
 )
-_TRUNK_MERGED_TEXT_RE = re.compile(r"(?i)(?:this pull request was merged|merged successfully|successfully merged|😎)")
 _TRUNK_AUTHORS = frozenset({"trunk-io", "trunk-io[bot]", "trunk[bot]"})
 _FAIL_CONCLUSIONS = frozenset({"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR", "STALE"})
 _ACTIVE_STATUSES = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "RUNNING", "WAITING", "REQUESTED"})
@@ -105,12 +106,12 @@ _process_lock = threading.Lock()
 
 
 def _default_view(repo: str, pr: int) -> dict[str, Any] | None:
-    """Read canonical PR state, checks, and comments from GitHub via ghcalls."""
+    """Read canonical PR state, commits, checks, and comments from GitHub via ghcalls."""
     data = ghcalls.json_call(
         "trunk_webhooks",
         [
             "pr", "view", str(pr), "-R", repo, "--json",
-            "number,state,headRefName,headRefOid,url,mergedAt,mergeCommit,comments,statusCheckRollup",
+            "number,state,headRefName,headRefOid,url,mergedAt,mergeCommit,commits,comments,statusCheckRollup",
         ],
         timeout=RECONCILE_TIMEOUT_S,
         ttl=0,
@@ -340,8 +341,34 @@ def _to_int(value: Any) -> int | None:
     return None
 
 
+def _valid_sha(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    s = value.strip().lower()
+    return s if _SHA_RE.fullmatch(s) else ""
+
+
+def _parse_event_ts(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        val = float(value)
+        # Convert millisecond epoch timestamps if present
+        return val / 1000.0 if val > 1e12 else (val if val > 0 else None)
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        if re.fullmatch(r"\d+(?:\.\d+)?", s):
+            val = float(s)
+            return val / 1000.0 if val > 1e12 else (val if val > 0 else None)
+        ts = store.ts(s)
+        return ts if ts > 0 else None
+    return None
+
+
 def _extract_temp_pr(repo: str, *sources: Any) -> tuple[int | None, str]:
-    """Extract temporary testing PR (number, url) from structured fields or reason text."""
+    """Extract canonical temporary testing PR (number, url) from structured fields or reason text."""
     temp_num: int | None = None
     temp_url = ""
     for src in sources:
@@ -352,11 +379,10 @@ def _extract_temp_pr(repo: str, *sources: Any) -> tuple[int | None, str]:
                 if isinstance(val, dict):
                     temp_num = temp_num or _to_int(val.get("number") or val.get("pr_number") or val.get("id"))
                     u = str(val.get("html_url") or val.get("url") or "").strip()
-                    if u and _PR_URL_RE.search(u):
-                        temp_url = temp_url or u
-                        m = _PR_URL_RE.search(u)
-                        if m and not temp_num:
-                            temp_num = int(m.group(2))
+                    m = _PR_URL_RE.search(u) if u else None
+                    if m:
+                        temp_url = temp_url or m.group(0)
+                        temp_num = temp_num or int(m.group(2))
                 elif isinstance(val, str):
                     m = _PR_URL_RE.search(val)
                     if m:
@@ -370,11 +396,10 @@ def _extract_temp_pr(repo: str, *sources: Any) -> tuple[int | None, str]:
                 temp_num = temp_num or _to_int(src.get(key))
             for key in ("temp_pr_url", "testing_pr_url", "test_pr_url", "testingPrUrl", "tempPrUrl"):
                 u = str(src.get(key) or "").strip()
-                if u and _PR_URL_RE.search(u):
-                    temp_url = temp_url or u
-                    m = _PR_URL_RE.search(u)
-                    if m and not temp_num:
-                        temp_num = int(m.group(2))
+                m = _PR_URL_RE.search(u) if u else None
+                if m:
+                    temp_url = temp_url or m.group(0)
+                    temp_num = temp_num or int(m.group(2))
         elif isinstance(src, str) and src.strip():
             m = _TEMP_PR_TEXT_RE.search(src)
             if m:
@@ -391,7 +416,7 @@ def _extract_temp_pr(repo: str, *sources: Any) -> tuple[int | None, str]:
                         temp_url = mu.group(0)
                         temp_num = temp_num or num
                         break
-    if temp_num and not temp_url and repo:
+    if temp_num and not temp_url and repo and _REPO_RE.fullmatch(repo):
         temp_url = f"https://github.com/{repo}/pull/{temp_num}"
     return temp_num, temp_url
 
@@ -433,8 +458,12 @@ def parse_event(payload: dict[str, Any]) -> dict[str, Any]:
             o = container.get("owner") or container.get("repo_owner")
             n = container.get("repo_name") or container.get("repo") or container.get("name")
             if isinstance(o, str) and isinstance(n, str) and o.strip() and n.strip() and "/" not in n:
-                repo = f"{o.strip()}/{n.strip()}"
-                break
+                cand_repo = f"{o.strip()}/{n.strip()}"
+                if _REPO_RE.fullmatch(cand_repo):
+                    repo = cand_repo
+                    break
+    if repo and not _REPO_RE.fullmatch(repo):
+        repo = ""
 
     pr_num: int | None = None
     for candidate in (
@@ -465,8 +494,8 @@ def parse_event(payload: dict[str, Any]) -> dict[str, Any]:
         inner.get("head_sha"), inner.get("sha"),
         payload.get("head_sha"), payload.get("sha"),
     ):
-        if isinstance(candidate, str) and candidate.strip():
-            head_sha = candidate.strip().lower()
+        head_sha = _valid_sha(candidate)
+        if head_sha:
             break
 
     branch = ""
@@ -477,7 +506,7 @@ def parse_event(payload: dict[str, Any]) -> dict[str, Any]:
         inner.get("branch"), payload.get("branch"),
     ):
         if isinstance(candidate, str) and candidate.strip():
-            branch = candidate.strip()
+            branch = " ".join(candidate.split())[:200]
             break
 
     merge_commit = ""
@@ -487,8 +516,17 @@ def parse_event(payload: dict[str, Any]) -> dict[str, Any]:
         data.get("merge_commit_sha"), data.get("mergeCommitSha"), data.get("merge_sha"),
         inner.get("merge_commit_sha"), payload.get("merge_commit_sha"),
     ):
-        if isinstance(candidate, str) and candidate.strip():
-            merge_commit = candidate.strip().lower()
+        merge_commit = _valid_sha(candidate)
+        if merge_commit:
+            break
+
+    event_ts: float | None = None
+    for container in (data, inner, payload, pr_obj):
+        for key in ("occurred_at", "occurredAt", "event_time", "eventTime", "timestamp", "created_at", "createdAt", "updated_at", "updatedAt"):
+            event_ts = _parse_event_ts(container.get(key))
+            if event_ts is not None:
+                break
+        if event_ts is not None:
             break
 
     reason = ""
@@ -551,6 +589,8 @@ def parse_event(payload: dict[str, Any]) -> dict[str, Any]:
         "head_sha": head_sha,
         "branch": branch,
         "merge_commit": merge_commit,
+        "event_ts": event_ts,
+        "checks": None,
         "reason": reason,
         "temp_pr": temp_pr,
         "temp_pr_url": temp_pr_url,
@@ -564,24 +604,21 @@ def _pr_key(repo: str, pr: int) -> str:
 
 
 def _thread_mentions_pr(tid: str, repo_lower: str, pr: int) -> bool:
-    """True when tid's messages or metadata mention repo#pr. Call under store.lock."""
+    """True when tid's own work messages/answers mention repo#pr (excluding waitFor/startWhen dependencies). Call under store.lock."""
     t = store.state["threads"].get(tid) or {}
+    if t.get("startWhen"):
+        return False
     bound = t.get("pr")
     if isinstance(bound, dict) and str(bound.get("repo") or "").lower() == repo_lower and int(bound.get("number") or bound.get("pr") or 0) == pr:
         return True
     tq = t.get("trunkQueue")
     if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo_lower and int(tq.get("pr") or 0) == pr:
         return True
-    wf = t.get("waitFor")
-    if isinstance(wf, dict):
-        for c in wf.get("conds") or []:
-            if isinstance(c, dict) and str(c.get("pr") or "").lower() == f"{repo_lower}#{pr}":
-                return True
-    texts = [str(t.get("done") or ""), str(t.get("left") or ""), str(t.get("goal") or "")]
+    # Only count the thread's own answers/done/left (not waitFor/startWhen dependencies or unrelated inbound prompts)
+    texts = [str(t.get("done") or ""), str(t.get("left") or "")]
     for m in store.state["messages"]:
         if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted" and not m.get("review"):
             texts.append(str(m.get("answer") or ""))
-            texts.append(str(m.get("text") or ""))
     joined = "\n".join(texts)
     for r, n in rounds.PR_URL.findall(joined):
         if r.lower() == repo_lower and int(n) == pr:
@@ -591,8 +628,23 @@ def _thread_mentions_pr(tid: str, repo_lower: str, pr: int) -> bool:
     return False
 
 
-def find_owning_thread(repo: str, pr: int, *, branch: str = "") -> str:
-    """Resolve the owning thread (local or cloud) for repo#pr. Safe to call without store.lock."""
+def _pick_unique(hits: list[tuple[str, dict[str, Any]]]) -> tuple[str, list[str]]:
+    """Return (unique_tid, []) when unambiguous, or ('', candidate_ids) when >1 threads match."""
+    if not hits:
+        return "", []
+    open_hits = [tid for tid, t in hits if t.get("status") != "done"]
+    if len(open_hits) == 1:
+        return open_hits[0], []
+    if len(open_hits) > 1:
+        return "", open_hits
+    done_hits = [tid for tid, _t in hits]
+    if len(done_hits) == 1:
+        return done_hits[0], []
+    return "", done_hits
+
+
+def resolve_owner(repo: str, pr: int, *, branch: str = "") -> tuple[str, list[str]]:
+    """Resolve (owning_tid, ambiguous_candidates) for repo#pr. Fails closed on ambiguity. Safe without store.lock."""
     repo_lower = repo.lower()
     key = _pr_key(repo, pr)
 
@@ -601,49 +653,64 @@ def find_owning_thread(repo: str, pr: int, *, branch: str = "") -> str:
         tracked = box["tracked"].get(key)
         tracked_tid = str(tracked.get("thread") or "") if isinstance(tracked, dict) else ""
         if tracked_tid and tracked_tid != "ORCH" and tracked_tid in store.state["threads"]:
-            return tracked_tid
+            return tracked_tid, []
 
-        # 1. Explicit trunkQueue or verified t['pr'] metadata on any thread (prefer open threads)
         candidates = [
             (tid, dict(t)) for tid, t in store.state["threads"].items()
             if isinstance(t, dict) and tid != "ORCH" and t.get("kind") not in ("review", "probe")
         ]
-        # Prefer open threads before done threads
-        candidates.sort(key=lambda item: (item[1].get("status") == "done", str(item[1].get("updated") or "")))
-        open_first = sorted(
+        ordered = sorted(
             candidates,
-            key=lambda item: (0 if item[1].get("status") != "done" else 1, -(store.ts(item[1].get("updated")) or 0.0)),
+            key=lambda item: (0 if item[1].get("status") != "done" else 1, -(store.ts(item[1].get("updated")) or 0.0), item[0]),
         )
-        for tid, t in open_first:
-            tq = t.get("trunkQueue")
-            if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo_lower and int(tq.get("pr") or 0) == pr:
-                return tid
-            bound = t.get("pr")
-            if (isinstance(bound, dict) and bound.get("verified") is True
-                    and str(bound.get("repo") or "").lower() == repo_lower
-                    and int(bound.get("number") or bound.get("pr") or 0) == pr):
-                return tid
+        by_tid = dict(ordered)
 
-        mention_hits = [tid for tid, _t in open_first if _thread_mentions_pr(tid, repo_lower, pr)]
+        # 1. Explicit trunkQueue or verified t['pr'] metadata on threads (fail closed if ambiguous)
+        explicit_hits = [
+            (tid, t) for tid, t in ordered
+            if (
+                isinstance(t.get("trunkQueue"), dict)
+                and str(t["trunkQueue"].get("repo") or "").lower() == repo_lower
+                and int(t["trunkQueue"].get("pr") or 0) == pr
+            ) or (
+                isinstance(t.get("pr"), dict)
+                and t["pr"].get("verified") is True
+                and str(t["pr"].get("repo") or "").lower() == repo_lower
+                and int(t["pr"].get("number") or t["pr"].get("pr") or 0) == pr
+            )
+        ]
+        if explicit_hits:
+            return _pick_unique(explicit_hits)
+
+        mention_hits = [(tid, t) for tid, t in ordered if _thread_mentions_pr(tid, repo_lower, pr)]
 
     # 2. Branch ownership via ownbranches (disk read outside store.lock)
     if branch and branch not in ("main", "master"):
-        for tid, t in open_first:
+        branch_hits: list[tuple[str, dict[str, Any]]] = []
+        for tid, t in ordered:
             cwd = str(t.get("cwd") or "")
             if cwd and REPO_OF(cwd) not in ("", repo_lower):
                 continue
             if branch in BRANCHES(tid):
-                return tid
+                branch_hits.append((tid, t))
+        if branch_hits:
+            return _pick_unique(branch_hits)
 
-    # 3. PR reference in answers/messages/done/left (prefer open threads in matching repo)
+    # 3. PR reference in answers/done/left (prefer matching repo; fail closed if ambiguous)
     if mention_hits:
-        for tid in mention_hits:
-            cwd = str(dict(open_first).get(tid, {}).get("cwd") or "")
-            if cwd and REPO_OF(cwd) == repo_lower:
-                return tid
-        return mention_hits[0]
+        repo_matched = [
+            (tid, by_tid[tid]) for tid, _t in mention_hits
+            if str(by_tid[tid].get("cwd") or "") and REPO_OF(str(by_tid[tid].get("cwd") or "")) == repo_lower
+        ]
+        return _pick_unique(repo_matched or mention_hits)
 
-    return ""
+    return "", []
+
+
+def find_owning_thread(repo: str, pr: int, *, branch: str = "") -> str:
+    """Resolve the unique owning thread (local or cloud) for repo#pr; '' when unknown or ambiguous."""
+    owner, _ambiguous = resolve_owner(repo, pr, branch=branch)
+    return owner
 
 
 def _thread_turn_count(tid: str) -> int:
@@ -673,15 +740,25 @@ def _prune_box(box: dict[str, Any], now_s: float) -> None:
         pr_events.pop(next(iter(pr_events)), None)
 
 
-def _dedup_key(repo: str, pr: int, head_sha: str, action: str, *, temp_pr: int | None = None, reason: str = "") -> str:
+def _dedup_key(
+    repo: str,
+    pr: int,
+    head_sha: str,
+    action: str,
+    *,
+    temp_pr: int | None = None,
+    reason: str = "",
+    queue_epoch: int = 0,
+) -> str:
     base = _pr_key(repo, pr)
     if action == "merged":
         return f"{base}:merged"
     sha = head_sha.strip().lower()
+    epoch_part = f":e{queue_epoch}" if action == "removed" else ""
     if sha:
-        return f"{base}:{sha}:{action}"
+        return f"{base}:{sha}:{action}{epoch_part}"
     extra = f"temp={temp_pr or ''}|r={hashlib.sha256(reason.encode('utf-8', 'replace')).hexdigest()[:12]}"
-    return f"{base}:no-sha:{action}:{extra}"
+    return f"{base}:no-sha:{action}{epoch_part}:{extra}"
 
 
 def record_queued(
@@ -697,36 +774,68 @@ def record_queued(
     temp_pr_url: str = "",
     park: bool = True,
     log: bool = True,
+    event_ts: float | None = None,
+    queue_epoch: int | None = None,
+    superseded_heads: list[str] | None = None,
+    ambiguous_owners: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Track an enqueued PR (from cloudmerge, webhook, or reconciler) and optionally park its thread in waiting."""
+    """Track an enqueued PR (from cloudmerge, webhook, or reconciler) and preserve queued waiting + testing PR details."""
     key = _pr_key(repo, pr)
-    owner = tid or find_owning_thread(repo, pr, branch=branch)
+    if tid:
+        owner, amb = tid, []
+    elif ambiguous_owners is not None:
+        owner, amb = "", list(ambiguous_owners)
+    else:
+        owner, amb = resolve_owner(repo, pr, branch=branch)
     now_iso = store.now()
     parked = False
+    clean_head = _valid_sha(head_sha)
     with store.lock:
         box = _box()
         prev = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
         if prev.get("state") == "merged":
             return {"ok": True, "ignored": True, "reason": "already merged", "thread": owner}
-        entry = {
+        prev_head = str(prev.get("head") or "")
+        same_head = not clean_head or not prev_head or clean_head == prev_head
+        keep_temp_pr = temp_pr or (_to_int(prev.get("tempPr")) if same_head else None)
+        keep_temp_url = temp_pr_url or (str(prev.get("tempPrUrl") or "") if same_head else "")
+        keep_trunk_url = trunk_url or str(prev.get("trunkUrl") or "")
+        superseded = list(superseded_heads if superseded_heads is not None else (prev.get("supersededHeads") or []))
+        if clean_head and prev_head and clean_head != prev_head and prev_head not in superseded:
+            superseded.append(prev_head)
+        superseded = superseded[-20:]
+        eff_epoch = int(queue_epoch if queue_epoch is not None else (prev.get("queueEpoch") or 0))
+        if queue_epoch is None and prev.get("state") in ("removed", "failed"):
+            eff_epoch += 1
+        prev_ts = float(prev.get("lastEventTs") or 0.0)
+        eff_ts = max(prev_ts, float(event_ts)) if event_ts is not None else prev_ts
+        entry: dict[str, Any] = {
             **prev,
             "repo": repo,
             "pr": pr,
             "ref": f"{repo}#{pr}",
             "thread": owner or str(prev.get("thread") or ""),
-            "head": head_sha or str(prev.get("head") or ""),
+            "head": clean_head or prev_head,
             "branch": branch or str(prev.get("branch") or ""),
             "state": "queued",
             "queuedAt": str(prev.get("queuedAt") or now_iso),
             "updatedAt": now_iso,
             "source": source,
+            "queueEpoch": eff_epoch,
+            "supersededHeads": superseded,
         }
-        if trunk_url:
-            entry["trunkUrl"] = trunk_url
-        if temp_pr:
-            entry["tempPr"] = temp_pr
-        if temp_pr_url:
-            entry["tempPrUrl"] = temp_pr_url
+        if eff_ts > 0:
+            entry["lastEventTs"] = eff_ts
+        if keep_trunk_url:
+            entry["trunkUrl"] = keep_trunk_url
+        if keep_temp_pr:
+            entry["tempPr"] = keep_temp_pr
+        if keep_temp_url:
+            entry["tempPrUrl"] = keep_temp_url
+        if amb:
+            entry["ambiguousOwners"] = amb
+        else:
+            entry.pop("ambiguousOwners", None)
         box["tracked"][key] = entry
 
         t = store.state["threads"].get(owner) if owner else None
@@ -741,13 +850,14 @@ def record_queued(
                 "state": "queued",
                 "queuedAt": entry["queuedAt"],
                 "updatedAt": now_iso,
+                "queueEpoch": eff_epoch,
             })
-            if trunk_url:
-                tq["trunkUrl"] = trunk_url
-            if temp_pr:
-                tq["tempPr"] = temp_pr
-            if temp_pr_url:
-                tq["tempPrUrl"] = temp_pr_url
+            if keep_trunk_url:
+                tq["trunkUrl"] = keep_trunk_url
+            if keep_temp_pr:
+                tq["tempPr"] = keep_temp_pr
+            if keep_temp_url:
+                tq["tempPrUrl"] = keep_temp_url
             t["trunkQueue"] = tq
             status.bind_pr(t, repo, pr, branch=entry["branch"], head=entry["head"], state="OPEN", verified=True)
             t["updated"] = now_iso
@@ -760,9 +870,9 @@ def record_queued(
                 t["needs"] = ""
                 t["complete"] = False
                 note = f"Queued in Trunk Merge Queue ({repo}#{pr})"
-                if temp_pr:
-                    note += f" (testing PR #{temp_pr})"
-                t["parked"] = {"note": textrules.short(note, 240), "at": now_iso, "on": "outside", "why": TRUNK_PARK_WHY}
+                if keep_temp_pr:
+                    note += f" (testing PR #{keep_temp_pr})"
+                t["parked"] = {"note": textrules.short(fence.clean(note, "M0"), 240), "at": now_iso, "on": "outside", "why": TRUNK_PARK_WHY}
                 parked = True
     if log:
         store.log_decision({
@@ -771,62 +881,79 @@ def record_queued(
             "source": source,
             "repo": repo,
             "pr": pr,
-            "head": head_sha,
+            "head": clean_head,
+            "temp_pr": keep_temp_pr,
             "parked": parked,
+            **({"ambiguous_owners": amb} if amb else {}),
         })
     store.save_and_push()
-    return {"ok": True, "action": "queued", "repo": repo, "pr": pr, "thread": owner, "parked": parked}
+    return {
+        "ok": True,
+        "action": "queued",
+        "repo": repo,
+        "pr": pr,
+        "thread": owner,
+        "parked": parked,
+        "temp_pr": keep_temp_pr,
+        "temp_pr_url": keep_temp_url,
+        **({"ambiguous_owners": amb} if amb else {}),
+    }
 
 
 def _build_ejection_message(ev: dict[str, Any], *, is_cloud: bool) -> str:
-    """Build a fenced repair prompt for a PR ejected/failed in the Trunk Merge Queue."""
+    """Build a repair prompt for a Trunk Merge Queue ejection with ALL external fields fenced via board/fence.py."""
     repo = str(ev["repo"])
     pr = int(ev["pr"])
-    head = str(ev.get("head_sha") or "")
-    temp_pr = ev.get("temp_pr")
-    temp_pr_url = str(ev.get("temp_pr_url") or "")
-    trunk_url = str(ev.get("trunk_url") or "")
+    head = _valid_sha(ev.get("head_sha"))
+    branch = str(ev.get("branch") or "").strip()
+    temp_pr = _to_int(ev.get("temp_pr"))
+    temp_pr_url = str(ev.get("temp_pr_url") or "").strip()
+    trunk_url = str(ev.get("trunk_url") or "").strip()
     reason = str(ev.get("reason") or "").strip()
     failed_checks = [str(c) for c in (ev.get("failed_checks") or []) if str(c).strip()]
 
-    lines = [
-        f"Trunk Merge Queue ejected PR {repo}#{pr}" + (f" (head {head[:10]})" if head else "") + ".",
-    ]
-    if temp_pr and temp_pr_url:
-        lines.append(f"Failing temporary testing PR: #{temp_pr} ({temp_pr_url})")
-    elif temp_pr:
-        lines.append(f"Failing temporary testing PR: #{temp_pr}")
-    elif temp_pr_url:
-        lines.append(f"Failing temporary testing PR: {temp_pr_url}")
-    if trunk_url:
-        lines.append(f"Trunk queue details: {trunk_url}")
-
     if is_cloud:
         requeue_hint = (
-            f"Inspect the failure (including any failing temporary testing PR checks/logs), rebase onto latest origin/main, "
-            f"fix the root cause, wait for green CI on your updated head, and re-queue by ending with "
-            f"`MERGE REQUEST: {repo}#{pr} <new-40-char-sha>`."
+            f"Trunk Merge Queue reported an ejection for PR #{pr}. "
+            f"Inspect the failure details below (including any failing temporary testing PR checks/logs), "
+            f"rebase onto latest origin/main, fix the root cause, wait for green CI on your updated head, "
+            f"and re-queue by ending with `MERGE REQUEST: {repo}#{pr} <new-40-char-sha>`."
         )
     else:
         requeue_hint = (
-            f"Inspect the failure (including any failing temporary testing PR checks/logs), rebase onto latest origin/main, "
-            f"fix the root cause, verify checks are green, and re-queue PR #{pr} in Trunk."
+            f"Trunk Merge Queue reported an ejection for PR #{pr}. "
+            f"Inspect the failure details below (including any failing temporary testing PR checks/logs), "
+            f"rebase onto latest origin/main, fix the root cause, verify checks are green, and re-queue PR #{pr} in Trunk."
         )
-    lines.append(requeue_hint)
 
-    untrusted_parts: list[str] = []
+    # Every external/webhook-derived field goes strictly inside the untrusted fence block.
+    untrusted_parts: list[str] = [f"Pull request: {repo}#{pr}"]
+    if head:
+        untrusted_parts.append(f"Head SHA: {head}")
+    if branch:
+        untrusted_parts.append(f"Branch: {branch}")
+    if temp_pr and temp_pr_url:
+        untrusted_parts.append(f"Failing temporary testing PR: #{temp_pr} ({temp_pr_url})")
+    elif temp_pr:
+        untrusted_parts.append(f"Failing temporary testing PR: #{temp_pr}")
+    elif temp_pr_url:
+        untrusted_parts.append(f"Failing temporary testing PR: {temp_pr_url}")
+    if trunk_url:
+        untrusted_parts.append(f"Trunk queue details: {trunk_url}")
     if reason:
         untrusted_parts.append(f"Failure reason: {reason}")
     if failed_checks:
         untrusted_parts.append("Failed checks: " + ", ".join(failed_checks))
-    if not untrusted_parts:
+    if not reason and not failed_checks:
         untrusted_parts.append("Trunk did not include a detailed failure message; check the PR comments and GitHub Actions logs.")
 
     marker = fence.new_marker()
-    lines.append("")
-    lines.append(fence.RULE)
-    lines.append(fence.block("Trunk Merge Queue failure details", "\n".join(untrusted_parts), marker))
-    return "\n".join(lines)
+    return "\n".join([
+        requeue_hint,
+        "",
+        fence.RULE,
+        fence.block("Trunk Merge Queue ejection details", "\n".join(untrusted_parts), marker),
+    ])
 
 
 def process_event(
@@ -835,6 +962,7 @@ def process_event(
     svix_id: str = "",
     source: str = "webhook",
     now_s: float | None = None,
+    event_ts: float | None = None,
 ) -> dict[str, Any]:
     """Process one normalized Trunk event idempotently for local or cloud threads."""
     now_val = CLOCK() if now_s is None else now_s
@@ -845,23 +973,33 @@ def process_event(
 
     repo = str(ev.get("repo") or "").strip()
     pr = ev.get("pr")
-    if not repo or not isinstance(pr, int) or pr <= 0:
+    if not repo or not _REPO_RE.fullmatch(repo) or not isinstance(pr, int) or pr <= 0:
         return {"ok": False, "error": "missing repository or pull request number", "event": raw_event}
 
     from . import pr_sweep
     if pr_sweep.excluded(repo):
         return {"ok": True, "ignored": True, "event": raw_event}
-    head_sha = str(ev.get("head_sha") or "").strip().lower()
+    head_sha = _valid_sha(ev.get("head_sha"))
     branch = str(ev.get("branch") or "").strip()
-    merge_commit = str(ev.get("merge_commit") or "").strip().lower()
+    merge_commit = _valid_sha(ev.get("merge_commit"))
     reason = str(ev.get("reason") or "").strip()
-    temp_pr = ev.get("temp_pr") if isinstance(ev.get("temp_pr"), int) else None
-    temp_pr_url = str(ev.get("temp_pr_url") or "").strip()
-    trunk_url = str(ev.get("trunk_url") or "").strip()
+    temp_pr = _to_int(ev.get("temp_pr"))
+    raw_temp_url = str(ev.get("temp_pr_url") or "").strip()
+    m_temp = _PR_URL_RE.search(raw_temp_url) if raw_temp_url else None
+    temp_pr_url = m_temp.group(0) if m_temp else ""
+    if not temp_pr and m_temp:
+        temp_pr = _to_int(m_temp.group(3))
+    if temp_pr == pr:
+        temp_pr, temp_pr_url = None, ""
+    raw_trunk_url = str(ev.get("trunk_url") or "").strip()
+    m_trunk = _TRUNK_URL_RE.search(raw_trunk_url) if raw_trunk_url else None
+    trunk_url = m_trunk.group(0) if m_trunk else ""
+    raw_checks = ev.get("checks")
+    authoritative_checks = str(raw_checks) if isinstance(raw_checks, str) and raw_checks in ("green", "failed", "pending") else None
+    eff_event_ts = float(event_ts) if event_ts is not None else _parse_event_ts(ev.get("event_ts"))
 
     key = _pr_key(repo, pr)
-    dkey = _dedup_key(repo, pr, head_sha, action, temp_pr=temp_pr, reason=reason)
-    owner = find_owning_thread(repo, pr, branch=branch)
+    owner, ambiguous_owners = resolve_owner(repo, pr, branch=branch)
 
     with _process_lock:
         with store.lock:
@@ -870,29 +1008,93 @@ def process_event(
             if svix_id and svix_id in box["deliveries"]:
                 return {"ok": True, "duplicate": True, "svix_id": svix_id, "action": action, "repo": repo, "pr": pr}
             tracked = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
-            if tracked.get("state") == "merged" and action != "merged":
+            prev_state = str(tracked.get("state") or "")
+            prev_head = _valid_sha(tracked.get("head"))
+            last_ts = float(tracked.get("lastEventTs") or 0.0)
+            superseded = [s for s in (_valid_sha(x) for x in (tracked.get("supersededHeads") or [])) if s]
+            epoch = int(tracked.get("queueEpoch") or 0)
+
+            if prev_state == "merged" and action != "merged":
                 if svix_id:
                     box["deliveries"][svix_id] = {"at": store.now(), "ts": now_val, "event": raw_event, "pr": key, "ignored": "already-merged"}
                 store.save_and_push()
                 return {"ok": True, "duplicate": True, "ignored": True, "reason": "already merged", "action": action, "repo": repo, "pr": pr}
-            if dkey in box["prEvents"]:
-                is_requeue = (
-                    action == "queued"
-                    and tracked.get("state") in ("removed", "failed")
+
+            # Reject events for already-superseded heads or stale-head removals while a newer head is queued.
+            if action != "merged" and head_sha and (
+                head_sha in superseded
+                or (
+                    action == "removed"
+                    and prev_head
+                    and head_sha != prev_head
+                    and prev_state == "queued"
+                    and (eff_event_ts is None or eff_event_ts <= last_ts)
                 )
-                if not is_requeue:
-                    if svix_id:
-                        box["deliveries"][svix_id] = {"at": store.now(), "ts": now_val, "event": raw_event, "pr": key, "dedup": dkey}
-                    store.save_and_push()
-                    return {"ok": True, "duplicate": True, "dedup_key": dkey, "action": action, "repo": repo, "pr": pr}
+            ):
+                if svix_id:
+                    box["deliveries"][svix_id] = {"at": store.now(), "ts": now_val, "event": raw_event, "pr": key, "ignored": "stale-head"}
+                store.save_and_push()
+                return {"ok": True, "duplicate": True, "ignored": True, "reason": "stale head", "action": action, "repo": repo, "pr": pr}
+
+            # Reject out-of-order deliveries older than the latest accepted event timestamp for this PR.
+            if action != "merged" and eff_event_ts is not None and last_ts > 0.0 and eff_event_ts < last_ts:
+                if svix_id:
+                    box["deliveries"][svix_id] = {"at": store.now(), "ts": now_val, "event": raw_event, "pr": key, "ignored": "out-of-order"}
+                store.save_and_push()
+                return {"ok": True, "duplicate": True, "ignored": True, "reason": "out-of-order event", "action": action, "repo": repo, "pr": pr}
+
+            is_requeue = False
+            has_new_meta = False
+            if action == "queued":
+                if prev_state in ("removed", "failed"):
+                    head_changed = bool(head_sha and prev_head and head_sha != prev_head)
+                    newer_ts = bool(eff_event_ts is not None and eff_event_ts > last_ts)
+                    authoritative_src = source in ("cloudmerge", "pr_sweep", "reconciler")
+                    if not (head_changed or newer_ts or authoritative_src):
+                        if svix_id:
+                            box["deliveries"][svix_id] = {"at": store.now(), "ts": now_val, "event": raw_event, "pr": key, "ignored": "out-of-order"}
+                        store.save_and_push()
+                        return {"ok": True, "duplicate": True, "ignored": True, "reason": "out-of-order event", "action": action, "repo": repo, "pr": pr}
+                    is_requeue = True
+                    epoch += 1
+                elif prev_state == "queued":
+                    same_head = not head_sha or not prev_head or head_sha == prev_head
+                    t_owner = store.state["threads"].get(owner) if owner else None
+                    raw_owner_tq = t_owner.get("trunkQueue") if isinstance(t_owner, dict) else None
+                    owner_tq: dict[str, Any] = raw_owner_tq if isinstance(raw_owner_tq, dict) else {}
+                    owner_needs_update = bool(
+                        isinstance(t_owner, dict)
+                        and t_owner.get("status") != "done"
+                        and (
+                            owner_tq.get("state") != "queued"
+                            or (temp_pr and _to_int(owner_tq.get("tempPr")) != temp_pr)
+                            or (temp_pr_url and str(owner_tq.get("tempPrUrl") or "") != temp_pr_url)
+                            or (trunk_url and str(owner_tq.get("trunkUrl") or "") != trunk_url)
+                        )
+                    )
+                    has_new_meta = bool(
+                        (not same_head)
+                        or (temp_pr and temp_pr != _to_int(tracked.get("tempPr")))
+                        or (temp_pr_url and temp_pr_url != str(tracked.get("tempPrUrl") or ""))
+                        or (trunk_url and trunk_url != str(tracked.get("trunkUrl") or ""))
+                        or (branch and branch != str(tracked.get("branch") or ""))
+                        or owner_needs_update
+                    )
+
+            dkey = _dedup_key(repo, pr, head_sha, action, temp_pr=temp_pr, reason=reason, queue_epoch=epoch)
+            if dkey in box["prEvents"] and not (action == "queued" and (is_requeue or has_new_meta)):
+                if svix_id:
+                    box["deliveries"][svix_id] = {"at": store.now(), "ts": now_val, "event": raw_event, "pr": key, "dedup": dkey}
+                store.save_and_push()
+                return {"ok": True, "duplicate": True, "dedup_key": dkey, "action": action, "repo": repo, "pr": pr}
 
             now_iso = store.now()
             if svix_id:
                 box["deliveries"][svix_id] = {"at": now_iso, "ts": now_val, "event": raw_event, "pr": key, "action": action}
-            box["prEvents"][dkey] = {"at": now_iso, "svix_id": svix_id, "thread": owner, "source": source}
-            if action == "queued" and head_sha:
-                # Re-queuing the same SHA after a prior removal allows a subsequent ejection to wake again.
-                box["prEvents"].pop(f"{key}:{head_sha}:removed", None)
+            box["prEvents"][dkey] = {"at": now_iso, "svix_id": svix_id, "thread": owner, "source": source, "epoch": epoch}
+            if action == "queued" and head_sha and prev_head and head_sha != prev_head and prev_head not in superseded:
+                superseded.append(prev_head)
+                superseded = superseded[-20:]
 
         if action == "queued":
             return record_queued(
@@ -905,6 +1107,10 @@ def process_event(
                 temp_pr=temp_pr,
                 temp_pr_url=temp_pr_url,
                 park=True,
+                event_ts=eff_event_ts,
+                queue_epoch=epoch,
+                superseded_heads=superseded,
+                ambiguous_owners=ambiguous_owners if not owner else None,
             )
 
         if action == "merged":
@@ -912,7 +1118,9 @@ def process_event(
             with store.lock:
                 box = _box()
                 prev = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
-                box["tracked"][key] = {
+                prev_ts = float(prev.get("lastEventTs") or 0.0)
+                merged_ts = max(prev_ts, eff_event_ts) if eff_event_ts is not None else prev_ts
+                entry: dict[str, Any] = {
                     **prev,
                     "repo": repo,
                     "pr": pr,
@@ -926,6 +1134,9 @@ def process_event(
                     "updatedAt": now_iso,
                     "source": source,
                 }
+                if merged_ts > 0.0:
+                    entry["lastEventTs"] = merged_ts
+                box["tracked"][key] = entry
                 t = store.state["threads"].get(owner) if owner else None
                 if isinstance(t, dict):
                     tq = dict(t.get("trunkQueue") or {}) if isinstance(t.get("trunkQueue"), dict) else {}
@@ -962,8 +1173,8 @@ def process_event(
                 "merge_commit": merge_commit,
             })
             store.save_and_push()
-            # Event-driven fast path: mark matching PR conditions merged and immediately unlock deferred threads & waits.
-            startwhen.apply_pr_state(f"{repo}#{pr}", "MERGED", checks="green", now_s=now_val)
+            # Event-driven fast path: mark matching PR conditions merged without fabricating check status.
+            startwhen.apply_pr_state(f"{repo}#{pr}", "MERGED", checks=authoritative_checks, now_s=now_val)
             unlocked = startwhen.due(now_val)
             woken_waits = waits.due(now_val)
             if owner:
@@ -991,28 +1202,50 @@ def process_event(
         now_iso = store.now()
         escalate_why = ""
         is_cloud = False
+        eff_temp_pr = temp_pr
+        eff_temp_pr_url = temp_pr_url
+        eff_trunk_url = trunk_url
+        eff_head = head_sha
+        eff_branch = branch
         with store.lock:
             box = _box()
             prev = box["tracked"].get(key) if isinstance(box["tracked"].get(key), dict) else {}
-            box["tracked"][key] = {
+            prev_head_cur = _valid_sha(prev.get("head"))
+            same_head = not head_sha or not prev_head_cur or head_sha == prev_head_cur
+            eff_temp_pr = temp_pr or (_to_int(prev.get("tempPr")) if same_head else None)
+            eff_temp_pr_url = temp_pr_url or (str(prev.get("tempPrUrl") or "") if same_head else "")
+            eff_trunk_url = trunk_url or str(prev.get("trunkUrl") or "")
+            eff_head = head_sha or prev_head_cur
+            eff_branch = branch or str(prev.get("branch") or "")
+            prev_ts = float(prev.get("lastEventTs") or 0.0)
+            rem_ts = max(prev_ts, eff_event_ts) if eff_event_ts is not None else prev_ts
+            rem_entry: dict[str, Any] = {
                 **prev,
                 "repo": repo,
                 "pr": pr,
                 "ref": f"{repo}#{pr}",
                 "thread": owner or str(prev.get("thread") or ""),
-                "head": head_sha or str(prev.get("head") or ""),
-                "branch": branch or str(prev.get("branch") or ""),
+                "head": eff_head,
+                "branch": eff_branch,
                 "state": "removed",
                 "reason": textrules.short(reason, 400),
-                "tempPr": temp_pr,
-                "tempPrUrl": temp_pr_url,
-                "trunkUrl": trunk_url or str(prev.get("trunkUrl") or ""),
+                "tempPr": eff_temp_pr,
+                "tempPrUrl": eff_temp_pr_url,
+                "trunkUrl": eff_trunk_url,
                 "ejectedAt": now_iso,
                 "updatedAt": now_iso,
                 "source": source,
+                "queueEpoch": epoch,
             }
+            if rem_ts > 0.0:
+                rem_entry["lastEventTs"] = rem_ts
+            if ambiguous_owners and not owner:
+                rem_entry["ambiguousOwners"] = list(ambiguous_owners)
+            box["tracked"][key] = rem_entry
             t = store.state["threads"].get(owner) if owner else None
-            if not isinstance(t, dict):
+            if ambiguous_owners and not owner:
+                escalate_why = f"ambiguous owning threads ({', '.join(ambiguous_owners)})"
+            elif not isinstance(t, dict):
                 escalate_why = "no owning thread found"
             else:
                 is_cloud = bool(t.get("cloud"))
@@ -1021,15 +1254,16 @@ def process_event(
                     "repo": repo,
                     "pr": pr,
                     "ref": f"{repo}#{pr}",
-                    "head": head_sha or str(tq.get("head") or ""),
-                    "branch": branch or str(tq.get("branch") or ""),
+                    "head": eff_head or str(tq.get("head") or ""),
+                    "branch": eff_branch or str(tq.get("branch") or ""),
                     "state": "removed",
                     "reason": textrules.short(reason, 400),
-                    "tempPr": temp_pr,
-                    "tempPrUrl": temp_pr_url,
-                    "trunkUrl": trunk_url or str(tq.get("trunkUrl") or ""),
+                    "tempPr": eff_temp_pr,
+                    "tempPrUrl": eff_temp_pr_url,
+                    "trunkUrl": eff_trunk_url or str(tq.get("trunkUrl") or ""),
                     "ejectedAt": now_iso,
                     "updatedAt": now_iso,
+                    "queueEpoch": epoch,
                 })
                 t["trunkQueue"] = tq
                 status.bind_pr(t, repo, pr, branch=tq["branch"], head=tq["head"], state="OPEN", verified=True)
@@ -1047,17 +1281,28 @@ def process_event(
                     tq["escalated"] = True
 
         from . import pr_recovery
-        if pr_sweep.enabled() and pr_sweep.own(repo) and (not owner or (t and t.get("adoptedPr"))):
+        if not ambiguous_owners and pr_sweep.enabled() and pr_sweep.own(repo) and (not owner or (t and t.get("adoptedPr"))):
             # The standing sweep verifies the current head and owns adoption, including repeat deliveries.
             store.save_and_push()
             return {"ok": True, "action": "removed", "thread": owner, "scheduled": True, "woke": False, "escalated": False}
-        if not escalate_why and owner and not (t and (t.get("hold") or t.get("held"))) and pr_recovery.ejection(repo, pr, owner, head_sha):
+        if not escalate_why and owner and not (t and (t.get("hold") or t.get("held"))) and pr_recovery.ejection(repo, pr, owner, eff_head):
             store.save_and_push()
             return {"ok": True, "action": "removed", "thread": owner, "scheduled": True, "woke": False, "escalated": False}
         woke = False
         msg_id = ""
         if not escalate_why and owner:
-            repair_text = _build_ejection_message(ev, is_cloud=is_cloud)
+            ev_for_msg = {
+                **ev,
+                "repo": repo,
+                "pr": pr,
+                "head_sha": eff_head,
+                "branch": eff_branch,
+                "temp_pr": eff_temp_pr,
+                "temp_pr_url": eff_temp_pr_url,
+                "trunk_url": eff_trunk_url,
+                "reason": reason,
+            }
+            repair_text = _build_ejection_message(ev_for_msg, is_cloud=is_cloud)
             msg = threads.enqueue(
                 owner,
                 repair_text,
@@ -1074,16 +1319,18 @@ def process_event(
 
         if escalate_why:
             detail_parts = [f"PR {repo}#{pr} was ejected from Trunk Merge Queue ({escalate_why})."]
-            if temp_pr_url:
-                detail_parts.append(f"Temporary testing PR: #{temp_pr or '?'} ({temp_pr_url})")
+            if eff_temp_pr_url:
+                detail_parts.append(f"Temporary testing PR: #{eff_temp_pr or '?'} ({eff_temp_pr_url})")
+            elif eff_temp_pr:
+                detail_parts.append(f"Temporary testing PR: #{eff_temp_pr}")
             if reason:
-                detail_parts.append(f"Reason: {textrules.short(reason, 400)}")
+                detail_parts.append(f"Reason: {textrules.short(fence.clean(reason, 'M0'), 400)}")
             events.record_event(
                 owner or "BOARD",
                 "trunk-ejection",
-                textrules.short(f"PR {repo}#{pr} ejected from Trunk Merge Queue ({escalate_why})", 200),
+                textrules.short(fence.clean(f"PR {repo}#{pr} ejected from Trunk Merge Queue ({escalate_why})", "M0"), 200),
                 "now",
-                detail="\n".join(detail_parts),
+                detail=fence.clean("\n".join(detail_parts), "M0"),
             )
             store.log_decision({
                 "thread": owner or "BOARD",
@@ -1091,10 +1338,11 @@ def process_event(
                 "source": source,
                 "repo": repo,
                 "pr": pr,
-                "head": head_sha,
-                "temp_pr": temp_pr,
+                "head": eff_head,
+                "temp_pr": eff_temp_pr,
                 "reason": textrules.short(reason, 300),
                 "escalation": escalate_why,
+                **({"ambiguous_owners": ambiguous_owners} if ambiguous_owners and not owner else {}),
             })
             store.save_and_push()
         else:
@@ -1104,8 +1352,8 @@ def process_event(
                 "source": source,
                 "repo": repo,
                 "pr": pr,
-                "head": head_sha,
-                "temp_pr": temp_pr,
+                "head": eff_head,
+                "temp_pr": eff_temp_pr,
                 "message_id": msg_id,
                 "reason": textrules.short(reason, 300),
             })
@@ -1119,8 +1367,9 @@ def process_event(
             "message_id": msg_id,
             "escalated": bool(escalate_why),
             "escalation_reason": escalate_why,
-            "temp_pr": temp_pr,
-            "temp_pr_url": temp_pr_url,
+            "temp_pr": eff_temp_pr,
+            "temp_pr_url": eff_temp_pr_url,
+            **({"ambiguous_owners": ambiguous_owners} if ambiguous_owners and not owner else {}),
         }
 
 
@@ -1148,8 +1397,10 @@ def handle_http(
         return 400, {"ok": False, "error": "webhook payload must be a JSON object"}
 
     svix_id = _get_header(headers, "svix-id")
+    svix_ts = float(int(_get_header(headers, "svix-timestamp")))
     ev = parse_event(payload)
-    res = process_event(ev, svix_id=svix_id, source="webhook", now_s=now_s)
+    ev_ts = ev.get("event_ts") if ev.get("event_ts") is not None else svix_ts
+    res = process_event(ev, svix_id=svix_id, source="webhook", now_s=now_s, event_ts=ev_ts)
     if not res.get("ok"):
         return 400, res
     return 200, res
@@ -1166,14 +1417,29 @@ def _is_trunk_check(check: dict[str, Any]) -> bool:
 
 
 def _is_trunk_comment(comment: dict[str, Any]) -> bool:
+    """Only trust comments authored by the official Trunk Merge Queue bot."""
     author = comment.get("author")
     login = str(author.get("login") if isinstance(author, dict) else author or "").strip().lower()
-    body = str(comment.get("body") or "")
-    return (
-        login in _TRUNK_AUTHORS
-        or "<!-- trunk merge -->" in body.lower()
-        or ("app.trunk.io" in body.lower() and "merge-queue" in body.lower())
-    )
+    return login in _TRUNK_AUTHORS
+
+
+def _latest_commit_ts(info: dict[str, Any]) -> float:
+    """Return the timestamp of the current head commit (or latest commit) when present in gh pr view JSON."""
+    commits = info.get("commits")
+    if not isinstance(commits, list) or not commits:
+        return 0.0
+    head = _valid_sha(info.get("headRefOid"))
+    latest = 0.0
+    for c in commits:
+        if not isinstance(c, dict):
+            continue
+        ts = _parse_event_ts(c.get("committedDate") or c.get("authoredDate") or c.get("date")) or 0.0
+        oid = _valid_sha(c.get("oid") or c.get("sha"))
+        if head and oid == head and ts > 0.0:
+            return ts
+        if ts > latest:
+            latest = ts
+    return latest
 
 
 def _extract_comment_reason(body: str) -> str:
@@ -1191,12 +1457,14 @@ def parse_pr_status(repo: str, info: dict[str, Any]) -> dict[str, Any]:
     """Derive canonical Trunk Merge Queue status from a `gh pr view` JSON object."""
     pr_num = _to_int(info.get("number")) or 0
     state = str(info.get("state") or "").upper()
-    head_sha = str(info.get("headRefOid") or "").strip().lower()
+    head_sha = _valid_sha(info.get("headRefOid"))
     branch = str(info.get("headRefName") or "").strip()
     mc = info.get("mergeCommit")
-    merge_commit = str(mc.get("oid") or "").strip().lower() if isinstance(mc, dict) else ""
+    merge_commit = _valid_sha(mc.get("oid")) if isinstance(mc, dict) else ""
 
-    checks = policy.latest_checks(info.get("statusCheckRollup"))
+    checks_rollup = info.get("statusCheckRollup")
+    checks = policy.latest_checks(checks_rollup)
+    checks_state = startwhen.checks_of(checks)
     trunk_checks = [c for c in checks if isinstance(c, dict) and _is_trunk_check(c)]
     trunk_check = trunk_checks[-1] if trunk_checks else None
     failed_checks = [
@@ -1207,7 +1475,15 @@ def parse_pr_status(repo: str, info: dict[str, Any]) -> dict[str, Any]:
     ]
 
     comments = [c for c in (info.get("comments") or []) if isinstance(c, dict)]
+    head_commit_ts = _latest_commit_ts(info)
     trunk_comments = [c for c in comments if _is_trunk_comment(c)]
+    if head_commit_ts > 0.0:
+        fresh_trunk_comments = []
+        for c in trunk_comments:
+            c_ts = _parse_event_ts(c.get("createdAt") or c.get("updatedAt"))
+            if c_ts is None or c_ts >= head_commit_ts:
+                fresh_trunk_comments.append(c)
+        trunk_comments = fresh_trunk_comments
     latest_trunk_comment = trunk_comments[-1] if trunk_comments else None
     comment_body = str((latest_trunk_comment or {}).get("body") or "")
 
@@ -1233,6 +1509,7 @@ def parse_pr_status(repo: str, info: dict[str, Any]) -> dict[str, Any]:
         "head_sha": head_sha,
         "branch": branch,
         "merge_commit": merge_commit,
+        "checks": checks_state,
         "status": "open",
         "reason": "",
         "temp_pr": temp_pr,
@@ -1250,7 +1527,7 @@ def parse_pr_status(repo: str, info: dict[str, Any]) -> dict[str, Any]:
         out["status"] = "closed"
         return out
 
-    # OPEN PR: inspect Trunk check status first, then Trunk bot comment
+    # OPEN PR: inspect authoritative Trunk check status first, then fresh Trunk bot comment
     check_status = str((trunk_check or {}).get("status") or "").upper()
     check_state = str((trunk_check or {}).get("state") or "").upper()
     check_concl = str((trunk_check or {}).get("conclusion") or "").upper()
@@ -1264,6 +1541,8 @@ def parse_pr_status(repo: str, info: dict[str, Any]) -> dict[str, Any]:
         out["reason"] = _extract_comment_reason(comment_body) or f"Trunk Merge Queue check ended {check_concl or check_state}"
         return out
 
+    trunk_check_green = (check_status == "COMPLETED" and check_concl == "SUCCESS") or check_state == "SUCCESS"
+
     if comment_body:
         trunk_idx = comments.index(latest_trunk_comment) if latest_trunk_comment in comments else -1
         requeued_after = any(
@@ -1274,13 +1553,10 @@ def parse_pr_status(repo: str, info: dict[str, Any]) -> dict[str, Any]:
         if _TRUNK_QUEUED_TEXT_RE.search(comment_body) and not _TRUNK_REMOVED_TEXT_RE.search(comment_body):
             out["status"] = "queued"
             return out
-        if _TRUNK_REMOVED_TEXT_RE.search(comment_body):
+        if _TRUNK_REMOVED_TEXT_RE.search(comment_body) and not trunk_check_green:
             if not requeued_after:
                 out["status"] = "removed"
                 out["reason"] = _extract_comment_reason(comment_body)
-            return out
-        if _TRUNK_MERGED_TEXT_RE.search(comment_body):
-            out["status"] = "merged"
             return out
 
     return out
@@ -1339,6 +1615,7 @@ def reconcile_pr(
             "head_sha": parsed["head_sha"],
             "branch": parsed["branch"],
             "merge_commit": parsed["merge_commit"],
+            "checks": parsed["checks"],
             "reason": parsed["reason"],
             "temp_pr": parsed["temp_pr"],
             "temp_pr_url": parsed["temp_pr_url"],
@@ -1366,7 +1643,7 @@ def reconcile_pr(
                 t["updated"] = now_iso
         store.log_decision({"thread": owner or "BOARD", "decision": "trunk-pr-closed", "source": "reconciler", "repo": repo, "pr": pr})
         store.save_and_push()
-        startwhen.apply_pr_state(f"{repo}#{pr}", "CLOSED", now_s=now_s)
+        startwhen.apply_pr_state(f"{repo}#{pr}", "CLOSED", checks=parsed["checks"], now_s=now_s)
         startwhen.due(now_s)
         waits.due(now_s)
         result["applied"] = {"ok": True, "action": "closed", "repo": repo, "pr": pr, "thread": owner}
