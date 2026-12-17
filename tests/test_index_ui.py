@@ -128,8 +128,12 @@ class CleanTopBar(unittest.TestCase):
     def test_one_accept_done_next_to_settings(self):
         self.assertEqual(HTML.count(">accept</button>"), 1)
         self.assertEqual(HTML.count('id="accept-done"'), 1)
-        self.assertRegex(HTML, r'accept</button>\s*</div>\s*<div class="board-menu">')
+        self.assertIn('data-f="paused"', HTML)
+        self.assertRegex(HTML, r'(?s)id="toolbar-actions">.*id="accept-done".*id="dash-open".*id="new-thread".*</div>\s*<div class="board-menu">')
         self.assertIn('post("/api/accept-done"', PAGE)
+        self.assertIn('post("/api/resume-held"', PAGE)
+        self.assertIn('post("/api/stop-all"', PAGE)
+        self.assertIn('post("/api/start-waiting"', PAGE)
 
     def test_no_recovery_chrome(self):
         for path in (ROOT / "static").rglob("*"):
@@ -150,12 +154,14 @@ class WorkingTab(unittest.TestCase):
         self.assertEqual(self.tab({"id": "T14", "status": "done", "run": "running"}), "working")
 
     def test_waiting_to_start_is_waiting_until_blocked(self):
-        # nothing is asked of the user while its condition can still happen; a blocked one or held one surfaces in needs you
+        # scheduled/slot waits stay in waiting; blocked startWhen surfaces in needs you; holds live in paused unless snoozed
         self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"}}), "waiting")
+        self.assertEqual(self.tab({"id": "T14", "status": "working", "slotWait": {"text": "waits for a free cloud slot"}},
+                                  [{"id": "m1", "thread": "T14", "state": "queued"}]), "waiting")
         self.assertEqual(self.tab({"id": "T14", "status": "need",
                                    "startWhen": {"text": "T13 is done", "blocked": "T13 was discarded"}}), "need")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"},
-                                   "hold": {"by": "user", "why": "later"}}), "need")
+                                   "hold": {"by": "user", "why": "later"}}), "paused")
         self.assertEqual(self.tab({"id": "T14", "status": "need", "startWhen": {"text": "T13 is done"},
                                    "hold": {"by": "user", "why": "later"}, "snoozeUntil": "2099-01-01T00:00:00Z"}), "waiting")
 
@@ -1361,7 +1367,7 @@ class Screens(unittest.TestCase):
             "snoozeUntil:'2999-01-01T00:00:00Z',hold:{why:'x',by:'board',at:'2026-01-01T19:00:00Z'},options:[{label:'continue here',text:'go'}]};"
             f"console.log(JSON.stringify({self.feed()}.map(s=>[s.tid,s.tag,s.sub,s.acts.map(a=>a.label)])));")
         deck = {tid: (title, sub, acts) for tid, title, sub, acts in got}
-        self.assertIn("T6", deck)                                        # held, not snoozed: surfaces in Needs You
+        self.assertNotIn("T6", deck)                                     # held threads live in Paused, not Needs You deck
         self.assertIn("T7", deck)
         self.assertIn("T8", deck)
         self.assertNotIn("T9", deck)                                     # held and snoozed: stays hidden until snooze expires
@@ -1440,8 +1446,7 @@ class Screens(unittest.TestCase):
                                [["accept", "/api/status", "D1"]]]])
         self.assertEqual(b1, [["open", False, "your call",
                                [["continue", "/api/continue", "B1"]]]])
-        self.assertEqual(h1, [["open", False, "orchestrator holds it",
-                               [["continue here", "/api/send", "H1"]]]])
+        self.assertEqual(h1, [])                                          # held threads live in Paused, not Needs You deck
 
     def test_a_held_thread_opened_from_the_table_says_who_holds_it_and_what_it_waits_for(self):
         got = self.ask(self.state() +
@@ -1455,12 +1460,12 @@ class Screens(unittest.TestCase):
             "console.log(JSON.stringify(['H1','H2'].map(k=>{ const f=" + self.feed("S.threads[k]") + ";"
             "return [f.filter(s=>!s.head).some(s=>s.tid===k), f.filter(s=>s.tid===k).map(s=>[s.tag,s.sub,s.lines[0],s.acts.map(a=>a.label)])[0], tabOf(S.threads[k])]; })));")
         (in1, c1, tab1), (in2, c2, tab2) = got
-        self.assertEqual((in1, in2), (True, True))                       # surfaced in Needs You deck
+        self.assertEqual((in1, in2), (True, True))                       # explicitly opened held threads render their card
         self.assertEqual(c1, ["orchestrator holds it", "kept for the blind judge",
                               "Nothing is needed from you: the orchestrator lifts the hold.", ["continue here"]])
         self.assertEqual(c2, ["held by you", "you stopped every agent",
                               "Nothing starts it until you write to it or press continue here.", ["continue here"]])
-        self.assertEqual((tab1, tab2), ("need", "need"))                 # non-done holds surface under "needs you"
+        self.assertEqual((tab1, tab2), ("paused", "paused"))             # non-done holds live in the dedicated Paused tab
 
     def test_the_panel_defaults_to_screens_unless_chat_was_chosen(self):
         self.assertIn('let view="screens"', PAGE)
@@ -1685,7 +1690,7 @@ class Screens(unittest.TestCase):
         self.assertEqual(got[0], '<div class="row-dim clamp"><b>held by the orchestrator</b> kept for the judge · nothing needed from you</div>')
         self.assertEqual(got[1], '<div class="row-dim clamp"><b>held by you</b> stopped · write to it to go on</div>')
         self.assertEqual(got[2:], ["not finished", "Waits for: T174, the judge"])
-        self.assertIn('hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`', PAGE)   # not "needs you"
+        self.assertIn('hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`', PAGE)   # paused pill, not "needs you"
         self.assertIn(".row-dim b{", CSS)
 
 @unittest.skipUnless(NODE, "node is not installed")

@@ -789,8 +789,8 @@ class H(BaseHTTPRequestHandler):
                     store.clear_expired_snoozes()
                     out = payload.page_state(store.state, only_tid=tid, use_db=True)
                 return self._json(200, out)
-            if tab not in ("done", "all", "waiting"):
-                return self._json(400, {"error": "tab must be done, all, or waiting"})
+            if tab not in ("done", "all", "waiting", "paused"):
+                return self._json(400, {"error": "tab must be done, all, waiting, or paused"})
             with store.lock:
                 store.clear_expired_snoozes()
                 out = payload.page_state(store.state, tabs={tab}, use_db=True)
@@ -2298,41 +2298,74 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
             runs.stop_run(thread_id)
+            with store.lock:
+                t = store.state["threads"].get(thread_id)
+                if t is not None and thread_id != "ORCH" and t.get("status") != "done":
+                    if not holds.hold_of(t):
+                        holds.put(thread_id, t, "stopped by you", "user", stop=True)
+                        holds.log(thread_id, "hold", holds.hold_of(t), "user", stopped=True)
+                    if thread_id not in store.procs and t.get("run") == "running":
+                        t["run"] = "idle"
+                        t["status"] = "need"
             store.save_and_push()
             return self._json(200, {"ok": True})
-        if self.path == "/api/stop-all":           # the settings menu: stop every running agent at once
+        if self.path == "/api/stop-all":           # Settings -> Stop all agents, or Working tab bulk Stop
+            wanted = body.get("threads")
+            if wanted is not None and not isinstance(wanted, list):
+                return self._json(400, {"error": "threads must be a list of ids"})
+            wanted_set = {str(x) for x in wanted} if isinstance(wanted, list) else None
             with store.lock:
-                running = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" or tid in store.procs]
-                if "ORCH" not in running and intake.running():
+                running = [
+                    tid for tid, t in store.state["threads"].items()
+                    if (t.get("run") == "running" or tid in store.procs)
+                    and (wanted_set is None or tid in wanted_set)
+                ]
+                if wanted_set is None and "ORCH" not in running and intake.running():
                     running.append("ORCH")       # only its intake run goes: that is stopped too
             for tid in running:
                 runs.stop_run(tid)
             # stop means stop: what waits in their queues doesn't start once the runs end (11 Dec: after "stop all
-            # agents" three threads ran again at once). Held with stop: your own queued messages wait for your next word
+            # agents" three threads ran again at once). Held with stop: stopped work moves into the Paused tab.
+            why = "stopped from Working tab" if wanted_set is not None else "you stopped every agent (stop all agents)"
             with store.lock:
                 for tid in running:
                     t = store.state["threads"].get(tid)
-                    if t is not None and not holds.hold_of(t):
-                        holds.put(tid, t, "you stopped every agent (stop all agents)", "user", stop=True)
+                    if t is None or t.get("status") == "done":
+                        continue
+                    if tid != "ORCH" and not holds.hold_of(t):
+                        holds.put(tid, t, why, "user", stop=True)
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
+                    elif tid == "ORCH" and wanted_set is None and not holds.hold_of(t):
+                        holds.put(tid, t, why, "user", stop=True)
+                        holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
+                    if tid not in store.procs and t.get("run") == "running":
+                        t["run"] = "idle"
+                        t["status"] = "need"
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
-        if self.path == "/api/resume-held":        # Settings -> Runs: resume all user-held non-done threads
+        if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume user-held threads
+            wanted = body.get("threads")
+            if wanted is not None and not isinstance(wanted, list):
+                return self._json(400, {"error": "threads must be a list of ids"})
+            wanted_set = {str(x) for x in wanted} if isinstance(wanted, list) else None
+            now_s = time.time()
             to_resume: list[tuple[str, str, Any]] = []
             with store.lock:
                 for tid, t in list(store.state["threads"].items()):
                     if tid == "ORCH" or t.get("status") == "done" or t.get("driver") != "board":
                         continue
+                    if wanted_set is not None and tid not in wanted_set:
+                        continue
+                    if t.get("run") == "running" or tid in store.procs or store.ts(t.get("snoozeUntil")) > now_s:
+                        continue
                     h = holds.hold_of(t)
                     is_user_hold = bool(h and h.get("by") == "user")
-                    if not (is_user_hold or t.get("held")):
+                    if not is_user_hold:
                         continue
-                    if is_user_hold:
-                        self._lift_hold(tid, t)
+                    self._lift_hold(tid, t)
                     queued_msg = next((m for m in store.state["messages"]
                                        if m.get("thread") == tid and m.get("state") == "queued"), None)
-                    prompt = ("Board: start this thread." if t.get("held")
-                              else "The hold is lifted: continue where you stopped.")
+                    prompt = "The hold is lifted: continue where you stopped."
                     to_resume.append((tid, prompt, queued_msg))
             store.save_and_push()
             resumed: list[str] = []
@@ -2348,6 +2381,47 @@ class H(BaseHTTPRequestHandler):
                 else:
                     errors.append(tid)
             return self._json(200, {"ok": True, "resumed": resumed, "errors": errors})
+        if self.path == "/api/start-waiting":      # Waiting tab bulk Start: start unblocked startWhen & wake snoozed safely
+            wanted = body.get("threads")
+            if wanted is not None and not isinstance(wanted, list):
+                return self._json(400, {"error": "threads must be a list of ids"})
+            wanted_set = {str(x) for x in wanted} if isinstance(wanted, list) else None
+            now_s = time.time()
+            to_start: list[str] = []
+            woken: list[str] = []
+            skipped: list[str] = []
+            with store.lock:
+                msgs = store.state["messages"]
+                perms = store.state["permissions"]
+                for tid, t in list(store.state["threads"].items()):
+                    if tid == "ORCH" or t.get("status") == "done":
+                        continue
+                    if wanted_set is not None and tid not in wanted_set:
+                        continue
+                    if status.board_tab(t, msgs, perms, now_s) != "waiting":
+                        continue
+                    snoozed_now = store.ts(t.get("snoozeUntil")) > now_s
+                    sw = startwhen.waiting(t)
+                    if sw and not sw.get("blocked") and not holds.hold_of(t) and not t.get("held"):
+                        if snoozed_now:
+                            t.pop("snoozeUntil", None)
+                        to_start.append(tid)
+                    elif snoozed_now:
+                        t.pop("snoozeUntil", None)
+                        t["updated"] = store.now()
+                        woken.append(tid)
+                    else:
+                        skipped.append(tid)
+            if woken:
+                store.save_and_push()
+            started: list[str] = []
+            for tid in to_start:
+                if startwhen.start(tid, "started from Waiting tab", "user"):
+                    started.append(tid)
+                    orch.user_answered(tid, "started from Waiting tab")
+                else:
+                    skipped.append(tid)
+            return self._json(200, {"ok": True, "started": started, "woken": woken, "skipped": skipped})
         if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
             selfupdate.seen()
             return self._json(200, {"ok": True})

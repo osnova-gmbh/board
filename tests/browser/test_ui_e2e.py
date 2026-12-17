@@ -158,14 +158,14 @@ def check_waiting_tabs(page, screenshots, data):
     # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
     state = page.request.get("/api/state").json()
     expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
-                for key in ("need", "working", "waiting", "done")}
-    assert "T512" in expected["need"]
-    assert "T513" in expected["need"]
+                for key in ("need", "working", "paused", "waiting", "done")}
+    assert "T512" in expected["paused"]
+    assert "T513" in expected["paused"]
     assert "T514" in expected["waiting"]
     expect(page.locator("table #resume-held")).to_have_count(0)
     expect(page.locator("#waiting-actions")).to_have_count(0)
     assert expected["waiting"]
-    assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
+    assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "paused", "waiting", "done", "all"]
     for key, tids in expected.items():
         if key in ("done",):
             with page.expect_response("**/api/threads?tab=done"):
@@ -188,6 +188,7 @@ def check_waiting_tabs(page, screenshots, data):
     expect(page.locator("#n-all")).to_have_text(str(total))
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
+    expect(page.locator("#accept-done")).to_be_hidden()
     page.locator('[data-f="need"]').click()
     page.locator("#menu-btn").click()
     page.get_by_role("menuitem", name="Settings", exact=True).click()
@@ -397,9 +398,16 @@ def check_accept_layout(page):
     bounds = button.bounding_box()
     menu = page.locator(".board-menu").bounding_box()
     sibling = page.locator("#new-thread").bounding_box()
+    vw = page.viewport_size["width"]
     assert abs(bounds["height"] - sibling["height"]) < 1, (bounds, sibling)
-    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
-    assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    if vw > 820:
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
+        assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    else:
+        # Option A mobile: row 2 action bar pins the contextual button right, aligned with new thread and always visible
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= vw + 1
+        assert abs(bounds["y"] + bounds["height"] / 2 - sibling["y"] - sibling["height"] / 2) < 4
+        assert bounds["y"] >= menu["y"] + menu["height"] - 2
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
@@ -1322,7 +1330,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 if theme == "dark":
                     contrasts.extend(theme_contrast(page, selector, minimum))
 
-            for tab in ("working", "waiting", "done", "all", "need"):
+            for tab in ("working", "paused", "waiting", "done", "all", "need"):
                 page.locator(f'[data-f="{tab}"]').click()
                 expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
             page.locator(".toolbar .tabs").evaluate("el=>el.scrollLeft=0")

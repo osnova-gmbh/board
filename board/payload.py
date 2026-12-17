@@ -138,7 +138,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
     threads: dict[str, dict[str, Any]] = {}
     kept_msgs_by_tid: dict[str, list[dict[str, Any]]] = {}
     first: dict[str, str] = {}
-    tab_counts: dict[str, int] = {"need": 0, "working": 0, "waiting": 0, "done": 0, "all": 0}
+    tab_counts: dict[str, int] = {"need": 0, "working": 0, "paused": 0, "waiting": 0, "done": 0, "all": 0}
     target_tids = [only_tid] if only_tid is not None and only_tid in raw_threads else list(raw_threads)
     runnable = {"running", "steering", "intake"}
     for tid in target_tids:
@@ -174,7 +174,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
             kept_msgs_by_tid[tid] = visible
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
         nt["tab"] = tab
-        t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held")) else (runnable | {"queued"})
+        t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held") or t.get("slotWait")) else (runnable | {"queued"})
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
                             queued=any(m.get("state") in t_runnable for m in ms), permission=tid in cards)
@@ -256,7 +256,7 @@ class Feed:
         self.porder: list[str] = []
         self.allowed = "{}"
         self.batches = "{}"
-        self.tab_counts = '{"need":0,"working":0,"waiting":0,"done":0,"all":0}'
+        self.tab_counts = '{"need":0,"working":0,"paused":0,"waiting":0,"done":0,"all":0}'
         self.stats_version = 0
         self.seq = 0
         self.ready = False

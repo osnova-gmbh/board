@@ -1,6 +1,6 @@
 # Dedicated Paused Tab & Contextual Per-Tab Primary Actions (`paused-tab-actions`)
 
-Status: **Awaiting owner option selection** (per `design-board/SKILL.md`, no production UI files have been modified yet).
+Owner selection: **Option A (Single-Row Anchored Toolbar + 2-Row Phone Action Strip)** selected explicitly in decision `vobdjcmx`. Production implementation authorized.
 
 ## Goal (T988)
 
