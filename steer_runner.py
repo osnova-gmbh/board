@@ -464,7 +464,8 @@ class AgyAdapter(Adapter):
 ADAPTERS: dict[str, type[ClaudeAdapter] | type[PiAdapter] | type[AgyAdapter]] = {"claude": ClaudeAdapter, "pi": PiAdapter, "antigravity": AgyAdapter}
 
 
-def take_steers(steer_dir, adapter):
+def take_steers(steer_dir, adapter, stop_file=None):
+    stopping = bool(stop_file and stop_file.exists())
     for f in sorted(steer_dir.glob("*.json")):
         try:
             req = json.loads(f.read_text(encoding="utf-8"))
@@ -473,6 +474,8 @@ def take_steers(steer_dir, adapter):
         except (OSError, ValueError):
             continue
         try:
+            if stopping or (stop_file and stop_file.exists()):
+                raise TooLate("the run is stopping")
             adapter.steer(req.get("id"), req["text"])
             inflight.rename(inflight.with_suffix(".taken"))
             emit({"type": "board.steered", "id": req.get("id"), "ok": True})
@@ -644,14 +647,16 @@ def run(cfg):
     try:
         ad.start(cfg.get("text") or "")
         while not ad.finished.is_set():
-            take_steers(steer_dir, ad)
             if stop_file.exists() and not stopped:
                 stopped = True
+                take_steers(steer_dir, ad, stop_file=stop_file)
                 try:
                     ad.stop()
                     ad.finished.wait(2)
                 finally:
                     kill_child_tree(proc)
+                break
+            take_steers(steer_dir, ad, stop_file=stop_file)
             ad.finished.wait(0.4)
     except KeyboardInterrupt:
         stopped = True
@@ -669,12 +674,12 @@ def run(cfg):
     emit({"type": "board.finished", "stopped": stopped})
     deadline = time.monotonic() + EXIT_WAIT        # Claude may finish background work first, briefly
     while proc.poll() is None and time.monotonic() < deadline:
-        take_steers(steer_dir, ad)                 # what arrives too late is queued again by the board, at once
+        take_steers(steer_dir, ad, stop_file=stop_file)   # what arrives too late is queued again by the board, at once
         time.sleep(0.4)
     if proc.poll() is None:
         emit({"type": "board.note", "text": f"the agent had not exited {int(EXIT_WAIT)} s after its last answer: ended"})
         kill_child_tree(proc)
-    take_steers(steer_dir, ad)
+    take_steers(steer_dir, ad, stop_file=stop_file)
     rd.join(10)
     if guard is not None:
         guard.close()
