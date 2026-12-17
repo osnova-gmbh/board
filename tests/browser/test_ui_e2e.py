@@ -630,7 +630,7 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         stale = context.request.post(url + "/api/threads/cloud-request/abandon", data={**body, "run": "stale"},
                                      headers={"Origin": url})
         assert stale.status == 409 and db_store.has_active_cloud_guard(th)
-        page.locator('[data-f="need"]').click()
+        page.locator('[data-f="paused"]').click()
         page.locator('tr[data-t="T509"]').click(button="right")
         control = page.get_by_role("menuitem", name="abandon local cloud wait", exact=True)
         expect(control).to_be_visible()
@@ -900,11 +900,13 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                     # Compare the actual persisted condition and clocks, not its derived label.
                     return {k: v for k, v in value.items() if k != "text"} if key in ("waitFor", "startWhen") else value
 
-                surfaced_need = {"T1", "T2", "T8", "T9"}
+                paused_tabs = {"T1", "T2", "T7", "T9"}
+                surfaced_need = {"T8"}
                 for tid, (blocker, owner) in expected.items():
                     effective = state["threads"][tid]["effective"]
                     assert (effective["blocker"], effective["owner"]) == (blocker, owner)
-                    assert state["threads"][tid]["tab"] == ("need" if tid in surfaced_need else "waiting")
+                    want_tab = "paused" if tid in paused_tabs else ("need" if tid in surfaced_need else "waiting")
+                    assert state["threads"][tid]["tab"] == want_tab
                     for key in patches[tid]:
                         assert stable(state["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
                 for tid, kind, child in (("T10", "review", "T12"), ("T11", "probe", "T13")):
@@ -914,10 +916,12 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 assert all("effective" not in t for t in disk["threads"].values())
                 for tid, patch in patches.items():
                     assert all(stable(disk["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key) for key in patch)
-                # Holds and outside outages surface in Needs You; waitFor and snooze remain in Waiting.
-                page.locator('[data-f="need"]').click()
+                # Holds live in Paused; outside outages surface in Needs You; waitFor and snooze remain in Waiting.
+                page.locator('[data-f="paused"]').click()
                 expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
                 expect(page.locator('#rows [data-t="T1"]')).to_have_count(1)
+                page.locator('[data-f="need"]').click()
+                expect(page.locator('#rows [data-t="T8"]')).to_have_count(1)
                 page.locator('[data-f="waiting"]').click()
                 expect(page.locator('#rows [data-t="T4"]')).to_have_count(1)
                 expect(page.locator('#rows [data-t="T6"]')).to_have_count(1)
@@ -1867,7 +1871,7 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
         page.goto("/#T509")
         threads = page.request.get("/api/state").json()["threads"]
-        assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "need", "waiting", "done"]
+        assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "paused", "waiting", "done"]
         assert threads["T508"]["snoozeUntil"]
         assert page.locator("html").evaluate("el => el.classList.contains('dark')") == (theme == "dark")
         toggle = page.locator("#panel-view")
@@ -2136,14 +2140,21 @@ def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_p
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
         page.goto("/")
-        for tid in ("T1", "T2", "T3", "T4"):
+        for tid in ("T1", "T2", "T4"):
             row = page.locator(f'#rows tr[data-t="{tid}"]')
             expect(row).to_be_visible()
             expect(row.locator(f'[data-snooze-open="{tid}"]')).to_be_visible()
             expect(row.locator(f'[data-act-status="done"][data-thread="{tid}"]')).to_be_visible()
         expect(page.locator('#rows tr[data-t="T4"]')).to_contain_text("continue")
         expect(page.locator('#rows tr[data-t="T4"]')).to_contain_text("retry")
+        expect(page.locator('#rows tr[data-t="T3"]')).to_have_count(0)
         expect(page.locator('#rows tr[data-t="T5"]')).to_have_count(0)
+
+        page.locator('[data-f="paused"]').click()
+        t3_row = page.locator('#rows tr[data-t="T3"]')
+        expect(t3_row).to_be_visible()
+        expect(t3_row.locator('[data-snooze-open="T3"]')).to_be_visible()
+        expect(t3_row.locator('[data-act-status="done"][data-thread="T3"]')).to_be_visible()
 
         page.locator('[data-f="waiting"]').click()
         expect(page.locator('#rows tr[data-t="T5"]')).to_be_visible()
