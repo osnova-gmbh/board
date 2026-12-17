@@ -70,7 +70,7 @@ def classify(p, now, tracked):
         return "failed CI", age
     if queue == "queued" or p.get("autoMergeRequest"):
         return "", age
-    if ci == "green" and p.get("mergeable") == "MERGEABLE":
+    if ci == "green" and p.get("mergeable") in ("MERGEABLE", "UNKNOWN") and p.get("mergeStateStatus") not in ("DIRTY", "DRAFT"):
         latest = max((store.ts(c.get("completedAt")) for c in checks), default=0)
         if min(age, now - latest) >= unqueued_s:
             return "green and unqueued", age
@@ -124,30 +124,78 @@ def evidence(repo, cwd, p, reason):
     return fence.block("GitHub evidence", "\n".join(lines)[:3000], fence.new_marker()) if lines else ""
 
 
-def idle(tid, *, allow_parked=False):
+def _wait_only_this_pr(t, pr_key):
+    if not pr_key:
+        return False
+    wf = t.get("waitFor")
+    if not isinstance(wf, dict):
+        return False
+    conds = wf.get("conds") or []
+    return len(conds) == 1 and isinstance(conds[0], dict) and str(conds[0].get("pr") or "").strip().lower() == pr_key.lower()
+
+
+def idle(tid, *, allow_parked=False, pr_key=""):
     from . import ciwatch
     t = store.state["threads"].get(tid) or {}
     if not tid:
         return True
     if not t or ciwatch.running(tid) or t.get("status") == "done" or status.asks_user(tid, t):
         return False
-    if any(t.get(k) for k in ("hold", "held", "waitingReview", "waitingProbe", "waitingWinVerify", "waitFor", "slotWait")):
+    if any(t.get(k) for k in ("hold", "held", "waitingReview", "waitingProbe", "waitingWinVerify", "slotWait")):
+        return False
+    if t.get("waitFor") and not (allow_parked and _wait_only_this_pr(t, pr_key)):
         return False
     parked = t.get("parked")
     if parked:
-        if not allow_parked or not isinstance(parked, dict) or parked.get("on") not in ("orchestrator", "outside"):
+        if not allow_parked or not isinstance(parked, dict) or parked.get("on") not in ("orchestrator", "outside", "board"):
             return False
     return True
 
 
 def repair(repo, cwd, p, reason, key, tid):
     number, head = p["number"], p["headRefOid"]
+    branch = str(p.get("headRefName") or "")
+    base = str(p.get("baseRefName") or "")
     with store.lock:
         t = store.state["threads"].get(tid) or {}
-        if tid and t.get("adoptedPr") != key:
+        is_adopted = bool(tid and t.get("adoptedPr") == key)
+        if tid and is_adopted and (t.get("adoptedHead") == head or not t.get("cloud") or t.get("cloudProvider") != "codex"):
             return tid
-        if tid and (t.get("adoptedHead") == head or not t.get("cloud") or t.get("cloudProvider") != "codex"):
-            return tid
+        if tid and not is_adopted:
+            if reason not in ("merge conflict", "Trunk ejection", "behind base with overlapping changes"):
+                return tid
+            if t.get("sweepRepairHead") == head:
+                return tid
+    if tid and not is_adopted:
+        owned_branch = bool(branch and branch in ownbranches.of(tid) and not ownbranches.claimed_elsewhere(tid, branch))
+        if owned_branch and base:
+            pr_recovery.track(repo, number, tid, branch, base)
+            if reason == "Trunk ejection":
+                pr_recovery.ejection(repo, number, tid, head)
+                return tid
+            if reason == "merge conflict":
+                from .db import SqliteBoardStore
+                SqliteBoardStore.signal_prs(config.DATA, repo.lower(), {int(number)}, 0.0)
+                return tid
+        # Owned PR behind base with overlapping changes (or untracked cloud branch): wake owning thread once per head.
+        text = (f"Repair https://github.com/{repo}/pull/{number} ({reason}) at {head}. Verify the open same-repo head "
+                "before editing. Stop if it moved. Fetch the base, rebase or merge cleanly, fix any failures, "
+                "preserve concurrent changes, run tests and push to this PR only. Never merge or bypass gates. "
+                f"When green end with MERGE REQUEST: {repo}#{number} <full new head SHA>.\n" + evidence(repo, cwd, p, reason))
+
+        def eligible_owned():
+            cur = store.state["threads"].get(tid) or {}
+            return enabled() and idle(tid, pr_key=key) and cur.get("sweepRepairHead") != head
+
+        def mark_owned():
+            cur = store.state["threads"].get(tid)
+            if isinstance(cur, dict):
+                cur["sweepRepairHead"] = head
+
+        threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible_owned, on_admit=mark_owned,
+                        repairPr=number, repairRepo=repo)
+        return tid
+
     text = (f"Repair https://github.com/{repo}/pull/{number} ({reason}) at {head}. Verify the open same-repo head "
             "before editing. Stop if it moved. Fetch the base, identify conflicts with git merge-tree, rebase safely, "
             "fix failures, preserve concurrent changes, run tests and push to this PR only. Never merge or bypass gates. "
@@ -169,6 +217,7 @@ def repair(repo, cwd, p, reason, key, tid):
 def queue(repo, cwd, p, tid):
     """The sweep's authority is scoped to an own repo and its default branch, never a branch claim."""
     number, head = p["number"], p["headRefOid"]
+    key = f"{repo}#{number}"
     with store.lock:
         t = dict(store.state["threads"].get(tid) or {})
     if not tid and reviewgate.setting_on():
@@ -178,7 +227,7 @@ def queue(repo, cwd, p, tid):
                 or not diff.get("files") or diff.get("ci") != "green"):
             return False
         if reviewgate.judge(diff, "")["reviews"]:
-            repair(repo, cwd, p, "independent review required before landing", f"{repo}#{number}", "")
+            repair(repo, cwd, p, "independent review required before landing", key, "")
             return False
     if tid and pr_recovery.review_required(repo, number, tid, head):
         if t.get("adoptedPr") and t.get("sweepReview") != head:
@@ -198,12 +247,21 @@ def queue(repo, cwd, p, tid):
     with policy.gh_memo(timeout_s=30.0):
         info = ghcalls.json_call("ciwatch", ["pr", "view", str(number), "-R", repo, "--json",
             "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,comments,statusCheckRollup"])
-        if (not isinstance(info, dict) or info.get("state") != "OPEN" or info.get("headRefOid") != head
-                or info.get("headRefName") != p["headRefName"] or info.get("isCrossRepository") is not False
+        if not isinstance(info, dict) or info.get("state") != "OPEN" or info.get("headRefOid") != head:
+            return False
+        if info.get("mergeable") == "CONFLICTING" or info.get("mergeStateStatus") == "DIRTY":
+            repair(repo, cwd, {**p, **info}, "merge conflict", key, tid)
+            return False
+        if (info.get("headRefName") != p["headRefName"] or info.get("isCrossRepository") is not False
                 or info.get("isDraft") is not False or info.get("mergeable") != "MERGEABLE" or info.get("autoMergeRequest")
                 or info.get("baseRefName") != p["baseRefName"] or info.get("reviewDecision") == "CHANGES_REQUESTED"
                 or info.get("mergeStateStatus") in ("DIRTY", "DRAFT", "UNKNOWN")):
             return False
+        if tid and tid != "ORCH":
+            with store.lock:
+                live_t = store.state["threads"].get(tid)
+                if isinstance(live_t, dict):
+                    status.bind_pr(live_t, repo, number, branch=p["headRefName"], head=head, state="OPEN", verified=True)
         parsed = trunk_webhooks.parse_pr_status(repo, info)
         if parsed["status"] == "queued":
             trunk_webhooks.record_queued(
@@ -213,7 +271,7 @@ def queue(repo, cwd, p, tid):
             )
             return True
         if parsed["status"] in ("removed", "failed"):
-            repair(repo, cwd, p, "Trunk ejection", f"{repo}#{number}", tid)
+            repair(repo, cwd, p, "Trunk ejection", key, tid)
             return False
         if gate.get("checks_required"):
             checks = policy.latest_checks(info.get("statusCheckRollup"))
@@ -238,12 +296,23 @@ def queue(repo, cwd, p, tid):
         why, _ = cloudmerge.landing_gate(repo, number, head, cwd, p["baseRefName"], rules, info, mode, info)
     if why:
         if "does not contain the current" in why:
-            repair(repo, cwd, p, "behind base with overlapping changes", f"{repo}#{number}", tid)
+            repair(repo, cwd, p, "behind base with overlapping changes", key, tid)
         return False
     with store.lock:
-        if not enabled() or not idle(tid, allow_parked=True):
+        if not enabled() or not idle(tid, allow_parked=True, pr_key=key):
             return False
-    return cloudmerge.land_verified(tid, repo, number, head, cwd, mode, info)["ok"]
+    res = cloudmerge.land_verified(tid, repo, number, head, cwd, mode, info)
+    if res["ok"] and not res.get("queued") and tid and tid != "ORCH":
+        from . import decisions
+        decisions.mark_complete_if_ready(
+            tid,
+            reason=f"PR {repo}#{number} merged",
+            source="pr_sweep",
+            pr_merged=True,
+            pr_ref=key,
+            pr_verified=True,
+        )
+    return res["ok"]
 
 
 def sweep(repo, w, prs, now):
@@ -256,9 +325,11 @@ def sweep(repo, w, prs, now):
     with store.lock:
         hanging = ciwatch.box().setdefault("hanging", {})
         sent = ciwatch.box().setdefault("landed", {})
+        sent_at = ciwatch.box().setdefault("landedAt", {})
         tracked = dict(store.state.get("trunkWebhooks", {}).get("tracked", {}))
     seen = set()
     budget = pr_recovery.BATCH
+    recheck_s = max(mergequeue.TRUNK_RECEIPT_STALE_S, 2.0 * 60.0 * threshold("pr_unqueued_minutes", 10))
     with store.lock:
         turns = ciwatch.box().setdefault("sweepTurn", {})
         start = turns.get(repo, 0) % len(prs) if prs else 0
@@ -272,9 +343,23 @@ def sweep(repo, w, prs, now):
             continue
         seen.add(key)
         tid = ciwatch._owner(w, pr["number"], pr["branch"])
+        if tid and tid != "ORCH":
+            with store.lock:
+                live_t = store.state["threads"].get(tid)
+                if isinstance(live_t, dict) and live_t.get("kind") not in ("review", "probe"):
+                    status.bind_pr(
+                        live_t, repo, pr["number"],
+                        branch=pr["branch"], head=pr["head"], state="OPEN",
+                        url=str(pr.get("url") or ""), verified=True,
+                    )
         reason, age = classify(p, now, tracked.get(key, {}))
         with store.lock:
-            if not reason or (reason == "green and unqueued" and sent.get(key) == pr["head"]):
+            recently_sent = (
+                sent.get(key) == pr["head"]
+                and key in sent_at
+                and (now - float(sent_at.get(key) or 0.0)) < recheck_s
+            )
+            if not reason or (reason == "green and unqueued" and recently_sent):
                 hanging.pop(key, None)
                 continue
             sig = pr["head"] + reason
@@ -282,7 +367,8 @@ def sweep(repo, w, prs, now):
             hanging[key] = {"line": f"{key} {reason}, inactive {int(age/60)} min", "sig": sig, "owner": tid, "sweep": True, "notified": notified}
             if reason == "Trunk ejection":
                 sent.pop(key, None)
-            if not budget or not idle(tid, allow_parked=(reason == "green and unqueued")):
+                sent_at.pop(key, None)
+            if not budget or not idle(tid, allow_parked=(reason == "green and unqueued"), pr_key=key):
                 continue
             if reason != "green and unqueued" and tid and store.state["threads"][tid].get("adoptedHead") == pr["head"]:
                 continue
@@ -302,6 +388,7 @@ def sweep(repo, w, prs, now):
             if queue(repo, w["cwd"], p, tid):
                 with store.lock:
                     sent[key] = pr["head"]
+                    sent_at[key] = now
                     hanging.pop(key, None)
         else:
             owner = repair(repo, w["cwd"], p, reason, key, tid)
@@ -311,7 +398,7 @@ def sweep(repo, w, prs, now):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"], "now")
                     hanging[key]["notified"] = sig
     with store.lock:
-        for items in (hanging, sent):
+        for items in (hanging, sent, sent_at):
             for key in list(items):
                 if key.startswith(repo + "#") and key not in seen:
                     del items[key]

@@ -31,7 +31,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import config, events, fence, ghcalls, ownbranches, policy, rounds, startwhen, store, textrules, threads, waits
+from . import config, events, fence, ghcalls, ownbranches, policy, rounds, startwhen, status, store, textrules, threads, waits
 
 REPLAY_WINDOW_S = 300
 DEFAULT_RECONCILE_MINUTES = 15
@@ -566,6 +566,9 @@ def _pr_key(repo: str, pr: int) -> str:
 def _thread_mentions_pr(tid: str, repo_lower: str, pr: int) -> bool:
     """True when tid's messages or metadata mention repo#pr. Call under store.lock."""
     t = store.state["threads"].get(tid) or {}
+    bound = t.get("pr")
+    if isinstance(bound, dict) and str(bound.get("repo") or "").lower() == repo_lower and int(bound.get("number") or bound.get("pr") or 0) == pr:
+        return True
     tq = t.get("trunkQueue")
     if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo_lower and int(tq.get("pr") or 0) == pr:
         return True
@@ -600,7 +603,7 @@ def find_owning_thread(repo: str, pr: int, *, branch: str = "") -> str:
         if tracked_tid and tracked_tid != "ORCH" and tracked_tid in store.state["threads"]:
             return tracked_tid
 
-        # 1. Explicit trunkQueue metadata on any thread (prefer open threads)
+        # 1. Explicit trunkQueue or verified t['pr'] metadata on any thread (prefer open threads)
         candidates = [
             (tid, dict(t)) for tid, t in store.state["threads"].items()
             if isinstance(t, dict) and tid != "ORCH" and t.get("kind") not in ("review", "probe")
@@ -614,6 +617,11 @@ def find_owning_thread(repo: str, pr: int, *, branch: str = "") -> str:
         for tid, t in open_first:
             tq = t.get("trunkQueue")
             if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo_lower and int(tq.get("pr") or 0) == pr:
+                return tid
+            bound = t.get("pr")
+            if (isinstance(bound, dict) and bound.get("verified") is True
+                    and str(bound.get("repo") or "").lower() == repo_lower
+                    and int(bound.get("number") or bound.get("pr") or 0) == pr):
                 return tid
 
         mention_hits = [tid for tid, _t in open_first if _thread_mentions_pr(tid, repo_lower, pr)]
@@ -741,6 +749,7 @@ def record_queued(
             if temp_pr_url:
                 tq["tempPrUrl"] = temp_pr_url
             t["trunkQueue"] = tq
+            status.bind_pr(t, repo, pr, branch=entry["branch"], head=entry["head"], state="OPEN", verified=True)
             t["updated"] = now_iso
             running = owner in store.procs or t.get("run") == "running" or any(
                 isinstance(m, dict) and m.get("thread") == owner and m.get("state") in ("queued", "running", "steering")
@@ -932,10 +941,17 @@ def process_event(
                         "updatedAt": now_iso,
                     })
                     t["trunkQueue"] = tq
+                    status.bind_pr(
+                        t, repo, pr,
+                        branch=tq["branch"], head=tq["head"], state="MERGED",
+                        merge_commit=tq["mergeCommit"], merged_at=now_iso, verified=True,
+                    )
                     park = t.get("parked")
                     if isinstance(park, dict) and park.get("why") == TRUNK_PARK_WHY:
                         t.pop("parked", None)
                     t["updated"] = now_iso
+            from .db import SqliteBoardStore
+            SqliteBoardStore.finish_pr(config.DATA, repo.lower(), pr)
             store.log_decision({
                 "thread": owner or "BOARD",
                 "decision": "trunk-pr-merged",
@@ -950,6 +966,16 @@ def process_event(
             startwhen.apply_pr_state(f"{repo}#{pr}", "MERGED", checks="green", now_s=now_val)
             unlocked = startwhen.due(now_val)
             woken_waits = waits.due(now_val)
+            if owner:
+                from . import decisions
+                decisions.mark_complete_if_ready(
+                    owner,
+                    reason=f"PR {repo}#{pr} merged",
+                    source=source,
+                    pr_merged=True,
+                    pr_ref=f"{repo}#{pr}",
+                    pr_verified=True,
+                )
             return {
                 "ok": True,
                 "action": "merged",
@@ -1006,6 +1032,7 @@ def process_event(
                     "updatedAt": now_iso,
                 })
                 t["trunkQueue"] = tq
+                status.bind_pr(t, repo, pr, branch=tq["branch"], head=tq["head"], state="OPEN", verified=True)
                 park = t.get("parked")
                 if isinstance(park, dict) and park.get("why") == TRUNK_PARK_WHY:
                     t.pop("parked", None)
@@ -1332,6 +1359,7 @@ def reconcile_pr(
                 tq = t.get("trunkQueue")
                 if isinstance(tq, dict):
                     tq.update(state="closed", updatedAt=now_iso)
+                status.bind_pr(t, repo, pr, branch=parsed["branch"], head=parsed["head_sha"], state="CLOSED", verified=True)
                 park = t.get("parked")
                 if isinstance(park, dict) and park.get("why") == TRUNK_PARK_WHY:
                     t.pop("parked", None)
