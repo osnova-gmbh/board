@@ -14,7 +14,7 @@ import time
 import uuid
 from functools import wraps
 from typing import Any
-from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
+from . import (agents, batches, brakes, buttons, cloud, cloudmerge, config, continuity, decisions, engines, grants, holds, intake, limits, orch, orders, ownbranches, peers, permissions, probes, prompts, reviewgate, reviews,
                status, steer, store, summaries, textrules, usage)
 from . import local_worktree, quiet, skills_check, winverify
 from . import classifier        # (apart: the line above is edited by every change)
@@ -549,6 +549,13 @@ def _start_run(tid, msg):
         t["pidStarted"] = pid_started        # so a number given to another process later isn't taken for it
         t["bridge"] = "http"                 # its permission bridge asks over HTTP, never through a file (permissions.FILE_BRIDGE_RUNS)
         t.pop("parked", None)                # it runs again: no longer waiting
+        t.pop("stopping", None)
+        if not msg.get("review"):
+            if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
+                t["needs"] = ""
+            if any(o.get("label") in ("continue", "where did you stop?", holds.RELEASE_LABEL) for o in (t.get("options") or [])):
+                t["options"] = [o for o in (t.get("options") or [])
+                                if o.get("label") not in ("continue", "where did you stop?", holds.RELEASE_LABEL)]
         if opus_plans:
             # Opus plans in this one run at most: a run that never edits (it only asked, or wrote in a way the runner
             # can't see) still leaves the thread's next runs on Sonnet. A run that failed to start never planned
@@ -1275,11 +1282,13 @@ def _read_run(
                     if ev.get("ok"):
                         if fresh:
                             sm.update(state="steered", steeredAt=sm.get("steeredAt") or store.now())
-                        # Claude says when it read the message (its replayed user line); Codex and Pi take it at
-                        # their next model call, after the tool calls already under way
-                        claude = store.state["threads"][tid].get("runnerEngine") == engines.CLAUDE
+                        # Claude says when it read the message (its replayed user line); Antigravity runs it as the
+                        # next turn after turn.completed; Codex and Pi take it at their next model call.
+                        reng = store.state["threads"][tid].get("runnerEngine")
+                        delayed_delivery = reng in (engines.CLAUDE, engines.ANTIGRAVITY)
                         if not sm.get("reply"):
-                            watch.steered(sm["id"], sm["text"], delivered=not claude, grace=0 if claude else steer.GRACE, ref=sm.get("ref", ""))
+                            watch.steered(sm["id"], sm["text"], delivered=not delayed_delivery,
+                                          grace=0 if delayed_delivery else steer.GRACE, ref=sm.get("ref", ""))
                         live.append("· you steered it: " + " ".join(sm["text"].split())[:100])
                         msg["live"] = "\n".join(live)[-4000:]
                     elif fresh:
@@ -1365,6 +1374,11 @@ def _read_run(
         elif ev.get("type") == "turn.failed" and GATE_RAN_NOT in str(ev.get("error")):
             msg["ungated"] = True                           # codex_runner.py stopped it: said as that, never continued by itself
         else:
+            if ev.get("type") == "turn.completed":
+                with store.lock:
+                    is_agy = store.state["threads"][tid].get("runnerEngine") == engines.ANTIGRAVITY
+                if is_agy:
+                    watch.deliver_next()
             for e in events.read(ev):
                 if e.kind == "turn_usage" and isinstance(e.data["cost"], (int, float)):
                     cost = e.data["cost"]                   # Pi (steer_runner.py): what the run's messages cost
@@ -1668,6 +1682,7 @@ def _read_run(
         permissions.run_ended(tid)           # a question this run still had open has nobody waiting for its answer
         if current:
             t["run"], t["updated"] = "idle", store.now()
+            t.pop("stopping", None)
             drop_place(tid)
         if (current and not closed and not unresolved and msg.get("answer")
                 and msg.get("state") == "answered" and not msg.get("review")):
@@ -1939,6 +1954,8 @@ def stop_run(tid):
         if m:
             m["state"] = "stopped"
         t = store.state["threads"].get(tid) or {}
+        if p or m or t.get("run") == "running":
+            t["stopping"] = True
         store.invalidate_decision(t)
         stop_file = str(t.get("cloudStopFile") or (t.get("stopFile") if t.get("runner") else "") or "")
         pid_started = t.get("pidStarted")
@@ -2132,7 +2149,9 @@ def _enqueue(tid, text, **flags):
 
 
 def stop_held(t) -> bool:
-    """Held with stop (board/holds.py): what waits in its queue waits for the hold to end."""
+    """Held with stop (board/holds.py): what waits in its queue waits for the hold to end. Never blocks ORCH."""
+    if (t or {}).get("id") == "ORCH":
+        return False
     return isinstance(t.get("hold"), dict) and bool(t["hold"].get("stop"))
 
 
