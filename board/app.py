@@ -86,7 +86,8 @@ def _resume_ready(tid, t, cut, *, check_cloud=True):
         t.pop("cutOff", None)
         return False
     return not (tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("held")
-                or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid))
+                or holds.hold_of(t) or t.get("waitFor") or t.get("deciding") or status.asks_user(tid)
+                or store.ts(t.get("snoozeUntil")) > time.time())
 
 
 def continue_cut_off() -> list[str]:
