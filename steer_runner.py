@@ -461,7 +461,79 @@ class AgyAdapter(Adapter):
             pass
 
 
-ADAPTERS: dict[str, type[ClaudeAdapter] | type[PiAdapter] | type[AgyAdapter]] = {"claude": ClaudeAdapter, "pi": PiAdapter, "antigravity": AgyAdapter}
+class FixtureAdapter(AgyAdapter):
+    """Standalone fixture_agent.py replay CLI: same stream-JSON wire format as AgyAdapter, with live commentary
+    updates during chunk streaming, raw pass-through on malformed JSONL (exercising runs.py resilience), and
+    unmasked mid-turn exits so chaos crashes register cleanly as brokeOff failures."""
+
+    def on_line(self, line):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            # Forward malformed/partial JSONL lines so runs.py also exercises malformed-log tolerance.
+            emit_line(line)
+            return
+        if not isinstance(ev, dict):
+            return
+        kind = ev.get("event")
+        body = value if isinstance(value := ev.get(kind), dict) else {}
+        sid = body.get("conversation_id") or ev.get("conversation_id")
+        if sid and sid != self.sid:
+            self.sid = sid
+            emit({"type": "board.session", "engine": "fixture-agent", "id": sid,
+                  "model": (body.get("model") if kind == "init" else "") or ""})
+        if kind == "step_update":
+            step, state, ty = body.get("step_index"), body.get("state"), body.get("step_type")
+            if ty == "agent_response":
+                step_key = str(step) if isinstance(step, (int, str)) else None
+                delta = str(body.get("text_delta") or "")
+                self.texts[step_key] = self.texts.get(step_key, "") + delta
+                if delta.strip():
+                    emit({"type": "item.completed", "item": {"type": "agent_message", "phase": "commentary",
+                                                             "text": delta.strip()[:400]}})
+            elif ty == "tool" and state == "ACTIVE":
+                info = body.get("tool_info") or {}
+                t_args = info.get("parameters") or {}
+                name = str(body.get("tool_name") or info.get("name") or "tool")
+                cmd = t_args.get("CommandLine") if name in self.SHELL else ""
+                emit({"type": "item.started", "item": {"type": "command_execution", "id": str(step or name),
+                                                       "command": cmd or name}})
+            elif ty == "tool" and state == "DONE":
+                emit({"type": "item.completed", "item": {"type": "command_execution", "id": str(step or "tool")}})
+                if any(w in str(body.get("tool_name") or "") for w in ("write", "edit")):
+                    emit({"type": "item.completed", "item": {"type": "file_change"}})
+        elif kind == "result":
+            u = body.get("usage") or {}
+            status = str(body.get("status") or "")
+            if status and status != "SUCCESS":
+                err = body.get("error")
+                err = err.get("message") if isinstance(err, dict) else err
+                self._said("the run ended with an error: " + str(err or body.get("response") or status)[:500])
+            else:
+                self._said(body.get("response") or "".join(self.texts.values()))
+            self.last = ""
+            self.texts.clear()
+            emit({"type": "turn.completed", "total_cost_usd": 0.0, "usage": {
+                "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
+                "cached_input_tokens": int(u.get("cache_read_tokens") or 0),
+                "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)}})
+            with self.lock:
+                self.results += 1
+                if self.results >= self.sent:
+                    self.finish()
+
+    def ended(self):
+        """Mid-turn crash/disconnect: leave final unset so Board records brokeOff=True instead of faking an answer."""
+        if self.results < self.sent and self.errors:
+            emit({"type": "board.note", "text": "fixture stderr: " + " ".join(self.errors)[-300:]})
+
+
+ADAPTERS: dict[str, type[ClaudeAdapter] | type[PiAdapter] | type[AgyAdapter] | type[FixtureAdapter]] = {
+    "claude": ClaudeAdapter,
+    "pi": PiAdapter,
+    "antigravity": AgyAdapter,
+    "fixture-agent": FixtureAdapter,
+}
 
 
 def take_steers(steer_dir, adapter, stop_file=None):
