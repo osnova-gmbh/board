@@ -23,7 +23,7 @@ from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
-from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
 SENDER_LIMIT = 64
 GLOBAL_LIMIT = 512
@@ -739,11 +739,14 @@ class H(BaseHTTPRequestHandler):
             # the new-thread form's choice: the board's default engine, which engines this PC can run, and the models
             # Codex offers this account (only those work: any other ends its run at once)
             offered = config.codex_catalog()
-            engines: list[dict[str, Any]] = [{"name": name, "missing": agents.engine_missing(name)} for name in agents.ENGINES]
-            for row in engines:
-                if row["name"] == "codex" and offered:
+            listed = list(agents.ENGINES)
+            if agents.fixture_enabled():
+                listed.append(FIXTURE)
+            engine_rows: list[dict[str, Any]] = [{"name": name, "missing": agents.engine_missing(name)} for name in listed]
+            for row in engine_rows:
+                if row["name"] == CODEX and offered:
                     row["models"] = offered
-            self._json(200, {"default": agents.threads_engine(), "engines": engines})
+            self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
         elif url.path == "/api/github":
             # the board's own GitHub calls (board/ghcalls.py): per caller and kind in the last hour, and GitHub's limits
             from . import ghcalls

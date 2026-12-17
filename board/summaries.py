@@ -34,9 +34,14 @@ def summarize_then_settle(msg: Message) -> None:
 
 def summary_note(prompt: str, tid: str) -> dict[str, Any]:
     """Try local drivers in settings/continuity order. A failed or malformed reply cannot hide the answer."""
-    preferred = continuity.order("work") if continuity.enabled() else []
-    fallback = (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY)
-    chain = list(dict.fromkeys([*preferred, *fallback]))
+    with store.lock:
+        thread_eng = (store.state["threads"].get(tid) or {}).get("engine")
+    if agents.fixture_enabled() and (agents.own_engine("summary") == engines.FIXTURE or thread_eng == engines.FIXTURE):
+        chain: list[str] = [engines.FIXTURE]
+    else:
+        preferred = continuity.order("work") if continuity.enabled() else []
+        fallback = (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY)
+        chain = list(dict.fromkeys([*preferred, *fallback]))
     for engine in chain:
         try:
             if continuity.is_out(engine) or continuity.over_cap(engine, tid) or agents.engine_missing(engine):

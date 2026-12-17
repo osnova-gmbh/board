@@ -511,6 +511,19 @@ def _start_run(tid, msg):
             return fail_start(tid, msg, str(e)[:300])
         args, agent_exe = plan.args, plan.exe
         env.update(plan.env)
+    elif t.get("engine") == engines.FIXTURE:
+        text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
+        try:
+            with store.lock:
+                fx_thread = dict(t)
+            plan = engines.get(engines.FIXTURE).plan_run(RunContext(tid, fx_thread, msg, run_id, text))
+            with store.lock:
+                if fx_thread.get("fixture_sid"):
+                    t["fixture_sid"] = fx_thread["fixture_sid"]
+        except RuntimeError as e:
+            return fail_start(tid, msg, str(e)[:300])
+        args, agent_exe = plan.args, plan.exe
+        env.update(plan.env)
     elif t.get("engine") == engines.CODEX:
         text = (orch.notes() if tid == "ORCH" else "") + opening(tid, msg)
         plan = engines.get(engines.CODEX).plan_run(RunContext(tid, t, msg, run_id, text, rules=rules_in_message(tid, t)))   # board/engines/codex.py
@@ -1345,14 +1358,17 @@ def _read_run(
                     keep_place()
             if not quiet:
                 store.save_and_push()
-        elif ev.get("type") == "board.session" and ev.get("engine") == engines.ANTIGRAVITY:   # agy's conversation id
+        elif ev.get("type") == "board.session" and ev.get("engine") in (engines.ANTIGRAVITY, engines.FIXTURE):
             if not quiet:
                 usage.seen(run_id, ev)
-            agy_sid = str(ev.get("id") or "")
+            ev_eng = str(ev.get("engine") or "")
+            if ev_eng == engines.ANTIGRAVITY:
+                agy_sid = str(ev.get("id") or "")
+            sid_field = engines.caps(ev_eng).sid_field
             with store.lock:
                 th = store.state["threads"][tid]
-                if ev.get("id") and not msg.get("review") and th.get("engine") == engines.ANTIGRAVITY and not th.get("agy_sid"):
-                    th["agy_sid"] = str(ev["id"])[:80]
+                if ev.get("id") and sid_field and not msg.get("review") and th.get("engine") == ev_eng and not th.get(sid_field):
+                    th[sid_field] = str(ev["id"])[:80]
                 if not quiet:
                     keep_place()
             if not quiet:

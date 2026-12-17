@@ -72,7 +72,9 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
         from . import cloud
         cloud.set_cloud(tid, False)               # a provider's remote conversation never belongs to another engine
     if t.get("engine") != engine:
-        t.pop(ENGINE_SID[engine], None)              # never resume an older conversation of that engine: start fresh
+        sid_field = ENGINE_SID.get(engine) or engines.caps(engine).sid_field
+        if sid_field:
+            t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
     if was_cloud:
         from . import cloud
