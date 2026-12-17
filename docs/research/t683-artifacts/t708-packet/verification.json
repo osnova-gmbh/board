@@ -1,0 +1,45 @@
+{
+  "utc": "2026-12-16T00:25:37.479081+00:00",
+  "checks": [
+    {
+      "argv": [
+        "ruff",
+        "check",
+        "evidence"
+      ],
+      "exit": 0,
+      "stdout": "All checks passed!\n",
+      "stderr": ""
+    }
+  ],
+  "orchestrator_report": {
+    "ok": true,
+    "queued": true,
+    "message_id": "17681b63c2"
+  },
+  "latest_checks": {
+    "scope": "Decision cytkaozf, current P0-P7 evidence including resolved-path native sandbox rejection",
+    "ruff_exit": 0,
+    "artifact_validator_exit": 0,
+    "artifact_validator_stdout": "PASS: P0-P7 outcomes, retained initial failures, cancellation, permissions, fork identity, real sandbox rejection, unchanged helpers, cleanup, syntax and hashes",
+    "note": "An unresponsive compound bookkeeping tool call was terminated. Separate foreground finalization and validation completed successfully; no model process remained running."
+  },
+  "orchestrator_p7_update": {
+    "ok": true,
+    "queued": true,
+    "message_id": "047ed58c94"
+  },
+  "review_fixes": {
+    "message": "a5tf7jfd",
+    "mypy_evidence_exit": 0,
+    "mypy_checked_files": 7,
+    "ruff_evidence_exit": 0,
+    "review_behavior_checks_exit": 0,
+    "scope": "Annotations, temp-directory validation, descriptive errors and chunk-aware transcript redaction; model prompts and protocol outcomes unchanged",
+    "orchestrator_update": {
+      "ok": true,
+      "queued": true,
+      "message_id": "3faa97113e"
+    }
+  }
+}

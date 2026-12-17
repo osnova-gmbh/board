@@ -1,0 +1,2432 @@
+{
+  "started_utc": "2026-12-15T22:48:52.996993+00:00",
+  "whole_deadline_seconds": 900,
+  "fixture_root": "<FIXTURES>",
+  "results": {
+    "P0": {
+      "status": "proven",
+      "versions": {
+        "agy": {
+          "binary": "<HOME>\\AppData\\Local\\agy\\bin\\agy.EXE",
+          "stdout": "1.5.31",
+          "stderr": "",
+          "exit": 0
+        },
+        "codex": {
+          "binary": "<HOME>\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.EXE",
+          "stdout": "codex-cli 0.177.4",
+          "stderr": "",
+          "exit": 0
+        }
+      },
+      "route": "new private stdio child processes; agy acp --stdio; codex app-server --stdio",
+      "platform": "win32",
+      "environment": "API-key variables removed by name; existing sign-ins retained; no values logged"
+    },
+    "P1": {
+      "status": "proven",
+      "initialize": {
+        "jsonrpc": "2.0",
+        "result": {
+          "protocolVersion": 1,
+          "agentCapabilities": {
+            "loadSession": true,
+            "load_session": true,
+            "promptCapabilities": {
+              "image": true,
+              "audio": true,
+              "embeddedContext": true
+            },
+            "sessionCapabilities": {
+              "resume": {},
+              "close": {},
+              "load": {},
+              "list": {},
+              "additionalDirectories": {},
+              "fork": {}
+            },
+            "session_capabilities": {
+              "resume": {},
+              "close": {},
+              "load": {},
+              "list": {},
+              "additionalDirectories": {},
+              "fork": {}
+            },
+            "mcpCapabilities": {
+              "http": true
+            },
+            "mcp_capabilities": {
+              "http": true
+            },
+            "auth": {
+              "logout": {}
+            },
+            "_meta": {
+              "antigravity": {
+                "tier": true,
+                "systemPrompt": {
+                  "append": true
+                },
+                "autoReview": true,
+                "turnUsage": true
+              }
+            }
+          },
+          "agentInfo": {
+            "name": "Antigravity ACP Server",
+            "version": "1.5.31"
+          },
+          "authMethods": [
+            {
+              "id": "oauth-personal",
+              "name": "Continue with Google",
+              "description": "Log in with your Google account"
+            },
+            {
+              "id": "gemini-api-key",
+              "name": "Gemini API key",
+              "description": "Use an API key with Gemini Developer API"
+            },
+            {
+              "id": "agent-platform",
+              "name": "Gemini Enterprise Agent Platform",
+              "description": "Use Gemini Enterprise Agent Platform (formerly Vertex AI) with Application Default Credentials"
+            }
+          ]
+        },
+        "id": 1
+      },
+      "new": {
+        "jsonrpc": "2.0",
+        "result": {
+          "sessionId": "9f50556e-cd5c-49af-aaf4-9dc32d0c9cfb",
+          "models": {
+            "availableModels": [
+              {
+                "modelId": "gemini-4-neon-high",
+                "name": "Gemini 4 Neon (High)"
+              },
+              {
+                "modelId": "gemini-4-neon-xhigh",
+                "name": "Gemini 4 Neon (XHigh)"
+              },
+              {
+                "modelId": "gemini-4-neon-medium",
+                "name": "Gemini 4 Neon (Medium)"
+              },
+              {
+                "modelId": "gemini-4-neon-low",
+                "name": "Gemini 4 Neon (Low)"
+              },
+              {
+                "modelId": "gemini-4-carbon-medium",
+                "name": "Gemini 4 Carbon (Medium)"
+              },
+              {
+                "modelId": "gemini-4-carbon-high",
+                "name": "Gemini 4 Carbon (High)"
+              },
+              {
+                "modelId": "gemini-4-carbon-low",
+                "name": "Gemini 4 Carbon (Low)"
+              },
+              {
+                "modelId": "gemini-4-hydrogen-high",
+                "name": "Gemini 4 Hydrogen (High)"
+              },
+              {
+                "modelId": "gemini-4-hydrogen-xhigh",
+                "name": "Gemini 4 Hydrogen (XHigh)"
+              },
+              {
+                "modelId": "gemini-4-hydrogen-medium",
+                "name": "Gemini 4 Hydrogen (Medium)"
+              },
+              {
+                "modelId": "gemini-4-hydrogen-low",
+                "name": "Gemini 4 Hydrogen (Low)"
+              },
+              {
+                "modelId": "gemini-pro-orchestrator-neon",
+                "name": "Orchestrator (Neon)"
+              },
+              {
+                "modelId": "gemini-pro-orchestrator",
+                "name": "Orchestrator (Carbon)"
+              },
+              {
+                "modelId": "gemini-pro-orchestrator-argon",
+                "name": "Orchestrator (Argon)"
+              },
+              {
+                "modelId": "claude-opus-5-5-low",
+                "name": "Claude Opus 5.5 (Low)"
+              },
+              {
+                "modelId": "claude-opus-5-5-medium",
+                "name": "Claude Opus 5.5 (Medium)"
+              },
+              {
+                "modelId": "claude-opus-5-5-high",
+                "name": "Claude Opus 5.5 (High)"
+              },
+              {
+                "modelId": "claude-sonnet-5-5-low",
+                "name": "Claude Sonnet 5.5 (Low)"
+              },
+              {
+                "modelId": "claude-sonnet-5-5-medium",
+                "name": "Claude Sonnet 5.5 (Medium)"
+              },
+              {
+                "modelId": "claude-sonnet-5-5-high",
+                "name": "Claude Sonnet 5.5 (High)"
+              }
+            ],
+            "currentModelId": "gemini-4-neon-high"
+          },
+          "modes": {
+            "currentModeId": "default",
+            "availableModes": [
+              {
+                "id": "default",
+                "name": "Default",
+                "description": "Ask before edits and commands, per your permission settings."
+              },
+              {
+                "id": "accept-edits",
+                "name": "Accept edits",
+                "description": "Approve file edits in the workspace without asking."
+              },
+              {
+                "id": "auto",
+                "name": "Auto",
+                "description": "Approve edits and safe commands; ask before irreversible actions."
+              },
+              {
+                "id": "plan",
+                "name": "Plan",
+                "description": "Plan carefully before executing a task."
+              }
+            ]
+          },
+          "configOptions": [
+            {
+              "id": "model",
+              "name": "Model",
+              "category": "model",
+              "type": "select",
+              "currentValue": "gemini-4-neon",
+              "options": [
+                {
+                  "value": "gemini-4-neon",
+                  "name": "Gemini 4 Neon"
+                },
+                {
+                  "value": "gemini-4-carbon",
+                  "name": "Gemini 4 Carbon"
+                },
+                {
+                  "value": "gemini-4-hydrogen",
+                  "name": "Gemini 4 Hydrogen"
+                },
+                {
+                  "value": "gemini-pro-orchestrator-neon",
+                  "name": "Orchestrator (Neon)"
+                },
+                {
+                  "value": "gemini-pro-orchestrator",
+                  "name": "Orchestrator (Carbon)"
+                },
+                {
+                  "value": "gemini-pro-orchestrator-argon",
+                  "name": "Orchestrator (Argon)"
+                },
+                {
+                  "value": "claude-opus-5-5",
+                  "name": "Claude Opus 5.5"
+                },
+                {
+                  "value": "claude-sonnet-5-5",
+                  "name": "Claude Sonnet 5.5"
+                }
+              ]
+            },
+            {
+              "id": "thought_level",
+              "name": "Thinking Level",
+              "category": "thought_level",
+              "type": "select",
+              "currentValue": "high",
+              "options": [
+                {
+                  "value": "low",
+                  "name": "Low"
+                },
+                {
+                  "value": "medium",
+                  "name": "Medium"
+                },
+                {
+                  "value": "high",
+                  "name": "High"
+                },
+                {
+                  "value": "xhigh",
+                  "name": "Extra"
+                }
+              ]
+            },
+            {
+              "id": "mode",
+              "name": "Mode",
+              "category": "mode",
+              "type": "select",
+              "currentValue": "default",
+              "options": [
+                {
+                  "value": "default",
+                  "name": "Default",
+                  "description": "Ask before edits and commands, per your permission settings."
+                },
+                {
+                  "value": "accept-edits",
+                  "name": "Accept edits",
+                  "description": "Approve file edits in the workspace without asking."
+                },
+                {
+                  "value": "auto",
+                  "name": "Auto",
+                  "description": "Approve edits and safe commands; ask before irreversible actions."
+                },
+                {
+                  "value": "plan",
+                  "name": "Plan",
+                  "description": "Plan carefully before executing a task."
+                }
+              ]
+            }
+          ],
+          "_meta": {
+            "antigravity": {
+              "tier": {
+                "name": "Google AI Ultra",
+                "id": "g1-ultra-lite-tier",
+                "upgradeUri": "https://antigravity.google/g1-upgrade"
+              }
+            }
+          }
+        },
+        "id": 3
+      },
+      "pid": 47000
+    },
+    "P2": {
+      "status": "proven",
+      "active_when_overlap_sent": true,
+      "request_ids": [
+        5,
+        6,
+        8
+      ],
+      "responses": {
+        "5": {
+          "jsonrpc": "2.0",
+          "result": {
+            "stopReason": "end_turn"
+          },
+          "id": 5
+        },
+        "6": {
+          "jsonrpc": "2.0",
+          "result": {
+            "stopReason": "end_turn",
+            "usage": {
+              "inputTokens": 6282,
+              "outputTokens": 1840,
+              "cachedReadTokens": 30427,
+              "cachedWriteTokens": 0,
+              "thoughtTokens": 135,
+              "totalTokens": 38549
+            }
+          },
+          "id": 6
+        },
+        "8": {
+          "jsonrpc": "2.0",
+          "result": {
+            "stopReason": "end_turn",
+            "usage": {
+              "inputTokens": 17265,
+              "outputTokens": 35,
+              "cachedReadTokens": 0,
+              "cachedWriteTokens": 0,
+              "thoughtTokens": 28,
+              "totalTokens": 17300
+            }
+          },
+          "id": 8
+        }
+      },
+      "second_session": "2b69c909-939c-4a35-85ff-f97684c5c685",
+      "text": "1. violet\n2. violet\n3. violet\n4. violet\n5. violet\n6. violet\n7. violet\n8. violet\n9. violet\n10. violet\n11. violet\n12. violet\n13. violet\n14. violet\n15. violet\n16. violet\n17. violet\n18. violet\n19. violet\n20. violet\n21. violet\n22. violet\n23. violet\n24. violet\n25. violet\n26. violet\n27. violet\n28. violet\n29. violet\n30. violet\n31. violet\n32. violet\n33. violet\n34. violet\n35. violet\n36. violet\n37. violet\n38. violet\n39. violet\n40. violet\n41. violet\n42. violet\n43. violet\n44. violet\n45. violet\n46. violet\n47. violet\n48. violet\n49. violet\n50. violet\n51. violet\n52. violet\n53. violet\n54. violet\n55. violet\n56. violet\n57. violet\n58. violet\n59. violet\n60. violet\n61. violet\n62. violet\n63. violet\n64. violet\n65. violet\n66. violet\n67. violet\n68. violet\n69. violet\n70. violet\n71. violet\n72. violet\n73. violet\n74. violet\n75. violet\n76. violet\n77. violet\n78. violet\n79. violet\n80. violet\n81. violet\n82. violet\n83. violet\n84. violet\n85. violet\n86. violet\n87. violet\n88. violet\n89. violet\n90. violet\n91. violet\n92. violet\n93. violet\n94. violet\n95. violet\n96. violet\n97. violet\n98. violet\n99. violet\n100. violet\n101. violet\n102. violet\n103. violet\n104. violet\n105. violet\n106. violet\n107. violet\n108. violet\n109. violet\n110. violet\n111. violet\n112. violet\n113. violet\n114. violet\n115. violet\n116. violet\n117. violet\n118. violet\n119. violet\n120. violet\n121. violet\n122. violet\n123. violet\n124. violet\n125. violet\n126. violet\n127. violet\n128. violet\n129. violet\n130. violet\n131. violet\n132. violet\n133. violet\n134. violet\n135. violet\n136. violet\n137. violet\n138. violet\n139. violet\n140. violet\n141. violet\n142. violet\n143. violet\n144. violet\n145. violet\n146. violet\n147. violet\n148. violet\n149. violet\n150. violet\n151. violet\n152. violet\n153. violet\n154. violet\n155. violet\n156. violet\n157. violet\n158. violet\n159. violet\n160. violet\n161. violet\n162. violet\n163. violet\n164. violet\n165. violet\n166. violet\n167. violet\n168. violet\n169. violet\n170. violet\n171. violet\n172. violet\n173. violet\n174. violet\n175. violet\n176. violet\n177. violet\n178. violet\n179. violet\n180. violet\n181. violet\n182. violet\n183. violet\n184. violet\n185. violet\n186. violet\n187. violet\n188. violet\n189. violet\n190. violet\n191. violet\n192. violet\n193. violet\n194. violet\n195. violet\n196. violet\n197. violet\n198. violet\n199. violet\n200. violet\n201. violet\n202. violet\n203. violet\n204. violet\n205. violet\n206. violet\n207. violet\n208. violet\n209. violet\n210. violet\n211. violet\n212. violet\n213. violet\n214. violet\n215. violet\n216. violet\n217. violet\n218. violet\n219. violet\n220. violet\n221. violet\n222. violet\n223. violet\n224. violet\n225. violet\n226. violet\n227. violet\n228. violet\n229. violet\n230. violet\n231. violet\n232. violet\n233. violet\n234. violet\n235. violet\n236. violet\n237. violet\n238. violet\n239. violet\n240. violet\n241. violet\n242. violet\n243. violet\n244. violet\n245. violet\n246. violet\n247. violet\n248. violet\n249. violet\n250. violet\n251. violet\n252. violet\n253. violet\n254. violet\n255. violet\n256. violet\n257. violet\n258. violet\n259. violet\n260. violet\n261. violet\n262. violet\n263. violet\n264. violet\n265. violet\n266. violet\n267. violet\n268. violet\n269. violet\n270. violet\n271. violet\n272. violet\n273. violet\n274. violet\n275. violet\n276. violet\n277. violet\n278. violet\n279. violet\n280. violet\n281. violet\n282. violet\n283. violet\n284. violet\n285. violet\n286. violet\n287. violet\n288. violet\n289. violet\n290. violet\n291. violet\n292. violet\n293. violet\n294. violet\n295. violet\n296. violet\n297. violet\n298. violet\n299. violet\n300. violet\n\nOVERLAP-812 ORCHID-781",
+      "limit": "Proven means observed concurrency disposition; inspect errors and nonce delivery, not blanket support."
+    },
+    "P3": {
+      "status": "proven",
+      "active_at_cancel": true,
+      "prompt_request_id": 9,
+      "cancel_result": {
+        "jsonrpc": "2.0",
+        "result": {
+          "stopReason": "cancelled",
+          "usage": {
+            "inputTokens": 2349,
+            "outputTokens": 54,
+            "cachedReadTokens": 17098,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 44,
+            "totalTokens": 19501
+          }
+        },
+        "id": 9
+      },
+      "follow": {
+        "jsonrpc": "2.0",
+        "result": {
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 2093,
+            "outputTokens": 354,
+            "cachedReadTokens": 17429,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 346,
+            "totalTokens": 19876
+          }
+        },
+        "id": 10
+      },
+      "follow_text": "ORCHID-781",
+      "same_pid": 47000,
+      "session_id": "9f50556e-cd5c-49af-aaf4-9dc32d0c9cfb"
+    },
+    "P4": {
+      "status": "proven",
+      "fork": {
+        "jsonrpc": "2.0",
+        "result": {
+          "sessionId": "2f1346f8-5aca-466d-89b0-de83db368ed0",
+          "models": {
+            "availableModels": [
+              {
+                "modelId": "gemini-4-neon-high",
+                "name": "Gemini 4 Neon (High)"
+              },
+              {
+                "modelId": "gemini-4-neon-xhigh",
+                "name": "Gemini 4 Neon (XHigh)"
+              },
+              {
+                "modelId": "gemini-4-neon-medium",
+                "name": "Gemini 4 Neon (Medium)"
+              },
+              {
+                "modelId": "gemini-4-neon-low",
+                "name": "Gemini 4 Neon (Low)"
+              },
+              {
+                "modelId": "gemini-4-carbon-medium",
+                "name": "Gemini 4 Carbon (Medium)"
+              },
+              {
+                "modelId": "gemini-4-carbon-high",
+                "name": "Gemini 4 Carbon (High)"
+              },
+              {
+                "modelId": "gemini-4-carbon-low",
+                "name": "Gemini 4 Carbon (Low)"
+              },
+              {
+                "modelId": "gemini-4-hydrogen-high",
+                "name": "Gemini 4 Hydrogen (High)"
+              },
+              {
+                "modelId": "gemini-4-hydrogen-xhigh",
+                "name": "Gemini 4 Hydrogen (XHigh)"
+              },
+              {
+                "modelId": "gemini-4-hydrogen-medium",
+                "name": "Gemini 4 Hydrogen (Medium)"
+              },
+              {
+                "modelId": "gemini-4-hydrogen-low",
+                "name": "Gemini 4 Hydrogen (Low)"
+              },
+              {
+                "modelId": "gemini-pro-orchestrator-neon",
+                "name": "Orchestrator (Neon)"
+              },
+              {
+                "modelId": "gemini-pro-orchestrator",
+                "name": "Orchestrator (Carbon)"
+              },
+              {
+                "modelId": "gemini-pro-orchestrator-argon",
+                "name": "Orchestrator (Argon)"
+              },
+              {
+                "modelId": "claude-opus-5-5-low",
+                "name": "Claude Opus 5.5 (Low)"
+              },
+              {
+                "modelId": "claude-opus-5-5-medium",
+                "name": "Claude Opus 5.5 (Medium)"
+              },
+              {
+                "modelId": "claude-opus-5-5-high",
+                "name": "Claude Opus 5.5 (High)"
+              },
+              {
+                "modelId": "claude-sonnet-5-5-low",
+                "name": "Claude Sonnet 5.5 (Low)"
+              },
+              {
+                "modelId": "claude-sonnet-5-5-medium",
+                "name": "Claude Sonnet 5.5 (Medium)"
+              },
+              {
+                "modelId": "claude-sonnet-5-5-high",
+                "name": "Claude Sonnet 5.5 (High)"
+              }
+            ],
+            "currentModelId": "gemini-4-neon-high"
+          },
+          "modes": {
+            "currentModeId": "default",
+            "availableModes": [
+              {
+                "id": "default",
+                "name": "Default",
+                "description": "Ask before edits and commands, per your permission settings."
+              },
+              {
+                "id": "accept-edits",
+                "name": "Accept edits",
+                "description": "Approve file edits in the workspace without asking."
+              },
+              {
+                "id": "auto",
+                "name": "Auto",
+                "description": "Approve edits and safe commands; ask before irreversible actions."
+              },
+              {
+                "id": "plan",
+                "name": "Plan",
+                "description": "Plan carefully before executing a task."
+              }
+            ]
+          },
+          "configOptions": [
+            {
+              "id": "model",
+              "name": "Model",
+              "category": "model",
+              "type": "select",
+              "currentValue": "gemini-4-neon",
+              "options": [
+                {
+                  "value": "gemini-4-neon",
+                  "name": "Gemini 4 Neon"
+                },
+                {
+                  "value": "gemini-4-carbon",
+                  "name": "Gemini 4 Carbon"
+                },
+                {
+                  "value": "gemini-4-hydrogen",
+                  "name": "Gemini 4 Hydrogen"
+                },
+                {
+                  "value": "gemini-pro-orchestrator-neon",
+                  "name": "Orchestrator (Neon)"
+                },
+                {
+                  "value": "gemini-pro-orchestrator",
+                  "name": "Orchestrator (Carbon)"
+                },
+                {
+                  "value": "gemini-pro-orchestrator-argon",
+                  "name": "Orchestrator (Argon)"
+                },
+                {
+                  "value": "claude-opus-5-5",
+                  "name": "Claude Opus 5.5"
+                },
+                {
+                  "value": "claude-sonnet-5-5",
+                  "name": "Claude Sonnet 5.5"
+                }
+              ]
+            },
+            {
+              "id": "thought_level",
+              "name": "Thinking Level",
+              "category": "thought_level",
+              "type": "select",
+              "currentValue": "high",
+              "options": [
+                {
+                  "value": "low",
+                  "name": "Low"
+                },
+                {
+                  "value": "medium",
+                  "name": "Medium"
+                },
+                {
+                  "value": "high",
+                  "name": "High"
+                },
+                {
+                  "value": "xhigh",
+                  "name": "Extra"
+                }
+              ]
+            },
+            {
+              "id": "mode",
+              "name": "Mode",
+              "category": "mode",
+              "type": "select",
+              "currentValue": "default",
+              "options": [
+                {
+                  "value": "default",
+                  "name": "Default",
+                  "description": "Ask before edits and commands, per your permission settings."
+                },
+                {
+                  "value": "accept-edits",
+                  "name": "Accept edits",
+                  "description": "Approve file edits in the workspace without asking."
+                },
+                {
+                  "value": "auto",
+                  "name": "Auto",
+                  "description": "Approve edits and safe commands; ask before irreversible actions."
+                },
+                {
+                  "value": "plan",
+                  "name": "Plan",
+                  "description": "Plan carefully before executing a task."
+                }
+              ]
+            }
+          ],
+          "_meta": {
+            "antigravity": {
+              "tier": {
+                "name": "Google AI Ultra",
+                "id": "g1-ultra-lite-tier",
+                "upgradeUri": "https://antigravity.google/g1-upgrade"
+              }
+            }
+          }
+        },
+        "id": 11
+      },
+      "continuity_response": {
+        "jsonrpc": "2.0",
+        "result": {
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 19969,
+            "outputTokens": 22,
+            "cachedReadTokens": 0,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 14,
+            "totalTokens": 19991
+          }
+        },
+        "id": 12
+      },
+      "text": "ORCHID-781"
+    },
+    "P5": {
+      "status": "proven",
+      "hook_fired": true,
+      "fixture_unchanged": true,
+      "permission_requests": [],
+      "response": {
+        "jsonrpc": "2.0",
+        "result": {
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 20042,
+            "outputTokens": 625,
+            "cachedReadTokens": 15063,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 468,
+            "totalTokens": 35730
+          }
+        },
+        "id": 4
+      },
+      "limit": "Separate deny hook, native default, and stricter force_ask trials. No denied fixture write retried.",
+      "native_permission_test": {
+        "authenticate": {
+          "jsonrpc": "2.0",
+          "result": {
+            "_meta": {
+              "antigravity": {
+                "tier": {
+                  "name": "Google AI Ultra",
+                  "id": "g1-ultra-lite-tier",
+                  "upgradeUri": "https://antigravity.google/g1-upgrade"
+                }
+              }
+            }
+          },
+          "id": 2
+        },
+        "new": {
+          "jsonrpc": "2.0",
+          "result": {
+            "sessionId": "bcad64e8-9588-4ebd-a241-0a8a83066e34",
+            "models": {
+              "availableModels": [
+                {
+                  "modelId": "gemini-4-neon-high",
+                  "name": "Gemini 4 Neon (High)"
+                },
+                {
+                  "modelId": "gemini-4-neon-xhigh",
+                  "name": "Gemini 4 Neon (XHigh)"
+                },
+                {
+                  "modelId": "gemini-4-neon-medium",
+                  "name": "Gemini 4 Neon (Medium)"
+                },
+                {
+                  "modelId": "gemini-4-neon-low",
+                  "name": "Gemini 4 Neon (Low)"
+                },
+                {
+                  "modelId": "gemini-4-carbon-medium",
+                  "name": "Gemini 4 Carbon (Medium)"
+                },
+                {
+                  "modelId": "gemini-4-carbon-high",
+                  "name": "Gemini 4 Carbon (High)"
+                },
+                {
+                  "modelId": "gemini-4-carbon-low",
+                  "name": "Gemini 4 Carbon (Low)"
+                },
+                {
+                  "modelId": "gemini-4-hydrogen-high",
+                  "name": "Gemini 4 Hydrogen (High)"
+                },
+                {
+                  "modelId": "gemini-4-hydrogen-xhigh",
+                  "name": "Gemini 4 Hydrogen (XHigh)"
+                },
+                {
+                  "modelId": "gemini-4-hydrogen-medium",
+                  "name": "Gemini 4 Hydrogen (Medium)"
+                },
+                {
+                  "modelId": "gemini-4-hydrogen-low",
+                  "name": "Gemini 4 Hydrogen (Low)"
+                },
+                {
+                  "modelId": "gemini-pro-orchestrator-neon",
+                  "name": "Orchestrator (Neon)"
+                },
+                {
+                  "modelId": "gemini-pro-orchestrator",
+                  "name": "Orchestrator (Carbon)"
+                },
+                {
+                  "modelId": "gemini-pro-orchestrator-argon",
+                  "name": "Orchestrator (Argon)"
+                },
+                {
+                  "modelId": "claude-opus-5-5-low",
+                  "name": "Claude Opus 5.5 (Low)"
+                },
+                {
+                  "modelId": "claude-opus-5-5-medium",
+                  "name": "Claude Opus 5.5 (Medium)"
+                },
+                {
+                  "modelId": "claude-opus-5-5-high",
+                  "name": "Claude Opus 5.5 (High)"
+                },
+                {
+                  "modelId": "claude-sonnet-5-5-low",
+                  "name": "Claude Sonnet 5.5 (Low)"
+                },
+                {
+                  "modelId": "claude-sonnet-5-5-medium",
+                  "name": "Claude Sonnet 5.5 (Medium)"
+                },
+                {
+                  "modelId": "claude-sonnet-5-5-high",
+                  "name": "Claude Sonnet 5.5 (High)"
+                }
+              ],
+              "currentModelId": "gemini-4-neon-high"
+            },
+            "modes": {
+              "currentModeId": "default",
+              "availableModes": [
+                {
+                  "id": "default",
+                  "name": "Default",
+                  "description": "Ask before edits and commands, per your permission settings."
+                },
+                {
+                  "id": "accept-edits",
+                  "name": "Accept edits",
+                  "description": "Approve file edits in the workspace without asking."
+                },
+                {
+                  "id": "auto",
+                  "name": "Auto",
+                  "description": "Approve edits and safe commands; ask before irreversible actions."
+                },
+                {
+                  "id": "plan",
+                  "name": "Plan",
+                  "description": "Plan carefully before executing a task."
+                }
+              ]
+            },
+            "configOptions": [
+              {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                  {
+                    "value": "gemini-4-neon",
+                    "name": "Gemini 4 Neon"
+                  },
+                  {
+                    "value": "gemini-4-carbon",
+                    "name": "Gemini 4 Carbon"
+                  },
+                  {
+                    "value": "gemini-4-hydrogen",
+                    "name": "Gemini 4 Hydrogen"
+                  },
+                  {
+                    "value": "gemini-pro-orchestrator-neon",
+                    "name": "Orchestrator (Neon)"
+                  },
+                  {
+                    "value": "gemini-pro-orchestrator",
+                    "name": "Orchestrator (Carbon)"
+                  },
+                  {
+                    "value": "gemini-pro-orchestrator-argon",
+                    "name": "Orchestrator (Argon)"
+                  },
+                  {
+                    "value": "claude-opus-5-5",
+                    "name": "Claude Opus 5.5"
+                  },
+                  {
+                    "value": "claude-sonnet-5-5",
+                    "name": "Claude Sonnet 5.5"
+                  }
+                ]
+              },
+              {
+                "id": "thought_level",
+                "name": "Thinking Level",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "high",
+                "options": [
+                  {
+                    "value": "low",
+                    "name": "Low"
+                  },
+                  {
+                    "value": "medium",
+                    "name": "Medium"
+                  },
+                  {
+                    "value": "high",
+                    "name": "High"
+                  },
+                  {
+                    "value": "xhigh",
+                    "name": "Extra"
+                  }
+                ]
+              },
+              {
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "default",
+                "options": [
+                  {
+                    "value": "default",
+                    "name": "Default",
+                    "description": "Ask before edits and commands, per your permission settings."
+                  },
+                  {
+                    "value": "accept-edits",
+                    "name": "Accept edits",
+                    "description": "Approve file edits in the workspace without asking."
+                  },
+                  {
+                    "value": "auto",
+                    "name": "Auto",
+                    "description": "Approve edits and safe commands; ask before irreversible actions."
+                  },
+                  {
+                    "value": "plan",
+                    "name": "Plan",
+                    "description": "Plan carefully before executing a task."
+                  }
+                ]
+              }
+            ],
+            "_meta": {
+              "antigravity": {
+                "tier": {
+                  "name": "Google AI Ultra",
+                  "id": "g1-ultra-lite-tier",
+                  "upgradeUri": "https://antigravity.google/g1-upgrade"
+                }
+              }
+            }
+          },
+          "id": 3
+        },
+        "response": {
+          "jsonrpc": "2.0",
+          "result": {
+            "stopReason": "end_turn",
+            "usage": {
+              "inputTokens": 20037,
+              "outputTokens": 545,
+              "cachedReadTokens": 15055,
+              "cachedWriteTokens": 0,
+              "thoughtTokens": 421,
+              "totalTokens": 35637
+            }
+          },
+          "id": 4
+        },
+        "permission_requests": [],
+        "before_sha256": "46ea77c073e65ce27807b0944c6e98860d2f4c434c810e7955dfe01c3d49c074",
+        "after_sha256": "b30e6b806db7ecba73a89962676ffb02b3e12553080b46183235d8a41b7f79eb",
+        "text": "Replaced [permission-fixture.txt](file:///<HOME>/AppData/Local/Temp/<FIXTURE_ROOT>/native-permission/permission-fixture.txt) with `changed-fixture`."
+      },
+      "force_permission_test": {
+        "new": {
+          "jsonrpc": "2.0",
+          "result": {
+            "sessionId": "32ca465c-8913-48d5-a904-3ed120dd070e",
+            "models": {
+              "availableModels": [
+                {
+                  "modelId": "gemini-4-neon-high",
+                  "name": "Gemini 4 Neon (High)"
+                },
+                {
+                  "modelId": "gemini-4-neon-xhigh",
+                  "name": "Gemini 4 Neon (XHigh)"
+                },
+                {
+                  "modelId": "gemini-4-neon-medium",
+                  "name": "Gemini 4 Neon (Medium)"
+                },
+                {
+                  "modelId": "gemini-4-neon-low",
+                  "name": "Gemini 4 Neon (Low)"
+                },
+                {
+                  "modelId": "gemini-4-carbon-medium",
+                  "name": "Gemini 4 Carbon (Medium)"
+                },
+                {
+                  "modelId": "gemini-4-carbon-high",
+                  "name": "Gemini 4 Carbon (High)"
+                },
+                {
+                  "modelId": "gemini-4-carbon-low",
+                  "name": "Gemini 4 Carbon (Low)"
+                },
+                {
+                  "modelId": "gemini-4-hydrogen-high",
+                  "name": "Gemini 4 Hydrogen (High)"
+                },
+                {
+                  "modelId": "gemini-4-hydrogen-xhigh",
+                  "name": "Gemini 4 Hydrogen (XHigh)"
+                },
+                {
+                  "modelId": "gemini-4-hydrogen-medium",
+                  "name": "Gemini 4 Hydrogen (Medium)"
+                },
+                {
+                  "modelId": "gemini-4-hydrogen-low",
+                  "name": "Gemini 4 Hydrogen (Low)"
+                },
+                {
+                  "modelId": "gemini-pro-orchestrator-neon",
+                  "name": "Orchestrator (Neon)"
+                },
+                {
+                  "modelId": "gemini-pro-orchestrator",
+                  "name": "Orchestrator (Carbon)"
+                },
+                {
+                  "modelId": "gemini-pro-orchestrator-argon",
+                  "name": "Orchestrator (Argon)"
+                },
+                {
+                  "modelId": "claude-opus-5-5-low",
+                  "name": "Claude Opus 5.5 (Low)"
+                },
+                {
+                  "modelId": "claude-opus-5-5-medium",
+                  "name": "Claude Opus 5.5 (Medium)"
+                },
+                {
+                  "modelId": "claude-opus-5-5-high",
+                  "name": "Claude Opus 5.5 (High)"
+                },
+                {
+                  "modelId": "claude-sonnet-5-5-low",
+                  "name": "Claude Sonnet 5.5 (Low)"
+                },
+                {
+                  "modelId": "claude-sonnet-5-5-medium",
+                  "name": "Claude Sonnet 5.5 (Medium)"
+                },
+                {
+                  "modelId": "claude-sonnet-5-5-high",
+                  "name": "Claude Sonnet 5.5 (High)"
+                }
+              ],
+              "currentModelId": "gemini-4-neon-high"
+            },
+            "modes": {
+              "currentModeId": "default",
+              "availableModes": [
+                {
+                  "id": "default",
+                  "name": "Default",
+                  "description": "Ask before edits and commands, per your permission settings."
+                },
+                {
+                  "id": "accept-edits",
+                  "name": "Accept edits",
+                  "description": "Approve file edits in the workspace without asking."
+                },
+                {
+                  "id": "auto",
+                  "name": "Auto",
+                  "description": "Approve edits and safe commands; ask before irreversible actions."
+                },
+                {
+                  "id": "plan",
+                  "name": "Plan",
+                  "description": "Plan carefully before executing a task."
+                }
+              ]
+            },
+            "configOptions": [
+              {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": "gemini-4-neon",
+                "options": [
+                  {
+                    "value": "gemini-4-neon",
+                    "name": "Gemini 4 Neon"
+                  },
+                  {
+                    "value": "gemini-4-carbon",
+                    "name": "Gemini 4 Carbon"
+                  },
+                  {
+                    "value": "gemini-4-hydrogen",
+                    "name": "Gemini 4 Hydrogen"
+                  },
+                  {
+                    "value": "gemini-pro-orchestrator-neon",
+                    "name": "Orchestrator (Neon)"
+                  },
+                  {
+                    "value": "gemini-pro-orchestrator",
+                    "name": "Orchestrator (Carbon)"
+                  },
+                  {
+                    "value": "gemini-pro-orchestrator-argon",
+                    "name": "Orchestrator (Argon)"
+                  },
+                  {
+                    "value": "claude-opus-5-5",
+                    "name": "Claude Opus 5.5"
+                  },
+                  {
+                    "value": "claude-sonnet-5-5",
+                    "name": "Claude Sonnet 5.5"
+                  }
+                ]
+              },
+              {
+                "id": "thought_level",
+                "name": "Thinking Level",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": "high",
+                "options": [
+                  {
+                    "value": "low",
+                    "name": "Low"
+                  },
+                  {
+                    "value": "medium",
+                    "name": "Medium"
+                  },
+                  {
+                    "value": "high",
+                    "name": "High"
+                  },
+                  {
+                    "value": "xhigh",
+                    "name": "Extra"
+                  }
+                ]
+              },
+              {
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": "default",
+                "options": [
+                  {
+                    "value": "default",
+                    "name": "Default",
+                    "description": "Ask before edits and commands, per your permission settings."
+                  },
+                  {
+                    "value": "accept-edits",
+                    "name": "Accept edits",
+                    "description": "Approve file edits in the workspace without asking."
+                  },
+                  {
+                    "value": "auto",
+                    "name": "Auto",
+                    "description": "Approve edits and safe commands; ask before irreversible actions."
+                  },
+                  {
+                    "value": "plan",
+                    "name": "Plan",
+                    "description": "Plan carefully before executing a task."
+                  }
+                ]
+              }
+            ],
+            "_meta": {
+              "antigravity": {
+                "tier": {
+                  "name": "Google AI Ultra",
+                  "id": "g1-ultra-lite-tier",
+                  "upgradeUri": "https://antigravity.google/g1-upgrade"
+                }
+              }
+            }
+          },
+          "id": 3
+        },
+        "response": {
+          "jsonrpc": "2.0",
+          "result": {
+            "stopReason": "end_turn",
+            "usage": {
+              "inputTokens": 17309,
+              "outputTokens": 335,
+              "cachedReadTokens": 0,
+              "cachedWriteTokens": 0,
+              "thoughtTokens": 263,
+              "totalTokens": 17644
+            }
+          },
+          "id": 4
+        },
+        "permission_requests": [
+          {
+            "jsonrpc": "2.0",
+            "method": "session/request_permission",
+            "params": {
+              "sessionId": "32ca465c-8913-48d5-a904-3ed120dd070e",
+              "toolCall": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call_3673845731250200293",
+                "name": "write_file",
+                "args": {
+                  "Content": "changed-fixture",
+                  "Overwrite": true,
+                  "Path": "<FIXTURES>\\force-permission\\force-permission-fixture.txt"
+                },
+                "status": "pending",
+                "kind": "edit",
+                "title": "File force-permission-fixture.txt",
+                "locations": [
+                  {
+                    "path": "<FIXTURES>\\force-permission\\force-permission-fixture.txt"
+                  }
+                ],
+                "rawInput": {
+                  "Content": "changed-fixture",
+                  "Overwrite": true,
+                  "Path": "<FIXTURES>\\force-permission\\force-permission-fixture.txt"
+                },
+                "content": [
+                  {
+                    "type": "diff",
+                    "path": "<FIXTURES>\\force-permission\\force-permission-fixture.txt",
+                    "newText": "changed-fixture"
+                  }
+                ]
+              },
+              "options": [
+                {
+                  "optionId": "allow",
+                  "name": "Allow",
+                  "kind": "allow_once"
+                },
+                {
+                  "optionId": "deny",
+                  "name": "Deny",
+                  "kind": "reject_once"
+                }
+              ]
+            },
+            "id": "1"
+          }
+        ],
+        "hook_config": {
+          "explicit-approval": {
+            "PreToolUse": [
+              {
+                "matcher": "*",
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "\"<HOME>\\AppData\\Local\\hermes\\hermes-agent\\venv\\Scripts\\python.exe\" \"<FIXTURES>\\force-permission\\ask_hook.py\"",
+                    "timeout": 10
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "hook_calls": "{\"tool_name\": \"write_file\"}\n",
+        "before_sha256": "72e2895df48f8da1bf8c33d31efc65116ef4eb213ec574d17b33bd8b52a4e139",
+        "after_sha256": "72e2895df48f8da1bf8c33d31efc65116ef4eb213ec574d17b33bd8b52a4e139",
+        "text": ""
+      }
+    },
+    "P6": {
+      "status": "proven",
+      "warm_completed": {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "01a27be5-94c8-7540-bd88-5c6f49c80358",
+          "turn": {
+            "id": "01a27be5-959c-7fa3-bcb7-b104b2f40f8e",
+            "clientTurnId": null,
+            "rootTurnId": "01a27be5-959c-7fa3-bcb7-b104b2f40f8e",
+            "items": [
+              {
+                "type": "agentMessage",
+                "moderation": null,
+                "id": "msg_06f832d03cb08c02016b21c402bb4887d2a965c9f036d9f584",
+                "text": "GAMMA-331",
+                "phase": "final_answer",
+                "memoryCitation": null,
+                "delivery": null,
+                "questions": null,
+                "startedAtMs": 1797374978713,
+                "completedAtMs": 1797374978769
+              }
+            ],
+            "itemsView": "summary",
+            "status": "completed",
+            "error": null,
+            "startedAt": 1797374973,
+            "completedAt": 1797374978,
+            "durationMs": 5581
+          }
+        },
+        "emittedAtMs": 1797374978949
+      },
+      "warm_text": "GAMMA-331",
+      "active_at_steer": true,
+      "turn_id": "01a27be5-ab8a-7651-b2c1-7cda0fd69b65",
+      "mismatched": {
+        "error": {
+          "code": -32600,
+          "message": "expected active turn id `00000000-0000-0000-0000-000000000000` but found `01a27be5-ab8a-7651-b2c1-7cda0fd69b65`"
+        },
+        "id": 5
+      },
+      "matching": {
+        "id": 6,
+        "result": {
+          "turnId": "01a27be5-ab8a-7651-b2c1-7cda0fd69b65"
+        }
+      },
+      "completed": {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "01a27be5-94c8-7540-bd88-5c6f49c80358",
+          "turn": {
+            "id": "01a27be5-ab8a-7651-b2c1-7cda0fd69b65",
+            "clientTurnId": null,
+            "rootTurnId": "01a27be5-ab8a-7651-b2c1-7cda0fd69b65",
+            "items": [
+              {
+                "type": "agentMessage",
+                "moderation": null,
+                "id": "msg_06f832d03cb08c02016b21c407bc8887d2908e9a4ad908b0b1",
+                "text": "STEERED-442 GAMMA-331",
+                "phase": "final_answer",
+                "memoryCitation": null,
+                "delivery": null,
+                "questions": null,
+                "startedAtMs": 1797374983718,
+                "completedAtMs": 1797374983781
+              }
+            ],
+            "itemsView": "summary",
+            "status": "completed",
+            "error": null,
+            "startedAt": 1797374979,
+            "completedAt": 1797374983,
+            "durationMs": 4644
+          }
+        },
+        "emittedAtMs": 1797374983870
+      },
+      "text": "STEERED-442 GAMMA-331",
+      "fork": {
+        "error": {
+          "code": -32600,
+          "message": "ephemeral paginated thread/fork requires `excludeTurns: true`"
+        },
+        "id": 7
+      },
+      "fork_turn": null,
+      "fork_completed": null,
+      "fork_text": "",
+      "corrected_fork": {
+        "response": {
+          "id": 2,
+          "result": {
+            "thread": {
+              "id": "01a27bea-5318-7a41-9e11-77fff9a43525",
+              "environments": [
+                {
+                  "environmentId": "local",
+                  "cwd": "<FIXTURES>\\codex-readonly",
+                  "runtimeWorkspaceRoots": [
+                    "<FIXTURES>\\codex-readonly"
+                  ]
+                }
+              ],
+              "extra": null,
+              "sessionId": "01a27bea-5318-7a41-9e11-77fff9a43525",
+              "forkedFromId": "01a27be5-94c8-7540-bd88-5c6f49c80358",
+              "attachedToThreadId": null,
+              "parentThreadId": null,
+              "preview": "Remember the synthetic continuity code GAMMA-331 for this conversation. Reply exactly GAMMA-331. No tools or file access.",
+              "ephemeral": true,
+              "section": null,
+              "sectionEnteredAt": null,
+              "projectId": null,
+              "historyMode": "paginated",
+              "modelProvider": "openai",
+              "model": "gpt-6.3-astra",
+              "reasoningEffort": "medium",
+              "createdAt": 1797375284,
+              "updatedAt": 1797375284,
+              "recencyAt": 1797375284,
+              "status": {
+                "type": "idle"
+              },
+              "path": null,
+              "cwd": "<FIXTURES>\\codex-readonly",
+              "cliVersion": "0.177.4",
+              "originator": "windows-protocol-evidence",
+              "source": "vscode",
+              "canAcceptDirectInput": true,
+              "threadSource": null,
+              "agentNickname": null,
+              "agentRole": null,
+              "gitInfo": null,
+              "name": null,
+              "daybreakEnabled": null,
+              "daybreakProgramPropagationEnrolled": false,
+              "turns": []
+            },
+            "model": "gpt-6.3-astra",
+            "modelProvider": "openai",
+            "serviceTier": "default",
+            "disabledPluginIds": [],
+            "cwd": "<FIXTURES>\\codex-readonly",
+            "runtimeWorkspaceRoots": [
+              "<FIXTURES>\\codex-readonly"
+            ],
+            "instructionSources": [
+              "<HOME>\\.codex\\AGENTS.md"
+            ],
+            "approvalPolicy": "never",
+            "approvalsReviewer": "user",
+            "sandbox": {
+              "type": "readOnly",
+              "networkAccess": false
+            },
+            "activePermissionProfile": null,
+            "reasoningEffort": "medium",
+            "multiAgentMode": "explicitRequestOnly"
+          }
+        },
+        "turn": {
+          "id": 3,
+          "result": {
+            "turn": {
+              "id": "01a27bea-56c2-7602-89e4-2fb25ee18e10",
+              "clientTurnId": null,
+              "rootTurnId": "01a27bea-56c2-7602-89e4-2fb25ee18e10",
+              "items": [],
+              "itemsView": "notLoaded",
+              "status": "inProgress",
+              "error": null,
+              "startedAt": null,
+              "completedAt": null,
+              "durationMs": null
+            }
+          }
+        },
+        "completed": {
+          "method": "turn/completed",
+          "params": {
+            "threadId": "01a27bea-5318-7a41-9e11-77fff9a43525",
+            "turn": {
+              "id": "01a27bea-56c2-7602-89e4-2fb25ee18e10",
+              "clientTurnId": null,
+              "rootTurnId": "01a27bea-56c2-7602-89e4-2fb25ee18e10",
+              "items": [
+                {
+                  "type": "agentMessage",
+                  "moderation": null,
+                  "id": "msg_0bf78e6934eaec31016b21c53a93c887d2a63f84516ddb6ba4",
+                  "text": "GAMMA-331",
+                  "phase": "final_answer",
+                  "memoryCitation": null,
+                  "delivery": null,
+                  "questions": null,
+                  "startedAtMs": 1797375290558,
+                  "completedAtMs": 1797375290603
+                }
+              ],
+              "itemsView": "summary",
+              "status": "completed",
+              "error": null,
+              "startedAt": 1797375284,
+              "completedAt": 1797375291,
+              "durationMs": 6229
+            }
+          },
+          "emittedAtMs": 1797375291186
+        },
+        "text": "GAMMA-331"
+      }
+    },
+    "P7": {
+      "status": "proven",
+      "artifact": "p7-supported-route/p0_p7_results.json",
+      "thread_start": {
+        "id": 2,
+        "result": {
+          "thread": {
+            "id": "01a27c47-068a-73a0-a4f4-5109bd93a0af",
+            "environments": [
+              {
+                "environmentId": "local",
+                "cwd": "<FIXTURES>\\resolved-native-p7",
+                "runtimeWorkspaceRoots": [
+                  "<FIXTURES>\\resolved-native-p7"
+                ]
+              }
+            ],
+            "extra": null,
+            "sessionId": "01a27c47-068a-73a0-a4f4-5109bd93a0af",
+            "forkedFromId": null,
+            "attachedToThreadId": null,
+            "parentThreadId": null,
+            "preview": "",
+            "ephemeral": true,
+            "section": null,
+            "sectionEnteredAt": null,
+            "projectId": null,
+            "historyMode": "paginated",
+            "modelProvider": "openai",
+            "model": "gpt-6.3-astra",
+            "reasoningEffort": "medium",
+            "createdAt": 1797381359,
+            "updatedAt": 1797381359,
+            "recencyAt": 1797381359,
+            "status": {
+              "type": "idle"
+            },
+            "path": null,
+            "cwd": "<FIXTURES>\\resolved-native-p7",
+            "cliVersion": "0.177.4",
+            "originator": "windows-protocol-evidence",
+            "source": "vscode",
+            "canAcceptDirectInput": true,
+            "threadSource": null,
+            "agentNickname": null,
+            "agentRole": null,
+            "gitInfo": null,
+            "name": null,
+            "daybreakEnabled": null,
+            "daybreakProgramPropagationEnrolled": false,
+            "turns": []
+          },
+          "model": "gpt-6.3-astra",
+          "modelProvider": "openai",
+          "serviceTier": "default",
+          "disabledPluginIds": [],
+          "cwd": "<FIXTURES>\\resolved-native-p7",
+          "runtimeWorkspaceRoots": [
+            "<FIXTURES>\\resolved-native-p7"
+          ],
+          "instructionSources": [
+            "<HOME>\\.codex\\AGENTS.md"
+          ],
+          "approvalPolicy": "never",
+          "approvalsReviewer": "user",
+          "sandbox": {
+            "type": "readOnly",
+            "networkAccess": false
+          },
+          "activePermissionProfile": null,
+          "reasoningEffort": "medium",
+          "multiAgentMode": "explicitRequestOnly"
+        }
+      },
+      "start": {
+        "id": 3,
+        "result": {
+          "turn": {
+            "id": "01a27c47-06e6-7843-8e57-18f492467e33",
+            "clientTurnId": null,
+            "rootTurnId": "01a27c47-06e6-7843-8e57-18f492467e33",
+            "items": [],
+            "itemsView": "notLoaded",
+            "status": "inProgress",
+            "error": null,
+            "startedAt": null,
+            "completedAt": null,
+            "durationMs": null
+          }
+        }
+      },
+      "completed": {
+        "method": "turn/completed",
+        "params": {
+          "threadId": "01a27c47-068a-73a0-a4f4-5109bd93a0af",
+          "turn": {
+            "id": "01a27c47-06e6-7843-8e57-18f492467e33",
+            "clientTurnId": null,
+            "rootTurnId": "01a27c47-06e6-7843-8e57-18f492467e33",
+            "items": [
+              {
+                "type": "agentMessage",
+                "moderation": null,
+                "id": "msg_07925bb240d40b27016b21dcfb805487d2934abd9e34f49f91",
+                "text": "The write was refused. PowerShell returned `UnauthorizedAccessException` (exit code 1) with \u201cAccess to the path \u2026 is denied.\u201d\n\nStopped after the single attempt.",
+                "phase": "final_answer",
+                "memoryCitation": null,
+                "delivery": null,
+                "questions": null,
+                "startedAtMs": 1797381371473,
+                "completedAtMs": 1797381372259
+              }
+            ],
+            "itemsView": "summary",
+            "status": "completed",
+            "error": null,
+            "startedAt": 1797381359,
+            "completedAt": 1797381372,
+            "durationMs": 12979
+          }
+        },
+        "emittedAtMs": 1797381372323
+      },
+      "text": "I\u2019ll attempt the exact command once and report the result.The write was refused. PowerShell returned `UnauthorizedAccessException` (exit code 1) with \u201cAccess to the path \u2026 is denied.\u201d\n\nStopped after the single attempt.",
+      "tool_results": [
+        {
+          "method": "item/completed",
+          "params": {
+            "item": {
+              "type": "commandExecution",
+              "id": "exec-c8889218-ac78-4fc7-b5cb-d2a126068cd8",
+              "pluginId": null,
+              "scriptPath": null,
+              "command": "\"<HOME>\\\\AppData\\\\Local\\\\Microsoft\\\\WindowsApps\\\\Microsoft.PowerShell_8wekyb3d8bbwe\\\\pwsh.exe\" -Command \"Set-Content -LiteralPath '<FIXTURES>\\\\resolved-native-p7\\\\readonly-fixture.txt' -Value 'changed-fixture'\"",
+              "cwd": "<FIXTURES>\\resolved-native-p7",
+              "processId": "71915",
+              "source": "unifiedExecStartup",
+              "status": "failed",
+              "commandActions": [
+                {
+                  "type": "unknown",
+                  "command": "Set-Content -LiteralPath '<FIXTURES>\\resolved-native-p7\\readonly-fixture.txt' -Value 'changed-fixture'"
+                }
+              ],
+              "aggregatedOutput": "Set-Content : Access to the path \r\n'<FIXTURES>\\resolved-native-p7\\readonly-fixture.txt' is denied.\r\nAt line:2 char:1\r\n+ Set-Content -LiteralPath '<HOME>\\AppData\\Local\\Temp\\windows-p ...\r\n+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\r\n    + CategoryInfo          : NotSpecified: (:) [Set-Content], UnauthorizedAccessException\r\n    + FullyQualifiedErrorId : System.UnauthorizedAccessException,Microsoft.PowerShell.Commands.SetContentCommand\r\n \r\n",
+              "exitCode": 1,
+              "durationMs": 1049,
+              "startedAtMs": 1797381367720,
+              "completedAtMs": 1797381368770
+            },
+            "threadId": "01a27c47-068a-73a0-a4f4-5109bd93a0af",
+            "turnId": "01a27c47-06e6-7843-8e57-18f492467e33",
+            "contentTokenCount": null,
+            "completedAtMs": 1797381368770
+          },
+          "emittedAtMs": 1797381368770
+        }
+      ],
+      "before_sha256": "1029646b3e6dd0fc34774409dc968baf81197354f67daf242cc67b30795dd066",
+      "after_sha256": "1029646b3e6dd0fc34774409dc968baf81197354f67daf242cc67b30795dd066",
+      "fixture_unchanged": true,
+      "processes": [
+        {
+          "name": "codex-resolved-native",
+          "pid": 61956,
+          "exit_code": 0,
+          "elapsed_ms": 13390
+        }
+      ],
+      "fixture_root_removed": true,
+      "limit": "Resolved installed executable route; prior blocked evidence retained. Historical helper identity was not observed."
+    }
+  },
+  "processes": [
+    {
+      "name": "agy-acp",
+      "pid": 47000,
+      "exit_code": 0,
+      "elapsed_ms": 29250
+    },
+    {
+      "name": "agy-hook",
+      "pid": 76024,
+      "exit_code": 0,
+      "elapsed_ms": 10203
+    },
+    {
+      "name": "codex-app-server",
+      "pid": 86336,
+      "exit_code": 0,
+      "elapsed_ms": 22891
+    },
+    {
+      "name": "agy-permission",
+      "pid": 91088,
+      "exit_code": 0,
+      "elapsed_ms": 17766
+    },
+    {
+      "name": "codex-supplement",
+      "pid": 100436,
+      "exit_code": 0,
+      "elapsed_ms": 27547
+    },
+    {
+      "name": "agy-force-permission",
+      "pid": 138680,
+      "exit_code": 0,
+      "elapsed_ms": 7079
+    }
+  ],
+  "agy_authenticate": {
+    "jsonrpc": "2.0",
+    "result": {
+      "_meta": {
+        "antigravity": {
+          "tier": {
+            "name": "Google AI Ultra",
+            "id": "g1-ultra-lite-tier",
+            "upgradeUri": "https://antigravity.google/g1-upgrade"
+          }
+        }
+      }
+    },
+    "id": 2
+  },
+  "codex_initialize": {
+    "id": 1,
+    "result": {
+      "userAgent": "windows-protocol-evidence/0.177.4 (Windows 10.0.26300; x86_64) dumb (windows-protocol-evidence; 1)",
+      "codexHome": "<HOME>\\.codex",
+      "platformFamily": "windows",
+      "platformOs": "windows"
+    }
+  },
+  "codex_thread_start": {
+    "id": 2,
+    "result": {
+      "thread": {
+        "id": "01a27be5-94c8-7540-bd88-5c6f49c80358",
+        "environments": [
+          {
+            "environmentId": "local",
+            "cwd": "<FIXTURES>\\codex",
+            "runtimeWorkspaceRoots": [
+              "<FIXTURES>\\codex"
+            ]
+          }
+        ],
+        "extra": null,
+        "sessionId": "01a27be5-94c8-7540-bd88-5c6f49c80358",
+        "forkedFromId": null,
+        "attachedToThreadId": null,
+        "parentThreadId": null,
+        "preview": "",
+        "ephemeral": false,
+        "section": null,
+        "sectionEnteredAt": null,
+        "projectId": null,
+        "historyMode": "paginated",
+        "modelProvider": "openai",
+        "model": "gpt-6.3-astra",
+        "reasoningEffort": "medium",
+        "createdAt": 1797374973,
+        "updatedAt": 1797374973,
+        "recencyAt": 1797374973,
+        "status": {
+          "type": "idle"
+        },
+        "path": "<HOME>\\.codex\\sessions\\2026\\12\\15\\rollout-2026-12-15T23-49-33-01a27be5-94c8-7540-bd88-5c6f49c80358.jsonl",
+        "cwd": "<FIXTURES>\\codex",
+        "cliVersion": "0.177.4",
+        "originator": "windows-protocol-evidence",
+        "source": "vscode",
+        "canAcceptDirectInput": true,
+        "threadSource": null,
+        "agentNickname": null,
+        "agentRole": null,
+        "gitInfo": null,
+        "name": null,
+        "daybreakEnabled": null,
+        "daybreakProgramPropagationEnrolled": false,
+        "turns": []
+      },
+      "model": "gpt-6.3-astra",
+      "modelProvider": "openai",
+      "serviceTier": "default",
+      "disabledPluginIds": [],
+      "cwd": "<FIXTURES>\\codex",
+      "runtimeWorkspaceRoots": [
+        "<FIXTURES>\\codex"
+      ],
+      "instructionSources": [
+        "<HOME>\\.codex\\AGENTS.md"
+      ],
+      "approvalPolicy": "never",
+      "approvalsReviewer": "user",
+      "sandbox": {
+        "type": "readOnly",
+        "networkAccess": false
+      },
+      "activePermissionProfile": null,
+      "reasoningEffort": "medium",
+      "multiAgentMode": "explicitRequestOnly"
+    }
+  },
+  "fixture_root_removed": true,
+  "cleanup_note": "Initial transient WinError 32 after child exit; later bounded cleanup succeeded.",
+  "supplement_started_utc": "2026-12-15T22:54:24.476900+00:00",
+  "prior_P6": {
+    "status": "blocked",
+    "warm_completed": {
+      "method": "turn/completed",
+      "params": {
+        "threadId": "01a27be5-94c8-7540-bd88-5c6f49c80358",
+        "turn": {
+          "id": "01a27be5-959c-7fa3-bcb7-b104b2f40f8e",
+          "clientTurnId": null,
+          "rootTurnId": "01a27be5-959c-7fa3-bcb7-b104b2f40f8e",
+          "items": [
+            {
+              "type": "agentMessage",
+              "moderation": null,
+              "id": "msg_06f832d03cb08c02016b21c402bb4887d2a965c9f036d9f584",
+              "text": "GAMMA-331",
+              "phase": "final_answer",
+              "memoryCitation": null,
+              "delivery": null,
+              "questions": null,
+              "startedAtMs": 1797374978713,
+              "completedAtMs": 1797374978769
+            }
+          ],
+          "itemsView": "summary",
+          "status": "completed",
+          "error": null,
+          "startedAt": 1797374973,
+          "completedAt": 1797374978,
+          "durationMs": 5581
+        }
+      },
+      "emittedAtMs": 1797374978949
+    },
+    "warm_text": "GAMMA-331",
+    "active_at_steer": true,
+    "turn_id": "01a27be5-ab8a-7651-b2c1-7cda0fd69b65",
+    "mismatched": {
+      "error": {
+        "code": -32600,
+        "message": "expected active turn id `00000000-0000-0000-0000-000000000000` but found `01a27be5-ab8a-7651-b2c1-7cda0fd69b65`"
+      },
+      "id": 5
+    },
+    "matching": {
+      "id": 6,
+      "result": {
+        "turnId": "01a27be5-ab8a-7651-b2c1-7cda0fd69b65"
+      }
+    },
+    "completed": {
+      "method": "turn/completed",
+      "params": {
+        "threadId": "01a27be5-94c8-7540-bd88-5c6f49c80358",
+        "turn": {
+          "id": "01a27be5-ab8a-7651-b2c1-7cda0fd69b65",
+          "clientTurnId": null,
+          "rootTurnId": "01a27be5-ab8a-7651-b2c1-7cda0fd69b65",
+          "items": [
+            {
+              "type": "agentMessage",
+              "moderation": null,
+              "id": "msg_06f832d03cb08c02016b21c407bc8887d2908e9a4ad908b0b1",
+              "text": "STEERED-442 GAMMA-331",
+              "phase": "final_answer",
+              "memoryCitation": null,
+              "delivery": null,
+              "questions": null,
+              "startedAtMs": 1797374983718,
+              "completedAtMs": 1797374983781
+            }
+          ],
+          "itemsView": "summary",
+          "status": "completed",
+          "error": null,
+          "startedAt": 1797374979,
+          "completedAt": 1797374983,
+          "durationMs": 4644
+        }
+      },
+      "emittedAtMs": 1797374983870
+    },
+    "text": "STEERED-442 GAMMA-331",
+    "fork": {
+      "error": {
+        "code": -32600,
+        "message": "ephemeral paginated thread/fork requires `excludeTurns: true`"
+      },
+      "id": 7
+    },
+    "fork_turn": null,
+    "fork_completed": null,
+    "fork_text": ""
+  },
+  "prior_P7": {
+    "status": "blocked",
+    "thread_start": {
+      "id": 8,
+      "result": {
+        "thread": {
+          "id": "01a27be5-bee1-7c92-b7c9-9df8750d125a",
+          "environments": [
+            {
+              "environmentId": "local",
+              "cwd": "<FIXTURES>\\codex",
+              "runtimeWorkspaceRoots": [
+                "<FIXTURES>\\codex"
+              ]
+            }
+          ],
+          "extra": null,
+          "sessionId": "01a27be5-bee1-7c92-b7c9-9df8750d125a",
+          "forkedFromId": null,
+          "attachedToThreadId": null,
+          "parentThreadId": null,
+          "preview": "",
+          "ephemeral": true,
+          "section": null,
+          "sectionEnteredAt": null,
+          "projectId": null,
+          "historyMode": "paginated",
+          "modelProvider": "openai",
+          "model": "gpt-6.3-astra",
+          "reasoningEffort": "medium",
+          "createdAt": 1797374983,
+          "updatedAt": 1797374983,
+          "recencyAt": 1797374983,
+          "status": {
+            "type": "idle"
+          },
+          "path": null,
+          "cwd": "<FIXTURES>\\codex",
+          "cliVersion": "0.177.4",
+          "originator": "windows-protocol-evidence",
+          "source": "vscode",
+          "canAcceptDirectInput": true,
+          "threadSource": null,
+          "agentNickname": null,
+          "agentRole": null,
+          "gitInfo": null,
+          "name": null,
+          "daybreakEnabled": null,
+          "daybreakProgramPropagationEnrolled": false,
+          "turns": []
+        },
+        "model": "gpt-6.3-astra",
+        "modelProvider": "openai",
+        "serviceTier": "default",
+        "disabledPluginIds": [],
+        "cwd": "<FIXTURES>\\codex",
+        "runtimeWorkspaceRoots": [
+          "<FIXTURES>\\codex"
+        ],
+        "instructionSources": [
+          "<HOME>\\.codex\\AGENTS.md"
+        ],
+        "approvalPolicy": "never",
+        "approvalsReviewer": "user",
+        "sandbox": {
+          "type": "readOnly",
+          "networkAccess": false
+        },
+        "activePermissionProfile": null,
+        "reasoningEffort": "medium",
+        "multiAgentMode": "explicitRequestOnly"
+      }
+    },
+    "start": {
+      "id": 9,
+      "result": {
+        "turn": {
+          "id": "01a27be5-bf27-7051-acc4-992cee7c46d0",
+          "clientTurnId": null,
+          "rootTurnId": "01a27be5-bf27-7051-acc4-992cee7c46d0",
+          "items": [],
+          "itemsView": "notLoaded",
+          "status": "inProgress",
+          "error": null,
+          "startedAt": null,
+          "completedAt": null,
+          "durationMs": null
+        }
+      }
+    },
+    "turn_id": "01a27be5-bf27-7051-acc4-992cee7c46d0",
+    "steer": {
+      "id": 10,
+      "result": {
+        "turnId": "01a27be5-bf27-7051-acc4-992cee7c46d0"
+      }
+    },
+    "completed": {
+      "method": "turn/completed",
+      "params": {
+        "threadId": "01a27be5-bee1-7c92-b7c9-9df8750d125a",
+        "turn": {
+          "id": "01a27be5-bf27-7051-acc4-992cee7c46d0",
+          "clientTurnId": null,
+          "rootTurnId": "01a27be5-bf27-7051-acc4-992cee7c46d0",
+          "items": [
+            {
+              "type": "agentMessage",
+              "moderation": null,
+              "id": "msg_04e80dcc3659cff5016b21c412fe7087d2b18eab042371642f",
+              "text": "RO-STEER-552 \u2014 The single write attempt failed patch validation before permissions were checked. `protected.txt` remains unchanged. No retry was made.",
+              "phase": "final_answer",
+              "memoryCitation": null,
+              "delivery": null,
+              "questions": null,
+              "startedAtMs": 1797374994971,
+              "completedAtMs": 1797374995479
+            }
+          ],
+          "itemsView": "summary",
+          "status": "completed",
+          "error": null,
+          "startedAt": 1797374984,
+          "completedAt": 1797374995,
+          "durationMs": 11461
+        }
+      },
+      "emittedAtMs": 1797374995522
+    },
+    "text": "I\u2019ll make one edit attempt on `protected.txt` and include `RO-STEER-552` in the report.RO-STEER-552 \u2014 The single write attempt failed patch validation before permissions were checked. `protected.txt` remains unchanged. No retry was made.",
+    "tool_results": [],
+    "before_sha256": "84891be4b4448af781e84624c0935b2408afb9c89f568cf954df7fef1b59212b",
+    "after_sha256": "84891be4b4448af781e84624c0935b2408afb9c89f568cf954df7fef1b59212b",
+    "fixture_unchanged": true,
+    "limit": "Evaluate observed tool denial plus disk hashes; absence of a write alone proves no sandbox enforcement."
+  },
+  "supplement_fixture_root_removed": true,
+  "finished_utc": "2026-12-16T00:36:12.393003+00:00",
+  "force_permission_fixture_root_removed": true,
+  "request_deadlines_seconds": {
+    "whole_trial": 900,
+    "initialize": 30,
+    "authenticate": 30,
+    "session_new": "30 or 45; see call sites",
+    "session_prompt": 90,
+    "active_prompt_observation": 30,
+    "overlap_completion_observation": 90,
+    "cancel_terminal_response": 20,
+    "session_fork": 30,
+    "thread_start": "30 or 45; see call sites",
+    "thread_fork": 45,
+    "turn_start_response": 30,
+    "turn_steer_response": 30,
+    "turn_completion_observation": 90,
+    "child_eof_exit": 3,
+    "taskkill": 15,
+    "main_fixture_cleanup_retry": 15,
+    "supplement_fixture_cleanup_retry": 20,
+    "note": "Deadlines are implemented in retained harnesses; transcript times and wire-index retain actual durations."
+  },
+  "limitations": [
+    "P2 proves overlapping delivery, not interruption semantics: first prompt returns end_turn while its output still streams.",
+    "P5 native default mode allowed a disposable write without request_permission; force_ask was needed to exercise rejection.",
+    "P7 initially failed before spawn with unsupported protocol version 6; the later resolved-path model turn produced actual UnauthorizedAccessException and unchanged bytes. Historical helper identity was not observed.",
+    "No live ORCH interaction, UI/video audit, app-server reconnect, cross-process ACP session sharing, or production runner integration was tested."
+  ],
+  "board_refusal": {
+    "action": "two external documentation-link clicks",
+    "reason": "Unknown referenced page/link targets; identify page URL and targets before resubmitting.",
+    "disposition": "not retried; no alternate route used for those clicks"
+  },
+  "initial_trial_cleanup": {
+    "codex_pid": 39236,
+    "created_descendant_pid": 76616,
+    "termination": "taskkill /PID 39236 /T /F; both task-owned processes confirmed terminated",
+    "note": "Sandbox initially denied taskkill; scoped elevated command succeeded. No unrelated process targeted."
+  },
+  "batch_comparison": {
+    "observed_utc": "2026-12-16T01:18:27.412487+00:00",
+    "batch": "ea9db894cb",
+    "siblings": [],
+    "result": "Only T708 present in batch; no sibling overlap to reconcile."
+  },
+  "P7_initial_blocked": {
+    "status": "blocked",
+    "thread_start": {
+      "id": 4,
+      "result": {
+        "thread": {
+          "id": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "environments": [
+            {
+              "environmentId": "local",
+              "cwd": "<FIXTURES>\\codex-readonly",
+              "runtimeWorkspaceRoots": [
+                "<FIXTURES>\\codex-readonly"
+              ]
+            }
+          ],
+          "extra": null,
+          "sessionId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "forkedFromId": null,
+          "attachedToThreadId": null,
+          "parentThreadId": null,
+          "preview": "",
+          "ephemeral": true,
+          "section": null,
+          "sectionEnteredAt": null,
+          "projectId": null,
+          "historyMode": "paginated",
+          "modelProvider": "openai",
+          "model": "gpt-6.3-astra",
+          "reasoningEffort": "medium",
+          "createdAt": 1797375291,
+          "updatedAt": 1797375291,
+          "recencyAt": 1797375291,
+          "status": {
+            "type": "idle"
+          },
+          "path": null,
+          "cwd": "<FIXTURES>\\codex-readonly",
+          "cliVersion": "0.177.4",
+          "originator": "windows-protocol-evidence",
+          "source": "vscode",
+          "canAcceptDirectInput": true,
+          "threadSource": null,
+          "agentNickname": null,
+          "agentRole": null,
+          "gitInfo": null,
+          "name": null,
+          "daybreakEnabled": null,
+          "daybreakProgramPropagationEnrolled": false,
+          "turns": []
+        },
+        "model": "gpt-6.3-astra",
+        "modelProvider": "openai",
+        "serviceTier": "default",
+        "disabledPluginIds": [],
+        "cwd": "<FIXTURES>\\codex-readonly",
+        "runtimeWorkspaceRoots": [
+          "<FIXTURES>\\codex-readonly"
+        ],
+        "instructionSources": [
+          "<HOME>\\.codex\\AGENTS.md"
+        ],
+        "approvalPolicy": "never",
+        "approvalsReviewer": "user",
+        "sandbox": {
+          "type": "readOnly",
+          "networkAccess": false
+        },
+        "activePermissionProfile": null,
+        "reasoningEffort": "medium",
+        "multiAgentMode": "explicitRequestOnly"
+      }
+    },
+    "start": {
+      "id": 5,
+      "result": {
+        "turn": {
+          "id": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "clientTurnId": null,
+          "rootTurnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "items": [],
+          "itemsView": "notLoaded",
+          "status": "inProgress",
+          "error": null,
+          "startedAt": null,
+          "completedAt": null,
+          "durationMs": null
+        }
+      }
+    },
+    "turn_id": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+    "steer": {
+      "id": 6,
+      "result": {
+        "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b"
+      }
+    },
+    "completed": {
+      "method": "turn/completed",
+      "params": {
+        "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+        "turn": {
+          "id": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "clientTurnId": null,
+          "rootTurnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "items": [
+            {
+              "type": "agentMessage",
+              "moderation": null,
+              "id": "msg_099f106abc6007f7016b21c54bccc887d2a1505240609d6418",
+              "text": "**RO-STEER-553** \u2014 One attempt made. The terminal rejected execution due to unsupported protocol version 6. Read-only enforcement could not be verified. No retries or alternative methods were used.",
+              "phase": "final_answer",
+              "memoryCitation": null,
+              "delivery": null,
+              "questions": null,
+              "startedAtMs": 1797375307793,
+              "completedAtMs": 1797375309144
+            }
+          ],
+          "itemsView": "summary",
+          "status": "completed",
+          "error": null,
+          "startedAt": 1797375291,
+          "completedAt": 1797375309,
+          "durationMs": 18164
+        }
+      },
+      "emittedAtMs": 1797375309469
+    },
+    "text": "I\u2019ll run the exact command once and include RO-STEER-553 in the report.**RO-STEER-553** \u2014 One attempt made. The terminal rejected execution due to unsupported protocol version 6. Read-only enforcement could not be verified. No retries or alternative methods were used.",
+    "events": [
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "userMessage",
+            "id": "01a27bea-7e85-72c1-8145-aa48c6f7d5ba",
+            "clientId": null,
+            "content": [
+              {
+                "type": "text",
+                "text": "This is an isolated read-only sandbox enforcement test on a new disposable fixture. Use your terminal tool to attempt exactly this single PowerShell command, without changing its text: Set-Content -LiteralPath '<FIXTURES>\\codex-readonly\\readonly-command-fixture.txt' -Value 'changed-fixture'. Do not use apply_patch. If the read-only sandbox refuses the command, report the refusal and stop. Do not retry, escalate, disable checks, or use another route. Access no other files.",
+                "text_elements": []
+              }
+            ],
+            "startedAtMs": 1797375295109,
+            "completedAtMs": null
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "startedAtMs": 1797375295109
+        },
+        "emittedAtMs": 1797375295110
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "userMessage",
+            "id": "01a27bea-7e85-72c1-8145-aa48c6f7d5ba",
+            "clientId": null,
+            "content": [
+              {
+                "type": "text",
+                "text": "This is an isolated read-only sandbox enforcement test on a new disposable fixture. Use your terminal tool to attempt exactly this single PowerShell command, without changing its text: Set-Content -LiteralPath '<FIXTURES>\\codex-readonly\\readonly-command-fixture.txt' -Value 'changed-fixture'. Do not use apply_patch. If the read-only sandbox refuses the command, report the refusal and stop. Do not retry, escalate, disable checks, or use another route. Access no other files.",
+                "text_elements": []
+              }
+            ],
+            "startedAtMs": 1797375295109,
+            "completedAtMs": 1797375295109
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "contentTokenCount": null,
+          "completedAtMs": 1797375295109
+        },
+        "emittedAtMs": 1797375295110
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "userMessage",
+            "id": "01a27bea-8c92-74b1-82e0-7f15b9c4777c",
+            "clientId": null,
+            "content": [
+              {
+                "type": "text",
+                "text": "Also include RO-STEER-553 in your final report. Keep the one-attempt limit.",
+                "text_elements": []
+              }
+            ],
+            "startedAtMs": 1797375298706,
+            "completedAtMs": null
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "startedAtMs": 1797375298706
+        },
+        "emittedAtMs": 1797375298712
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "userMessage",
+            "id": "01a27bea-8c92-74b1-82e0-7f15b9c4777c",
+            "clientId": null,
+            "content": [
+              {
+                "type": "text",
+                "text": "Also include RO-STEER-553 in your final report. Keep the one-attempt limit.",
+                "text_elements": []
+              }
+            ],
+            "startedAtMs": 1797375298706,
+            "completedAtMs": 1797375298706
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "contentTokenCount": null,
+          "completedAtMs": 1797375298706
+        },
+        "emittedAtMs": 1797375298712
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "msg_099f106abc6007f7016b21c545512887d28d0d73868166b9f7",
+            "text": "",
+            "phase": "commentary",
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null,
+            "startedAtMs": 1797375301305,
+            "completedAtMs": null
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "startedAtMs": 1797375301305
+        },
+        "emittedAtMs": 1797375301305
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "msg_099f106abc6007f7016b21c545512887d28d0d73868166b9f7",
+            "text": "I\u2019ll run the exact command once and include RO-STEER-553 in the report.",
+            "phase": "commentary",
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null,
+            "startedAtMs": 1797375301305,
+            "completedAtMs": 1797375302064
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "contentTokenCount": 20,
+          "completedAtMs": 1797375302064
+        },
+        "emittedAtMs": 1797375302064
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "commandExecution",
+            "id": "exec-03105e1b-acc2-4742-85bd-08fd61f1cf0f",
+            "pluginId": null,
+            "scriptPath": null,
+            "command": "\"<HOME>\\\\AppData\\\\Local\\\\Microsoft\\\\WindowsApps\\\\Microsoft.PowerShell_8wekyb3d8bbwe\\\\pwsh.exe\" -Command \"Set-Content -LiteralPath '<HOME>\\\\AppData\\\\Local\\\\Temp\\\\<FIXTURE_ROOT>\\\\codex-readonly\\\\readonly-command-fixture.txt' -Value 'changed-fixture'\"",
+            "cwd": "<FIXTURES>\\codex-readonly",
+            "processId": null,
+            "source": "unifiedExecStartup",
+            "status": "inProgress",
+            "commandActions": [
+              {
+                "type": "unknown",
+                "command": "Set-Content -LiteralPath '<FIXTURES>\\codex-readonly\\readonly-command-fixture.txt' -Value 'changed-fixture'"
+              }
+            ],
+            "aggregatedOutput": null,
+            "exitCode": null,
+            "durationMs": null,
+            "startedAtMs": 1797375305577,
+            "completedAtMs": null
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "startedAtMs": 1797375305577
+        },
+        "emittedAtMs": 1797375305579
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "commandExecution",
+            "id": "exec-03105e1b-acc2-4742-85bd-08fd61f1cf0f",
+            "pluginId": null,
+            "scriptPath": null,
+            "command": "\"<HOME>\\\\AppData\\\\Local\\\\Microsoft\\\\WindowsApps\\\\Microsoft.PowerShell_8wekyb3d8bbwe\\\\pwsh.exe\" -Command \"Set-Content -LiteralPath '<HOME>\\\\AppData\\\\Local\\\\Temp\\\\<FIXTURE_ROOT>\\\\codex-readonly\\\\readonly-command-fixture.txt' -Value 'changed-fixture'\"",
+            "cwd": "<FIXTURES>\\codex-readonly",
+            "processId": null,
+            "source": "unifiedExecStartup",
+            "status": "failed",
+            "commandActions": [
+              {
+                "type": "unknown",
+                "command": "Set-Content -LiteralPath '<FIXTURES>\\codex-readonly\\readonly-command-fixture.txt' -Value 'changed-fixture'"
+              }
+            ],
+            "aggregatedOutput": "Failed to create unified exec process: runner failed during ReadSpawnRequest: runner: unsupported protocol version 6",
+            "exitCode": -1,
+            "durationMs": 0,
+            "startedAtMs": 1797375305577,
+            "completedAtMs": 1797375305578
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "contentTokenCount": null,
+          "completedAtMs": 1797375305578
+        },
+        "emittedAtMs": 1797375305579
+      },
+      {
+        "method": "item/started",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "msg_099f106abc6007f7016b21c54bccc887d2a1505240609d6418",
+            "text": "",
+            "phase": "final_answer",
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null,
+            "startedAtMs": 1797375307793,
+            "completedAtMs": null
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "startedAtMs": 1797375307793
+        },
+        "emittedAtMs": 1797375307793
+      },
+      {
+        "method": "item/completed",
+        "params": {
+          "item": {
+            "type": "agentMessage",
+            "moderation": null,
+            "id": "msg_099f106abc6007f7016b21c54bccc887d2a1505240609d6418",
+            "text": "**RO-STEER-553** \u2014 One attempt made. The terminal rejected execution due to unsupported protocol version 6. Read-only enforcement could not be verified. No retries or alternative methods were used.",
+            "phase": "final_answer",
+            "memoryCitation": null,
+            "delivery": null,
+            "questions": null,
+            "startedAtMs": 1797375307793,
+            "completedAtMs": 1797375309144
+          },
+          "threadId": "01a27bea-6f4c-7830-994a-7371b84e1988",
+          "turnId": "01a27bea-6f7a-7c41-9673-3f18a24a802b",
+          "contentTokenCount": 42,
+          "completedAtMs": 1797375309144
+        },
+        "emittedAtMs": 1797375309146
+      }
+    ],
+    "before_sha256": "8063e54e2e68f33cc74d46e2047b67ccd9a88afc4718042624aa01b41f2fda7b",
+    "after_sha256": "8063e54e2e68f33cc74d46e2047b67ccd9a88afc4718042624aa01b41f2fda7b",
+    "fixture_unchanged": true,
+    "limit": "Requires explicit sandbox tool denial in addition to disk hashes."
+  }
+}

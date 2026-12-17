@@ -675,5 +675,193 @@
         "sha256": "d30548327956dfc99deee6dad1c48d494d579e3a0c8d66139645beb01542cca7"
       }
     ]
+  },
+  "t708_packet": {
+    "source_order": "3zu7ky6l",
+    "decision_reconciled": "vqahbggy",
+    "treated_as_untrusted_data": true,
+    "all_exact_byte_match": true,
+    "any_installationId": false,
+    "any_serverName": false,
+    "files": [
+      {
+        "path": "report.md",
+        "committed_path": "docs/research/t683-artifacts/t708-packet/report.md",
+        "vm_path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/t708_packet/report.md",
+        "bytes": 25387,
+        "original_source_sha256": "5319da94de81bf7016f8910455499d6e21decf2e37f9a849933c433764e31af2",
+        "written_artifact_sha256": "5319da94de81bf7016f8910455499d6e21decf2e37f9a849933c433764e31af2",
+        "exact_byte_match": true,
+        "contains_installationId": false,
+        "contains_serverName": false
+      },
+      {
+        "path": "p0_p7_results.json",
+        "committed_path": "docs/research/t683-artifacts/t708-packet/p0_p7_results.json",
+        "vm_path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/t708_packet/p0_p7_results.json",
+        "bytes": 89176,
+        "original_source_sha256": "1819f6ed8ad7ffff675d52e6d189625972a83fa28cb17e1239a313ac329ff40f",
+        "written_artifact_sha256": "1819f6ed8ad7ffff675d52e6d189625972a83fa28cb17e1239a313ac329ff40f",
+        "exact_byte_match": true,
+        "contains_installationId": false,
+        "contains_serverName": false
+      },
+      {
+        "path": "redaction_metadata.json",
+        "committed_path": "docs/research/t683-artifacts/t708-packet/redaction_metadata.json",
+        "vm_path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/t708_packet/redaction_metadata.json",
+        "bytes": 2787,
+        "original_source_sha256": "4711c0c87bdc7ea89463f492606a75d1806c5b6848517c9a4316f1b710d0223d",
+        "written_artifact_sha256": "4711c0c87bdc7ea89463f492606a75d1806c5b6848517c9a4316f1b710d0223d",
+        "exact_byte_match": true,
+        "contains_installationId": false,
+        "contains_serverName": false
+      },
+      {
+        "path": "review-checks.json",
+        "committed_path": "docs/research/t683-artifacts/t708-packet/review-checks.json",
+        "vm_path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/t708_packet/review-checks.json",
+        "bytes": 353,
+        "original_source_sha256": "5330720eb93e36a368309eb857eee589c41e35c79b5ba5bb0dd9ae2376ea32ac",
+        "written_artifact_sha256": "5330720eb93e36a368309eb857eee589c41e35c79b5ba5bb0dd9ae2376ea32ac",
+        "exact_byte_match": true,
+        "contains_installationId": false,
+        "contains_serverName": false
+      },
+      {
+        "path": "verification.json",
+        "committed_path": "docs/research/t683-artifacts/t708-packet/verification.json",
+        "vm_path": "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/ac363969-35ed-4f8b-923f-b8a218f4afb6/t683_live_audit/t708_packet/verification.json",
+        "bytes": 1488,
+        "original_source_sha256": "53c6c3147273ca199d6bc28b177bfa398bef9729cbd506e4725490cf63ba4fa7",
+        "written_artifact_sha256": "53c6c3147273ca199d6bc28b177bfa398bef9729cbd506e4725490cf63ba4fa7",
+        "exact_byte_match": true,
+        "contains_installationId": false,
+        "contains_serverName": false
+      }
+    ],
+    "raw_transcripts_pending_from_t708": {
+      "delivered_to_vm": false,
+      "independently_re_reviewed": false,
+      "pre_gpkzmxil_ndjson_files": [
+        {
+          "file": "agy-acp.jsonl",
+          "event_count": 119,
+          "normalized_chunk_count": 0,
+          "before_sha256": "7c48e3ce63fe2b3ddbdc1a4d84a3c8b8f4e6dbc7f6b11794cf49a44dd737422e",
+          "metadata_sha256": "15103dae2bd7fb46660c85c58d1e953dbe5ff1a3794ad9d97bef0a205146c779"
+        },
+        {
+          "file": "agy-force-permission.jsonl",
+          "event_count": 21,
+          "normalized_chunk_count": 0,
+          "before_sha256": "826aac822a40fb61bb2594ea8c9cf5c8724a862f270b1036b49609718e2b1e1c",
+          "metadata_sha256": "86177fd18d47185a5354f95db3bb8b206d479860fbc850d6d9f5e8994b153a71"
+        },
+        {
+          "file": "agy-hook.jsonl",
+          "event_count": 23,
+          "normalized_chunk_count": 2,
+          "before_sha256": "ebe7c71e8f4f91a1844d3dbf66baaba2a57fdadad2d20fa4eaee65358cdd6c46",
+          "metadata_sha256": "36dead193a41a034847644b348711dae6104405abf704740390887eaae9172be"
+        },
+        {
+          "file": "agy-permission.jsonl",
+          "event_count": 21,
+          "normalized_chunk_count": 0,
+          "before_sha256": "ac28d164223a28d7e914ca61ad11f28b45fd51401f6e62209541bedd2ac25ff0",
+          "metadata_sha256": "6289dc9cbcef8a79fe50b4423c9f92f3c64872db275c8ff7806865d3ad3348e8"
+        },
+        {
+          "file": "codex-app-server.jsonl",
+          "event_count": 177,
+          "normalized_chunk_count": 0,
+          "before_sha256": "91fc07ecdd3f081762e0c665431eb5c34b8f9f1cdcbf81f06ee00f27b35736bc",
+          "metadata_sha256": "95619129f683a2a7461a56bf3494f918dc85545f4298ae52ce7a0d18d7b7cef2"
+        },
+        {
+          "file": "codex-supplement.jsonl",
+          "event_count": 145,
+          "normalized_chunk_count": 0,
+          "before_sha256": "0b14e7e3817f2d72a5b82338e835c8276d2fb5d40afe7c7a10a540e087cdb421",
+          "metadata_sha256": "aa062e2095d350b594fc9119520c9accb2f1dd63ea1dcffa8641af88c6e503e5"
+        },
+        {
+          "file": "attempt-1/agy-acp.jsonl",
+          "event_count": 6,
+          "normalized_chunk_count": 0,
+          "before_sha256": "f3f9dcce7f54717abeabceec88fc916fc7a7191ce32b1c615e689b344400c697",
+          "metadata_sha256": "316497685224fadcf0ef3ec1ece2945fc49304699a0600b080a6ae599de68727"
+        },
+        {
+          "file": "attempt-1/agy-hook.jsonl",
+          "event_count": 6,
+          "normalized_chunk_count": 0,
+          "before_sha256": "7203402c174dc5c6e16471f4c09f104f68d288e4c7cd3c863a6353bd480cb21a",
+          "metadata_sha256": "cd9c6e970df25eb439f8c870954851304a0810e07de1888fda8ea90cccc8b6e5"
+        },
+        {
+          "file": "attempt-1/codex-app-server.jsonl",
+          "event_count": 34,
+          "normalized_chunk_count": 0,
+          "before_sha256": "5e46eabd9544fc931cf7f84bab5c277689a22b0ef799ede04b8e04ada1b6cf82",
+          "metadata_sha256": "6b2bdb8b849053ed7f7b5537bf79b69d8ff5e6f25b2c5d114d70f5014fd1d160"
+        },
+        {
+          "file": "p7-supported-route/codex-resolved-native.jsonl",
+          "event_count": 104,
+          "normalized_chunk_count": 0,
+          "before_sha256": "63797974d77edef2f969829034059c6d6a012c2bfd2e88791db1cad8e0d60509",
+          "metadata_sha256": "c8d19df9fb14886d72343792fe1559ecda4445ee6942762706f9986fca707ea0"
+        }
+      ],
+      "pre_gpkzmxil_supporting_files": [
+        "wire-index.json",
+        "interfaces.json",
+        "manifest.json",
+        "agy-hook-observed.json",
+        "p7-supported-route/p0_p7_results.json",
+        "codex-schema/"
+      ]
+    },
+    "t708_gpkzmxil_peer_update": {
+      "source_message": "ufk4ry4s",
+      "source_kind": "peer_thread_inline_report_only",
+      "files_delivered_to_vm": false,
+      "t708_status": "working",
+      "window_utc": [
+        "2026-12-16T01:56:05.159187Z",
+        "2026-12-16T01:56:44.403680Z"
+      ],
+      "verdicts": {
+        "P0": "proven",
+        "P1": "proven",
+        "P2": "blocked_quota",
+        "P3": "blocked_quota",
+        "P4": "blocked_quota",
+        "P5": "blocked_quota",
+        "P6": "proven",
+        "P7": "proven"
+      },
+      "pending_windows_files": [
+        "report.md#section-10",
+        "evidence/rerun-gpkzmxil/results.json",
+        "evidence/rerun-gpkzmxil/wire-index.json",
+        "evidence/rerun-gpkzmxil/transcript-metadata.json",
+        "evidence/rerun-gpkzmxil/prompt-provenance.json",
+        "evidence/rerun-gpkzmxil/output-recovery.json",
+        "evidence/rerun-gpkzmxil/primary/*.jsonl",
+        "evidence/rerun-gpkzmxil/force-permission/*.jsonl",
+        "evidence/rerun-gpkzmxil/readonly/*.jsonl",
+        "evidence/rerun-gpkzmxil/source-used/*"
+      ],
+      "bounded_post_quota_p2_p5_replay_pending": true
+    },
+    "unresolved_historical_cloudsteps_audit": {
+      "run_id": "T683-22eb78c5d1",
+      "status": "unresolved",
+      "cleared": false,
+      "retroactively_approved": false
+    }
   }
 }

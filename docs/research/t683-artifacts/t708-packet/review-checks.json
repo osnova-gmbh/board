@@ -1,0 +1,10 @@
+{
+  "split_boundaries_checked": 38,
+  "repeated_and_empty_chunks": "passed",
+  "metadata_preserved": true,
+  "redaction_idempotent": true,
+  "redirected_temp_negative_exit": 1,
+  "redirected_temp_positive_exit": 0,
+  "temporary_fixture_removed": true,
+  "scope": "Sanitizer and artifact-validator behavior only; no model exchanges were rerun"
+}

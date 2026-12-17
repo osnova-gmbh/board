@@ -1,0 +1,62 @@
+{
+  "agy-acp.jsonl": {
+    "before_sha256": "7c48e3ce63fe2b3ddbdc1a4d84a3c8b8f4e6dbc7f6b11794cf49a44dd737422e",
+    "metadata_sha256": "15103dae2bd7fb46660c85c58d1e953dbe5ff1a3794ad9d97bef0a205146c779",
+    "event_count": 119,
+    "normalized_chunk_count": 0
+  },
+  "agy-force-permission.jsonl": {
+    "before_sha256": "826aac822a40fb61bb2594ea8c9cf5c8724a862f270b1036b49609718e2b1e1c",
+    "metadata_sha256": "86177fd18d47185a5354f95db3bb8b206d479860fbc850d6d9f5e8994b153a71",
+    "event_count": 21,
+    "normalized_chunk_count": 0
+  },
+  "agy-hook.jsonl": {
+    "before_sha256": "ebe7c71e8f4f91a1844d3dbf66baaba2a57fdadad2d20fa4eaee65358cdd6c46",
+    "metadata_sha256": "36dead193a41a034847644b348711dae6104405abf704740390887eaae9172be",
+    "event_count": 23,
+    "normalized_chunk_count": 2
+  },
+  "agy-permission.jsonl": {
+    "before_sha256": "ac28d164223a28d7e914ca61ad11f28b45fd51401f6e62209541bedd2ac25ff0",
+    "metadata_sha256": "6289dc9cbcef8a79fe50b4423c9f92f3c64872db275c8ff7806865d3ad3348e8",
+    "event_count": 21,
+    "normalized_chunk_count": 0
+  },
+  "codex-app-server.jsonl": {
+    "before_sha256": "91fc07ecdd3f081762e0c665431eb5c34b8f9f1cdcbf81f06ee00f27b35736bc",
+    "metadata_sha256": "95619129f683a2a7461a56bf3494f918dc85545f4298ae52ce7a0d18d7b7cef2",
+    "event_count": 177,
+    "normalized_chunk_count": 0
+  },
+  "codex-supplement.jsonl": {
+    "before_sha256": "0b14e7e3817f2d72a5b82338e835c8276d2fb5d40afe7c7a10a540e087cdb421",
+    "metadata_sha256": "aa062e2095d350b594fc9119520c9accb2f1dd63ea1dcffa8641af88c6e503e5",
+    "event_count": 145,
+    "normalized_chunk_count": 0
+  },
+  "attempt-1/agy-acp.jsonl": {
+    "before_sha256": "f3f9dcce7f54717abeabceec88fc916fc7a7191ce32b1c615e689b344400c697",
+    "metadata_sha256": "316497685224fadcf0ef3ec1ece2945fc49304699a0600b080a6ae599de68727",
+    "event_count": 6,
+    "normalized_chunk_count": 0
+  },
+  "attempt-1/agy-hook.jsonl": {
+    "before_sha256": "7203402c174dc5c6e16471f4c09f104f68d288e4c7cd3c863a6353bd480cb21a",
+    "metadata_sha256": "cd9c6e970df25eb439f8c870954851304a0810e07de1888fda8ea90cccc8b6e5",
+    "event_count": 6,
+    "normalized_chunk_count": 0
+  },
+  "attempt-1/codex-app-server.jsonl": {
+    "before_sha256": "5e46eabd9544fc931cf7f84bab5c277689a22b0ef799ede04b8e04ada1b6cf82",
+    "metadata_sha256": "6b2bdb8b849053ed7f7b5537bf79b69d8ff5e6f25b2c5d114d70f5014fd1d160",
+    "event_count": 34,
+    "normalized_chunk_count": 0
+  },
+  "p7-supported-route/codex-resolved-native.jsonl": {
+    "before_sha256": "63797974d77edef2f969829034059c6d6a012c2bfd2e88791db1cad8e0d60509",
+    "metadata_sha256": "c8d19df9fb14886d72343792fe1559ecda4445ee6942762706f9986fca707ea0",
+    "event_count": 104,
+    "normalized_chunk_count": 0
+  }
+}
