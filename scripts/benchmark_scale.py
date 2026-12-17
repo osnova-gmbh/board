@@ -493,8 +493,14 @@ def audit_zero_cost(data_dir: Path) -> dict[str, Any]:
     """Verify zero USD cost and zero paid LLM calls in decisions & usage logs."""
     decisions_count = 0
     decision_kinds: dict[str, int] = {}
+    dec_files: list[Path] = []
+    main_dec = data_dir / "decisions.jsonl"
+    if main_dec.is_file():
+        dec_files.append(main_dec)
     dec_dir = data_dir / "decisions"
-    for f in (dec_dir.glob("*.jsonl") if dec_dir.is_dir() else []):
+    if dec_dir.is_dir():
+        dec_files.extend(sorted(dec_dir.glob("*.jsonl")))
+    for f in dec_files:
         for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
             line = line.strip()
             if not line:
@@ -666,11 +672,14 @@ def run_scale_tier(
                 time.sleep(0.25)
             wave_s = round(time.perf_counter() - t_wave, 3)
 
-            # Probe HTTP endpoints at steady state
+            # Probe HTTP endpoints and steady-state SSE initial snapshot at full tier scale
             all_sample_tids = list(created_tids)
             if seeded > 0:
                 all_sample_tids += [f"S{i + 1:04d}" for i in range(min(seeded, 50))]
             http_metrics = probe_http_endpoints(board, all_sample_tids, iterations=http_iterations)
+            steady_sse = SSECollector(board.port, board.cookie)
+            steady_sse.start()
+            steady_sse_stats = steady_sse.stop()
 
             # Final state snapshot counts
             _, final_state, _, _ = board.get_json("/api/state?lazy=1", timeout=45.0)
@@ -683,6 +692,7 @@ def run_scale_tier(
         # Measure SQLite WAL metrics directly against the persisted board.db
         sqlite_metrics = measure_sqlite(data_dir / "board.db", all_sample_tids)
         cost_audit = audit_zero_cost(data_dir)
+        all_deltas = [v for c in collectors for v in c.delta_kb]
         return {
             "tier_threads": total_threads,
             "seeded_threads": seeded,
@@ -698,12 +708,12 @@ def run_scale_tier(
             "http": http_metrics,
             "sse": {
                 "clients": sse_clients,
-                "initial_snapshot_kb_mean": round(sum(s["initial_snapshot_kb"] for s in sse_stats) / max(1, len(sse_stats)), 3),
+                "initial_snapshot_kb_mean": steady_sse_stats["initial_snapshot_kb"],
                 "total_frames": sum(s["frames"] for s in sse_stats),
-                "delta_kb_p50": percentile([s["delta_kb"]["p50"] for s in sse_stats if s["delta_kb"]["count"]], 0.50),
-                "delta_kb_p95": percentile([s["delta_kb"]["p95"] for s in sse_stats if s["delta_kb"]["count"]], 0.95),
-                "delta_kb_max": round(max((s["delta_kb"]["max"] for s in sse_stats), default=0.0), 3),
-                "errors": sum(s["errors"] for s in sse_stats),
+                "delta_kb_p50": percentile(all_deltas, 0.50),
+                "delta_kb_p95": percentile(all_deltas, 0.95),
+                "delta_kb_max": round(max(all_deltas, default=0.0), 3),
+                "errors": sum(s["errors"] for s in sse_stats) + steady_sse_stats["errors"],
             },
             "sqlite": sqlite_metrics,
             "process": proc_stats,
@@ -886,7 +896,7 @@ def run_chaos_suite() -> dict[str, Any]:
                 "goal": "Survive abrupt server SIGKILL mid-run",
                 "cwd": str(work_dir),
                 "engine": "fixture-agent",
-                "model": "fixture-small/chaos:slow_chunks:120",
+                "model": "fixture-medium/chaos:slow_chunks:120",
                 "where": "local",
                 "first_message": "Run across SIGKILL restart.",
             })
