@@ -137,3 +137,42 @@ identity and correlation fields portable and extend event JSON for new
 engine measurements. Promote fields to typed columns when a query or
 constraint needs them. PostgreSQL support here is a store contract, with
 no PostgreSQL server or adapter required for local Board.
+
+## Phase 3 multi-VPS federation (opt-in)
+
+Federation is **disabled by default** (`federation.enabled = false`): standalone local
+single-board operation opens no extra listener, starts no federation worker threads, writes
+no federation records, and requires zero external services. Master and VPS nodes share the
+exact same twelve-table `board.db` schema (version 2).
+
+When enabled, four flat modules implement hub-and-spoke multi-VPS federation while keeping all
+SQLite SQL encapsulated inside `board/db.py`:
+
+- **Ed25519 signing and public-key trust (`board/federation_crypto.py`):** RFC 8032 Ed25519
+  signatures (`X-Board-Federation` `v3` header and carrier-agnostic signed command envelopes)
+  bind key ID, target board ID, timestamp skew, single-use nonce, HTTP method, path and body
+  SHA-256. Target VPS boards store only public keys in `principals`. Uses `cryptography` when
+  installed with a verified pure-Python RFC 8032 fallback.
+- **Pluggable carriers (`board/federation_transport.py`):** One `RemoteTransport` interface
+  supports both `DirectHttpsTransport` (Ed25519-signed `/remote/v1/*` over Tailscale/WireGuard)
+  and `CogitGatewayTransport` (`cogit.core` Go Messaging Gateway `/v1/messages` adapter carrying
+  end-to-end Ed25519-signed Board envelopes so boards and Cogit SDK resident agents reuse one
+  messaging gateway without granting the gateway signing authority).
+- **Durable outbox worker (`board/federation.py`):** Master persists outbound commands in
+  `outbox` with per-target monotonic FIFO ordering (`obx-<seq>-<hex>`), exponential backoff,
+  optimistic `expected_rev` CAS (`409 revision_conflict`), `expires_at` expiration (`410`),
+  idempotent receipt replay across retries and commit-before-ack crashes, and per-target
+  parallel delivery so one disconnected VPS never stalls healthy peers.
+- **Coalesced `changes` feed and `remote_threads` mirror (`board/federation.py`,
+  `board/federation_http.py`):** VPS nodes emit compact per-thread roll-ups (`status`, `title`,
+  `needs`, `waiting_cards`, `spend_usd`, `rev`, monotonic `seq`) into `changes`, coalescing
+  repeated updates per thread without streaming raw agent stdout. Master mirrors 5+ VPS boards
+  into `remote_threads` via `GET /remote/v1/changes?after=<seq>` (persisting per-peer cursors
+  in `@fed:cursor:<board_id>`) and fetches full message history on demand only when a remote
+  thread is opened (`GET /remote/v1/threads/<id>/messages`).
+- **Opt-in 1-minute fleet quota digests (`QuotaDigestManager`):** When `quota_digest.enabled`
+  is true, nodes publish 1-minute spend/capacity/throttle digests (`green`/`yellow`/`red`) as
+  coalesced `fleet.quota` events in `changes` and on `GET /remote/v1/quota`. Master uses those
+  digests to throttle overloaded/red/over-budget/unreachable peers and rebalance dispatches
+  toward healthy green VPS boards.
+
