@@ -254,7 +254,7 @@ def due(now_s: float | None = None) -> list[dict[str, Any]]:
     if not enabled() or not main_busy() or running():
         return []
     o = store.state["threads"].get("ORCH") or {}
-    if o.get("hold") or not can_intake(o):
+    if o.get("hold") or o.get("stopping") or not can_intake(o):
         return []
     pend = [m for m in store.state["messages"] if eligible(m)]
     if not pend or max(store.ts(m.get("at")) for m in pend) > now_s - SETTLE:
@@ -340,7 +340,13 @@ def ended_by_stop(rid: str, msgs: list[dict[str, Any]]) -> None:
         for p in store.state["permissions"]:
             if p.get("thread") == "ORCH" and str(p.get("run") or "") == rid and p.get("state") in ("waiting", "deciding"):
                 p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
+        o = store.state["threads"].get("ORCH") or {}
+        o.pop("stopping", None)
+        idle = not main_busy() and not runs.stop_held(o)
+        nxt = next((m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"), None)
     store.save_and_push()
+    if idle and nxt:
+        runs.start_run("ORCH", nxt)
 
 
 def give_back(msgs: list[dict[str, Any]], why: str) -> None:
