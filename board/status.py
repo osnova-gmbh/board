@@ -192,6 +192,131 @@ def without_close(opts: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [o for o in opts if not (isinstance(o, dict) and close_label(o))]
 
 
+_STALE_COMPLETE_LABELS = frozenset({
+    "continue",
+    "retry",
+    "continue with left",
+    "continue here",
+    "where are you?",
+    "where did you stop?",
+    "finish what's left",
+})
+
+
+def strip_stale_complete_options(opts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Drop stale continue/retry/recovery/close buttons when a thread is ready to accept as complete."""
+    cleaned: list[dict[str, Any]] = []
+    for o in opts or []:
+        if not isinstance(o, dict):
+            continue
+        label = " ".join(str(o.get("label") or "").split()).strip().lower()
+        if not label or label in _STALE_COMPLETE_LABELS or close_label(o):
+            continue
+        cleaned.append(dict(o, rec=False))
+    return cleaned
+
+
+_PR_REPO_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
+_PR_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.I)
+
+
+def bind_pr(
+    t: Thread | dict[str, Any] | None,
+    repo: str,
+    pr: int,
+    *,
+    branch: str = "",
+    head: str = "",
+    state: str = "",
+    merge_commit: str = "",
+    merged_at: str = "",
+    url: str = "",
+    verified: bool = False,
+) -> dict[str, Any] | None:
+    """Bind or update canonical PR metadata on t['pr'] without downgrading verified or MERGED state.
+
+    Unverified text-extracted PR references keep verified=False and never populate branch/headRefName
+    so continuity._pr_branch() stays fail-closed for branch ownership. Call under store.lock.
+    """
+    if not isinstance(t, dict):
+        return None
+    repo_norm = str(repo or "").strip().lower()
+    if not _PR_REPO_RE.fullmatch(repo_norm):
+        return None
+    try:
+        pr_num = int(pr)
+    except (TypeError, ValueError):
+        return None
+    if pr_num <= 0:
+        return None
+
+    ref = f"{repo_norm}#{pr_num}"
+    state_norm = str(state or "").strip().upper()
+    if state_norm not in ("OPEN", "MERGED", "CLOSED"):
+        state_norm = ""
+    head_norm = str(head or "").strip().lower()
+    if head_norm and not _PR_SHA_RE.fullmatch(head_norm):
+        head_norm = ""
+    mc_norm = str(merge_commit or "").strip().lower()
+    if mc_norm and not _PR_SHA_RE.fullmatch(mc_norm):
+        mc_norm = ""
+    branch_norm = str(branch or "").strip().removeprefix("refs/heads/")
+    url_norm = str(url or "").strip() or f"https://github.com/{repo_norm}/pull/{pr_num}"
+    now_iso = store.now()
+
+    existing = t.get("pr") if isinstance(t.get("pr"), dict) else None
+    same = bool(
+        existing
+        and str(existing.get("repo") or "").strip().lower() == repo_norm
+        and int(existing.get("number") or existing.get("pr") or 0) == pr_num
+    )
+    if existing and not same:
+        # Never overwrite a verified or merged PR binding with an unverified text mention.
+        if not verified and (existing.get("verified") is True or str(existing.get("state") or "").upper() == "MERGED"):
+            return existing
+        base: dict[str, Any] = {}
+    else:
+        base = dict(existing) if existing else {}
+
+    is_verified = bool(verified or (same and base.get("verified") is True))
+    prev_state = str(base.get("state") or "").strip().upper() if same else ""
+    if prev_state == "MERGED" and state_norm != "MERGED":
+        effective_state = "MERGED"
+    else:
+        effective_state = state_norm or prev_state
+
+    rec: dict[str, Any] = {
+        "repo": repo_norm,
+        "number": pr_num,
+        "pr": pr_num,
+        "ref": ref,
+        "url": url_norm if (url or not base.get("url")) else str(base["url"]),
+        "verified": is_verified,
+        "updatedAt": now_iso,
+    }
+    if effective_state:
+        rec["state"] = effective_state
+    eff_head = head_norm or (str(base.get("head") or "") if same else "")
+    if eff_head:
+        rec["head"] = eff_head
+    if is_verified:
+        eff_branch = branch_norm or (str(base.get("headRefName") or base.get("branch") or "") if same else "")
+        if eff_branch:
+            rec["branch"] = eff_branch
+            rec["headRefName"] = eff_branch
+    eff_mc = mc_norm or (str(base.get("mergeCommit") or "") if same else "")
+    if eff_mc:
+        rec["mergeCommit"] = eff_mc
+    eff_merged_at = str(merged_at or "").strip() or (str(base.get("mergedAt") or "") if same else "")
+    if eff_merged_at:
+        rec["mergedAt"] = eff_merged_at
+    elif effective_state == "MERGED":
+        rec["mergedAt"] = now_iso
+
+    t["pr"] = rec
+    return rec
+
+
 def parked_to_needs() -> list[str]:
     """At startup: threads parked before there was no "waiting" state show what is open in "needs you" now. A thread
     waiting for the usage limit to reset, or one whose open item the orchestrator has, is left alone. Under the lock."""

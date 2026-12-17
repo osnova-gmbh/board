@@ -122,12 +122,16 @@ def _default_base(cwd: str) -> str:
 # ---- 1. Active-repo open/conflicted PR recovery ----------------------------------------------------------------------
 
 
+_pr_probe_at: dict[str, float] = {}
+
+
 def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> dict[str, Any]:
-    """Bounded invariant checker for active-repo open/conflicted/ejected PR recovery.
+    """Bounded invariant checker for active-repo open/conflicted/ejected/green/merged PR recovery.
 
     Reuses pr_recovery, pr_sweep, trunk_webhooks, and rounds.prs_of without full-repo scans.
     Never holds store.lock across git, SQLite, or GitHub CLI I/O.
     """
+    from . import ghcalls, startwhen, waits
     now = CLOCK() if now_s is None else now_s
     budget = max(1, int(limit))
     report: dict[str, Any] = {
@@ -136,6 +140,8 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
         "reconciled": 0,
         "pruned": 0,
         "trunkReconciled": 0,
+        "prReconciled": 0,
+        "prQueued": 0,
         "skipped": "",
     }
     if not pr_sweep.enabled():
@@ -144,7 +150,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
 
     # Snapshot active work threads under store.lock; perform all repo/git/SQLite work outside it.
     with store.lock:
-        active_threads: list[tuple[str, str, dict[str, Any] | None, list[str]]] = []
+        active_threads: list[tuple[str, str, dict[str, Any] | None, dict[str, Any] | None, list[str], bool]] = []
         for tid, t in store.state["threads"].items():
             if (
                 tid == "ORCH"
@@ -160,24 +166,24 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             if not cwd:
                 continue
             tq = dict(t["trunkQueue"]) if isinstance(t.get("trunkQueue"), dict) else None
+            bound_pr = dict(t["pr"]) if isinstance(t.get("pr"), dict) else None
             refs = rounds.prs_of(tid, t)
-            if tq or refs:
-                active_threads.append((tid, cwd, tq, refs))
+            if tq or bound_pr or refs:
+                active_threads.append((tid, cwd, tq, bound_pr, refs, bool(t.get("complete"))))
         tw_raw = store.state.get("trunkWebhooks")
         trunk_box = dict(tw_raw.get("tracked") or {}) if isinstance(tw_raw, dict) and isinstance(tw_raw.get("tracked"), dict) else {}
 
     origins: dict[str, str] = {}
     bases: dict[str, str] = {}
     seeded_keys: list[str] = []
-    for tid, cwd, tq, refs in active_threads[:budget]:
+    probe_candidates: list[tuple[str, str, str, int, bool, str]] = []
+    for tid, cwd, tq, bound_pr, refs, is_complete in active_threads[:budget]:
         if cwd not in origins:
             origins[cwd] = policy.repo_identity(cwd)
         repo = origins[cwd]
         if not repo or pr_sweep.excluded(repo):
             continue
         owned = [b for b in sorted(ownbranches.of(tid)) if b and not cloudmerge.PROTECTED.match(b)]
-        if not owned:
-            continue
         if cwd not in bases:
             bases[cwd] = _default_base(cwd)
         base = bases[cwd]
@@ -196,6 +202,22 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                 pr_recovery.track(repo, tq_pr, tid, tq_branch, base)
                 seeded_keys.append(f"{repo}#{tq_pr}")
 
+        if bound_pr and str(bound_pr.get("state") or "").upper() != "MERGED":
+            bp_repo = str(bound_pr.get("repo") or "").strip().lower()
+            bp_num = bound_pr.get("number") or bound_pr.get("pr")
+            bp_branch = str(bound_pr.get("headRefName") or bound_pr.get("branch") or "").strip()
+            if bp_repo == repo and isinstance(bp_num, int) and bp_num > 0:
+                if bp_branch and bp_branch in owned and not ownbranches.claimed_elsewhere(tid, bp_branch):
+                    if f"{repo}#{bp_num}" not in seeded_keys:
+                        pr_recovery.track(repo, bp_num, tid, bp_branch, base)
+                        seeded_keys.append(f"{repo}#{bp_num}")
+                elif len(owned) == 1 and not ownbranches.claimed_elsewhere(tid, owned[0]):
+                    if f"{repo}#{bp_num}" not in seeded_keys:
+                        pr_recovery.track(repo, bp_num, tid, owned[0], base)
+                        seeded_keys.append(f"{repo}#{bp_num}")
+                if not is_complete:
+                    probe_candidates.append((tid, cwd, repo, bp_num, bool(bound_pr.get("verified")), base))
+
         if len(owned) == 1 and not ownbranches.claimed_elsewhere(tid, owned[0]):
             branch = owned[0]
             for ref in refs:
@@ -206,31 +228,52 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
                         pr_recovery.track(repo, pr_num, tid, branch, base)
                         seeded_keys.append(f"{repo}#{pr_num}")
 
+        if not is_complete and refs:
+            for ref in reversed(refs):
+                ref_repo, _, num_s = ref.rpartition("#")
+                if ref_repo.lower() == repo and num_s.isdigit():
+                    pr_num = int(num_s)
+                    if pr_num > 0:
+                        probe_candidates.append((tid, cwd, repo, pr_num, False, base))
+                        break
+
     report["seeded"] = len(seeded_keys)
 
     # Reconcile bounded due rows from pr-recovery.sqlite3 without racing pr_recovery.worker().
     pruned_keys: list[str] = []
     dispatched_prs: list[str] = []
+    checked_keys: set[str] = set()
     if pr_recovery._lock.acquire(blocking=False):
         try:
             due_rows = SqliteBoardStore.claim_prs(config.DATA, now, min(budget, pr_recovery.BATCH))
             for row in due_rows:
                 report["checked"] += 1
+                row_key = f"{str(row.get('repo') or '').lower()}#{row.get('pr')}"
                 tid = str(row.get("tid") or "")
                 with store.lock:
                     exists = tid in store.state["threads"]
                     before_msgs = len(store.state["messages"])
+                    before_complete = bool((store.state["threads"].get(tid) or {}).get("complete"))
                 if not exists:
                     SqliteBoardStore.finish_pr(config.DATA, str(row["repo"]), int(row["pr"]))
                     pruned_keys.append(f"{row['repo']}#{row['pr']}")
+                    checked_keys.add(row_key)
                     continue
                 try:
                     pr_recovery.reconcile(row, now)
                     with store.lock:
                         after_msgs = len(store.state["messages"])
-                    if after_msgs > before_msgs:
+                        t_after = store.state["threads"].get(tid) or {}
+                        after_complete = bool(t_after.get("complete") or t_after.get("status") == "done")
+                        raw_bound = t_after.get("pr")
+                        bound_after: dict[str, Any] = raw_bound if isinstance(raw_bound, dict) else {}
+                        pr_done = str(bound_after.get("state") or "").upper() in ("MERGED", "CLOSED")
+                    if after_msgs > before_msgs or (after_complete and not before_complete):
                         report["reconciled"] += 1
                         dispatched_prs.append(f"{row['repo']}#{row['pr']}")
+                        checked_keys.add(row_key)
+                    elif pr_done:
+                        checked_keys.add(row_key)
                 except Exception as exc:
                     store.log_decision({
                         "thread": tid or "BOARD",
@@ -261,13 +304,115 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
         if stale_targets and trunk_webhooks._reconcile_busy.acquire(blocking=False):
             try:
                 for item in stale_targets:
+                    key = f"{str(item.get('repo') or '').lower()}#{item.get('pr')}"
+                    checked_keys.add(key)
                     res = trunk_webhooks.reconcile_pr(str(item["repo"]), int(item["pr"]), apply=True, now_s=now)
                     if res.get("ok"):
                         report["trunkReconciled"] += 1
             finally:
                 trunk_webhooks._reconcile_busy.release()
 
-    if report["reconciled"] or report["pruned"] or report["trunkReconciled"]:
+    # Reconcile bound/referenced PRs on idle incomplete threads (merged -> complete/Accept, green+unqueued -> queue).
+    probe_cadence = max(60.0, min(600.0, 60.0 * pr_sweep.threshold("pr_unqueued_minutes", 10)))
+    seen_probe: set[str] = set()
+    probed = 0
+    for tid, cwd, repo, pr_num, was_verified, base in probe_candidates:
+        if probed >= budget:
+            break
+        key = f"{repo}#{pr_num}"
+        if key in checked_keys or key in seen_probe:
+            continue
+        seen_probe.add(key)
+        last_probe = _pr_probe_at.get(key, 0.0)
+        if last_probe and 0.0 <= (now - last_probe) < probe_cadence:
+            continue
+        if ghcalls.low("core") or ghcalls.low("graphql"):
+            break
+        _pr_probe_at[key] = now
+        probed += 1
+        info = ghcalls.json_call(
+            "watchdog",
+            [
+                "pr", "view", str(pr_num), "-R", repo, "--json",
+                "number,state,headRefName,headRefOid,baseRefName,isCrossRepository,isDraft,"
+                "mergeable,mergeStateStatus,reviewDecision,autoMergeRequest,updatedAt,createdAt,"
+                "mergedAt,mergeCommit,url,comments,statusCheckRollup",
+            ],
+            timeout=12,
+        )
+        if not isinstance(info, dict):
+            continue
+        pr_state = str(info.get("state") or "").upper()
+        head = str(info.get("headRefOid") or "").strip().lower()
+        branch = str(info.get("headRefName") or "").strip()
+        mc = info.get("mergeCommit")
+        merge_commit = str(mc.get("oid") or "").strip().lower() if isinstance(mc, dict) else ""
+        merged_at = str(info.get("mergedAt") or "").strip()
+        pr_url = str(info.get("url") or "").strip()
+        is_verified = bool(
+            was_verified
+            or (branch and info.get("isCrossRepository") is False and branch in ownbranches.of(tid)
+                and not ownbranches.claimed_elsewhere(tid, branch))
+        )
+        if pr_state == "MERGED":
+            SqliteBoardStore.finish_pr(config.DATA, repo, pr_num)
+            now_iso = store.now()
+            with store.lock:
+                live = store.state["threads"].get(tid)
+                if isinstance(live, dict):
+                    status.bind_pr(
+                        live, repo, pr_num,
+                        branch=branch if is_verified else "", head=head, state="MERGED",
+                        merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=is_verified,
+                    )
+                    tq = live.get("trunkQueue")
+                    if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo and int(tq.get("pr") or 0) == pr_num:
+                        tq.update(state="merged", mergedAt=merged_at or now_iso, updatedAt=now_iso)
+                        if merge_commit:
+                            tq["mergeCommit"] = merge_commit
+                    park = live.get("parked")
+                    if isinstance(park, dict) and park.get("why") == trunk_webhooks.TRUNK_PARK_WHY:
+                        live.pop("parked", None)
+                    live["updated"] = now_iso
+            store.save_and_push()
+            startwhen.apply_pr_state(key, "MERGED", checks="green", now_s=now)
+            startwhen.due(now)
+            waits.due(now)
+            res_c = decisions.mark_complete_if_ready(
+                tid,
+                reason=f"PR {key} merged",
+                source="watchdog",
+                pr_merged=True,
+                pr_ref=key,
+                pr_verified=is_verified,
+            )
+            if res_c.get("changed"):
+                report["prReconciled"] += 1
+            continue
+        if pr_state != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft"):
+            continue
+        with store.lock:
+            live = store.state["threads"].get(tid)
+            if isinstance(live, dict):
+                status.bind_pr(
+                    live, repo, pr_num,
+                    branch=branch if is_verified else "", head=head, state="OPEN",
+                    url=pr_url, verified=is_verified,
+                )
+        reason, _age = pr_sweep.classify(info, now, trunk_box.get(key, {}))
+        if reason == "green and unqueued" and pr_sweep.own(repo):
+            with store.lock:
+                can_queue = pr_sweep.idle(tid, allow_parked=True, pr_key=key)
+            if can_queue and pr_sweep.queue(repo, cwd, info, tid):
+                report["prQueued"] += 1
+        elif reason in ("merge conflict", "Trunk ejection") and is_verified and branch:
+            pr_recovery.track(repo, pr_num, tid, branch, base)
+            if reason == "Trunk ejection":
+                pr_recovery.ejection(repo, pr_num, tid, head)
+            else:
+                SqliteBoardStore.signal_prs(config.DATA, repo, {pr_num}, 0.0)
+
+    if report["reconciled"] or report["pruned"] or report["trunkReconciled"] or report["prReconciled"] or report["prQueued"]:
         store.log_decision({
             "thread": "BOARD",
             "decision": "watchdog-pr-recovery",
@@ -278,6 +423,8 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             "dispatched": dispatched_prs[:16],
             "pruned": pruned_keys[:16],
             "trunkReconciled": report["trunkReconciled"],
+            "prReconciled": report["prReconciled"],
+            "prQueued": report["prQueued"],
         })
     return report
 
@@ -704,6 +851,7 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
         "exhaustedSurfaced": 0,
         "staleDecidingRecovered": 0,
         "idleWorkingSurfaced": 0,
+        "completeReconciled": 0,
     }
 
     # 1. Resurface expired snoozes first (before any later save_and_push clears them implicitly).
@@ -840,6 +988,8 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
                 continue
             if isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued":
                 continue
+            if t.get("complete"):
+                continue
 
             # Unrecoverable 3-retry park/outage resurfacing to Needs You.
             reason = _exhausted_park_reason(tid, t, msgs)
@@ -912,6 +1062,10 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
     # 4. Recover rows stuck saying "the orchestrator is deciding this…" (reuses decisions.stale_deciding).
     stale_dec = decisions.stale_deciding()
     report["staleDecidingRecovered"] = len(stale_dec)
+
+    # 5. Reconcile idle threads with complete=False despite merged PR or lastDecision.kind=='complete'.
+    reconciled_complete = decisions.reconcile_complete_threads(now_s=now, limit=budget)
+    report["completeReconciled"] = len(reconciled_complete)
 
     return report
 

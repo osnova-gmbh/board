@@ -292,6 +292,7 @@ def main() -> None:
                     and _t.get("kind") not in ("review", "probe"):   # back to needs you (reviews and probes close themselves)
                 _t["status"] = "need"
     summaries.recheck_complete_at_start()
+    decisions.reconcile_complete_threads()
     with store.lock:                             # there is no "waiting" state: a parked thread shows what is open
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",

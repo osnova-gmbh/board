@@ -935,9 +935,12 @@ class H(BaseHTTPRequestHandler):
                 cycle.close(tid, t, acceptance or "manual", bool(acceptance))
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
+                t["reopenedAt"] = store.now()
                 measurements.emit("created", thread=tid, episodeId=t["episodeId"])
             store.invalidate_decision(t)
             t["status"], t["complete"], t["updated"] = to, False, store.now()
+            if to == "done":
+                t.pop("reopenedAt", None)
             t.pop("snoozeUntil", None)
             t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
             if to == "done":
