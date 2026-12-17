@@ -1669,6 +1669,14 @@ def _read_run(
         if current:
             t["run"], t["updated"] = "idle", store.now()
             drop_place(tid)
+        if (current and not closed and not unresolved and msg.get("answer")
+                and msg.get("state") == "answered" and not msg.get("review")):
+            from . import rounds as _rounds
+            pr_refs = _rounds.prs_of(tid, t)
+            if pr_refs:
+                ref_repo, _, ref_num = pr_refs[-1].rpartition("#")
+                if ref_repo and ref_num.isdigit():
+                    status.bind_pr(t, ref_repo, int(ref_num), verified=False)
         if (current and not closed and not unresolved and t.get("cloud") and msg.get("answer")
                 and msg.get("state") == "answered" and not msg.get("review")):
             if not winverify.handle(tid, msg):
