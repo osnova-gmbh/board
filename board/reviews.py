@@ -76,6 +76,14 @@ def review_ready(e):
             and not continuity.model_unavailable(e) and not continuity.over_cap(e))
 
 
+def _strict_review_order() -> list[str]:
+    """The configured continuity.order.review when continuity is active (enabled, or not explicitly disabled)."""
+    cont = continuity.settings()
+    if cont.get("enabled") is False:
+        return []
+    return continuity.order("review")
+
+
 def review_candidates(
     reviewed: str = "",
     skip: Collection[str] = (),
@@ -86,15 +94,28 @@ def review_candidates(
     available_cloud: frozenset[str] | set[str] | None = None,
 ) -> list[str]:
     """Available subscriptions first, including the author before paid Pi as a last resort.
+    When continuity.order.review is active, restrict strictly to its configured engines so omitted
+    engines (such as Claude) are never injected silently.
     With cloud_only=True, restrict strictly to available subscription cloud providers (never local or paid Pi)."""
-    preferred = config.setting("vision_order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX]) if visual else continuity.order("review")
-    if not isinstance(preferred, list):
-        preferred = []
-    pool = (
-        [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY]
-        if cloud_only
-        else [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI]
-    )
+    strict_order = _strict_review_order()
+    if visual:
+        vo = config.setting("vision_order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX])
+        preferred = list(vo) if isinstance(vo, list) else []
+        if strict_order:
+            allowed = set(strict_order)
+            preferred = [e for e in preferred if e in allowed] or list(strict_order)
+    else:
+        preferred = list(strict_order) if strict_order else continuity.order("review")
+        if not isinstance(preferred, list):
+            preferred = []
+    if strict_order:
+        pool = list(preferred)
+    else:
+        pool = (
+            [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY]
+            if cloud_only
+            else [*preferred, engines.CLAUDE, engines.CODEX, engines.ANTIGRAVITY, engines.PI]
+        )
     order: list[str] = []
     for e in pool:
         if e in order or e in skip or continuity.over_cap(e, tid):
@@ -141,7 +162,20 @@ def reviewer_engine(t=None, visual=False):
         identity = str((t or {}).get("id") or (t or {}).get("goal") or "")
         index = sum(identity.encode("utf-8")) % len(independent)
         return independent[index]
-    return next(iter(ready), FIRST)
+    strict_order = _strict_review_order()
+    if strict_order:
+        fallback_order = strict_order
+        if visual:
+            vo = config.setting("vision_order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX])
+            if isinstance(vo, list):
+                filtered = [e for e in vo if e in strict_order]
+                if filtered:
+                    fallback_order = filtered
+        default_engine = fallback_order[0]
+    else:
+        own_eng = agents.own_engine("review")
+        default_engine = own_eng if own_eng in REVIEW_ENGINES else FIRST
+    return next(iter(ready), default_engine)
 
 
 MAX_BROKEN = 5          # broken-off reviews of one thread that stay out of the review count; after that they count

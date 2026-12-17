@@ -97,7 +97,7 @@ def reconcile(row, now):
     def eligible():
         current = store.state["threads"].get(tid) or {}
         return (current and current.get("cwd") == t.get("cwd") and current.get("status") != "done" and current.get("run") != "running" and tid not in store.procs
-                and not any(current.get(k) for k in ("waitingReview", "waitingProbe", "waitFor", "held", "slotWait", "parked"))
+                and not any(current.get(k) for k in ("waitingReview", "waitingProbe", "waitingWinVerify", "waitFor", "held", "slotWait", "parked"))
                 and not any(m["thread"] == tid and m.get("state") in ("queued", "running") for m in store.state["messages"]))
 
     if not reason:

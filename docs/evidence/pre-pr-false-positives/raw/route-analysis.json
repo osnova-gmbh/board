@@ -1,0 +1,55 @@
+{
+  "method": "Real on-disk route-comment discovery. Counterfactual removes only route reasons other than /api/health; re-sorts by the gate reason priority before applying the 60-file cap.",
+  "routes": [
+    "/api/engines",
+    "/api/file",
+    "/api/folders",
+    "/api/github",
+    "/api/health",
+    "/api/history",
+    "/api/policy",
+    "/api/run-settings",
+    "/api/safe",
+    "/api/skills",
+    "/api/stats",
+    "/api/stats/baselines",
+    "/api/stats/compare",
+    "/api/stats/period",
+    "/api/stats/quality",
+    "/api/stats/tokens",
+    "/api/update",
+    "/api/usage"
+  ],
+  "symbols": [],
+  "observed_uncapped": 72,
+  "health_only_context_uncapped": 63,
+  "files_selected_only_due_to_sibling_routes": [
+    "tests/test_board_skills_marketplace.py",
+    "tests/test_decisions_presets_and_env.py",
+    "tests/test_index_ui.py",
+    "tests/test_relay_http.py",
+    "tests/test_save_when_state_is_held.py",
+    "tests/test_security_http.py",
+    "tests/test_structural_watchdog.py",
+    "tests/test_unnamed_callers.py",
+    "tests/test_writer_lock_health.py"
+  ],
+  "leaked_route_files_entering_default_cap": [
+    "tests/test_board_skills_marketplace.py",
+    "tests/test_decisions_presets_and_env.py",
+    "tests/test_index_ui.py",
+    "tests/test_relay_http.py",
+    "tests/test_save_when_state_is_held.py",
+    "tests/test_security_http.py",
+    "tests/test_structural_watchdog.py"
+  ],
+  "displaced_files_under_default_cap": [
+    "tests/test_ci_watch.py",
+    "tests/test_cloud_reviews_t625.py",
+    "tests/test_markdown_rendering.py",
+    "tests/test_usage.py",
+    "tests/test_waiting_cards_and_always.py",
+    "tests/test_waiting_rounds_http.py",
+    "tests/test_waits.py"
+  ]
+}

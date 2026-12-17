@@ -1,0 +1,20 @@
+[pre-pr-check] Comparing HEAD (768541c5c294) vs origin/main (merge-base 768541c5c294): 1 changed file(s), 0 affected test file(s).
+[pre-pr-check] ==> ruff: ruff check .
+All checks passed!
+[pre-pr-check] ==> mypy==2.5.0: uvx --with pydantic mypy==2.5.0
+Success: no issues found in 123 source files
+[pre-pr-check] ==> mypy==2.5.0 --platform win32: uvx --with pydantic mypy==2.5.0 --platform win32
+Success: no issues found in 123 source files
+[pre-pr-check] ==> node --check static/board.js: node --check static/board.js
+[pre-pr-check] ==> check_encoding.py: /workspace/osnova-gmbh/board/.venv/bin/python -I scripts/check_encoding.py
+[pre-pr-check] ==> check_test_quality.py: /workspace/osnova-gmbh/board/.venv/bin/python -I scripts/check_test_quality.py origin/main HEAD
+Tests: total=0, pure source-grep=0, FakeRequest=0, real HTTP/subprocess/browser=0
+Production lines changed: 0. Added assertions: 0 (0 source greps).
+[pre-pr-check] ==> strict telemetry (wave5b): /workspace/osnova-gmbh/board/.venv/bin/python -I tests/test_signals_telemetry_review_wave5b.py
+.........
+----------------------------------------------------------------------
+Ran 9 tests in 1.433s
+
+OK
+[pre-pr-check] No affected pytest files discovered.
+[pre-pr-check] ALL CHECKS PASSED (working tree has uncommitted changes; pass cache not written).

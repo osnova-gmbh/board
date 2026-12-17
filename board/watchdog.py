@@ -1,12 +1,13 @@
 """Structural reliability watchdog for Board.
 
-Runs four bounded, single-purpose invariant checkers so threads, PRs, cloud guards,
-and delivery receipts recover automatically instead of staying silently stranded:
+Runs five bounded, single-purpose invariant checkers so threads, PRs, cloud guards,
+delivery receipts, and scheduled/nightly CI signals recover automatically instead of staying silently stranded:
 
-  1. check_pr_recovery      - active-repo open/conflicted/ejected PR recovery
-  2. check_cloud_observe    - stale cloud-observe guards and collected tombstones
+  1. check_pr_recovery       - active-repo open/conflicted/ejected PR recovery
+  2. check_cloud_observe     - stale cloud-observe guards and collected tombstones
   3. check_delivery_receipts - undelivered messages, pending inbox receipts, stale remoteWait
-  4. check_stalled_threads  - orphaned working/running threads and 3-retry park/outage resurfacing
+  4. check_stalled_threads   - orphaned working/running threads and 3-retry park/outage resurfacing
+  5. check_nightly_ci        - scheduled/nightly fuzz, mutation, and video UAT failure auto-dispatch
 
 Concurrency and isolation invariants:
   - store.lock is ALWAYS released before subprocess, git, network, or SQLite I/O.
@@ -27,6 +28,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import (
+    ciwatch,
     cloud,
     cloudmerge,
     cloudobserve,
@@ -836,7 +838,7 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
             # Skip threads actively snoozed, explicitly held, or holding a legitimate active wait condition.
             if store.ts(t.get("snoozeUntil")) > now or holds.hold_of(t):
                 continue
-            if any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe")):
+            if any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify")):
                 continue
             if isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued":
                 continue
@@ -916,6 +918,26 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
     return report
 
 
+# ---- 5. Scheduled/nightly CI failure signal -> follow-up thread auto-dispatch ----------------------------------------
+
+
+def check_nightly_ci(
+    now_s: float | None = None,
+    *,
+    limit: int = PR_BATCH,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Bounded invariant checker connecting scheduled/nightly CI failures to Board follow-up fix threads.
+
+    Detects failures in nightly fuzzing, mutation gate, nightly video UAT / Gemini review, or
+    nightly Windows workflows and creates or notifies a deduplicated follow-up fix thread.
+    Releases store.lock before all GitHub CLI / REST / git I/O.
+    """
+    now = CLOCK() if now_s is None else now_s
+    budget = max(1, int(limit))
+    return ciwatch.check_nightly_signals(now, limit=budget, force=force)
+
+
 # ---- Watchdog orchestration, cadence, and health telemetry -----------------------------------------------------------
 
 
@@ -924,13 +946,14 @@ INVARIANTS: tuple[tuple[str, Callable[..., dict[str, Any]]], ...] = (
     ("cloud_observe", check_cloud_observe),
     ("delivery_receipts", check_delivery_receipts),
     ("stalled_threads", check_stalled_threads),
+    ("nightly_ci", check_nightly_ci),
 )
 
 
 def _action_count(result: dict[str, Any]) -> int:
     total = 0
     for key, val in result.items():
-        if key in ("checked", "skipped"):
+        if key in ("checked", "skipped", "detected", "duplicatesSkipped"):
             continue
         if isinstance(val, int) and not isinstance(val, bool):
             total += val

@@ -182,6 +182,11 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
                         and thread.get("driver") in ("board", None)):
                     thread["cutOff"] = msg["id"]
     for tid, thread in threads_map.items():
+        if isinstance(thread, dict) and thread.pop("waitingWinVerify", None):
+            if thread.get("status") == "working" and tid not in reattached and thread.get("run") != "running":
+                thread["status"] = "need"
+                if str(thread.get("needs") or "").startswith(("running Windows staging verification", "checking Windows staging verification")):
+                    thread["needs"] = "the board restarted during Windows staging verification; request again"
         if (not isinstance(thread, dict) or tid in reattached or thread.get("run") == "running"
                 or thread.get("cutOff") or not thread.get("cwd") or thread.get("status") == "done"
                 or thread.get("kind") == "probe" or thread.get("driver") not in ("board", None)
@@ -329,6 +334,7 @@ def main() -> None:
     orch.WATCHES.append(pr_recovery.tick)
     orch.WATCHES.append(cloudobserve.tick)
     orch.WATCHES.append(watchdog.tick)
+    orch.WATCHES.append(cleanup.disk_pressure_tick)
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()

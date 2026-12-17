@@ -1766,17 +1766,17 @@ def _git_hooks_path(words: list[str]) -> bool:
     """True when git itself is given `-c core.hooksPath...` or `--config-env=core.hooksPath=...` before its subcommand."""
     i = 1
     while i < len(words):
-        w = words[i]
+        w = words[i].replace('"', "").replace("'", "")
         lw = w.lower()
         if w == "-c" and i + 1 < len(words):
-            nxt = words[i + 1].lower()
+            nxt = words[i + 1].replace('"', "").replace("'", "").lower()
             if nxt == "core.hookspath" or nxt.startswith("core.hookspath="):
                 return True
             i += 2
         elif lw == "-ccore.hookspath" or lw.startswith("-ccore.hookspath="):
             return True
         elif lw == "--config-env" and i + 1 < len(words):
-            if words[i + 1].lower().startswith("core.hookspath="):
+            if words[i + 1].replace('"', "").replace("'", "").lower().startswith("core.hookspath="):
                 return True
             i += 2
         elif lw.startswith("--config-env=core.hookspath="):
@@ -1821,7 +1821,7 @@ _GIT_CONFIG_READ_VAL = frozenset({"-t", "--type", "--default"})
 _GIT_CONFIG_FILE_VAL = frozenset({"-f", "--file", "--blob"})
 _GIT_CONFIG_SUB_GET_NOARG = _GIT_CONFIG_READ_NOARG | frozenset({"--all", "--no-all", "--regexp", "--no-regexp"})
 _GIT_CONFIG_SUB_GET_VAL = _GIT_CONFIG_READ_VAL | frozenset({"--value", "--url"})
-_GIT_CONFIG_DYN = re.compile(r"(?:\$\{?[A-Za-z_@*#?!]|\$\(|`|%\w+%|[<>]\()")
+_GIT_CONFIG_DYN = re.compile(r"(?:\$\{?[A-Za-z_0-9@*#?!$-]|\$\(|`|%\w+%|[<>]\(|@\w+)")
 
 
 def _strip_unquoted_redirects(seg: str) -> str | None:
@@ -1868,7 +1868,8 @@ def _strip_unquoted_redirects(seg: str) -> str | None:
 
 def _git_config_key(token: str) -> bool:
     """True when token has the form of a Git config key (<section>.<name>), not a bare subcommand like `edit`."""
-    return bool(token) and "." in token and not token.startswith((".", "-")) and not token.endswith(".")
+    return (bool(token) and "." in token and not token.startswith((".", "-")) and not token.endswith(".")
+            and not re.search(r"[ *?\[\]{}$@]", token))
 
 
 def _git_config_readonly(seg: str, *, allow_file: bool = True) -> bool:
@@ -1880,6 +1881,11 @@ def _git_config_readonly(seg: str, *, allow_file: bool = True) -> bool:
     """
     stripped = _strip_unquoted_redirects(seg.strip())
     if stripped is None or not stripped or _GIT_CONFIG_DYN.search(stripped):
+        return False
+    # Unquoted glob/brace expansion can turn one apparent argument into a key and a value.
+    # Keep quoted regexp getter arguments intact.
+    outside = re.sub(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'", "", stripped)
+    if re.search(r"[*?\[\]{}]", outside):
         return False
     if _prog(_words(stripped)) != "git":
         return False
@@ -2026,10 +2032,14 @@ def _git_config_hooks_change(command: str, depth: int = 0) -> str:
             if m_shell:
                 raw_payload = m_shell.group("payload").strip()
                 if raw_payload[:1] in ("\"", "'"):
-                    end = raw_payload.rfind(raw_payload[0])
-                    if end <= 0:
+                    quoted = re.match(r'''(?s)^(?:"((?:[^"\\]|\\.)*)"|'([^']*)')(.*)$''', raw_payload)
+                    if not quoted:
                         return " ".join(piece.split())[:160]
-                    payload = raw_payload[1:end]
+                    payload = quoted.group(1) if quoted.group(1) is not None else quoted.group(2)
+                    if quoted.group(3).strip() and any(
+                        _is_git_config(part) for syntax in ("sh", "ps") for part in pieces(payload, syntax)
+                    ):
+                        return " ".join(piece.split())[:160]
                 else:
                     payload = raw_payload
                 hit = _git_config_hooks_change(payload, depth + 1)
@@ -3386,7 +3396,7 @@ ONLY_READS = re.compile(r"(?i)^\s*(cat|type|more|less|head|tail|bat|get-content|
 # own call to close threads is no step about credentials). Every other route is the user's page. A test keeps this
 # list and web.py's together.
 OPEN_ROUTES = (r"(?:send|cards/answer|policy/repo-rules|github|health|stats/(?:period|compare|baselines?)|"
-               r"threads/(?:new|rename|follow-ups|hold|release|cloud|start-when|wait|batch|review-limit|discard))")
+               r"threads/(?:new|rename|follow-ups|hold|release|cloud|engine|start-when|wait|batch|review-limit|discard))")
 
 
 # What changes a rights file, and what only looks at it (or names it in a text). 13 Dec: copying it to read it,

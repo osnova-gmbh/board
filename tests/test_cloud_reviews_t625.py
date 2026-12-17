@@ -83,8 +83,12 @@ def test_workflow_filter(tmp_path, path, ui):
     subprocess.run(['git', *config.GIT_SAFE, '-C', str(tmp_path), 'commit', '-m', 'change'], check=True, capture_output=True)
     output = tmp_path / 'output'
     output.touch()
-    # Windows' PATH may resolve bash to the WSL launcher. Use Git's own Bash.
-    bash = str(Path(shutil.which('git') or 'git').resolve().parents[1] / 'bin' / 'bash.exe') if os.name == 'nt' else 'bash'
+    # Windows' PATH may resolve bash to the WSL launcher, and git hooks prepend mingw64/libexec/git-core.
+    if os.name == 'nt':
+        git_path = Path(shutil.which('git') or 'git').resolve()
+        bash = next((str(p / rel) for p in git_path.parents for rel in ('bin/bash.exe', 'usr/bin/bash.exe') if (p / rel).is_file()), 'bash')
+    else:
+        bash = 'bash'
     result = subprocess.run([bash, '-e', '-c', script], cwd=tmp_path, capture_output=True, text=True,
                             env={**os.environ, 'RUNNER_TEMP': tmp_path.as_posix(), 'GITHUB_OUTPUT': output.as_posix()})
     assert result.returncode == 0, result.stderr + result.stdout

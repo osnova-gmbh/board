@@ -125,26 +125,53 @@ class Antigravity:
             return "agy (the Antigravity CLI) was not found on this PC: install it, or set BOARD_AGY to agy.exe"
         return config.refused_exe(agy)
 
-    def ask(self, prompt: str, cwd: str, *, summary_thread: str) -> tuple[str, dict[str, Any]]:
-        """One print-mode turn in an empty folder, without tool permissions."""
-        from .. import usage
+    def ask(self, prompt: str, cwd: str, *, effort: str = "", summary_thread: str | None = None) -> tuple[str, dict[str, Any]]:
+        """One print-mode turn without tool permissions."""
+        from .. import continuity, usage
+        agy = config.agy_command()
+        if not agy:
+            return "", {"error": "agy not found"}
+        if why := config.refused_exe(agy):
+            return "", {"error": why}
         settings: dict[str, Any] = {"permissions": {"deny": ["*"]}}
         if cwd:
             settings["trustedWorkspaces"] = [cwd]
-        cmd = [config.agy_command(), "--input-format", "stream-json", "--output-format", "stream-json",
+        cmd = [agy, "--input-format", "stream-json", "--output-format", "stream-json",
                "--disable-slash-commands", "--mode", "plan", "--settings", json.dumps(settings), "-p="]
-        usage.record_call("summary", usage.facts_of(cmd), cwd, summary_thread)
+        kind = "decider" if summary_thread in (None, "decider") else "summary"
+        usage.record_call(kind, usage.facts_of(cmd), cwd, summary_thread or "")
         line = json.dumps({"event": "user", "message": {"content": prompt}})
-        result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,
-                                text=True, encoding="utf-8", errors="replace")
-        for raw in result.stdout.splitlines():
+        try:
+            result = subprocess.run(cmd, cwd=cwd, input=line + "\n", capture_output=True, timeout=180,
+                                    text=True, encoding="utf-8", errors="replace",
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return "", {"error": type(exc).__name__}
+        err_text = ""
+        for raw in (result.stdout or "").splitlines():
             if not raw.strip():
                 continue
-            ev = json.loads(raw)
+            try:
+                ev = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
             if ev.get("event") == "result":
                 body = ev.get("result") or {}
                 if body.get("status", "SUCCESS") == "SUCCESS":
                     return str(body.get("response") or ""), {}
+                err_text = str(body.get("error") or body.get("response") or "")
+        err_text = (err_text or (result.stderr or "")).strip()
+        sig = continuity.classify("antigravity", err_text) if err_text else {}
+        if sig.get("kind") in ("limit", "quota"):
+            return "", {"usage_limit": sig.get("when") or "unknown time", "error": "usage limit"}
+        if sig:
+            return "", {"error": err_text[:300], "account": sig["kind"]}
+        if err_text:
+            return "", {"error": err_text[:300]}
+        if result.returncode:
+            return "", {"error": f"exit {result.returncode}"}
         return "", {"error": "Antigravity gave no answer"}
 
     def transcript(self, sid: str | None) -> str:

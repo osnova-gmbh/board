@@ -8,7 +8,7 @@ import threading
 import time
 from typing import Any
 
-from . import cloud, cloudmerge, cloudturns, config, delivery, store, summaries, textrules
+from . import cloud, cloudmerge, cloudturns, config, delivery, store, summaries, textrules, winverify
 from .engines import codex_cloud
 
 _busy = threading.Lock()
@@ -292,15 +292,19 @@ def _apply_history(tid, info, record, data, ready=None):
         if cloudturns.guard_version(path) != info["version"] or t.get("hold") or tid in store.procs or t.get("run") == "running":
             return
         if reconcile_only:
-            if cloudturns.has_guard(path) and not cloudturns.reconcile_pre_receipt(tid, info["run"], turn_id=pre_turn_id):
+            if cloudturns.has_guard(path) and not cloudturns.reconcile_pre_receipt(
+                tid, info["run"], turn_id=pre_turn_id, expected_version=str(info.get("version") or "")
+            ):
                 return
             store.log_decision({"thread": tid, "decision": "cloud-pre-receipt-reconciled", "run": info["run"], "turn": pre_turn_id})
             store.save_and_push()
             return
         if cloudturns.has_guard(path):
-            cloudturns.completed(path)
+            cloudturns.completed(
+                path, expected_run=info["run"], expected_version=str(info.get("version") or "") or None)
         if msg is not None:
-            cloudmerge.handle(tid, msg)
+            if not winverify.handle(tid, msg):
+                cloudmerge.handle(tid, msg)
         extra = {"pre_receipt": True, "turn": pre_turn_id} if pre_turn_id else {}
         store.log_decision({"thread": tid, "decision": "cloud-turn-collected", "run": info["run"], **extra})
         store.save_and_push()
@@ -415,7 +419,7 @@ def _reconcile_collected(tid: str, exe: str) -> bool:
                     and any(item is msg for item in store.state["messages"]) and not cloudturns.has_guard(path)):
                 # Reference attribution can set ownershipChecked without requesting a merge.
                 checked = msg.get("ownershipChecked")
-                if cloudmerge.handle(tid, msg) or msg.get("ownershipChecked") != checked:
+                if winverify.handle(tid, msg) or cloudmerge.handle(tid, msg) or msg.get("ownershipChecked") != checked:
                     store.save_and_push()
     return True
 

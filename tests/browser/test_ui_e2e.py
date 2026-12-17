@@ -698,6 +698,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         page.get_by_label("Pi per-thread cap (USD)", exact=True).fill("6")
         page.get_by_label("Pi per-day cap (USD)", exact=True).fill("21")
+        page.get_by_label("Low-disk warning threshold (GB)", exact=True).fill("20")
+        page.get_by_label("Merged worktree cleanup age (hours)", exact=True).fill("36")
         page.locator('[data-preset=".env*"]').click()
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
         expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
@@ -744,6 +746,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert saved["continuity"]["order"]["work"][0] == "antigravity"
         assert saved["local_runs_max"] == 7
         assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
+        assert saved["storage"]["warn_free_gb"] == 20
+        assert saved["storage"]["worktree_min_age_hours"] == 36
         assert saved["review_routing"]["matrix"]["claude"] == "codex"
         policy = json.loads((tmp_path / "policy.json").read_text())
         assert "t669-production" in policy["production_names"]
@@ -788,6 +792,12 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
         expect(page.locator("#settings-path-result")).to_have_text("No matching rule")
         assert page.request.get(url + "/api/usage").json() == page.request.get(url + "/api/stats").json()["usage"]
+        storage_resp = page.request.get(url + "/api/storage?categories=temp_dirs")
+        assert storage_resp.ok
+        storage_body = storage_resp.json()
+        assert storage_body["dryRun"] is True
+        assert storage_body["policy"]["warnFreeGb"] == 20
+        assert storage_body["policy"]["worktreeMinAgeHours"] == 36
         assert not errors, errors
         video = page.video.path()
         context.close()
@@ -2473,4 +2483,145 @@ def test_late_send_receipt_preserves_streamed_message(tmp_path):
         expect(question).to_be_attached()
         expect(answer).to_be_attached()
         expect(page.locator("#conv .queued")).to_have_count(0)
+        browser.close()
+
+
+def test_panel_engine_switch_control(tmp_path):
+    """Visible thread-panel engine-switch control (#enginekey) switches idle work threads via POST /api/threads/engine,
+    disables cleanly for ORCH/running/probe threads, preserves clean focus outlines, and renders cleanly in light/dark/mobile."""
+    fake_agy = tmp_path / "fake-agy.py"
+    fake_agy.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+    fake_agy.chmod(0o755)
+    slow_claude = tmp_path / "slow-claude.py"
+    slow_claude.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys, time\n"
+        "if '--version' in sys.argv:\n"
+        "    print('2.1.100 (Claude Code)', flush=True)\n"
+        "    sys.exit(0)\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'sess-slow-1'}), flush=True)\n"
+        "time.sleep(20)\n",
+        encoding="utf-8",
+    )
+    slow_claude.chmod(0o755)
+    now = "2026-12-16T19:00:00Z"
+    seed = {
+        "threads": {
+            "ORCH": {
+                "id": "ORCH", "title": "orchestrator", "goal": "oversee threads", "cwd": str(tmp_path),
+                "engine": "antigravity", "driver": "board", "status": "need", "run": "idle", "updated": now,
+                "needs": "review status", "options": [{"label": "continue", "text": "Continue.", "rec": True}],
+            },
+            "T10": {
+                "id": "T10", "title": "switchable idle work thread", "goal": "verify engine switcher",
+                "cwd": str(tmp_path), "engine": "claude", "driver": "board", "status": "need", "run": "idle",
+                "updated": now, "needs": "ready for engine switch",
+                "options": [{"label": "continue", "text": "Continue.", "rec": True}],
+            },
+            "T11": {
+                "id": "T11", "title": "live running work thread", "goal": "stay locked while running",
+                "cwd": str(tmp_path), "engine": "claude", "driver": "board", "status": "need", "run": "idle",
+                "updated": now, "needs": "ready to run",
+                "options": [{"label": "continue", "text": "Continue.", "rec": True}],
+            },
+            "T12": {
+                "id": "T12", "title": "probe: check build", "goal": "inspect build", "kind": "probe",
+                "cwd": str(tmp_path), "engine": "antigravity", "driver": "board", "status": "need", "run": "idle",
+                "updated": now, "needs": "probe done", "options": [],
+            },
+        },
+        "messages": [
+            {"id": "m1", "thread": "T10", "text": "Check status", "at": now, "answeredAt": now,
+             "state": "answered", "principal": "user", "answer": "All checks are green.\nDONE: checked\nLEFT: nothing\nNEEDS YOU: ready for engine switch"},
+        ],
+        "permissions": [],
+    }
+    SqliteBoardStore(tmp_path / "board.db").write_state(seed)
+
+    with server(
+        tmp_path,
+        settings={"agents": "antigravity", "orch_where": "local"},
+        overrides={"BOARD_AGY": str(fake_agy)},
+        claude=slow_claude,
+    ) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 1280, "height": 820})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/#T10")
+
+        ek = page.locator("#enginekey")
+        expect(page.locator("#panel-meta")).to_be_visible()
+        expect(ek).to_be_visible()
+        expect(ek).to_be_enabled()
+        expect(ek).to_contain_text("claude")
+        capture(page, [], "panel-engine-switch-chat-light.png", "engine switch idle")
+
+        # Open menu via visible #enginekey button.
+        ek.click()
+        menu = page.locator('.ctx[role="menu"]')
+        expect(menu).to_be_visible()
+        expect(ek).to_have_attribute("aria-expanded", "true")
+        expect(menu.locator('[data-engine-switch="antigravity"]')).to_be_visible()
+        expect(menu.locator('[data-engine-switch="codex"]')).to_be_visible()
+        expect(menu.locator('[data-engine-switch="pi"]')).to_be_visible()
+        expect(menu.locator('[data-engine-switch="claude"]')).to_have_count(0)
+        capture(page, [], "panel-engine-switch-menu-open.png", "engine switch menu")
+
+        # Switch T10 from claude -> antigravity and verify live HTTP + UI update.
+        with page.expect_response("**/api/threads/engine") as resp:
+            menu.locator('[data-engine-switch="antigravity"]').click()
+        assert resp.value.status == 200
+        expect(ek).to_contain_text("antigravity")
+        expect(ek).to_have_attribute("aria-expanded", "false")
+        page.locator('.tab[data-f="all"]').click()
+        expect(page.locator('#rows tr[data-t="T10"] .row-engine').first).to_contain_text("antigravity")
+        assert page.request.get("/api/state").json()["threads"]["T10"]["engine"] == "antigravity"
+
+        # Conversation focus keeps clean outline=none.
+        page.locator("#conv").focus()
+        assert page.locator("#conv").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+
+        # ORCH shows antigravity and stays disabled (configured in Settings).
+        page.locator('#rows tr[data-t="ORCH"] .row-name').click()
+        expect(ek).to_be_visible()
+        expect(ek).to_contain_text("antigravity")
+        expect(ek).to_be_disabled()
+
+        # Probe shows antigravity and stays disabled.
+        page.locator('#rows tr[data-t="T12"] .row-name').click()
+        expect(ek).to_be_visible()
+        expect(ek).to_contain_text("antigravity")
+        expect(ek).to_be_disabled()
+
+        # Start a real running turn on T11 and verify #enginekey disables while running.
+        page.locator('#rows tr[data-t="T11"] .row-name').click()
+        expect(ek).to_be_enabled()
+        page.locator("#msg").fill("Run slow task")
+        page.locator("#orb").click()
+        expect(ek).to_be_disabled(timeout=10000)
+
+        # Dark theme check on idle T10 with open menu.
+        page.locator('#rows tr[data-t="T10"] .row-name').click()
+        expect(ek).to_be_enabled()
+        page.locator("#theme-toggle").click()
+        expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
+        ek.click()
+        expect(page.locator('.ctx[role="menu"]')).to_be_visible()
+        capture(page, [], "panel-engine-switch-dark.png", "engine switch dark")
+        page.keyboard.press("Escape")
+        expect(page.locator('.ctx[role="menu"]')).to_have_count(0)
+
+        # Screens view keeps #scr-feed focus outline clean and #enginekey visible without overflow.
+        page.locator("#theme-toggle").click()
+        page.locator("#panel-view").click()
+        expect(page.locator("#scr-feed")).to_be_visible()
+        page.locator("#scr-feed").focus()
+        assert page.locator("#scr-feed").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+
+        # Mobile viewport (390px): #enginekey fits inside viewport width without horizontal overflow.
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_timeout(120)
+        box = ek.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390, box
+        capture(page, [], "panel-engine-switch-mobile.png", "engine switch mobile")
         browser.close()
