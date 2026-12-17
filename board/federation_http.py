@@ -315,6 +315,9 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         return 200, {**receipt, "replayed": replayed}, replayed
 
     def do_GET(self) -> None:
+        if self.path == "/remote/v1/gateway/ready" and self.server.gateway_auth_token:
+            self._send_json(200, {"ok": True})
+            return
         key, ok = self._auth_direct("GET", b"", READ_ROLES)
         if not ok:
             return
@@ -408,16 +411,19 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             self._send_json(code, body, sign=(code == 200))
             return
 
-        if path == "/remote/v1/gateway/deliver":
-            self._handle_gateway_deliver(raw)
+        if path in ("/remote/v1/gateway/deliver", "/remote/v1/gateway/v1/messages"):
+            self._handle_gateway_deliver(raw, submission=path.endswith("/v1/messages"))
             return
 
         self._send_json(404, {"error": "not found"})
 
-    def _handle_gateway_deliver(self, raw: bytes) -> None:
+    def _handle_gateway_deliver(self, raw: bytes, *, submission: bool) -> None:
         if self._refuse_local_agent():
             return
         expected_tok = self.server.gateway_auth_token
+        if submission and not expected_tok:
+            self._send_json(403, {"error": "gateway backend disabled"})
+            return
         if expected_tok:
             presented = str(self.headers.get("Authorization") or "")
             if not presented.startswith("Bearer ") or not hmac.compare_digest(presented[7:], expected_tok):
@@ -431,6 +437,17 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
         if not isinstance(gw_msg, dict):
             self._send_json(400, {"error": "gateway envelope must be an object"})
             return
+        if submission:
+            try:
+                gw_msg = {
+                    "payload": json.loads(gw_msg["input"]["packet"]),
+                    "operation": gw_msg["operation"],
+                    "recipient_id": gw_msg["recipientId"],
+                    "idempotency_key": gw_msg["messageId"],
+                }
+            except (KeyError, TypeError, ValueError):
+                self._send_json(400, {"error": "invalid gateway submission"})
+                return
         packet = gw_msg.get("payload")
         if not isinstance(packet, dict):
             self._send_json(400, {"error": "missing signed inner payload"})
@@ -457,6 +474,16 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             self._send_json(401, {"error": err})
             return
 
+        def deliver_result(result: dict[str, Any]) -> None:
+            # Board completes synchronously. The durable inbox owns replay.
+            if submission:
+                result = {
+                    "taskId": idempotency_key, "contextId": idempotency_key,
+                    "state": "completed", "version": 1,
+                    "result": {"boardResult": db.canonical(result)},
+                }
+            self._send_json(200, result)
+
         inner_op = str(envelope.get("op") or "").strip()
 
         if operation == "board.changes.pull":
@@ -476,7 +503,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 "has_more": has_more,
                 "changes": rows,
             })
-            self._send_json(200, {
+            deliver_result({
                 "status": "delivered",
                 "recipient_http_status": 200,
                 "receipt": inner_receipt,
@@ -494,7 +521,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             limit = min(500, max(1, int(envelope.get("limit") or 100)))
             found = self.server.repository.get_thread(tid)
             if found is None:
-                self._send_json(200, {
+                deliver_result({
                     "status": "rejected",
                     "recipient_http_status": 404,
                     "receipt": {"error": f"thread not found: {tid}"},
@@ -509,7 +536,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 "thread": body,
                 "messages": messages,
             })
-            self._send_json(200, {
+            deliver_result({
                 "status": "delivered",
                 "recipient_http_status": 200,
                 "receipt": inner_receipt,
@@ -524,7 +551,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 self._send_json(403, {"error": "forbidden"})
                 return
             if self.server.quota_manager is None:
-                self._send_json(200, {
+                deliver_result({
                     "status": "rejected",
                     "recipient_http_status": 404,
                     "receipt": {"error": "quota digests disabled"},
@@ -532,7 +559,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
                 return
             digest = self.server.quota_manager.latest_local_digest() or self.server.quota_manager.compute_local_digest()
             inner_receipt = self._sign_if_configured({"board_id": self.server.board_id, "digest": digest})
-            self._send_json(200, {
+            deliver_result({
                 "status": "delivered",
                 "recipient_http_status": 200,
                 "receipt": inner_receipt,
@@ -554,7 +581,7 @@ class RemoteFederationHandler(BaseHTTPRequestHandler):
             "retry"
         )
         inner_receipt = self._sign_if_configured(body) if code == 200 else body
-        self._send_json(200, {
+        deliver_result({
             "status": gw_status,
             "recipient_http_status": code,
             "replayed": replayed,

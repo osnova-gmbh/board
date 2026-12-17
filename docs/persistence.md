@@ -161,7 +161,7 @@ SQLite SQL encapsulated inside `board/db.py`:
 - **Pluggable carriers and authenticated receipts (`board/federation_transport.py`):** One
   `RemoteTransport` interface supports both `DirectHttpsTransport` (Ed25519-signed
   `/remote/v1/*` over Tailscale/WireGuard) and `CogitGatewayTransport` (`cogit.core` Go
-  Messaging Gateway `/v1/messages` adapter carrying end-to-end Ed25519-signed Board envelopes
+  Messaging Gateway A2A 1.0 adapter carrying end-to-end Ed25519-signed Board envelopes
   bound to the outer gateway operation/recipient/idempotency key). Plaintext `http://` is
   rejected for non-loopback hosts unless explicitly opted in, and Master validates exact
   receipt fields (`board_id`, `request_id`, `thread_id`, `op`) plus Ed25519 `receipt_signature`
@@ -193,3 +193,37 @@ SQLite SQL encapsulated inside `board/db.py`:
   dispatches toward healthy green VPS boards.
 
 
+
+
+### Running the Cogit carrier
+
+Use one gateway backend per spoke. Set the peer's `carrier` to `cogit_gateway`,
+`gateway_url` to the gateway root and `peer_public_key_b64` to the spoke's
+Ed25519 public key. Provision a current ML-DSA bearer JWT as `gateway_token`
+in Master's runtime credentials. The gateway derives identity from the JWT
+and binding. Rotate it before expiry. Register `board:<board_id>` and grant
+only the needed operations (`board.command.<op>`, `board.changes.pull`,
+`board.thread.messages`, `board.quota.digest`). Each input schema requires
+one string property `packet` containing the signed JSON. Use gateway-compatible
+message IDs (1–200 ASCII letters, digits, dots, underscores, colons or hyphens,
+starting with an alphanumeric) and a maximum expiry of at least 60 seconds.
+
+Point the gateway backend at the spoke's federation listener with base path
+`/remote/v1/gateway` and ready path `/ready`. Match its backend credential
+to the spoke's separate `gateway_auth_token` and provision the node signing
+key. The gateway posts to `/v1/messages` under that base. Board implements
+synchronous submission only, returning the signed response in the completed
+task's `boardResult` string. SQLite owns replay. This backend does not
+provide AgentDB task listing or cancellation. Use TLS outside loopback.
+Standalone Board needs neither binary nor credentials.
+
+To reproduce with `osnova-gmbh/cogit-core` at `f65d6c16d8884e14d02ff095f27e83f4decbda7b`
+and Go 1.27.5, run from Board with the repositories side by side.
+
+```sh
+export COGIT_GATEWAY_BIN_DIR="$(mktemp -d)"
+(cd ../cogit-core/packages/agent-messaging/go &&
+ go build -trimpath -o "$COGIT_GATEWAY_BIN_DIR/cogit-messaging" ./cmd/cogit-messaging &&
+ go build -o "$COGIT_GATEWAY_BIN_DIR/token-fixture" ./cmd/token-fixture)
+python -m pytest -q tests/test_federation.py
+```
