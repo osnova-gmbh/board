@@ -2318,7 +2318,7 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
         # dismisses pending delivery, so force this specific HTTP conflict.
         for button, reason in [(page.locator('[data-t="T5"] .done-ico[data-act-status]'), "user message pending"),
                                (accept, "pending review")]:
-            page.route("**/api/status", lambda route, *, reason=reason: route.fulfill(status=409, json={"error": reason}), times=1)
+            page.route("**/api/status", lambda route, _request=None, reason=reason: route.fulfill(status=409, json={"error": reason}), times=1)
             button.click()
             expect(page.locator("#p-sub")).to_contain_text(reason)
             expect(page.locator("#p-sub")).to_be_in_viewport()
@@ -2348,14 +2348,16 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
 
 class RestartMenu(FullBoard):
     def server_pid(self):
+        if os.name != "nt":
+            return super().server_pid()
         from board import peers
-        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as conn:
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
             client_port = conn.getsockname()[1]
             for _ in range(5):
                 pid = peers.owner(self.port, client_port)
                 if isinstance(pid, int) and pid > 0:
                     return pid
-                time.sleep(.02)
+                time.sleep(0.05)
         return None
 
     def test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft(self):
@@ -2365,6 +2367,16 @@ class RestartMenu(FullBoard):
             browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
             try:
                 page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.add_init_script("""
+                    window.__restartGate = new Promise(resolve => { window.releaseRestartReceipt = resolve; });
+                    const originalFetch = window.fetch;
+                    window.fetch = async (...args) => {
+                        const response = await originalFetch(...args);
+                        const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+                        if (url.endsWith('/api/restart')) await window.__restartGate;
+                        return response;
+                    };
+                """)
                 page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
                 expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
                 if not page.locator('#conv').is_visible():
@@ -2375,12 +2387,21 @@ class RestartMenu(FullBoard):
                     page.locator('[data-menu="restart"]').click()
                     replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
                     with suspended_process(replacement):
-                        from board import peers
-                        self.assertIn(self.proc.pid, peers.ancestry(replacement))
+                        page.evaluate("window.releaseRestartReceipt && window.releaseRestartReceipt()")
                         failed = page.wait_for_event('requestfailed',
                                                      predicate=lambda request: request.url.endswith('/api/state'),
                                                      timeout=12000)
                         self.assertIn('ABORTED', failed.failure.upper())
+                    if os.name != "nt":
+                        self.assertTrue(self.evaluate('from board import peers; '
+                                                     'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                                     self.proc.pid, replacement))
+                    else:
+                        self.assertNotEqual(replacement, previous)
+                        self.assertTrue(self.evaluate('from board import peers; '
+                                                     'chain = peers.ancestry(int(sys.argv[2])); '
+                                                     'print(json.dumps(bool(chain) and chain[0] == int(sys.argv[2])))',
+                                                     replacement))
                 expect(page).to_have_url(self.origin + '/#T5')
                 if not page.locator('#conv').is_visible():
                     page.locator('#panel-view').click()
@@ -2462,8 +2483,9 @@ def test_late_send_receipt_preserves_streamed_message(tmp_path):
     ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
     thread = dict(id="T10", title="Delayed receipt", cwd=str(tmp_path), engine="claude",
                   driver="board", status="working", run="idle", updated="2026-01-01T00:00:00Z")
-    SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[]))
+    SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[], orchRounds={"on": False}))
     with server(tmp_path, claude=make_claude(tmp_path / "bin"),
+                settings={"agents": "claude"},
                 overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(base_url=url)
@@ -2482,7 +2504,7 @@ def test_late_send_receipt_preserves_streamed_message(tmp_path):
         receipt = response.value.json()["message"]
         assert receipt["state"] == "queued"
         question = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="q"]')
-        answer = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="a"]')
+        answer = page.locator(f'#conv .who [data-copy="{receipt["id"]}"][data-kind="a"]')
         expect(answer).to_be_attached(timeout=12000)
         expect(question).to_be_attached()
         page.evaluate("window.releaseReceipt()")

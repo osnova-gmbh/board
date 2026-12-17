@@ -1,16 +1,19 @@
 """Pluggable transport carriers behind one RemoteTransport interface.
 
 Two carriers are supported out of the box:
-1. DirectHttpsTransport: Ed25519-signed direct HTTPS/HTTP calls to /remote/v1/*
-   (e.g., over Tailscale or WireGuard).
+1. DirectHttpsTransport: Ed25519-signed direct HTTPS requests to /remote/v1/*
+   (e.g., over Tailscale or WireGuard; plaintext http:// is allowed only for loopback unless
+   explicitly opted in).
 2. CogitGatewayTransport: adapter for the cogit.core Go Messaging Gateway
    (packages/agent-messaging HTTP envelope API), wrapping end-to-end Ed25519-signed
-   Board envelopes so boards and Cogit SDK resident agents reuse one gateway.
+   Board envelopes (binding gateway operation, recipient, and idempotency key) and verifying
+   matching, peer-signed receipts so the gateway cannot forge or swap commands/acks.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 import http.client
+import ipaddress
 import json
 import ssl
 import time
@@ -19,7 +22,7 @@ from urllib.parse import quote, urlsplit
 import uuid
 
 from .db import canonical
-from .federation_crypto import HEADER, sign_envelope, sign_request
+from .federation_crypto import HEADER, sign_envelope, sign_request, verify_receipt
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
@@ -41,6 +44,9 @@ class PeerTarget:
     url: str = ""
     key_id: str = ""
     private_key_b64: str = ""
+    peer_public_key_b64: str = ""
+    require_signed_receipts: bool = False
+    allow_insecure_http: bool = False
     gateway_url: str = ""
     gateway_token: str = ""
     tenant_id: str = "default"
@@ -57,6 +63,10 @@ class PeerTarget:
     def effective_recipient_id(self) -> str:
         return self.recipient_id or f"board:{self.board_id}"
 
+    @property
+    def verifies_receipts(self) -> bool:
+        return bool(self.require_signed_receipts or self.peer_public_key_b64)
+
 
 @dataclass(frozen=True)
 class TransportResult:
@@ -70,10 +80,11 @@ class TransportResult:
 
 @dataclass(frozen=True)
 class ChangesPage:
-    """One page of coalesced change roll-ups returned from a peer board."""
+    """One paginated slice of coalesced change roll-ups returned from a peer board."""
     board_id: str
     changes: list[dict[str, Any]]
     latest_seq: int
+    has_more: bool = False
 
 
 class RemoteTransport(Protocol):
@@ -83,6 +94,19 @@ class RemoteTransport(Protocol):
     def pull_changes(self, target: PeerTarget, after_seq: int, limit: int = 200) -> ChangesPage: ...
     def fetch_thread_messages(self, target: PeerTarget, thread_id: str, limit: int = 100) -> dict[str, Any]: ...
     def fetch_quota_digest(self, target: PeerTarget) -> dict[str, Any] | None: ...
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    host = hostname.strip().lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
 
 
 def _build_ssl_context(target: PeerTarget) -> ssl.SSLContext:
@@ -100,12 +124,17 @@ def _http_json(
     headers: dict[str, str],
     target: PeerTarget,
 ) -> tuple[int, dict[str, Any]]:
-    """Send one HTTP/HTTPS request with bounded timeout and body size; returns (status, parsed_json)."""
+    """Send one HTTP/HTTPS request with bounded timeout, TLS enforcement on remote hosts, and bounded response size."""
     parsed = urlsplit(base_url)
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https") or not parsed.hostname:
         raise TransportError(f"invalid remote URL: {base_url!r}", retryable=False)
     host = parsed.hostname
+    if scheme == "http" and not _is_loopback_host(host) and not target.allow_insecure_http:
+        raise TransportError(
+            f"https is required for non-loopback federation URL: {base_url!r}",
+            retryable=False,
+        )
     port = parsed.port or (443 if scheme == "https" else 80)
     prefix = parsed.path.rstrip("/")
     full_path = f"{prefix}{path}" if prefix else path
@@ -145,8 +174,50 @@ def _http_json(
         conn.close()
 
 
-def _classify_command_response(status: int, data: dict[str, Any]) -> TransportResult:
+def _verify_peer_response_signature(target: PeerTarget, payload: dict[str, Any]) -> tuple[bool, str]:
+    if not target.verifies_receipts:
+        return True, ""
+    if not target.peer_public_key_b64:
+        return False, "peer_public_key_b64 required for signed receipt verification"
+    sig = payload.get("receipt_signature")
+    if not isinstance(sig, str) or not sig:
+        return False, "missing peer receipt signature"
+    return verify_receipt(payload, sig, target.peer_public_key_b64, target.board_id)
+
+
+def _validate_command_receipt(
+    target: PeerTarget,
+    cmd: dict[str, Any],
+    receipt: dict[str, Any],
+) -> tuple[bool, str]:
+    if not receipt.get("ok"):
+        return False, "receipt missing ok=true"
+    if str(receipt.get("board_id") or "") != target.board_id:
+        return False, f"receipt board_id mismatch: got {receipt.get('board_id')!r}, expected {target.board_id!r}"
+    if str(receipt.get("request_id") or "") != cmd["request_id"]:
+        return False, f"receipt request_id mismatch: got {receipt.get('request_id')!r}, expected {cmd['request_id']!r}"
+    if str(receipt.get("thread_id") or "") != cmd["thread_id"]:
+        return False, f"receipt thread_id mismatch: got {receipt.get('thread_id')!r}, expected {cmd['thread_id']!r}"
+    if str(receipt.get("op") or "") != cmd["op"]:
+        return False, f"receipt op mismatch: got {receipt.get('op')!r}, expected {cmd['op']!r}"
+    return _verify_peer_response_signature(target, receipt)
+
+
+def _classify_command_response(
+    target: PeerTarget,
+    cmd: dict[str, Any],
+    status: int,
+    data: dict[str, Any],
+) -> TransportResult:
     if status in (200, 201):
+        valid, reason = _validate_command_receipt(target, cmd, data)
+        if not valid:
+            return TransportResult(
+                status="rejected",
+                http_status=status,
+                receipt={"error": "unauthenticated_or_mismatched_receipt", "detail": reason, "raw": data},
+                error=reason,
+            )
         return TransportResult(
             status="acked",
             http_status=status,
@@ -180,7 +251,7 @@ def _outbox_command_body(outbox_item: dict[str, Any]) -> dict[str, Any]:
 
 
 class DirectHttpsTransport:
-    """Direct Ed25519-signed HTTPS/HTTP carrier talking to a peer board's /remote/v1/* listener."""
+    """Direct Ed25519-signed HTTPS carrier talking to a peer board's /remote/v1/* listener."""
 
     def _signed_request(
         self,
@@ -213,10 +284,11 @@ class DirectHttpsTransport:
                 receipt={"error": str(exc)},
                 error=str(exc),
             )
-        return _classify_command_response(status, data)
+        return _classify_command_response(target, cmd, status, data)
 
     def pull_changes(self, target: PeerTarget, after_seq: int, limit: int = 200) -> ChangesPage:
-        path = f"/remote/v1/changes?after={int(after_seq)}&limit={max(1, int(limit))}"
+        lim = max(1, int(limit))
+        path = f"/remote/v1/changes?after={int(after_seq)}&limit={lim}"
         status, data = self._signed_request(target, "GET", path)
         if status != 200:
             raise TransportError(
@@ -224,10 +296,16 @@ class DirectHttpsTransport:
                 http_status=status,
                 retryable=status >= 500 or status in (408, 429),
             )
+        if str(data.get("board_id") or "") != target.board_id:
+            raise TransportError("changes response board_id mismatch", http_status=status, retryable=False)
+        ok_sig, sig_err = _verify_peer_response_signature(target, data)
+        if not ok_sig:
+            raise TransportError(f"changes response receipt invalid: {sig_err}", http_status=status, retryable=False)
         raw_changes = data.get("changes")
         changes = [c for c in raw_changes if isinstance(c, dict)] if isinstance(raw_changes, list) else []
         latest = int(data.get("latest_seq") or after_seq)
-        return ChangesPage(board_id=target.board_id, changes=changes, latest_seq=latest)
+        has_more = bool(data.get("has_more")) if "has_more" in data else (len(changes) >= lim)
+        return ChangesPage(board_id=target.board_id, changes=changes, latest_seq=latest, has_more=has_more)
 
     def fetch_thread_messages(self, target: PeerTarget, thread_id: str, limit: int = 100) -> dict[str, Any]:
         encoded_tid = quote(str(thread_id), safe="")
@@ -239,6 +317,11 @@ class DirectHttpsTransport:
                 http_status=status,
                 retryable=status >= 500 or status in (408, 429),
             )
+        if str(data.get("board_id") or "") != target.board_id or str(data.get("thread_id") or "") != str(thread_id):
+            raise TransportError("thread history response identity mismatch", http_status=status, retryable=False)
+        ok_sig, sig_err = _verify_peer_response_signature(target, data)
+        if not ok_sig:
+            raise TransportError(f"thread history receipt invalid: {sig_err}", http_status=status, retryable=False)
         return data
 
     def fetch_quota_digest(self, target: PeerTarget) -> dict[str, Any] | None:
@@ -251,6 +334,11 @@ class DirectHttpsTransport:
                 http_status=status,
                 retryable=status >= 500 or status in (408, 429),
             )
+        if str(data.get("board_id") or "") != target.board_id:
+            raise TransportError("quota response board_id mismatch", http_status=status, retryable=False)
+        ok_sig, sig_err = _verify_peer_response_signature(target, data)
+        if not ok_sig:
+            raise TransportError(f"quota response receipt invalid: {sig_err}", http_status=status, retryable=False)
         digest = data.get("digest")
         return digest if isinstance(digest, dict) else data
 
@@ -258,10 +346,9 @@ class DirectHttpsTransport:
 class CogitGatewayTransport:
     """Adapter for the cogit.core Go Messaging Gateway (packages/agent-messaging).
 
-    Wraps every Board request in an end-to-end Ed25519-signed packet inside the gateway's
-    standard A2A/MCP message envelope (tenant_id, caller_id, recipient_id, operation,
-    idempotency_key, expires_at, payload) so boards and Cogit SDK resident agents reuse one
-    messaging gateway without granting the gateway signing authority over Board orders.
+    Wraps every Board request in an end-to-end Ed25519-signed packet binding the gateway
+    operation, recipient_id, and idempotency_key, and verifies matching peer-signed receipts so
+    the gateway cannot forge, swap, or spoof commands or acknowledgements.
     """
 
     def __init__(self, *, async_poll_attempts: int = 3, async_poll_interval_s: float = 0.05) -> None:
@@ -285,16 +372,20 @@ class CogitGatewayTransport:
     ) -> tuple[int, dict[str, Any]]:
         if not target.gateway_url:
             raise TransportError(f"peer {target.board_id} has no gateway_url configured", retryable=False)
+        recipient = target.effective_recipient_id
         signed_packet = sign_envelope(
             target.private_key_b64,
             target.key_id,
             target.board_id,
             inner_envelope,
+            operation=operation,
+            recipient_id=recipient,
+            idempotency_key=idempotency_key,
         )
         gw_envelope: dict[str, Any] = {
             "tenant_id": target.tenant_id,
             "caller_id": target.caller_id,
-            "recipient_id": target.effective_recipient_id,
+            "recipient_id": recipient,
             "operation": operation,
             "idempotency_key": idempotency_key,
             "payload": signed_packet,
@@ -356,20 +447,29 @@ class CogitGatewayTransport:
                 return TransportResult(status="rejected", http_status=inner_http or 403, receipt=receipt, error=str(receipt.get("error") or "rejected"))
             if gw_status in ("retry", "failed", "queued", "pending") or inner_http >= 500:
                 return TransportResult(status="retry", http_status=inner_http or 503, receipt=receipt, error=str(receipt.get("error") or "gateway_retry"))
+            valid, reason = _validate_command_receipt(target, cmd, receipt)
+            if not valid:
+                return TransportResult(
+                    status="rejected",
+                    http_status=inner_http,
+                    receipt={"error": "unauthenticated_or_mismatched_receipt", "detail": reason, "raw": receipt},
+                    error=reason,
+                )
             return TransportResult(
                 status="acked",
                 http_status=inner_http,
                 receipt=receipt,
                 replayed=bool(receipt.get("replayed") or data.get("replayed")),
             )
-        return _classify_command_response(status, data)
+        return _classify_command_response(target, cmd, status, data)
 
     def pull_changes(self, target: PeerTarget, after_seq: int, limit: int = 200) -> ChangesPage:
+        lim = max(1, int(limit))
         status, data = self._send_gateway_message(
             target,
             operation="board.changes.pull",
             idempotency_key=f"changes-{target.board_id}-{after_seq}-{uuid.uuid4().hex[:8]}",
-            inner_envelope={"op": "changes.pull", "after": int(after_seq), "limit": max(1, int(limit))},
+            inner_envelope={"op": "changes.pull", "after": int(after_seq), "limit": lim},
         )
         if status != 200:
             raise TransportError(
@@ -386,10 +486,16 @@ class CogitGatewayTransport:
                 http_status=inner_http,
                 retryable=inner_http >= 500 or inner_http in (408, 429),
             )
+        if str(receipt.get("board_id") or "") != target.board_id:
+            raise TransportError("gateway changes receipt board_id mismatch", http_status=inner_http, retryable=False)
+        ok_sig, sig_err = _verify_peer_response_signature(target, receipt)
+        if not ok_sig:
+            raise TransportError(f"gateway changes receipt invalid: {sig_err}", http_status=inner_http, retryable=False)
         raw_changes = receipt.get("changes")
         changes = [c for c in raw_changes if isinstance(c, dict)] if isinstance(raw_changes, list) else []
         latest = int(receipt.get("latest_seq") or after_seq)
-        return ChangesPage(board_id=target.board_id, changes=changes, latest_seq=latest)
+        has_more = bool(receipt.get("has_more")) if "has_more" in receipt else (len(changes) >= lim)
+        return ChangesPage(board_id=target.board_id, changes=changes, latest_seq=latest, has_more=has_more)
 
     def fetch_thread_messages(self, target: PeerTarget, thread_id: str, limit: int = 100) -> dict[str, Any]:
         status, data = self._send_gateway_message(
@@ -413,6 +519,11 @@ class CogitGatewayTransport:
                 http_status=inner_http,
                 retryable=inner_http >= 500 or inner_http in (408, 429),
             )
+        if str(receipt.get("board_id") or "") != target.board_id or str(receipt.get("thread_id") or "") != str(thread_id):
+            raise TransportError("gateway thread history identity mismatch", http_status=inner_http, retryable=False)
+        ok_sig, sig_err = _verify_peer_response_signature(target, receipt)
+        if not ok_sig:
+            raise TransportError(f"gateway thread history receipt invalid: {sig_err}", http_status=inner_http, retryable=False)
         return receipt
 
     def fetch_quota_digest(self, target: PeerTarget) -> dict[str, Any] | None:
@@ -441,6 +552,11 @@ class CogitGatewayTransport:
                 http_status=inner_http,
                 retryable=inner_http >= 500 or inner_http in (408, 429),
             )
+        if str(receipt.get("board_id") or "") != target.board_id:
+            raise TransportError("gateway quota receipt board_id mismatch", http_status=inner_http, retryable=False)
+        ok_sig, sig_err = _verify_peer_response_signature(target, receipt)
+        if not ok_sig:
+            raise TransportError(f"gateway quota receipt invalid: {sig_err}", http_status=inner_http, retryable=False)
         digest = receipt.get("digest")
         return digest if isinstance(digest, dict) else receipt
 
