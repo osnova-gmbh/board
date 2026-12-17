@@ -99,21 +99,27 @@ FAKE_CODEX = textwrap.dedent("""
         print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "DECISION: continue\\nREASON: ok"}}), flush=True)
         print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}), flush=True)
         raise SystemExit(0)
-    lock, steers, turn_text = threading.Lock(), [], [""]
+    lock, steers, turn_text, interrupted = threading.Lock(), [], [""], threading.Event()
     def out(o):
         with lock:
             print(json.dumps(o), flush=True)
     def run_turn():
+        interrupted.clear()
         out({"method": "turn/started", "params": {"turn": {"id": "turn1"}}})
-        for _ in range(28):
+        ticks = 120 if "HOLD_OPEN" in turn_text[0] else 28
+        for _ in range(ticks):
+            if interrupted.is_set():
+                out({"method": "turn/completed", "params": {"turn": {"id": "turn1", "status": "interrupted"}}})
+                return
             time.sleep(0.12)
             while steers:
                 s = steers.pop(0)
                 m = re.search(r"To your message \\[([^\\]]+)\\]", s)
                 mark = f"To your message [{m.group(1)}]:" if m else "To your message:"
                 out({"method": "item/completed", "params": {"item": {"type": "agentMessage", "phase": "commentary", "text": f"{mark} Codex steered live reply for {s[-30:]}"}}})
+        last_line = [ln.strip() for ln in turn_text[0].splitlines() if ln.strip()][-1] if turn_text[0].strip() else "turn"
         out({"method": "item/completed", "params": {"item": {"type": "agentMessage", "phase": "final_answer",
-             "text": "Codex main complete.\\nDONE: codex turn done\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes"}}})
+             "text": f"Codex main complete ({last_line[-50:]}).\\nDONE: codex turn done\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes"}}})
         out({"method": "turn/completed", "params": {"turn": {"id": "turn1", "status": "completed"}}})
     for line in sys.stdin:
         if not line.strip():
@@ -133,6 +139,9 @@ FAKE_CODEX = textwrap.dedent("""
         elif meth == "turn/steer":
             steers.append(p["input"][0]["text"])
             out({"id": rid, "result": {"turnId": p["expectedTurnId"]}})
+        elif meth == "turn/interrupt":
+            interrupted.set()
+            out({"id": rid, "result": {}})
 """)
 
 FAKE_AGY = textwrap.dedent("""
@@ -383,3 +392,91 @@ def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> Non
 
             expect(page.locator("#conv")).to_contain_text("Handled in parallel intake.", timeout=12000)
             browser.close()
+
+
+def test_orch_messaging_idle_busy_and_post_stop_all_ui(tmp_path: Path) -> None:
+    """Real browser + live server E2E: idle ORCH, busy steered ORCH, and post-stop-all ORCH messaging."""
+    with live_board(tmp_path / "orch-stop-all-ui", {"agents": "codex", "orch_intake": False}) as (url, _data, _log):
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = ctx.new_page()
+            console_errors: list[str] = []
+            page.on("pageerror", lambda e: console_errors.append(str(e)))
+            page.on("dialog", lambda d: d.accept())
+
+            page.goto(url, wait_until="domcontentloaded")
+            expect(page.locator("#rows [data-t='ORCH']")).to_be_visible()
+
+            # Open ORCH chat view.
+            page.locator("#rows [data-t='ORCH'] .row-name").click()
+            if page.locator("#panel-view").get_attribute("aria-pressed") == "true":
+                page.locator("#panel-view").click()
+            expect(page.locator("#conv")).to_be_visible()
+
+            # 1) Idle ORCH: typed message starts immediately and answers.
+            page.locator("#msg").fill("Idle ORCH ping")
+            page.locator("#orb").click()
+            expect(page.locator("#conv")).to_contain_text("Codex main complete (Idle ORCH ping).", timeout=25000)
+            expect(page.locator("#runkey")).to_have_attribute("data-mode", "play", timeout=15000)
+            _snap(page, "06_desktop_orch_idle_replied.png")
+
+            # 2) Busy ORCH + work thread T01 running -> live steer into ORCH, then stop-all via menu.
+            work_dir = tmp_path / "work-stop"
+            work_dir.mkdir(parents=True, exist_ok=True)
+            resp = page.request.post(
+                f"{url}/api/threads/new",
+                headers={"Origin": url},
+                data={"title": "Held worker", "cwd": str(work_dir), "first_message": "HOLD_OPEN worker task", "engine": "codex", "cloud": False},
+            )
+            assert resp.ok, resp.text()
+            work_tid = resp.json()["thread"]
+
+            page.locator("#msg").fill("HOLD_OPEN long orch watch")
+            page.locator("#orb").click()
+            expect(page.locator("#runkey")).to_have_attribute("data-mode", "stop", timeout=20000)
+            expect(page.locator("#conv .message.user").filter(has_text="HOLD_OPEN long orch watch")).to_contain_text("running since", timeout=20000)
+
+            # Steer busy ORCH and verify live delivery.
+            page.locator("#msg").fill("Busy ORCH steer check")
+            page.locator("#orb").click()
+            expect(page.locator("#p-sub")).to_contain_text("sent into the running turn.", timeout=5000)
+            expect(page.locator("#conv")).to_contain_text("Codex steered live reply", timeout=15000)
+
+            # Trigger Stop all agents from the header menu.
+            page.locator("#menu-btn").click()
+            with page.expect_response(lambda r: r.url.endswith("/api/stop-all") and r.request.method == "POST") as stop_resp:
+                page.locator('[data-menu="stop-all"]').click()
+            assert stop_resp.value.ok, stop_resp.value.text()
+            stopped_ids = stop_resp.value.json().get("stopped") or []
+            assert "ORCH" in stopped_ids and work_tid in stopped_ids, stopped_ids
+
+            # Wait until ORCH shows stopped state; verify work thread IS held and ORCH is NOT held.
+            expect(page.locator("#conv")).to_contain_text("you stopped this run.", timeout=15000)
+            state_after_stop = page.request.get(f"{url}/api/state").json()
+            assert not state_after_stop["threads"]["ORCH"].get("hold"), state_after_stop["threads"]["ORCH"]
+            assert state_after_stop["threads"][work_tid].get("hold", {}).get("stop") is True
+            _snap(page, "07_desktop_orch_post_stop_all_unheld.png")
+
+            # 3) Type a fresh message to ORCH right after stop-all: must run immediately and reply!
+            page.locator("#msg").fill("Immediate recovery after stop-all")
+            page.locator("#orb").click()
+            expect(page.locator("#conv")).to_contain_text(
+                "Codex main complete (Immediate recovery after stop-all).", timeout=25000
+            )
+            expect(page.locator("#rows [data-t='ORCH']")).not_to_contain_text("stopping…")
+            _snap(page, "08_desktop_orch_recovered_after_stop_all.png")
+
+            # 4) Verify /api/threads/release on ORCH returns 200 (never 400).
+            rel = page.request.post(f"{url}/api/threads/release", headers={"Origin": url}, data={"thread": "ORCH"})
+            assert rel.status == 200, (rel.status, rel.text())
+
+            # Mobile viewport sanity check (no horizontal overflow, visible chat + composer).
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(page.locator("#msg")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            _snap(page, "09_mobile_orch_recovered_after_stop_all.png")
+
+            assert not console_errors, console_errors
+            browser.close()
+

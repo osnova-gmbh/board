@@ -152,6 +152,9 @@ def reconcile_startup_state(state: dict[str, Any], reattached: set[str]) -> None
     """Finish messages stranded by a crash unless their run is still live, marking un-reattached interrupted runs
     across all engines for safe auto-resume unless held/done/probe or blocked by an active remote turn."""
     threads_map = state.get("threads") or {}
+    orch_thread = threads_map.get("ORCH")
+    if isinstance(orch_thread, dict) and holds.hold_of(orch_thread):
+        holds.lift(orch_thread, "board")
     messages = state.get("messages") or []
     for msg in messages:
         if not isinstance(msg, dict) or msg.get("state") not in ("running", "intake"):

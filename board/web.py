@@ -206,14 +206,27 @@ def _orch_fast_route(tid: str, msg: dict[str, Any] | None) -> dict[str, Any] | N
     Internal machine events (Events, Review round) and agent messages stay queued for the main lane."""
     if tid != "ORCH" or msg is None:
         return None
+    stopping_promoted = False
     with store.lock:
         if msg.get("state") != "queued":
             return None
         t = store.state["threads"].get(tid)
         if not t or not (tid in store.procs or t.get("run") == "running" or intake.running()):
             return None
-        try_intake = intake.enabled() and intake.eligible(msg)
-        snap = dict(t)
+        if t.get("stopping"):
+            # Main run is already stopping: never steer into a dying runner or defer behind a 12 s intake timer.
+            # Promote real user messages so they start immediately the instant the stopping run finishes.
+            if steer.is_user_message(msg):
+                msg["now"] = True
+                stopping_promoted = True
+            else:
+                return None
+        else:
+            try_intake = intake.enabled() and intake.eligible(msg)
+            snap = dict(t)
+    if stopping_promoted:
+        store.save_and_push()
+        return None
     # Check engine availability and warm skill refs outside store.lock (never hold store.lock across subprocess I/O).
     use_intake = try_intake and intake.can_intake(snap)
     if not use_intake and steer.is_user_message(msg):
@@ -223,7 +236,7 @@ def _orch_fast_route(tid: str, msg: dict[str, Any] | None) -> dict[str, Any] | N
         if msg.get("state") != "queued":
             return None
         t = store.state["threads"].get(tid)
-        if not t or not (tid in store.procs or t.get("run") == "running" or intake.running()):
+        if not t or t.get("stopping") or not (tid in store.procs or t.get("run") == "running" or intake.running()):
             return None
         if use_intake:
             msg.pop("notifyOrch", None)
@@ -262,11 +275,20 @@ def _after_send(tid, msg):
                     t = store.state["threads"].get(tid)
                     if not t:
                         return
-                    if not msg.get("review") and (tid in store.procs or (
-                            tid == "ORCH" and (t.get("run") == "running" or (intake.running() and intake.eligible(msg)))) or
-                            (store.background and runs._next_queued(tid) is not msg)):
+                    if not msg.get("review") and (tid in store.procs or runs.stop_held(t) or (
+                            tid == "ORCH" and (t.get("run") == "running" or (intake.running() and intake.eligible(msg))))):
                         return
-                runs.start_run(tid, msg)
+                    if msg.get("review"):
+                        start_msg = msg
+                    else:
+                        nxt = runs._next_queued(tid)
+                        if (tid == "ORCH" and steer.is_user_message(msg) and nxt is not None
+                                and nxt is not msg and not steer.is_user_message(nxt)):
+                            msg["now"] = True
+                            start_msg = msg
+                        else:
+                            start_msg = nxt or msg
+                runs.start_run(tid, start_msg)
             except Exception as exc:
                 store.log_decision({"thread": tid, "decision": "send-start-failed", "source": "board",
                                     "message": textrules.short(f"{type(exc).__name__}: {exc}", 200)})
@@ -1138,15 +1160,20 @@ class H(BaseHTTPRequestHandler):
         why = " ".join(str(body.get("why") or "").split())
         with store.lock:
             t = store.state["threads"].get(tid)
-            if not t or tid == "ORCH":
+            if not t or (on and tid == "ORCH"):
                 return self._json(400, {"error": "unknown thread"})
+            queued_to_wake = None
             if not on:
                 h = holds.hold_of(t)
                 if not h:
                     return self._json(200, {"ok": True, "released": False})
-                if h.get("by") == "user" and by != "user":
+                if tid != "ORCH" and h.get("by") == "user" and by != "user":
                     return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
                 holds.lift(t, by)
+                if tid == "ORCH":
+                    if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
+                        t["needs"] = ""
+                    queued_to_wake = runs._next_queued("ORCH")
             else:
                 if not why:
                     return self._json(400, {"error": "why is needed: one short line the thread's row shows"})
@@ -1159,6 +1186,8 @@ class H(BaseHTTPRequestHandler):
         if not on:
             holds.log(tid, "hold-released", h, by)
             store.save_and_push()
+            if tid == "ORCH" and queued_to_wake is not None:
+                _after_send("ORCH", queued_to_wake)
             return self._json(200, {"ok": True, "released": True})
         stopped = bool(stop and running)
         if stopped:
@@ -1762,6 +1791,8 @@ class H(BaseHTTPRequestHandler):
             ordered = body.get("stop_order", False)
             if not isinstance(ordered, bool):
                 return (400, {"error": "stop_order must be true or false"})
+            if ordered and tid == "ORCH":
+                return (400, {"error": "ORCH cannot be put on hold"})
             if ordered and not self._may_orchestrate("send a stop order at"):
                 return (403, {"error": "only the orchestrator and the user send stop orders"})
             compact = runs.COMPACT_RE.match(text)
@@ -1793,7 +1824,7 @@ class H(BaseHTTPRequestHandler):
             if compact and not self._authed:
                 with store.lock:
                     h = holds.hold_of(t)
-                if h:
+                if h and tid != "ORCH":
                     return (409, {"error": f"{tid} is on hold", "hold": h})
                 return (403, {"error": "only the user may compact a thread"})
             wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
@@ -1811,8 +1842,12 @@ class H(BaseHTTPRequestHandler):
                         return (200, {"ok": True, "queued": True, "id": previous["id"],
                                       "message": copy.deepcopy(previous),
                                       "thread": {"id": tid, "status": t.get("status"), "needs": t.get("needs", ""),
-                                                 "updated": t.get("updated", ""), "options": copy.deepcopy(t.get("options") or [])}})
+                                                 "updated": t.get("updated", ""), "hold": copy.deepcopy(t.get("hold")),
+                                                 "options": copy.deepcopy(t.get("options") or [])}})
                 before = copy.deepcopy(t)
+                if tid == "ORCH" and holds.hold_of(t):
+                    # ORCH must never stay blocked on a stale hold; clear it on any message to ORCH.
+                    self._lift_hold(tid, t)
                 if compact:
                     msg = runs.compact_message(tid, text, **flags)
                 else:
@@ -1898,6 +1933,14 @@ class H(BaseHTTPRequestHandler):
                         measurements.emit("created", thread=tid, episodeId=t["episodeId"])
                     if msg["principal"] == "user" and not msg.get("review"):
                         t.update(complete=False, claimsDone=False)
+                    if tid == "ORCH" and self._page_or_supervisor() and not msg.get("review"):
+                        if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
+                            t["needs"] = ""
+                        if any(o.get("label") in ("continue", "where did you stop?", holds.RELEASE_LABEL) for o in (t.get("options") or [])):
+                            t["options"] = [o for o in (t.get("options") or [])
+                                            if o.get("label") not in ("continue", "where did you stop?", holds.RELEASE_LABEL)]
+                        if tid not in store.procs and t.get("run") != "running" and not intake.running():
+                            t["status"] = "working"
                     if own_words and not msg.get("review"):
                         # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
                         # asked, so its card goes at once, and the thread is working from here (its run starts now, or one
@@ -1932,7 +1975,8 @@ class H(BaseHTTPRequestHandler):
                 store.persist()
                 snap_msg = copy.deepcopy(msg)
                 snap_thread = {"id": tid, "status": t.get("status"), "needs": t.get("needs", ""),
-                               "updated": t.get("updated", ""), "options": copy.deepcopy(t.get("options") or [])}
+                               "updated": t.get("updated", ""), "hold": copy.deepcopy(t.get("hold")),
+                               "options": copy.deepcopy(t.get("options") or [])}
                 return msg, snap_msg, snap_thread
 
             with store.lock:
@@ -2307,21 +2351,47 @@ class H(BaseHTTPRequestHandler):
                     running.append("ORCH")       # only its intake run goes: that is stopped too
             for tid in running:
                 runs.stop_run(tid)
-            # stop means stop: what waits in their queues doesn't start once the runs end (11 Dec: after "stop all
-            # agents" three threads ran again at once). Held with stop: your own queued messages wait for your next word
+            # stop means stop: what waits in work-thread queues doesn't start once the runs end (11 Dec: after "stop all
+            # agents" three threads ran again at once). Held with stop: your own queued messages wait for your next word.
+            # ORCH is never placed on a blocking hold: drop its queued non-user board events/rounds and clear any stale
+            # hold so typed user messages always wake ORCH immediately.
             with store.lock:
                 for tid in running:
                     t = store.state["threads"].get(tid)
-                    if t is not None and not holds.hold_of(t):
+                    if t is None:
+                        continue
+                    if tid == "ORCH":
+                        self._lift_hold(tid, t)
+                        holds.drop_queued_non_user(tid, reason="stop-all")
+                        continue
+                    if not holds.hold_of(t):
                         holds.put(tid, t, "you stopped every agent (stop all agents)", "user", stop=True)
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
         if self.path == "/api/resume-held":        # Settings -> Runs: resume all user-held non-done threads
             to_resume: list[tuple[str, str, Any]] = []
+            orch_released = False
             with store.lock:
                 for tid, t in list(store.state["threads"].items()):
-                    if tid == "ORCH" or t.get("status") == "done" or t.get("driver") != "board":
+                    if t.get("driver") != "board":
+                        continue
+                    if tid == "ORCH":
+                        h = holds.hold_of(t)
+                        if not (h or t.get("held")):
+                            continue
+                        if h:
+                            self._lift_hold(tid, t)
+                        t.pop("held", None)
+                        if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
+                            t["needs"] = ""
+                        queued_msg = runs._next_queued("ORCH")
+                        if queued_msg is not None:
+                            to_resume.append((tid, "", queued_msg))
+                        else:
+                            orch_released = True
+                        continue
+                    if t.get("status") == "done":
                         continue
                     h = holds.hold_of(t)
                     is_user_hold = bool(h and h.get("by") == "user")
@@ -2335,7 +2405,7 @@ class H(BaseHTTPRequestHandler):
                               else "The hold is lifted: continue where you stopped.")
                     to_resume.append((tid, prompt, queued_msg))
             store.save_and_push()
-            resumed: list[str] = []
+            resumed: list[str] = ["ORCH"] if orch_released else []
             errors: list[str] = []
             for tid, prompt, queued_msg in to_resume:
                 if queued_msg is not None:
