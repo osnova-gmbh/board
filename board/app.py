@@ -204,6 +204,8 @@ _active_claim: list[tuple[Server, IO[str]]] = []
 
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
+    from . import federation
+    federation.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
         try:
@@ -351,6 +353,8 @@ def main() -> None:
     if not store.CANARY:
         store.start_writer()
         web.resume_answers()
+        from . import federation
+        federation.start_if_enabled()
     quiet.STARTED.set()
     threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()
