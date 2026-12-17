@@ -190,7 +190,7 @@ def test_nightly_low_res_full_app_walkthrough(tmp_path: Path) -> None:
             expect(page.locator("#panel-thread")).to_contain_text("T505")
             conv = page.locator("#conv")
             expect(conv).to_contain_text(ping, timeout=10000)
-            expect(page.locator(f'#conv [data-copy="{sent_msg["id"]}"][data-kind="a"]')).to_be_attached(timeout=12000)
+            expect(page.locator(f'#conv .who [data-copy="{sent_msg["id"]}"][data-kind="a"]')).to_be_attached(timeout=12000)
             _pause(page, record, 350)
             _snap(page, walkthrough_dir, screenshots, record, "04_messaging.png", "walkthrough-messaging")
             sections_visited.append("messaging")
