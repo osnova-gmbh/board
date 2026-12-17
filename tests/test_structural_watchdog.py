@@ -735,7 +735,13 @@ def test_watchdog_wiring_background_dispatch_fault_isolation_http_health_and_nam
         assert body["watches"]["watchdog.tick"]["consecutiveFailures"] == 0
         wd = body["watchdog"]
         assert wd["runs"] >= 1 and wd["inFlight"] is False, wd
-        assert set(wd["invariants"]) == {"pr_recovery", "cloud_observe", "delivery_receipts", "stalled_threads"}, wd
+        assert set(wd["invariants"]) == {
+            "pr_recovery",
+            "cloud_observe",
+            "delivery_receipts",
+            "stalled_threads",
+            "nightly_ci",
+        }, wd
         assert wd["invariants"]["stalled_threads"]["recoveries"] >= 1, wd["invariants"]["stalled_threads"]
 
         # 3) Fault isolation: a failing invariant checker logs watchdog-error without stopping sibling checkers.
