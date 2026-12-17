@@ -332,3 +332,48 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
     if isinstance(t.get("limit"), dict) and not is_continue_brake(t) and not is_outside_limit(t):
         return "waiting"
     return "need"
+
+
+def _waiting_eligible(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
+                      now_s: float | None = None) -> bool:
+    tid = str(t.get("id") or "")
+    if not tid or tid == "ORCH" or t.get("status") == "done" or t.get("driver") != "board":
+        return False
+    if t.get("localWorktreePending"):
+        return False
+    if any(p.get("thread") == tid and p.get("state") == "waiting" for p in permissions):
+        return False
+    return board_tab(t, messages, permissions, now_s) == "waiting"
+
+
+def waiting_dependency(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
+                       now_s: float | None = None) -> bool:
+    """Thread on the Waiting tab gated by startWhen or waitFor dependencies."""
+    if not _waiting_eligible(t, messages, permissions, now_s):
+        return False
+    return isinstance(t.get("startWhen"), dict) or isinstance(t.get("waitFor"), dict)
+
+
+def waiting_held(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
+                 now_s: float | None = None) -> bool:
+    """Held thread on the Waiting tab that can resume without touching startWhen/waitFor dependencies."""
+    if not _waiting_eligible(t, messages, permissions, now_s):
+        return False
+    if isinstance(t.get("startWhen"), dict) or isinstance(t.get("waitFor"), dict):
+        return False
+    return bool(t.get("held") or isinstance(t.get("hold"), dict))
+
+
+def waiting_runnable(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
+                     now_s: float | None = None) -> bool:
+    """Thread on the Waiting tab that Run All can start (held, startWhen, waitFor, limit, handoff, or snoozed)."""
+    if not _waiting_eligible(t, messages, permissions, now_s):
+        return False
+    if (t.get("held") or isinstance(t.get("hold"), dict)
+            or isinstance(t.get("startWhen"), dict) or isinstance(t.get("waitFor"), dict)):
+        return True
+    if (t.get("waitingReview") or t.get("waitingProbe") or t.get("waitingWinVerify")
+            or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
+        return False
+    return True
+
