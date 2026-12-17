@@ -776,16 +776,35 @@ def _write_snapshot(snap, cache=True, repository=None):
                 backup_tmp.replace(backup)
     # Compare against the actual commit under _disk, even when another
     # generation finished while this snapshot was being taken.
-    prior_messages = _committed.get("messages") if path == _database else None
+    prior_snap = _committed if path == _database else None
+    prior_messages = prior_snap.get("messages") if prior_snap is not None else None
     if isinstance(repository, SqliteBoardStore):
-        repository.write_changes(snap, _committed if path == _database else None, _writer_id)
+        repository.write_changes(snap, prior_snap, _writer_id)
     else:
         repository.write_state(snap)
     _committed, _database = snap, path
     _record_committed_finished(snap, prior_messages)
+    if _commit_hooks and isinstance(repository, SqliteBoardStore):
+        for hook in tuple(_commit_hooks):
+            hook(repository, snap, prior_snap)
     if os.environ.get("BOARD_STORE_SHADOW") == "1":
         verify_parity(repository, snap)
     return True
+
+
+_commit_hooks: list[Any] = []
+
+
+def register_commit_hook(hook: Any) -> None:
+    if hook not in _commit_hooks:
+        _commit_hooks.append(hook)
+
+
+def unregister_commit_hook(hook: Any) -> None:
+    try:
+        _commit_hooks.remove(hook)
+    except ValueError:
+        pass
 
 
 def _writer():

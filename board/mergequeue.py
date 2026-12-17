@@ -272,22 +272,54 @@ def _item_sha(item: dict[str, Any]) -> str:
     return ""
 
 
+CLOCK: Callable[[], float] = time.time
+TRUNK_RECEIPT_STALE_S = 1800.0
+
 _TRUNK_EJECT_RE = re.compile(
-    r"(?i)(?:removed from the merge queue|failed to merge|could not be merged|could not start testing|ejected from|merge queue failure|❌)"
+    r"(?i)(?:removed from the merge queue|failed to merge|could not be merged|could not start testing|"
+    r"ejected from|merge queue failure|cannot be (?:added|merged|queued)|unable to (?:submit|merge|queue)|"
+    r"not ready to merge|was cancel(?:l)?ed|❌)"
+)
+_TRUNK_ACK_RE = re.compile(
+    r"(?i)(?:running tests on this pull request|waiting to start tests|submitted to the merge queue|"
+    r"queued for merge|testing on PR|🧪|⏳)"
 )
 _TRUNK_BOT_AUTHORS = frozenset({"trunk-io", "trunk-io[bot]", "trunk[bot]"})
 
 
-def _is_trunk_ejection_comment(comment: dict[str, Any]) -> bool:
+def _is_trunk_bot_comment(comment: dict[str, Any]) -> bool:
     author = comment.get("author")
     login = str(author.get("login") if isinstance(author, dict) else author or "").strip().lower()
     body = str(comment.get("body") or "")
-    is_trunk = (
+    return (
         login in _TRUNK_BOT_AUTHORS
         or "<!-- trunk merge -->" in body.lower()
         or ("app.trunk.io" in body.lower() and "merge-queue" in body.lower())
     )
-    return is_trunk and bool(_TRUNK_EJECT_RE.search(body))
+
+
+def _is_trunk_ejection_comment(comment: dict[str, Any]) -> bool:
+    body = str(comment.get("body") or "")
+    return _is_trunk_bot_comment(comment) and bool(_TRUNK_EJECT_RE.search(body))
+
+
+def _is_trunk_ack_comment(comment: dict[str, Any]) -> bool:
+    body = str(comment.get("body") or "")
+    return _is_trunk_bot_comment(comment) and bool(_TRUNK_ACK_RE.search(body)) and not bool(_TRUNK_EJECT_RE.search(body))
+
+
+def _receipt_stale(rec: dict[str, Any], later_comments: list[dict[str, Any]]) -> bool:
+    """True when a local receipt is older than TRUNK_RECEIPT_STALE_S and Trunk never acknowledged queueing."""
+    raw = str(rec.get("queuedAt") or "").strip()
+    if not raw:
+        return False
+    try:
+        queued_ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return False
+    if CLOCK() - queued_ts < TRUNK_RECEIPT_STALE_S:
+        return False
+    return not any(_is_trunk_ack_comment(later) for later in later_comments)
 
 
 def _comment_corroborates_receipt(comments: list[dict[str, Any]], rec: dict[str, Any]) -> bool:
@@ -304,7 +336,10 @@ def _comment_corroborates_receipt(comments: list[dict[str, Any]], rec: dict[str,
                 continue
             toks = _comment_tokens(comment)
             if (rec_id and rec_id in toks) or (rec_url and rec_url in toks) or (rec_uid and rec_uid in toks):
-                return not any(_is_trunk_ejection_comment(later) for later in comments[idx + 1:])
+                later = comments[idx + 1:]
+                if any(_is_trunk_ejection_comment(c) for c in later):
+                    return False
+                return not _receipt_stale(rec, later)
         return False
     raw_min = rec.get("minCommentCount")
     if not (isinstance(raw_min, int) and not isinstance(raw_min, bool) and raw_min > 0 and len(matching) >= raw_min):
@@ -313,7 +348,10 @@ def _comment_corroborates_receipt(comments: list[dict[str, Any]], rec: dict[str,
         i for i, comment in enumerate(comments)
         if any(_is_trunk_merge_line(line) for line in (comment.get("body") or "").splitlines())
     )
-    return not any(_is_trunk_ejection_comment(later) for later in comments[last_idx + 1:])
+    later = comments[last_idx + 1:]
+    if any(_is_trunk_ejection_comment(c) for c in later):
+        return False
+    return not _receipt_stale(rec, later)
 
 
 def _verified_receipts(repo: str, pr: int, comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
