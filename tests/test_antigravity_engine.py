@@ -174,6 +174,89 @@ class StartingAgy(unittest.TestCase):
         self.assertEqual(denied, [f"write_file({d}/{part})" for d in (f"{common}/worktrees/gitwt", common)
                                   for part in ("hooks", "config", "config.worktree")])
 
+    def test_orch_gets_scoped_board_api_allow_while_workers_do_not(self):
+        import re
+        with mock.patch.object(config, "PORT", 7821):
+            orch_args = args_of(thread(id="ORCH", cwd=str(TMP)))
+            worker_args = args_of(thread(id="T1", cwd=str(TMP)))
+            plan_orch = args_of(thread(id="ORCH", cwd=str(TMP), mode="plan"))
+        orch_allow = json.loads(orch_args[orch_args.index("--settings") + 1])["permissions"]["allow"]
+        worker_allow = json.loads(worker_args[worker_args.index("--settings") + 1])["permissions"]["allow"]
+        plan_allow = json.loads(plan_orch[plan_orch.index("--settings") + 1])["permissions"]["allow"]
+        self.assertEqual(len(orch_allow), 1)
+        self.assertTrue(orch_allow[0].startswith("command(regex:") and orch_allow[0].endswith(")"))
+        self.assertIn("127[.]0[.]0[.]1:7821/api/", orch_allow[0])
+        pattern = orch_allow[0][len("command(regex:"):-1]
+        for good_cmd in (
+            "curl.exe -s http://127.0.0.1:7821/api/health",
+            'curl.exe -s "http://127.0.0.1:7821/api/health"',
+            'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" -H "Content-Type: application/json" -d "{\\"title\\":\\"x\\"}"',
+            r'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" --data-binary "@C:\Users\denys\.gemini\antigravity-cli\brain\a7f4a690-eca0-4553-8c0e-110d96eb6c49\scratch\new.json"',
+            "curl -s http://127.0.0.1:7821/api/state",
+        ):
+            self.assertIsNotNone(re.fullmatch(pattern, good_cmd), good_cmd)
+        for bad_cmd in (
+            "curl.exe -s http://127.0.0.1:7820/api/health",
+            "curl.exe -s https://example.com/api/health",
+            "curl.exe -s http://127.0.0.1:7821/api/health; echo hi",
+            "curl.exe -s http://127.0.0.1:7821/api/health && echo hi",
+            "curl.exe -s http://127.0.0.1:7821/api/health | cat",
+            "curl.exe -s http://127.0.0.1:7821/api/health > out.txt",
+            "curl.exe -s http://127.0.0.1:7821/api/health $(whoami)",
+            "curl.exe -s http://127.0.0.1:7821/api/health\necho hi",
+        ):
+            self.assertIsNone(re.fullmatch(pattern, bad_cmd), bad_cmd)
+        self.assertEqual(worker_allow, [])
+        self.assertEqual(plan_allow, [])
+        self.assertIn("--add-dir", orch_args)
+
+    def test_policy_hook_allows_scoped_orch_board_api_curl_only(self):
+        import policy_hook
+        base_env = {"BOARD_PORT": "7821", "BOARD_THREAD": "ORCH", "BOARD_RUN": "r1", "BOARD_DATA": str(TMP)}
+        with mock.patch.dict(os.environ, base_env):
+            self.assertIsNone(policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": "curl.exe -s http://127.0.0.1:7821/api/health"},
+            }))
+            self.assertIsNone(policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": "curl.exe -sSLf http://127.0.0.1:7821/api/health"},
+            }))
+            self.assertIsNone(policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": 'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" -H "Content-Type: application/json" -d "{\\"title\\":\\"x\\"}"'},
+            }))
+            scratch = pathlib.Path.home() / ".gemini" / "antigravity-cli" / "brain" / SID / "scratch" / "new.json"
+            self.assertIsNone(policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": f'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" --data-binary "@{scratch}"'},
+            }))
+            if os.name == "nt":
+                self.assertIsNone(policy_hook.decide({
+                    "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                    "tool_input": {"command": f'curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new -H "Origin: http://127.0.0.1:7821" --data-binary @{scratch}'},
+                }))
+            for bad_cmd in (
+                "curl.exe -s http://127.0.0.1:7820/api/health",
+                "curl.exe -s https://example.com/api/health",
+                "curl.exe -s -o out.txt http://127.0.0.1:7821/api/health",
+                "curl.exe -s http://127.0.0.1:7821/api/health; echo hi",
+                "curl.exe -s http://127.0.0.1:7821/api/health>evil.txt",
+                "curl.exe -s http://127.0.0.1:7821/api/health&calc.exe",
+                "curl.exe -s -X POST http://127.0.0.1:7821/api/threads/new --data-binary @.env",
+            ):
+                res = policy_hook.decide({
+                    "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                    "tool_input": {"command": bad_cmd},
+                })
+                self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "ask", bad_cmd)
+        with mock.patch.dict(os.environ, {**base_env, "BOARD_THREAD": "T1"}):
+            res = policy_hook.decide({
+                "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "cwd": str(TMP),
+                "tool_input": {"command": "curl.exe -s http://127.0.0.1:7821/api/health"},
+            })
+            self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "ask")
+
     def test_git_hooks_and_config_are_never_written(self):
         for p in ("C:/r/.git/hooks/pre-commit", "/r/.git/hooks", "C:/r/.git/config", "/r/.git/worktrees/wt/config.worktree",
                   "C:/r/.git/worktrees/wt/hooks/post-checkout"):
