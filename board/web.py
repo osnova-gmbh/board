@@ -1199,6 +1199,173 @@ class H(BaseHTTPRequestHandler):
         store.save_and_push()
         return self._json(200, {"ok": True, "hold": h, "stopped": stopped, "dropped": dropped})
 
+    def _prepare_waiting_held_resume(self, tid: str, t: dict[str, Any]) -> tuple[str, Any]:
+        """Release a held thread on the Waiting tab and prepare how it resumes. Under store.lock."""
+        self._lift_hold(tid, t)
+        t.pop("snoozeUntil", None)
+        was_legacy_held = bool(t.pop("held", None))
+        if was_legacy_held:
+            t["options"], t["needs"], t["updated"] = [], "", store.now()
+            held_msg = next((m for m in store.state["messages"]
+                             if m.get("thread") == tid and m.get("state") == "held"), None)
+            if held_msg is not None:
+                held_msg["state"] = "queued"
+                t["status"] = "working"
+                store.log_decision({"thread": tid, "decision": "start-held", "source": "user"})
+                return ("start_msg", held_msg)
+        queued_msg = next((m for m in store.state["messages"]
+                           if m.get("thread") == tid and m.get("state") == "queued"), None)
+        if queued_msg is not None:
+            t["updated"] = store.now()
+            return ("after_send", queued_msg)
+        return ("enqueue", HELD_START if was_legacy_held else holds.RELEASE_TEXT)
+
+    def _waiting_release_hold(self, body: dict[str, Any]) -> None:
+        """POST /api/waiting/release-hold: immediately release and resume all held threads on the Waiting tab
+        without touching startWhen or dependency-waiting (waitFor) threads."""
+        only_raw = body.get("threads")
+        only: set[str] | None = None
+        if only_raw is not None:
+            if not (isinstance(only_raw, list) and all(isinstance(x, str) for x in only_raw)):
+                return self._json(400, {"error": "threads must be a list of thread ids"})
+            only = set(only_raw)
+        actions: list[tuple[str, str, Any]] = []
+        with store.lock:
+            now_s = time.time()
+            messages = store.state["messages"]
+            permissions = store.state["permissions"]
+            for tid, t in list(store.state["threads"].items()):
+                if only is not None and tid not in only:
+                    continue
+                if not status.waiting_held(t, messages, permissions, now_s):
+                    continue
+                kind, item = self._prepare_waiting_held_resume(tid, t)
+                actions.append((tid, kind, item))
+        if actions:
+            store.save_and_push()
+        released: list[str] = []
+        errors: list[str] = []
+        for tid, kind, item in actions:
+            if kind == "start_msg":
+                released.append(tid)
+                runs.start_run(tid, item)
+            elif kind == "after_send":
+                released.append(tid)
+                _after_send(tid, item)
+            else:
+                msg = threads.enqueue(tid, item, principal="user", via="button")
+                if msg is not None:
+                    released.append(tid)
+                else:
+                    errors.append(tid)
+        return self._json(200, {"ok": True, "released": released, "errors": errors})
+
+    def _waiting_run_all(self, body: dict[str, Any]) -> None:
+        """POST /api/waiting/run-all {confirm: true}: release held Waiting threads and force-start runnable
+        Waiting threads including those waiting on startWhen / waitFor dependencies."""
+        if body.get("confirm") is not True:
+            return self._json(400, {"error": "explicit confirmation required (confirm: true) to force-start waiting threads"})
+        only_raw = body.get("threads")
+        only: set[str] | None = None
+        if only_raw is not None:
+            if not (isinstance(only_raw, list) and all(isinstance(x, str) for x in only_raw)):
+                return self._json(400, {"error": "threads must be a list of thread ids"})
+            only = set(only_raw)
+        actions: list[tuple[str, str, Any, str]] = []
+        mutated_under_lock = False
+        with store.lock:
+            now_s = time.time()
+            messages = store.state["messages"]
+            permissions = store.state["permissions"]
+            for tid, t in list(store.state["threads"].items()):
+                if only is not None and tid not in only:
+                    continue
+                if not status.waiting_runnable(t, messages, permissions, now_s):
+                    continue
+                if startwhen.waiting(t):
+                    if startwhen.refusal(t, "user"):
+                        continue
+                    if t.pop("snoozeUntil", None) is not None:
+                        mutated_under_lock = True
+                    actions.append((tid, "start_when", None, "force"))
+                    continue
+                w = waits.wait_of(t)
+                if w is not None:
+                    then_text = str(w.get("then") or "").strip() or "Go on with what your last report lists as left."
+                    waits.end(tid, t, "you force-started all waiting threads", "user")
+                    self._lift_hold(tid, t)
+                    was_legacy_held = bool(t.pop("held", None))
+                    t.pop("snoozeUntil", None)
+                    t.pop("limit", None)
+                    t.pop("parked", None)
+                    t.pop("handoff", None)
+                    t["updated"] = store.now()
+                    mutated_under_lock = True
+                    if was_legacy_held:
+                        t["options"], t["needs"] = [], ""
+                        held_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "held"), None)
+                        if held_msg is not None:
+                            held_msg["state"] = "queued"
+                            t["status"] = "working"
+                            actions.append((tid, "start_msg", held_msg, "force"))
+                            continue
+                    queued_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "queued"), None)
+                    if queued_msg is not None:
+                        actions.append((tid, "after_send", queued_msg, "force"))
+                    else:
+                        actions.append((tid, "enqueue", then_text, "force"))
+                    continue
+                if t.get("held") or holds.hold_of(t):
+                    kind, item = self._prepare_waiting_held_resume(tid, t)
+                    mutated_under_lock = True
+                    actions.append((tid, kind, item, "held"))
+                    continue
+                t.pop("snoozeUntil", None)
+                t.pop("limit", None)
+                t.pop("handoff", None)
+                t.pop("parked", None)
+                t["updated"] = store.now()
+                mutated_under_lock = True
+                queued_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "queued"), None)
+                if queued_msg is not None:
+                    actions.append((tid, "after_send", queued_msg, "other"))
+                else:
+                    actions.append((tid, "enqueue", "Board: continue from waiting.", "other"))
+        if mutated_under_lock:
+            store.save_and_push()
+        started: list[str] = []
+        released: list[str] = []
+        force_started: list[str] = []
+        errors: list[str] = []
+        for tid, kind, item, bucket in actions:
+            if kind == "start_when":
+                if startwhen.start(tid, "you force-started all waiting threads", "user"):
+                    orch.user_answered(tid, "started it now")
+                    started.append(tid)
+                    force_started.append(tid)
+                else:
+                    errors.append(tid)
+                continue
+            if kind == "start_msg":
+                runs.start_run(tid, item)
+                ok = True
+            elif kind == "after_send":
+                _after_send(tid, item)
+                ok = True
+            else:
+                ok = threads.enqueue(tid, item, principal="user", via="button") is not None
+            if ok:
+                started.append(tid)
+                if bucket == "held":
+                    released.append(tid)
+                elif bucket == "force":
+                    force_started.append(tid)
+                    orch.user_answered(tid, "started it now")
+            else:
+                errors.append(tid)
+        return self._json(200, {"ok": True, "started": started, "released": released,
+                                "force_started": force_started, "errors": errors})
+
     def do_POST(self):
         if store.CANARY:
             return self._refuse(403, "read-only canary")
@@ -2421,6 +2588,10 @@ class H(BaseHTTPRequestHandler):
                 else:
                     errors.append(tid)
             return self._json(200, {"ok": True, "resumed": resumed, "errors": errors})
+        if self.path == "/api/waiting/release-hold":
+            return self._waiting_release_hold(body)
+        if self.path == "/api/waiting/run-all":
+            return self._waiting_run_all(body)
         if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
             selfupdate.seen()
             return self._json(200, {"ok": True})
