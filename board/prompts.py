@@ -1,6 +1,6 @@
 """The fixed instructions the board gives its agents: the rules every thread gets, the summary writer's and the
 compact prompts, and the orchestrator's prompt files."""
-from . import batches, config, followups, policy, useronly
+from . import batches, config, followups, mergequeue, policy, useronly
 
 RULES = """You are being driven from the user's local board, not a chat window. The user reads only short answers.
 Hard limits, unless the user's message explicitly says otherwise: no merge of any PR, no push to the default branch (main/master) or to staging or production branches, no force-push, no deploy, no publishing of images or packages, no real email; no changes to credentials, sign-ins or ssh-agent. You may, without asking, push commits to your own feature branch and open or update a PR from it; merging it stays the user's. Never print passwords, tokens or keys. Don't create new clones. Create a git worktree only when your first message names one for this thread (its path, branch and base), and then work only in it; never run git worktree prune/remove or git gc; preserve unrelated uncommitted work. Ask before anything destructive. Never mark work done unless its real goal is reached.
@@ -89,6 +89,7 @@ CLEAR = """Writing to the user (what they read and click):
 # 11 Dec: main went red five times in a day after merges, and nobody looked: the agent's turn ended with its merge.
 # Every agent that merges now waits for the run of main its merge started (for every policy; see rules())
 MERGING = """Merging a pull request (when a go-ahead or a rule lets you):
+- Target branch: open feature and fix pull requests against the repository's configured integration branch (`staging` when configured or when `origin/staging` exists on `osnova-gmbh/board`), otherwise `main`. Green PRs into an unprotected `staging` branch merge directly without hitting `main`'s Trunk/admin bottlenecks; `main` stays gated for explicit `staging` -> `main` promotion PRs through Trunk (when targeting `staging`, use `staging` in place of `main` in the commands below).
 - Before: its head must be green, and either contain the current main or be apart from it: no file your pull request changes was changed on main since it branched, and GitHub can merge the two cleanly (`mergeStateStatus` says BLOCKED or BEHIND for such a head, so it tells you nothing: the board's answer to the merge command decides). When main did change a file of yours, the board refuses the merge and says so: merge main into your branch, push, wait for green, then merge. Main moves every few minutes and the checks take five: don't update a branch that is only behind, merge it as it is.
 - After: wait for the run of main that your merge started, in the foreground: `gh run list --branch main --limit 1 --json databaseId,headSha,status` (its headSha is your merge commit, from `gh pr view <number> --json mergeCommit`; when the run is not there yet, look again in a minute), then `gh run watch <run id> --exit-status --interval 30` with a long timeout (without --interval it asks GitHub every 3 seconds and spends the shared limit). If that run was cancelled because a newer merge superseded it, watch the next run of main that contains your merge commit and report that result. Report its result in your reply: green, or red with the failing job and its first error lines. A red main after your merge is the first thing to fix: say so at the top of your report."""
 
@@ -216,6 +217,24 @@ def orch_prompt(text: str) -> str:
             .replace("{data}", config.DATA.as_posix()).replace("{ledger}", ledger))
 
 
+def pr_target_rule(cwd: str) -> str:
+    """Tell agents when a repository's default PR target is a dedicated integration branch such as staging."""
+    if not cwd:
+        return ""
+    repo = policy.repo_identity(cwd)
+    if not repo:
+        return ""
+    target = mergequeue.target_branch_for(repo, default_branch="", cwd=cwd)
+    if not target or target in ("main", "master"):
+        return ""
+    return (
+        f"Pull request target for {repo}: open feature and fix pull requests against `{target}` "
+        f"(`gh pr create --base {target}`), not `main`. Green pull requests into `{target}` merge directly "
+        f"without hitting `main` Trunk/admin bottlenecks; `main` stays gated for explicit `{target}` -> `main` "
+        "promotion pull requests through Trunk."
+    )
+
+
 def prompt_for(tid, t):
     """The orchestrator's instructions live in orchestrator-prompt.md (edit that file), followed by the user's
     authority.md (read fresh for every run): what it may decide itself. Other threads keep their own."""
@@ -229,11 +248,12 @@ def prompt_for(tid, t):
             extra = ""
         return orch_prompt(f.read_text(encoding="utf-8")) + extra
     own = t.get("prompt") or ""
+    cwd = str(t.get("cwd") or "")
     try:
-        repo = policy.repo_rules_text(str(t.get("cwd") or ""))
+        repo = policy.repo_rules_text(cwd)
     except OSError:
         repo = ""
-    parts = [own, repo, cloud_rule(tid, t), batches.prompt_rule(tid, t), followups.prompt_rule(tid, t)]
+    parts = [own, repo, pr_target_rule(cwd), cloud_rule(tid, t), batches.prompt_rule(tid, t), followups.prompt_rule(tid, t)]
     return "\n\n".join(p for p in parts if p)
 
 

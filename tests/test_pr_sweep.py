@@ -341,7 +341,7 @@ if __name__ == "__main__":
     assert set(ciwatch.watched(store.ts(store.now()) + 8*86400)) == {REPO, OTHER, "osnova-gmbh/active"}
     config.SETTINGS_FILE.write_text('{"ci_watch":false}')
     ciwatch.run_watch(force=True)
-    config.SETTINGS_FILE.write_text(json.dumps({"default_folder": orch["cwd"]}))
+    config.SETTINGS_FILE.write_text(json.dumps({"default_folder": orch["cwd"], "target_branches": {REPO: "main"}}))
     orch["hold"] = {"by": "user"}
     ciwatch.run_watch(force=True)
     assert not store.state["messages"]

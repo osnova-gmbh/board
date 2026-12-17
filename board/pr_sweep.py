@@ -166,8 +166,8 @@ def repair(repo, cwd, p, reason, key, tid):
                               eligible=eligible, msg_flags={"auto": True, "by_orch": True})
 
 
-def queue(repo, cwd, p, tid):
-    """The sweep's authority is scoped to an own repo and its default branch, never a branch claim."""
+def queue(repo, cwd, p, tid, *, default_branch=""):
+    """The sweep's authority is scoped to an own repo and its configured target branch, never a branch claim."""
     number, head = p["number"], p["headRefOid"]
     with store.lock:
         t = dict(store.state["threads"].get(tid) or {})
@@ -224,18 +224,24 @@ def queue(repo, cwd, p, tid):
             return False
         rules = [r for r in policy.rules_for(cwd, repo) if "admin-merge" in r["allow"]]
         settings = config.settings()
+        base_branch = str(p.get("baseRefName") or "")
+        if not default_branch:
+            meta = ghcalls.rest("ciwatch", f"repos/{repo}")
+            default_branch = str(meta.get("default_branch") or "") if isinstance(meta, dict) else ""
         explicit_mq = bool(os.getenv("BOARD_MERGE_QUEUE")) or (
             isinstance(settings.get("merge_queue"), dict)
             and any(k.lower() == repo.lower() for k in (settings["merge_queue"].get("repos") or {}))
         ) or ("merge_queue" in settings and not isinstance(settings.get("merge_queue"), dict))
-        if explicit_mq or repo != BOARD_REPO:
-            mode = mergequeue.mode_for(repo, settings, pr_info=info)
+        if base_branch and default_branch and base_branch != default_branch:
+            mode = mergequeue.mode_for(repo, settings, pr_info=info, base_branch=base_branch, default_branch=default_branch)
+        elif explicit_mq or repo != BOARD_REPO:
+            mode = mergequeue.mode_for(repo, settings, pr_info=info, base_branch=base_branch, default_branch=default_branch)
         else:
             mode = "trunk-direct" if mergequeue.trunk_direct_for(repo, {**settings, "merge_queue": "trunk-direct"}) else "trunk"
         # Board's authorized Trunk app satisfies branch protection in the queue (docs/merge-queue.md).
         if mode == "direct" and not rules and (info.get("reviewDecision") == "REVIEW_REQUIRED" or info.get("mergeStateStatus") == "BLOCKED"):
             return False
-        why, _ = cloudmerge.landing_gate(repo, number, head, cwd, p["baseRefName"], rules, info, mode, info)
+        why, _ = cloudmerge.landing_gate(repo, number, head, cwd, base_branch, rules, info, mode, info)
     if why:
         if "does not contain the current" in why:
             repair(repo, cwd, p, "behind base with overlapping changes", f"{repo}#{number}", tid)
@@ -246,6 +252,23 @@ def queue(repo, cwd, p, tid):
     return cloudmerge.land_verified(tid, repo, number, head, cwd, mode, info)["ok"]
 
 
+def _target_branch(repo, cwd, default_branch, prs):
+    settings = config.settings()
+    configured = mergequeue._configured_target_branch(repo, settings)
+    if configured:
+        return configured
+    origin_staging = None
+    if repo.lower() == BOARD_REPO:
+        if cwd and mergequeue.has_origin_branch(cwd, mergequeue.DEFAULT_INTEGRATION_BRANCH):
+            origin_staging = True
+        elif prs:
+            br_meta = ghcalls.rest("ciwatch", f"repos/{repo}/branches/{mergequeue.DEFAULT_INTEGRATION_BRANCH}")
+            origin_staging = isinstance(br_meta, dict) and bool(br_meta.get("name") or br_meta.get("commit"))
+        else:
+            origin_staging = False
+    return mergequeue.target_branch_for(repo, settings, default_branch=default_branch, cwd=cwd, origin_staging=origin_staging)
+
+
 def sweep(repo, w, prs, now):
     from . import ciwatch
     if not enabled() or not own(repo):
@@ -253,6 +276,8 @@ def sweep(repo, w, prs, now):
     meta = ghcalls.rest("ciwatch", f"repos/{repo}") if prs else None
     if prs and (not isinstance(meta, dict) or not meta.get("default_branch")):
         return
+    default_branch = str((meta or {}).get("default_branch") or "")
+    target_branch = _target_branch(repo, str(w.get("cwd") or ""), default_branch, prs) if prs else ""
     with store.lock:
         hanging = ciwatch.box().setdefault("hanging", {})
         sent = ciwatch.box().setdefault("landed", {})
@@ -268,7 +293,7 @@ def sweep(repo, w, prs, now):
             continue
         key = f"{repo}#{pr['number']}"
         if (not pr["branch"] or cloudmerge.PROTECTED.match(pr["branch"]) or not re.fullmatch("[0-9a-f]{40}", pr["head"])
-                or p.get("baseRefName") != (meta or {}).get("default_branch")):
+                or p.get("baseRefName") != target_branch):
             continue
         seen.add(key)
         tid = ciwatch._owner(w, pr["number"], pr["branch"])
@@ -299,7 +324,7 @@ def sweep(repo, w, prs, now):
             continue
         budget -= 1
         if reason == "green and unqueued":
-            if queue(repo, w["cwd"], p, tid):
+            if queue(repo, w["cwd"], p, tid, default_branch=default_branch):
                 with store.lock:
                     sent[key] = pr["head"]
                     hanging.pop(key, None)
