@@ -36,7 +36,7 @@ THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "review
 _WAITING_STUB_KEYS = frozenset({
     "id", "title", "status", "tab", "updated", "effective", "pinned", "snoozeUntil",
     "hold", "held", "waitFor", "startWhen", "slotWait", "waitingReview", "waitingProbe",
-    "waitingWinVerify", "trunkQueue", "limit", "handoff", "parked", "batch", "whereShort",
+    "waitingWinVerify", "trunkQueue", "pr", "limit", "handoff", "parked", "batch", "whereShort",
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
     "driver", "olderCount", "autoAllowed",
 })

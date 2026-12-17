@@ -7,7 +7,7 @@ import threading
 import time
 from .db import SqliteBoardStore
 
-from . import config, events, ghcalls, ownbranches, policy, reviewgate, store, threads
+from . import config, events, ghcalls, ownbranches, policy, reviewgate, status, store, threads
 
 BATCH = 16
 LIMIT = 3
@@ -19,6 +19,11 @@ def track(repo, pr, tid, branch, base):
     if not branch or not base or not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
         return
     SqliteBoardStore.track_pr(config.DATA, repo, pr, tid, branch, base)
+    if tid and tid != "ORCH":
+        with store.lock:
+            t = store.state["threads"].get(tid)
+            if isinstance(t, dict) and t.get("kind") not in ("review", "probe"):
+                status.bind_pr(t, repo, pr, branch=branch, state="OPEN", verified=True)
 
 
 def review_required(repo, pr, tid, head):
@@ -70,17 +75,67 @@ def reconcile(row, now):
     if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
         return
     info = ghcalls.json_call("pr_recovery", ["pr", "view", str(pr), "-R", repo, "--json",
-        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup"], timeout=12)
+        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,mergeCommit,mergedAt,url"], timeout=12)
     if not isinstance(info, dict):
         return
-    if info.get("state") in ("CLOSED", "MERGED"):
+    pr_state = str(info.get("state") or "").upper()
+    if pr_state in ("CLOSED", "MERGED"):
         SqliteBoardStore.finish_pr(config.DATA, repo, pr)
+        mc = info.get("mergeCommit")
+        merge_commit = str(mc.get("oid") or "").strip().lower() if isinstance(mc, dict) else ""
+        merged_at = str(info.get("mergedAt") or "").strip()
+        pr_url = str(info.get("url") or "").strip()
+        head_sha = str(info.get("headRefOid") or "").strip().lower()
+        now_iso = store.now()
+        with store.lock:
+            live = store.state["threads"].get(tid)
+            if isinstance(live, dict):
+                status.bind_pr(
+                    live, repo, pr,
+                    branch=row["branch"], head=head_sha, state=pr_state,
+                    merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=True,
+                )
+                tq = live.get("trunkQueue")
+                if isinstance(tq, dict) and str(tq.get("repo") or "").lower() == repo.lower() and int(tq.get("pr") or 0) == int(pr):
+                    tq.update(state=pr_state.lower(), updatedAt=now_iso)
+                    if pr_state == "MERGED":
+                        tq["mergedAt"] = merged_at or now_iso
+                        if merge_commit:
+                            tq["mergeCommit"] = merge_commit
+                park = live.get("parked")
+                from . import trunk_webhooks
+                if isinstance(park, dict) and park.get("why") == trunk_webhooks.TRUNK_PARK_WHY:
+                    live.pop("parked", None)
+                live["updated"] = now_iso
+        store.save_and_push()
+        from . import startwhen, waits
+        startwhen.apply_pr_state(f"{repo}#{pr}", pr_state, checks="green" if pr_state == "MERGED" else "", now_s=now)
+        startwhen.due(now)
+        waits.due(now)
+        if pr_state == "MERGED":
+            from . import decisions
+            decisions.mark_complete_if_ready(
+                tid,
+                reason=f"PR {repo}#{pr} merged",
+                source="pr_recovery",
+                pr_merged=True,
+                pr_ref=f"{repo}#{pr}",
+                pr_verified=True,
+            )
         return
     head = str(info.get("headRefOid") or "")
-    if (info.get("state") != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft")
+    if (pr_state != "OPEN" or info.get("isCrossRepository") is not False or info.get("isDraft")
             or row["branch"].startswith("exp/") or info.get("headRefName") != row["branch"] or info.get("baseRefName") != row["base"]
             or not re.fullmatch("[0-9a-f]{40}", head)):
         return
+    with store.lock:
+        live = store.state["threads"].get(tid)
+        if isinstance(live, dict):
+            status.bind_pr(
+                live, repo, pr,
+                branch=row["branch"], head=head, state="OPEN",
+                url=str(info.get("url") or ""), verified=True,
+            )
     ci = reviewgate.ci_of(policy.latest_checks(info.get("statusCheckRollup")))
     reason = ("merge conflict" if info.get("mergeable") == "CONFLICTING" or info.get("mergeStateStatus") == "DIRTY" else
               "failed CI" if ci == "red" else "Trunk ejection" if head == row["ejected"] else "")
@@ -96,8 +151,11 @@ def reconcile(row, now):
 
     def eligible():
         current = store.state["threads"].get(tid) or {}
+        park = current.get("parked")
+        blocking_park = bool(park) and not (isinstance(park, dict) and park.get("on") in ("outside", "board"))
         return (current and current.get("cwd") == t.get("cwd") and current.get("status") != "done" and current.get("run") != "running" and tid not in store.procs
-                and not any(current.get(k) for k in ("waitingReview", "waitingProbe", "waitingWinVerify", "waitFor", "held", "slotWait", "parked"))
+                and not blocking_park
+                and not any(current.get(k) for k in ("waitingReview", "waitingProbe", "waitingWinVerify", "waitFor", "held", "slotWait"))
                 and not any(m["thread"] == tid and m.get("state") in ("queued", "running") for m in store.state["messages"]))
 
     if not reason:

@@ -587,7 +587,16 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         d = diff_of(wt[0])
         if d and d.get("files"):
             parts.append({**d, "where": wt[0], "src": [{"kind": "wt", "where": wt[0], "head": d.get("head", "")}]})
-    for n in latest_prs(answers):
+    pr_nums = list(latest_prs(answers))
+    if not pr_nums:
+        bound_pr = t.get("pr")
+        if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
+            from . import policy as _policy
+            bnum = bound_pr.get("number") or bound_pr.get("pr")
+            brepo = str(bound_pr.get("repo") or "").strip().lower()
+            if isinstance(bnum, int) and bnum > 0 and (not brepo or brepo == _policy.repo_identity(cwd)):
+                pr_nums.append(str(bnum))
+    for n in pr_nums:
         d = pr_diff(cwd, n)
         if d.get("files"):
             parts.append(d)
