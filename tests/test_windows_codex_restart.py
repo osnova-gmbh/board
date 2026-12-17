@@ -536,7 +536,10 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
             except (OSError, http.client.HTTPException, ValueError):
                 time.sleep(0.5)
                 continue
-            m1 = next(m for m in st["messages"] if m["id"] == "m1")
+            m1 = next((m for m in st.get("messages") or [] if m.get("id") == "m1"), None)
+            if m1 is None:
+                time.sleep(0.5)
+                continue
             if m1["state"] == "answered":
                 finished = True
                 assert "survived" in m1["answer"]

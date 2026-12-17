@@ -174,7 +174,7 @@ def page_state(state: dict[str, Any], *, lazy: bool = False, tabs: set[str] | No
             kept_msgs_by_tid[tid] = visible
         nt = {k: v for k, v in t.items() if k not in THREAD_INTERNAL}
         nt["tab"] = tab
-        t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held")) else (runnable | {"queued"})
+        t_runnable = runnable if (t.get("startWhen") or t.get("hold") or t.get("held") or status.cloud_blocked(t)) else (runnable | {"queued"})
         facts = stops.Facts(running=t.get("run") == "running", deciding=status.deciding(t),
                             summarizing=bool(t.get("needAfterSummary")),
                             queued=any(m.get("state") in t_runnable for m in ms), permission=tid in cards)
