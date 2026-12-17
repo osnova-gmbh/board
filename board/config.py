@@ -184,6 +184,7 @@ def setting(name: str, default: Any = None) -> Any:
       auto_accept_complete_after_minutes  minutes before guarded auto-accept closes a verified complete thread (0 = off unless auto_accept_complete is true)
       local_worktree  true: fetch origin and isolate new local Git work threads; false/missing: existing checkout
       local_runs_max   agent runs at once on this PC; more wait in their queue for a free slot (LOCAL_RUNS_MAX; 0: use default)
+      cloud_runs_max   per-provider cloud concurrency caps (default CLOUD_RUNS_MAX, e.g. antigravity: 15)
       default_folder   where a new thread works when no thread has used a folder yet ("" = the folder above the board)
       github_owner     the GitHub owner (organisation) new repositories, forks and packages go under ("" = ask)
       protected_setup  machine setup agents never change, e.g. "the Ubuntu setup" ("" = none beyond the usual)
@@ -206,6 +207,7 @@ def per_kind(section: str, kind: str, default: str) -> str:
 
 
 LOCAL_RUNS_MAX = 16                  # agent runs at once on this PC (setting local_runs_max; the orchestrator and cloud runs don't count)
+CLOUD_RUNS_MAX: dict[str, int] = {"antigravity": 15}  # default per-provider cloud slot caps (Antigravity Remote Agents 15-VM cap)
 CODEX_MODEL = "gpt-6-luna"          # the newest model the ChatGPT account takes (a real run of each, 12 Dec)
 CODEX_NOT_WORK = ("codex-auto-review",)   # in Codex's list, but its approval reviewer, not a model for work
 

@@ -52,21 +52,24 @@ def lock_data(folder: pathlib.Path) -> IO[str] | None:
 
 def claim(port: int, folder: pathlib.Path, waits: int) -> tuple[Server, IO[str]]:
     """The port and the data folder, before anything at start changes state. After a restart from the menu the old
-    process may hold both a moment (waits: tries, half a second apart); a fresh start that finds them taken stops."""
-    for _try in range(waits):
+    process may hold both a moment (waits * 0.5 s total budget, polled rapidly at first); a fresh start stops."""
+    deadline = time.monotonic() + max(0.0, (max(1, waits) - 1) * 0.5)
+    attempt = 0
+    while True:
         lock = lock_data(folder)
         if lock:
             try:
                 return Server(("127.0.0.1", port), web.H), lock
             except OSError:
                 lock.close()
-                if _try == waits - 1:
+                if waits <= 1 or time.monotonic() >= deadline:
                     raise SystemExit(f"port {port} is taken: a board (or another program) already listens there. "
                                      "Set BOARD_PORT for a second board.") from None
-        elif _try == waits - 1:
+        elif waits <= 1 or time.monotonic() >= deadline:
             raise SystemExit(f"another board already uses the data folder {folder}. Set BOARD_DATA for a second board.")
-        time.sleep(0.5)
-    raise SystemExit("could not start")
+        attempt += 1
+        step = 0.04 if attempt <= 15 else 0.25
+        time.sleep(min(step, max(0.01, deadline - time.monotonic())))
 
 
 CONTINUE = "The board was down while you were working, and your run ended there. Continue where you stopped."
@@ -207,8 +210,9 @@ _active_claim: list[tuple[Server, IO[str]]] = []
 
 def release_for_restart() -> None:
     """Close the HTTP listening socket and data-folder lock immediately before process replacement."""
-    from . import federation
-    federation.stop_active()
+    fed = sys.modules.get("board.federation")
+    if fed is not None:
+        fed.stop_active()
     while _active_claim:
         srv, lock = _active_claim.pop()
         try:
@@ -225,8 +229,8 @@ def _run_startup_deferred() -> None:
     """Run post-bind startup recovery asynchronously so HTTP serving accepts connections immediately."""
     from . import cloudobserve, watchdog
     from .engines import codex_cloud
-    for fn in (continue_cut_off, runs.free_slots, redecide_cut_off, trunk_webhooks.reconcile_startup,
-               cloudobserve.tick, watchdog.startup, codex_cloud.auto_provision):
+    for fn in (codex_cloud.check_login, continue_cut_off, runs.free_slots, redecide_cut_off,
+               trunk_webhooks.reconcile_startup, cloudobserve.tick, watchdog.startup, codex_cloud.auto_provision):
         try:
             fn()
         except Exception as exc:
@@ -242,10 +246,10 @@ def main() -> None:
         return
     srv, _lock = claim(config.PORT, config.DATA, 40 if config.RESTARTED else 1)
     _active_claim[:] = [(srv, _lock)]
+    if config.RESTARTED:
+        store.reload_after_claim()
     store.board_store().recover_reservations()
     agents.runtime()                              # the hook and the bridge as they are now: runs start them from this copy
-    from .engines import codex_cloud
-    codex_cloud.check_login()
     relay.key()                                   # the user's relay key (board/relay.py): made now, so scripts/relay.py finds it
     for name in config.copy_examples():           # first start: the user's own copies of the example files
         print(f"made {name} from its example: edit it freely, it stays out of git", flush=True)
@@ -356,8 +360,19 @@ def main() -> None:
     if not store.CANARY:
         store.start_writer()
         web.resume_answers()
-        from . import federation
+        from . import federation, lifecycle
         federation.start_if_enabled()
+        lifecycle.record(
+            "restart.started" if config.RESTARTED else "server.started",
+            principal="board:server",
+            details={
+                "pid": os.getpid(),
+                "port": config.PORT,
+                "restarted": bool(config.RESTARTED),
+                "reattached": len(store.REATTACH),
+                **({"sha": selfupdate.START[:12]} if selfupdate.START else {}),
+            },
+        )
     quiet.STARTED.set()
     threading.Thread(target=_run_startup_deferred, daemon=True, name="startup-deferred").start()
     sign_in()

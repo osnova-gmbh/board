@@ -1,7 +1,7 @@
 {
   "local_worktree": false,
- "cloud_runs_max": {},
- "_cloud_runs_max": "Positive per-provider slot limits, e.g. {codex: 4, antigravity: 2, claude: 4}. Omitted providers have no cap.",
+ "cloud_runs_max": {"antigravity": 15},
+ "_cloud_runs_max": "Positive per-provider cloud slot limits, e.g. {antigravity: 15, codex: 4, claude: 4}. Antigravity defaults to 15 to match its running-environment VM cap; 0 or omitted uses the provider default.",
  "github_webhook_secret": "",
  "_about": "Board settings. Copied from board-settings.example.json on first start; edit this copy freely (it stays out of git). The board reads it fresh for every decision. The texts here are filled into the decision engine's prompt.",
  "timezone": "",
