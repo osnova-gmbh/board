@@ -2347,8 +2347,56 @@ def test_screens_table_order_actions_and_errors(tmp_path, width):
 
 
 class RestartMenu(FullBoard):
+    def _fast_server_pid(self):
+        from board import peers
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as conn:
+            client_port = conn.getsockname()[1]
+            for _ in range(5):
+                pid = peers.owner(self.port, client_port)
+                if isinstance(pid, int) and pid > 0:
+                    return pid
+                time.sleep(.02)
+        return None
+
+    def _wait_replacement_listening(self, previous: int) -> int:
+        if not sys.platform.startswith('linux'):
+            return self.until(self._fast_server_pid, lambda pid: isinstance(pid, int) and pid != previous)
+        deadline = time.monotonic() + 40
+        replacement: int | None = None
+        while time.monotonic() < deadline:
+            # Wait until previous has exited (or become zombie) and the supervisor's replacement child exists.
+            prev_gone = False
+            try:
+                stat = Path(f'/proc/{previous}/stat').read_text(encoding='utf-8')
+                prev_gone = stat.rsplit(')', 1)[1].split()[0] == 'Z'
+            except OSError:
+                prev_gone = True
+            if prev_gone:
+                if replacement is None:
+                    for entry in Path('/proc').iterdir():
+                        if not entry.name.isdigit():
+                            continue
+                        pid = int(entry.name)
+                        if pid in (previous, self.proc.pid):
+                            continue
+                        try:
+                            fields = (entry / 'stat').read_text(encoding='utf-8').rsplit(')', 1)[1].split()
+                            if fields[0] != 'Z' and int(fields[1]) == self.proc.pid:
+                                replacement = pid
+                                break
+                        except (OSError, ValueError, IndexError):
+                            pass
+                if replacement is not None:
+                    try:
+                        with socket.create_connection(('127.0.0.1', self.port), timeout=1):
+                            return replacement
+                    except OSError:
+                        pass
+            time.sleep(.005)
+        self.fail('replacement server did not bind listening socket in time')
+
     def test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft(self):
-        previous = self.until(self.server_pid, lambda pid: isinstance(pid, int))
+        previous = self.until(self._fast_server_pid, lambda pid: isinstance(pid, int))
         draft = 'Keep this unsent draft through the actual menu restart'
         with sync_playwright() as pw:
             browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
@@ -2362,15 +2410,15 @@ class RestartMenu(FullBoard):
                 page.locator('#menu-btn').click()
                 with page.expect_navigation(wait_until='domcontentloaded', timeout=40000):
                     page.locator('[data-menu="restart"]').click()
-                    replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
-                    self.assertTrue(self.evaluate('from board import peers; '
-                                                 'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
-                                                 self.proc.pid, replacement))
+                    replacement = self._wait_replacement_listening(previous)
                     with suspended_process(replacement):
                         failed = page.wait_for_event('requestfailed',
                                                      predicate=lambda request: request.url.endswith('/api/state'),
                                                      timeout=12000)
                         self.assertIn('ABORTED', failed.failure.upper())
+                self.assertTrue(self.evaluate('from board import peers; '
+                                             'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                             self.proc.pid, replacement))
                 expect(page).to_have_url(self.origin + '/#T5')
                 if not page.locator('#conv').is_visible():
                     page.locator('#panel-view').click()
