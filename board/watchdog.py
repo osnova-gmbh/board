@@ -36,6 +36,7 @@ from . import (
     delivery,
     holds,
     limits,
+    mergequeue,
     ownbranches,
     policy,
     pr_recovery,
@@ -119,6 +120,11 @@ def _default_base(cwd: str) -> str:
     return "main"
 
 
+def _target_base(repo: str, cwd: str) -> str:
+    """Resolve the repository's integration/target branch (e.g. staging) outside store.lock."""
+    return mergequeue.target_branch_for(repo, default_branch=_default_base(cwd), cwd=cwd)
+
+
 # ---- 1. Active-repo open/conflicted PR recovery ----------------------------------------------------------------------
 
 
@@ -179,7 +185,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
         if not owned:
             continue
         if cwd not in bases:
-            bases[cwd] = _default_base(cwd)
+            bases[cwd] = _target_base(repo, cwd)
         base = bases[cwd]
 
         if tq and tq.get("state") == "queued":
