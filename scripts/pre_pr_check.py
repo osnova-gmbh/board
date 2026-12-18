@@ -1874,12 +1874,12 @@ def _python_has_modules(*modules: str) -> bool:
 
 def _pytest_command(include_playwright: bool = False, parallel: bool = False) -> tuple[list[str], bool]:
     """Return (pytest_argv_prefix, xdist_available)."""
-    needed = ("pytest", "pydantic", "playwright") if include_playwright else ("pytest", "pydantic")
+    needed = ("pytest", "pydantic", "cryptography", "playwright") if include_playwright else ("pytest", "pydantic", "cryptography")
     if _python_has_modules(*needed):
         has_xdist = parallel and _python_has_modules("xdist")
         return [sys.executable, "-m", "pytest"], has_xdist
     if shutil.which("uv"):
-        cmd = ["uv", "run", "--no-project", "--with", "pydantic", "--with", "tzdata", "--with", "pytest", "--with", "pyyaml"]
+        cmd = ["uv", "run", "--no-project", "--with", "pydantic", "--with", "cryptography", "--with", "tzdata", "--with", "pytest", "--with", "pyyaml"]
         if parallel:
             cmd.extend(["--with", "pytest-xdist"])
         if include_playwright:

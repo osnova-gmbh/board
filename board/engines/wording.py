@@ -59,6 +59,7 @@ SIGNATURES: dict[str, list[tuple[str, re.Pattern[str]]]] = {
         ("auth", re.compile(r"(?i)\b(?:authentication required|unauthenticated|please (?:sign|log) ?in|"
                             r"login required)\b")),
     ],
+    "fixture-agent": [],
 }
 
 # Banners an engine appends to a normal non-error assistant stream (often after > MAX_TEXT chars of partial output)

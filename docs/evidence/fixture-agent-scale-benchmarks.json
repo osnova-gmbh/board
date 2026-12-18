@@ -1,0 +1,738 @@
+{
+  "generated_at": "2026-12-17T16:42:55Z",
+  "environment": {
+    "platform": "Linux-6.18.65-x86_64-with-glibc2.39",
+    "python": "3.12.16",
+    "cpus": 4
+  },
+  "tiers": [
+    {
+      "tier_threads": 10,
+      "seeded_threads": 0,
+      "live_fixture_runs": 10,
+      "seed_s": 0.0,
+      "server_boot_ms": 854.12,
+      "live_wave_s": 8.26,
+      "live_wave_settled": true,
+      "live_throughput_runs_per_s": 1.21,
+      "create_thread_ms": {
+        "count": 10,
+        "p50": 797.91,
+        "p95": 907.165,
+        "p99": 907.165,
+        "max": 907.165,
+        "mean": 709.338
+      },
+      "create_errors": 0,
+      "tab_counts": {
+        "need": 10,
+        "working": 0,
+        "waiting": 0,
+        "done": 0,
+        "all": 10
+      },
+      "http": {
+        "api_state_full": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 8.226,
+            "p95": 12.178,
+            "p99": 15.188,
+            "max": 15.188,
+            "mean": 8.917
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 69.98,
+            "p95": 69.98,
+            "p99": 69.98,
+            "max": 69.98,
+            "mean": 69.98
+          },
+          "errors": 0
+        },
+        "api_state_lazy": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 11.725,
+            "p95": 12.912,
+            "p99": 13.545,
+            "max": 13.545,
+            "mean": 11.879
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 90.089,
+            "p95": 90.089,
+            "p99": 90.089,
+            "max": 90.089,
+            "mean": 90.089
+          },
+          "errors": 0
+        },
+        "api_threads_all": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 11.581,
+            "p95": 13.135,
+            "p99": 13.923,
+            "max": 13.923,
+            "mean": 11.951
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 69.254,
+            "p95": 69.254,
+            "p99": 69.254,
+            "max": 69.254,
+            "mean": 69.254
+          },
+          "errors": 0
+        },
+        "api_threads_done": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 10.682,
+            "p95": 11.996,
+            "p99": 12.766,
+            "max": 12.766,
+            "mean": 10.904
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 0.143,
+            "p95": 0.143,
+            "p99": 0.143,
+            "max": 0.143,
+            "mean": 0.143
+          },
+          "errors": 0
+        },
+        "api_threads_waiting": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 10.837,
+            "p95": 13.976,
+            "p99": 14.252,
+            "max": 14.252,
+            "mean": 11.168
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 0.143,
+            "p95": 0.143,
+            "p99": 0.143,
+            "max": 0.143,
+            "mean": 0.143
+          },
+          "errors": 0
+        },
+        "api_threads_single": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 9.259,
+            "p95": 14.644,
+            "p99": 15.361,
+            "max": 15.361,
+            "mean": 9.941
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 4.265,
+            "p95": 39.574,
+            "p99": 39.574,
+            "max": 39.574,
+            "mean": 9.055
+          },
+          "errors": 0
+        }
+      },
+      "sse": {
+        "clients": 2,
+        "initial_snapshot_kb_mean": 90.117,
+        "total_frames": 150,
+        "delta_kb_p50": 3.586,
+        "delta_kb_p95": 24.682,
+        "delta_kb_max": 73.109,
+        "errors": 0
+      },
+      "sqlite": {
+        "journal_mode": "wal",
+        "integrity_check": "ok",
+        "db_kb": 425.98,
+        "wal_kb": 0.0,
+        "allocated_kb": 425.98,
+        "read_state_ms": {
+          "count": 5,
+          "p50": 2.092,
+          "p95": 2.298,
+          "p99": 2.298,
+          "max": 2.298,
+          "mean": 2.135
+        },
+        "read_recent_messages_ms": {
+          "count": 15,
+          "p50": 1.92,
+          "p95": 2.027,
+          "p99": 2.027,
+          "max": 2.027,
+          "mean": 1.933
+        },
+        "get_thread_ms": {
+          "count": 30,
+          "p50": 0.763,
+          "p95": 0.879,
+          "p99": 1.115,
+          "max": 1.115,
+          "mean": 0.787
+        },
+        "concurrent_wal_read_ms": {
+          "count": 72,
+          "p50": 26.161,
+          "p95": 41.564,
+          "p99": 47.499,
+          "max": 47.499,
+          "mean": 26.831
+        },
+        "concurrent_wal_write_ms": {
+          "count": 32,
+          "p50": 16.179,
+          "p95": 48.728,
+          "p99": 187.61,
+          "max": 187.61,
+          "mean": 23.162
+        },
+        "concurrent_wal_errors": 0
+      },
+      "process": {
+        "rss_mb_p50": 48.46,
+        "rss_mb_max": 49.12,
+        "hwm_mb_max": 49.12,
+        "cpu_total_s": 4.02,
+        "samples": 76
+      },
+      "audit": {
+        "decisions_logged": 23,
+        "decision_kinds": {
+          "native-auth-account-id-missing": 1,
+          "thread-proposed": 10,
+          "complete": 10,
+          "continue": 2
+        },
+        "usage_engines": {
+          "fixture-agent": 60
+        },
+        "paid_llm_calls": 0,
+        "total_cost_usd": 0.0
+      }
+    },
+    {
+      "tier_threads": 100,
+      "seeded_threads": 0,
+      "live_fixture_runs": 100,
+      "seed_s": 0.0,
+      "server_boot_ms": 859.27,
+      "live_wave_s": 41.228,
+      "live_wave_settled": true,
+      "live_throughput_runs_per_s": 2.35,
+      "create_thread_ms": {
+        "count": 100,
+        "p50": 911.735,
+        "p95": 2205.094,
+        "p99": 2486.059,
+        "max": 2718.412,
+        "mean": 1133.879
+      },
+      "create_errors": 3,
+      "tab_counts": {
+        "need": 97,
+        "working": 0,
+        "waiting": 0,
+        "done": 0,
+        "all": 97
+      },
+      "http": {
+        "api_state_full": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 20.059,
+            "p95": 23.643,
+            "p99": 42.944,
+            "max": 42.944,
+            "mean": 21.619
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 558.194,
+            "p95": 558.194,
+            "p99": 558.194,
+            "max": 558.194,
+            "mean": 558.194
+          },
+          "errors": 0
+        },
+        "api_state_lazy": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 35.432,
+            "p95": 38.244,
+            "p99": 38.388,
+            "max": 38.388,
+            "mean": 35.582
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 646.448,
+            "p95": 646.448,
+            "p99": 646.448,
+            "max": 646.448,
+            "mean": 646.448
+          },
+          "errors": 0
+        },
+        "api_threads_all": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 35.112,
+            "p95": 38.905,
+            "p99": 41.232,
+            "max": 41.232,
+            "mean": 35.456
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 557.468,
+            "p95": 557.468,
+            "p99": 557.468,
+            "max": 557.468,
+            "mean": 557.468
+          },
+          "errors": 0
+        },
+        "api_threads_done": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 23.544,
+            "p95": 26.363,
+            "p99": 27.142,
+            "max": 27.142,
+            "mean": 23.924
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 0.143,
+            "p95": 0.143,
+            "p99": 0.143,
+            "max": 0.143,
+            "mean": 0.143
+          },
+          "errors": 0
+        },
+        "api_threads_waiting": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 23.628,
+            "p95": 34.448,
+            "p99": 36.729,
+            "max": 36.729,
+            "mean": 25.639
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 0.143,
+            "p95": 0.143,
+            "p99": 0.143,
+            "max": 0.143,
+            "mean": 0.143
+          },
+          "errors": 0
+        },
+        "api_threads_single": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 11.294,
+            "p95": 17.251,
+            "p99": 18.013,
+            "max": 18.013,
+            "mean": 11.915
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 4.241,
+            "p95": 20.561,
+            "p99": 39.578,
+            "max": 39.578,
+            "mean": 7.397
+          },
+          "errors": 0
+        }
+      },
+      "sse": {
+        "clients": 2,
+        "initial_snapshot_kb_mean": 646.477,
+        "total_frames": 1650,
+        "delta_kb_p50": 3.665,
+        "delta_kb_p95": 22.472,
+        "delta_kb_max": 488.899,
+        "errors": 0
+      },
+      "sqlite": {
+        "journal_mode": "wal",
+        "integrity_check": "ok",
+        "db_kb": 1957.89,
+        "wal_kb": 0.0,
+        "allocated_kb": 1957.89,
+        "read_state_ms": {
+          "count": 5,
+          "p50": 12.543,
+          "p95": 13.804,
+          "p99": 13.804,
+          "max": 13.804,
+          "mean": 12.506
+        },
+        "read_recent_messages_ms": {
+          "count": 15,
+          "p50": 9.557,
+          "p95": 12.699,
+          "p99": 12.699,
+          "max": 12.699,
+          "mean": 9.921
+        },
+        "get_thread_ms": {
+          "count": 30,
+          "p50": 0.782,
+          "p95": 1.096,
+          "p99": 1.521,
+          "max": 1.521,
+          "mean": 0.839
+        },
+        "concurrent_wal_read_ms": {
+          "count": 72,
+          "p50": 68.584,
+          "p95": 106.647,
+          "p99": 141.849,
+          "max": 141.849,
+          "mean": 69.163
+        },
+        "concurrent_wal_write_ms": {
+          "count": 32,
+          "p50": 18.755,
+          "p95": 88.793,
+          "p99": 117.793,
+          "max": 117.793,
+          "mean": 27.094
+        },
+        "concurrent_wal_errors": 0
+      },
+      "process": {
+        "rss_mb_p50": 82.94,
+        "rss_mb_max": 99.7,
+        "hwm_mb_max": 101.57,
+        "cpu_total_s": 39.8,
+        "samples": 216
+      },
+      "audit": {
+        "decisions_logged": 295,
+        "decision_kinds": {
+          "native-auth-account-id-missing": 1,
+          "thread-proposed": 97,
+          "slot-wait": 77,
+          "continue": 19,
+          "complete": 97,
+          "start-skipped": 4
+        },
+        "usage_engines": {
+          "fixture-agent": 580
+        },
+        "paid_llm_calls": 0,
+        "total_cost_usd": 0.0
+      }
+    },
+    {
+      "tier_threads": 1000,
+      "seeded_threads": 900,
+      "live_fixture_runs": 100,
+      "seed_s": 0.316,
+      "server_boot_ms": 4071.87,
+      "live_wave_s": 156.992,
+      "live_wave_settled": true,
+      "live_throughput_runs_per_s": 0.64,
+      "create_thread_ms": {
+        "count": 100,
+        "p50": 8178.532,
+        "p95": 12720.336,
+        "p99": 14447.212,
+        "max": 15269.83,
+        "mean": 8287.571
+      },
+      "create_errors": 0,
+      "tab_counts": {
+        "need": 459,
+        "working": 1,
+        "waiting": 0,
+        "done": 540,
+        "all": 1000
+      },
+      "http": {
+        "api_state_full": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 560.983,
+            "p95": 711.23,
+            "p99": 1500.857,
+            "max": 1500.857,
+            "mean": 591.164
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 1708.528,
+            "p95": 1712.254,
+            "p99": 1712.668,
+            "max": 1712.668,
+            "mean": 1708.776
+          },
+          "errors": 0
+        },
+        "api_state_lazy": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 556.364,
+            "p95": 991.137,
+            "p99": 1056.654,
+            "max": 1056.654,
+            "mean": 553.396
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 1673.736,
+            "p95": 1676.634,
+            "p99": 1677.048,
+            "max": 1677.048,
+            "mean": 1673.86
+          },
+          "errors": 0
+        },
+        "api_threads_all": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 578.98,
+            "p95": 1028.963,
+            "p99": 1165.843,
+            "max": 1165.843,
+            "mean": 643.424
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 1650.405,
+            "p95": 1654.131,
+            "p99": 1654.545,
+            "max": 1654.545,
+            "mean": 1650.82
+          },
+          "errors": 0
+        },
+        "api_threads_done": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 537.137,
+            "p95": 1030.449,
+            "p99": 2001.972,
+            "max": 2001.972,
+            "mean": 579.828
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 297.249,
+            "p95": 297.249,
+            "p99": 297.249,
+            "max": 297.249,
+            "mean": 297.249
+          },
+          "errors": 0
+        },
+        "api_threads_waiting": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 488.058,
+            "p95": 598.057,
+            "p99": 1021.737,
+            "max": 1021.737,
+            "mean": 444.903
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 0.148,
+            "p95": 0.148,
+            "p99": 0.148,
+            "max": 0.148,
+            "mean": 0.148
+          },
+          "errors": 0
+        },
+        "api_threads_single": {
+          "latency_ms": {
+            "count": 20,
+            "p50": 394.64,
+            "p95": 537.636,
+            "p99": 797.578,
+            "max": 797.578,
+            "mean": 383.633
+          },
+          "payload_kb": {
+            "count": 20,
+            "p50": 4.269,
+            "p95": 20.563,
+            "p99": 39.6,
+            "max": 39.6,
+            "mean": 7.401
+          },
+          "errors": 0
+        }
+      },
+      "sse": {
+        "clients": 2,
+        "initial_snapshot_kb_mean": 1702.332,
+        "total_frames": 2631,
+        "delta_kb_p50": 2.006,
+        "delta_kb_p95": 19.512,
+        "delta_kb_max": 87.411,
+        "errors": 0
+      },
+      "sqlite": {
+        "journal_mode": "wal",
+        "integrity_check": "ok",
+        "db_kb": 6758.4,
+        "wal_kb": 0.0,
+        "allocated_kb": 6758.4,
+        "read_state_ms": {
+          "count": 5,
+          "p50": 76.142,
+          "p95": 83.851,
+          "p99": 83.851,
+          "max": 83.851,
+          "mean": 77.094
+        },
+        "read_recent_messages_ms": {
+          "count": 15,
+          "p50": 19.028,
+          "p95": 30.703,
+          "p99": 30.703,
+          "max": 30.703,
+          "mean": 20.429
+        },
+        "get_thread_ms": {
+          "count": 30,
+          "p50": 0.892,
+          "p95": 1.33,
+          "p99": 1.386,
+          "max": 1.386,
+          "mean": 0.908
+        },
+        "concurrent_wal_read_ms": {
+          "count": 72,
+          "p50": 555.646,
+          "p95": 597.946,
+          "p99": 614.126,
+          "max": 614.126,
+          "mean": 538.731
+        },
+        "concurrent_wal_write_ms": {
+          "count": 32,
+          "p50": 12.957,
+          "p95": 92.236,
+          "p99": 142.658,
+          "max": 142.658,
+          "mean": 20.736
+        },
+        "concurrent_wal_errors": 0
+      },
+      "process": {
+        "rss_mb_p50": 178.89,
+        "rss_mb_max": 224.35,
+        "hwm_mb_max": 224.39,
+        "cpu_total_s": 228.75,
+        "samples": 902
+      },
+      "audit": {
+        "decisions_logged": 611,
+        "decision_kinds": {
+          "native-auth-account-id-missing": 1,
+          "undecided": 180,
+          "agent-refused": 1,
+          "review-round": 1,
+          "redecide": 1,
+          "complete": 258,
+          "thread-proposed": 100,
+          "continue": 20,
+          "slot-wait": 43,
+          "start-skipped": 4,
+          "watchdog-delivery-recovered": 2
+        },
+        "usage_engines": {
+          "fixture-agent": 919
+        },
+        "paid_llm_calls": 0,
+        "total_cost_usd": 0.0
+      }
+    }
+  ],
+  "chaos": {
+    "mid_turn_exit": {
+      "pass": true,
+      "state": "failed",
+      "brokeOff": true
+    },
+    "malformed_jsonl": {
+      "pass": true,
+      "state": "answered",
+      "answer_bytes": 2592
+    },
+    "slow_chunks_steer_sse_disconnect": {
+      "pass": true,
+      "steer_http_code": 200,
+      "steer_ms": 70.81,
+      "dropped_sse_frames": 7,
+      "reconnected_sse_initial_kb": 10.415,
+      "reconnected_sse_errors": 0,
+      "message_states": [
+        "answered",
+        "answered"
+      ]
+    },
+    "concurrent_writes": {
+      "pass": true,
+      "ops": 36,
+      "errors": 0,
+      "latency_ms": {
+        "count": 36,
+        "p50": 266.204,
+        "p95": 1354.414,
+        "p99": 1357.142,
+        "max": 1357.142,
+        "mean": 490.029
+      }
+    },
+    "reconnect_and_sigkill_restart": {
+      "pass": true,
+      "attempt1_disconnected": true,
+      "reconnect_recovered": true,
+      "sigkill_thread_recovered": true,
+      "restart_boot_ms": 889.93,
+      "sqlite_integrity_after_sigkill": "ok"
+    },
+    "audit": {
+      "decisions_logged": 40,
+      "decision_kinds": {
+        "native-auth-account-id-missing": 2,
+        "thread-proposed": 17,
+        "complete": 16,
+        "slot-wait": 5
+      },
+      "usage_engines": {
+        "fixture-agent": 85
+      },
+      "paid_llm_calls": 0,
+      "total_cost_usd": 0.0
+    }
+  }
+}
