@@ -438,14 +438,18 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
     settings.write_text(json.dumps({"default_where": "local", "orch_where": "local"}), encoding="utf-8")
     port = _free_port()
 
-    # Create a real detached process that represents a live running thread before restart.
+    # Create a real detached process that stays live across the restart, then finishes once released.
     marker = tmp_path / "survivor_done.json"
+    release = tmp_path / "survivor_release.flag"
     (data / "logs").mkdir(parents=True, exist_ok=True)
     log_file = data / "logs" / "T01-abcd1234.jsonl"
     with log_file.open("w", encoding="utf-8") as log_out:
         survivor = subprocess.Popen(
             [sys.executable, "-I", "-c",
-             f"import json, pathlib, time; time.sleep(4); "
+             f"import json, pathlib, time; "
+             f"gate = pathlib.Path({str(release)!r}); "
+             f"end = time.time() + 60; "
+             f"exec('while time.time() < end and not gate.exists(): time.sleep(0.1)'); "
              f"print(json.dumps({{'type': 'result', 'is_error': False, 'result': 'DONE: survived\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes'}}), flush=True); "
              f"pathlib.Path({str(marker)!r}).write_text('done', encoding='utf-8')"],
             stdout=log_out,
@@ -514,6 +518,8 @@ def test_real_server_restart_preserves_live_run_and_cleans_codex_env(tmp_path: p
         # Original process must exit cleanly and replacement must come up on the same port.
         assert proc.wait(timeout=20) == 0
         _wait_port_open(port, timeout=20.0)
+        # Allow the re-attached survivor to emit its final result now that the restarted server is up.
+        release.write_text("go", encoding="utf-8")
 
         if sys.platform.startswith("linux"):
             new_pids = _find_linux_board_pids(data)
