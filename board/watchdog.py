@@ -956,6 +956,12 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
             dirty = True
 
         msgs = store.state["messages"]
+        last_non_review: dict[str, dict[str, Any]] = {}
+        for m in msgs:
+            if isinstance(m, dict) and m.get("state") != "deleted" and not m.get("review") and not m.get("reviewThread"):
+                mtid = m.get("thread")
+                if isinstance(mtid, str):
+                    last_non_review[mtid] = m
         checked = 0
         for tid, t in store.state["threads"].items():
             if checked >= budget:
@@ -995,7 +1001,7 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
 
             # Unrecoverable 3-retry park/outage resurfacing to Needs You.
             reason = _exhausted_park_reason(tid, t, msgs)
-            if reason and not status.asks_user(tid, t):
+            if reason and not status.asks_user(tid, t, last_msg=last_non_review.get(tid)):
                 raw_parked = t.get("parked")
                 parked: dict[str, Any] = raw_parked if isinstance(raw_parked, dict) else {}
                 raw_lim = t.get("limit")

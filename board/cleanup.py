@@ -110,7 +110,15 @@ def protected() -> list[pathlib.Path]:
 
 def is_test_data(data: pathlib.Path | None = None) -> bool:
     """A board whose data folder lies in the temp folder is a test board."""
-    return _inside(_real(data or config.DATA), _real(temp_root()))
+    root = _real(temp_root())
+    target = _real(data or config.DATA)
+    if _inside(target, root):
+        return True
+    # When a test session redirects TEMP to <outer_tmp>/board-testrun-XXXXXXXX mid-collection,
+    # test modules imported earlier still live directly under <outer_tmp>.
+    if owned_name(root.name) and _inside(target, root.parent):
+        return True
+    return False
 
 
 # ---- test boards -----------------------------------------------------------------------------------------------------

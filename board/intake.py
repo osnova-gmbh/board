@@ -518,7 +518,7 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
                     final = e.text
             with store.lock:
                 lead["live"] = "\n".join(live)[-4000:]
-            store.save_soon()
+            store.save_soon("ORCH")
         for e in parsed:                    # the same for every engine's lines (board/engines/events.py)
             if e.kind == "turn_end":
                 final, cost, sid = e.data["final"], e.data["cost"], e.data["session"]
