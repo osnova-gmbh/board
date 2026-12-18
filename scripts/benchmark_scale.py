@@ -516,6 +516,7 @@ def audit_zero_cost(data_dir: Path) -> dict[str, Any]:
                 decision_kinds[kind] = decision_kinds.get(kind, 0) + 1
 
     total_usd = 0.0
+    run_engines: dict[str, str] = {}
     invalid_rows = 0
     engines_seen: dict[str, int] = {}
     usage_file = data_dir / "usage.jsonl"
@@ -528,10 +529,23 @@ def audit_zero_cost(data_dir: Path) -> dict[str, Any]:
             except ValueError:
                 invalid_rows += 1
                 continue
-            if not isinstance(row, dict) or not isinstance(row.get("engine"), str) or not row["engine"].strip():
+            if not isinstance(row, dict):
                 invalid_rows += 1
                 continue
-            eng = row["engine"]
+            event = row.get("ev")
+            run = str(row.get("run") or "")
+            eng = row.get("engine")
+            if event in ("backfill", "tokens-filled", "use-filled", "spend-filled") and not eng:
+                if any(k in row for k in ("cost", "spend", "cost_usd")):
+                    invalid_rows += 1
+                continue
+            if event in ("update", "end") and not eng:
+                eng = run_engines.get(run)
+            if not isinstance(eng, str) or not eng.strip():
+                invalid_rows += 1
+                continue
+            if event == "start" and run:
+                run_engines[run] = eng
             engines_seen[eng] = engines_seen.get(eng, 0) + 1
             # A row can report both measured cost and estimated spend. Count it once.
             amounts = [row[k] for k in ("cost", "spend", "cost_usd") if k in row]

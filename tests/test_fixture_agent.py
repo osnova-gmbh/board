@@ -202,8 +202,9 @@ assert "assessment" in reviewgate.gate("T1", t)
             data = Path(tmp)
             ledger = data / "usage.jsonl"
             self.assertFalse(audit_zero_cost(data)["zero_cost_verified"])
-            good = '{"engine":"fixture-agent","cost":0}\n'
-            for bad in ("{", "{}", '{"engine":"codex"}', '{"engine":"fixture-agent","cost":1}',
+            good = ('{"ev":"start","run":"r","engine":"fixture-agent","cost":0}\n'
+                    '{"ev":"update","run":"r"}\n{"ev":"end","run":"r","spend":0}\n{"ev":"backfill"}\n')
+            for bad in ("{", "{}", '{"ev":"end","run":"missing"}', '{"ev":"end","run":"r","spend":1}', '{"engine":"codex"}', '{"engine":"fixture-agent","cost":1}',
                         '{"engine":"fixture-agent","spend":0.00000001}', '{"engine":"fixture-agent","cost":"bad"}'):
                 ledger.write_text(good + bad)
                 self.assertFalse(audit_zero_cost(data)["zero_cost_verified"], bad)
