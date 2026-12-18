@@ -520,11 +520,11 @@ def audit_zero_cost(data_dir: Path) -> dict[str, Any]:
     engines_seen: dict[str, int] = {}
     usage_file = data_dir / "usage.jsonl"
     if usage_file.is_file():
-        for line in usage_file.read_bytes().splitlines():
-            if not line.strip():
+        for raw_line in usage_file.read_bytes().splitlines():
+            if not raw_line.strip():
                 continue
             try:
-                row = json.loads(line.decode("utf-8"))
+                row = json.loads(raw_line.decode("utf-8"))
             except ValueError:
                 invalid_rows += 1
                 continue
