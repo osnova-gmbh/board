@@ -3,12 +3,16 @@
 Federation is completely disabled by default so standalone local single-board operation requires
 zero external services, opens zero extra sockets, starts zero background loops, and adds zero
 writes to board.db.
+
+Credentials (Ed25519 private keys, gateway tokens) are isolated under ``data/runtime/`` (mode 0600),
+never loaded inline from agent-readable ``board-settings.json``.
 """
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+import json
 import os
 import pathlib
 import threading
@@ -17,11 +21,20 @@ from typing import Any
 import uuid
 
 from . import config, drivers, store
-from .db import SqliteBoardStore, utc_stamp
-from .federation_crypto import BOARD_ID_RE, FederationKeyStore
+from .db import SqliteBoardStore, parse_strict_utc, utc_stamp
+from .federation_crypto import BOARD_ID_RE, DEFAULT_ROLE, FederationKeyStore
 from .federation_transport import CompositeTransport, PeerTarget, RemoteTransport, TransportError
 
 BOARD_SUMMARY_THREAD = "__BOARD__"
+MAX_SYNC_PAGES = 50
+
+
+class DispatchThrottledError(RuntimeError):
+    """Raised by quota-aware dispatch when every peer board is throttled, over budget, or unreachable."""
+
+    def __init__(self, decision: dict[str, Any]) -> None:
+        self.decision = decision
+        super().__init__(str(decision.get("reason") or "all_peers_throttled_or_unavailable"))
 
 
 def _parse_utc(stamp: str | None) -> datetime | None:
@@ -36,6 +49,73 @@ def _parse_utc(stamp: str | None) -> datetime | None:
 
 def _iso_utc(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _is_symlink_or_junction(path: pathlib.Path) -> bool:
+    try:
+        return path.is_symlink() or bool(getattr(path, "is_junction", lambda: False)())
+    except OSError:
+        return True
+
+
+def runtime_dir() -> pathlib.Path:
+    return config.DATA / "runtime"
+
+
+def runtime_keys_file() -> pathlib.Path:
+    return runtime_dir() / "federation-keys.json"
+
+
+def save_runtime_credentials(data: dict[str, Any], path: pathlib.Path | None = None) -> pathlib.Path:
+    """Persist federation private keys and gateway tokens under data/runtime/ with 0600 permissions."""
+    target = runtime_keys_file() if path is None else pathlib.Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if _is_symlink_or_junction(target) or _is_symlink_or_junction(target.parent):
+        raise OSError("refusing to write federation credentials through a symlink")
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    try:
+        tmp.chmod(0o600)
+    except OSError:
+        pass
+    tmp.replace(target)
+    return target
+
+
+def load_runtime_credentials(path: pathlib.Path | None = None) -> dict[str, Any]:
+    """Read agent-isolated federation secrets from data/runtime/federation-keys.json."""
+    target = runtime_keys_file() if path is None else pathlib.Path(path)
+    if not target.exists():
+        return {}
+    if _is_symlink_or_junction(target) or _is_symlink_or_junction(target.parent):
+        return {}
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _read_runtime_key_file(raw_path: str) -> str:
+    """Read a private key file ONLY if it resolves strictly inside data/runtime/ without symlinks."""
+    if not raw_path:
+        return ""
+    candidate = pathlib.Path(raw_path)
+    if not candidate.is_absolute():
+        candidate = runtime_dir() / candidate
+    if _is_symlink_or_junction(candidate):
+        return ""
+    try:
+        rt_root = runtime_dir().resolve()
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        return ""
+    if rt_root not in resolved.parents:
+        return ""
+    try:
+        return resolved.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 @dataclass(frozen=True)
@@ -56,7 +136,10 @@ class FederationConfig:
     board_id: str = ""
     remote_host: str = "127.0.0.1"
     remote_port: int = 0
+    node_private_key_b64: str = ""
     gateway_auth_token: str = ""
+    max_concurrent_requests: int = 32
+    request_timeout_s: float = 5.0
     poll_interval_s: float = 5.0
     outbox_interval_s: float = 1.0
     base_backoff_s: float = 1.0
@@ -79,21 +162,17 @@ class FederationConfig:
         return self.enabled and self.role in ("master", "hybrid")
 
 
-def _load_private_key(entry: dict[str, Any]) -> str:
-    raw = str(entry.get("private_key_b64") or "").strip()
-    if raw:
-        return raw
-    key_file = str(entry.get("private_key_file") or "").strip()
-    if key_file:
-        try:
-            return pathlib.Path(key_file).read_text(encoding="utf-8").strip()
-        except OSError:
-            return ""
-    return ""
+def load_config(
+    raw: dict[str, Any] | None = None,
+    *,
+    allow_inline_secrets: bool = False,
+    credentials_path: pathlib.Path | None = None,
+) -> FederationConfig:
+    """Load opt-in federation configuration from board-settings.json (or explicit dict) and runtime secrets.
 
-
-def load_config(raw: dict[str, Any] | None = None) -> FederationConfig:
-    """Load opt-in federation configuration from board-settings.json (or explicit dict) and env overrides."""
+    Inline private keys and gateway tokens in board-settings.json are ignored unless
+    ``allow_inline_secrets=True``; production setups store them in ``data/runtime/federation-keys.json``.
+    """
     cfg = raw if isinstance(raw, dict) else config.setting("federation", {})
     if not isinstance(cfg, dict):
         cfg = {}
@@ -116,6 +195,10 @@ def load_config(raw: dict[str, Any] | None = None) -> FederationConfig:
     except (TypeError, ValueError):
         remote_port = 0
 
+    rt_creds = load_runtime_credentials(credentials_path)
+    raw_rt_peers = rt_creds.get("peers")
+    rt_peers: dict[str, Any] = raw_rt_peers if isinstance(raw_rt_peers, dict) else {}
+
     peers_map: dict[str, PeerTarget] = {}
     raw_peers = cfg.get("peers")
     peer_items: list[dict[str, Any]] = []
@@ -130,14 +213,30 @@ def load_config(raw: dict[str, Any] | None = None) -> FederationConfig:
         pid = str(item.get("board_id") or "").strip().lower()
         if not pid or not BOARD_ID_RE.match(pid):
             continue
+        raw_pcreds = rt_peers.get(pid)
+        pcreds: dict[str, Any] = raw_pcreds if isinstance(raw_pcreds, dict) else {}
+        priv_key = str(pcreds.get("private_key_b64") or "").strip()
+        if not priv_key and item.get("private_key_file"):
+            priv_key = _read_runtime_key_file(str(item["private_key_file"]))
+        if not priv_key and allow_inline_secrets:
+            priv_key = str(item.get("private_key_b64") or "").strip()
+
+        gw_tok = str(pcreds.get("gateway_token") or "").strip()
+        if not gw_tok and allow_inline_secrets:
+            gw_tok = str(item.get("gateway_token") or "").strip()
+
+        peer_pub = str(item.get("peer_public_key_b64") or pcreds.get("peer_public_key_b64") or "").strip()
         peers_map[pid] = PeerTarget(
             board_id=pid,
             carrier=str(item.get("carrier") or "direct").strip().lower(),
             url=str(item.get("url") or "").strip(),
-            key_id=str(item.get("key_id") or "").strip(),
-            private_key_b64=_load_private_key(item),
+            key_id=str(item.get("key_id") or pcreds.get("key_id") or "").strip(),
+            private_key_b64=priv_key,
+            peer_public_key_b64=peer_pub,
+            require_signed_receipts=bool(item.get("require_signed_receipts", bool(peer_pub))),
+            allow_insecure_http=bool(item.get("allow_insecure_http", False)),
             gateway_url=str(item.get("gateway_url") or "").strip(),
-            gateway_token=str(item.get("gateway_token") or "").strip(),
+            gateway_token=gw_tok,
             tenant_id=str(item.get("tenant_id") or "default").strip(),
             caller_id=str(item.get("caller_id") or board_id).strip(),
             recipient_id=str(item.get("recipient_id") or f"board:{pid}").strip(),
@@ -150,7 +249,13 @@ def load_config(raw: dict[str, Any] | None = None) -> FederationConfig:
         )
 
     raw_keys = cfg.get("trusted_keys")
-    trusted_keys = tuple(dict(k) for k in raw_keys if isinstance(k, dict)) if isinstance(raw_keys, list) else ()
+    trusted_keys_list: list[dict[str, Any]] = []
+    if isinstance(raw_keys, list):
+        for k in raw_keys:
+            if isinstance(k, dict):
+                entry = dict(k)
+                entry["role"] = str(entry.get("role") or DEFAULT_ROLE).strip().lower()
+                trusted_keys_list.append(entry)
 
     raw_quota = cfg.get("quota_digest")
     qcfg = raw_quota if isinstance(raw_quota, dict) else {}
@@ -164,20 +269,33 @@ def load_config(raw: dict[str, Any] | None = None) -> FederationConfig:
         max_active_runs=max(1, int(qcfg.get("max_active_runs") or config.LOCAL_RUNS_MAX)),
     )
 
+    node_priv = str(rt_creds.get("node_private_key_b64") or "").strip()
+    if not node_priv and cfg.get("node_private_key_file"):
+        node_priv = _read_runtime_key_file(str(cfg["node_private_key_file"]))
+    if not node_priv and allow_inline_secrets:
+        node_priv = str(cfg.get("node_private_key_b64") or "").strip()
+
+    gw_auth_tok = str(os.environ.get("BOARD_GATEWAY_AUTH_TOKEN") or rt_creds.get("gateway_auth_token") or "").strip()
+    if not gw_auth_tok and allow_inline_secrets:
+        gw_auth_tok = str(cfg.get("gateway_auth_token") or "").strip()
+
     return FederationConfig(
         enabled=True,
         role=role,
         board_id=board_id,
         remote_host=remote_host,
         remote_port=remote_port,
-        gateway_auth_token=str(cfg.get("gateway_auth_token") or os.environ.get("BOARD_GATEWAY_AUTH_TOKEN") or "").strip(),
+        node_private_key_b64=node_priv,
+        gateway_auth_token=gw_auth_tok,
+        max_concurrent_requests=max(1, int(cfg.get("max_concurrent_requests") or 32)),
+        request_timeout_s=max(0.2, float(cfg.get("request_timeout_s") or 5.0)),
         poll_interval_s=max(0.2, float(cfg.get("poll_interval_s") or 5.0)),
         outbox_interval_s=max(0.1, float(cfg.get("outbox_interval_s") or 1.0)),
         base_backoff_s=max(0.05, float(cfg.get("base_backoff_s") or 1.0)),
         max_backoff_s=max(0.5, float(cfg.get("max_backoff_s") or 60.0)),
         default_ttl_s=max(1.0, float(cfg.get("default_ttl_s") or 3600.0)),
         peers=peers_map,
-        trusted_keys=trusted_keys,
+        trusted_keys=tuple(trusted_keys_list),
         quota_digest=quota_digest,
     )
 
@@ -190,7 +308,7 @@ class OutboxWorker:
     Guarantees:
     - Strict FIFO ordering per target board (head-of-line item settles before later items for that board).
     - Zero head-of-line blocking across distinct target boards (independent per-target concurrency).
-    - Exponential backoff on transient failures, optimistic expected_rev CAS, expires_at enforcement,
+    - Exponential backoff on transient failures, optimistic expected_rev CAS, strict expires_at enforcement,
       and idempotent receipt replay on retries (including after remote commit-before-ack crashes).
     """
 
@@ -239,11 +357,14 @@ class OutboxWorker:
         """Persist a new outbound federation command into SQLite outbox."""
         clock = now.astimezone(UTC) if now is not None else datetime.now(UTC)
         rid = request_id or f"req-{uuid.uuid4().hex}"
-        exp = expires_at
-        if exp is None:
+        exp: str | None
+        ttl_for_hash: float | None = None
+        if expires_at is not None:
+            exp = parse_strict_utc(expires_at)
+        else:
             effective_ttl = self.default_ttl_s if ttl_s is None else float(ttl_s)
-            if effective_ttl > 0:
-                exp = _iso_utc(clock + timedelta(seconds=effective_ttl))
+            exp = _iso_utc(clock + timedelta(seconds=effective_ttl)) if effective_ttl > 0 else None
+            ttl_for_hash = effective_ttl
         envelope = {
             "op": str(op),
             "thread_id": str(thread_id),
@@ -256,8 +377,42 @@ class OutboxWorker:
             envelope,
             expected_rev=expected_rev,
             expires_at=exp,
+            expires_at_from_ttl=ttl_for_hash,
             now=_iso_utc(clock),
         )
+
+    def enqueue_rebalanced(
+        self,
+        thread_id: str,
+        op: str,
+        payload: dict[str, Any],
+        *,
+        quota_manager: QuotaDigestManager,
+        mirror: FleetMirror | None = None,
+        exclude: set[str] | tuple[str, ...] = (),
+        expected_rev: int | None = None,
+        request_id: str | None = None,
+        ttl_s: float | None = None,
+        expires_at: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Select a healthy VPS peer using fleet quota digests and enqueue the command (or raise DispatchThrottledError)."""
+        decision = quota_manager.select_dispatch_target(self.peers, mirror=mirror, exclude=exclude, now=now)
+        chosen = decision.get("board_id")
+        if decision.get("throttled") or not isinstance(chosen, str) or not chosen:
+            raise DispatchThrottledError(decision)
+        delivery = self.enqueue(
+            chosen,
+            thread_id,
+            op,
+            payload,
+            expected_rev=expected_rev,
+            request_id=request_id,
+            ttl_s=ttl_s,
+            expires_at=expires_at,
+            now=now,
+        )
+        return {"board_id": chosen, "decision": decision, "delivery": delivery}
 
     def _backoff_seconds(self, next_attempt_number: int) -> float:
         exponent = max(0, min(int(next_attempt_number) - 1, 20))
@@ -380,7 +535,7 @@ class OutboxWorker:
         max_items_per_target: int = 16,
         now: datetime | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
-        """Deliver across all targets concurrently so one disconnected VPS never stalls healthy peers."""
+        """Deliver across all targets concurrently so one disconnected or slow VPS never stalls healthy peers."""
         targets = self.repository.list_outbox_targets()
         if not targets:
             return {}
@@ -399,7 +554,7 @@ class OutboxWorker:
 # ---- Coalesced Changes Mirror & On-Demand History -----------------------------------------------------------------
 
 class FleetMirror:
-    """Master's hub-and-spoke remote_threads mirror backed by peer coalesced changes feeds."""
+    """Master's hub-and-spoke remote_threads mirror backed by paginated peer coalesced changes feeds."""
 
     def __init__(
         self,
@@ -439,28 +594,56 @@ class FleetMirror:
         stored = self.repository.get_fed_kv(f"@fed:health:{board_id}")
         return dict(stored) if isinstance(stored, dict) else {"board_id": board_id, "healthy": True, "consecutive_errors": 0}
 
-    def sync_peer(self, board_id: str, *, limit: int = 200) -> dict[str, Any]:
+    def sync_peer(self, board_id: str, *, limit: int = 200, max_pages: int = MAX_SYNC_PAGES) -> dict[str, Any]:
+        """Paginate through all changes after the stored cursor without ever skipping unread pages."""
         peer = self.peers.get(board_id)
         if peer is None:
             raise KeyError(f"unknown peer board: {board_id}")
         after = self.repository.get_remote_cursor(board_id)
+        total_fetched = 0
+        total_upserted = 0
+        total_deleted = 0
+        total_quota = 0
+        pages = 0
+        cursor = after
         try:
-            page = self.transport.pull_changes(peer, after_seq=after, limit=limit)
-            applied = self.repository.apply_remote_changes(board_id, page.changes, page.latest_seq)
-            self._record_health(board_id, ok=True, cursor=applied["cursor"])
-            return {"ok": True, "board_id": board_id, "fetched": len(page.changes), **applied}
+            for _ in range(max(1, int(max_pages))):
+                page = self.transport.pull_changes(peer, after_seq=cursor, limit=limit)
+                pages += 1
+                total_fetched += len(page.changes)
+                page_max_seq = max((int(c.get("seq") or 0) for c in page.changes), default=cursor)
+                # Advance to latest_seq ONLY when caught up (not has_more); otherwise advance only to the page's max seq.
+                next_cursor = page_max_seq if page.has_more else max(page_max_seq, page.latest_seq)
+                applied = self.repository.apply_remote_changes(board_id, page.changes, next_cursor)
+                total_upserted += applied["upserted"]
+                total_deleted += applied["deleted"]
+                total_quota += applied["quota_updated"]
+                cursor = applied["cursor"]
+                if not page.has_more or not page.changes:
+                    break
+            self._record_health(board_id, ok=True, cursor=cursor)
+            return {
+                "ok": True,
+                "board_id": board_id,
+                "fetched": total_fetched,
+                "pages": pages,
+                "upserted": total_upserted,
+                "deleted": total_deleted,
+                "quota_updated": total_quota,
+                "cursor": cursor,
+            }
         except (TransportError, OSError, ValueError) as exc:
-            health = self._record_health(board_id, ok=False, error=str(exc), cursor=after)
+            health = self._record_health(board_id, ok=False, error=str(exc), cursor=cursor)
             return {
                 "ok": False,
                 "board_id": board_id,
                 "error": str(exc),
-                "cursor": after,
+                "cursor": cursor,
                 "consecutive_errors": health["consecutive_errors"],
             }
 
     def sync_all(self, *, max_workers: int = 8, limit: int = 200) -> dict[str, dict[str, Any]]:
-        """Poll every configured peer concurrently; one disconnected VPS never stalls healthy peers."""
+        """Poll every configured peer concurrently; one disconnected or slow VPS never stalls healthy peers."""
         if not self.peers:
             return {}
         workers = max(1, min(int(max_workers), len(self.peers)))
@@ -564,9 +747,9 @@ class QuotaDigestManager:
         spend_1m_override: float | None = None,
         spend_1h_override: float | None = None,
     ) -> dict[str, Any]:
-        """Build a compact 1-minute spend/quota roll-up digest for this board."""
+        """Build a compact 1-minute spend/quota roll-up digest directly from live SQLite tables or provided state."""
         clock = time.time() if now is None else float(now)
-        snap = state if isinstance(state, dict) else (self.repository.read_state() or {})
+        snap = state if isinstance(state, dict) else self.repository.read_live_quota_snapshot()
         raw_threads = snap.get("threads")
         threads_map: dict[str, Any] = raw_threads if isinstance(raw_threads, dict) else {}
         raw_messages = snap.get("messages")
@@ -729,7 +912,6 @@ class QuotaDigestManager:
                     continue
             digest = digests.get(bid)
             if digest is None:
-                # No digest received yet: allow dispatch with neutral pressure when peer is reachable.
                 eval_entry = {"board_id": bid, "eligible": True, "throttle_state": "green", "quota_pressure": 0.0, "active_runs": 0}
                 evaluations.append(eval_entry)
                 scored.append((0, 0.0, 0, bid, eval_entry))
@@ -786,10 +968,30 @@ class QuotaDigestManager:
         }
 
 
-# ---- Runtime Coordinator & Opt-In App Hook ------------------------------------------------------------------------
+# ---- Live Board State Reconciliation & Runtime Coordinator --------------------------------------------------------
+
+def reconcile_live_mutation(mutation: dict[str, Any]) -> None:
+    """Reconcile a committed remote federation write into live store.state so snapshot saves never clobber it."""
+    tid = str(mutation.get("thread_id") or "")
+    if not tid:
+        return
+    with store.lock:
+        threads_map = store.state.setdefault("threads", {})
+        messages_list = store.state.setdefault("messages", [])
+        if mutation.get("deleted"):
+            threads_map.pop(tid, None)
+        elif isinstance(mutation.get("thread"), dict):
+            threads_map[tid] = dict(mutation["thread"])
+        raw_msg = mutation.get("message")
+        if isinstance(raw_msg, dict) and raw_msg.get("id"):
+            mid = str(raw_msg["id"])
+            if not any(isinstance(m, dict) and str(m.get("id") or "") == mid for m in messages_list):
+                messages_list.append(dict(raw_msg))
+    store.save_and_push()
+
 
 class FederationRuntime:
-    """Manages optional background loops and snapshot change hooks when federation is enabled."""
+    """Manages optional background loops, remote listener, and live state sync when federation is enabled."""
 
     def __init__(
         self,
@@ -797,18 +999,13 @@ class FederationRuntime:
         repository: SqliteBoardStore,
         *,
         transport: RemoteTransport | None = None,
+        reconcile_live_state: bool = True,
     ) -> None:
         self.cfg = cfg
         self.repository = repository
+        self.reconcile_live_state = bool(reconcile_live_state)
         self.keys = FederationKeyStore(repository)
-        for entry in cfg.trusted_keys:
-            kid = str(entry.get("key_id") or "")
-            issuer = str(entry.get("issuer_board") or "")
-            pub = str(entry.get("public_key_b64") or "")
-            role = str(entry.get("role") or "master")
-            exp = float(entry["expires_at"]) if entry.get("expires_at") is not None else None
-            if kid and issuer and pub:
-                self.keys.register(kid, issuer, pub, role=role, expires_at=exp)
+        self.keys.sync_trusted_keys(cfg.trusted_keys)
         self.transport: RemoteTransport = transport or CompositeTransport()
         self.outbox = OutboxWorker(
             repository,
@@ -825,6 +1022,34 @@ class FederationRuntime:
         self._threads: list[threading.Thread] = []
         self._http_server: Any = None
         self._commit_hook: Any = None
+
+    def dispatch_rebalanced(
+        self,
+        thread_id: str,
+        op: str,
+        payload: dict[str, Any],
+        *,
+        exclude: set[str] | tuple[str, ...] = (),
+        expected_rev: int | None = None,
+        request_id: str | None = None,
+        ttl_s: float | None = None,
+        expires_at: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Quota-aware dispatch: select a non-throttled peer via QuotaDigestManager and enqueue in outbox."""
+        return self.outbox.enqueue_rebalanced(
+            thread_id,
+            op,
+            payload,
+            quota_manager=self.quota,
+            mirror=self.mirror,
+            exclude=exclude,
+            expected_rev=expected_rev,
+            request_id=request_id,
+            ttl_s=ttl_s,
+            expires_at=expires_at,
+            now=now,
+        )
 
     def _on_snapshot(self, repo: SqliteBoardStore, snap: dict[str, Any], previous: dict[str, Any] | None) -> None:
         if not self.cfg.emits_changes:
@@ -850,7 +1075,11 @@ class FederationRuntime:
                 repository=self.repository,
                 key_store=self.keys,
                 quota_manager=self.quota if self.cfg.quota_digest.enabled else None,
+                node_private_key_b64=self.cfg.node_private_key_b64,
                 gateway_auth_token=self.cfg.gateway_auth_token,
+                max_concurrent=self.cfg.max_concurrent_requests,
+                request_timeout_s=self.cfg.request_timeout_s,
+                mutation_hook=reconcile_live_mutation if self.reconcile_live_state else None,
             )
         if self.cfg.runs_master:
             t_outbox = threading.Thread(target=self._outbox_loop, daemon=True, name="federation-outbox")

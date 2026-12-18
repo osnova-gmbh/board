@@ -1,9 +1,12 @@
 # Audit: Board Stats Token/Cost Accounting, Missing Claude Rows, Helper Attribution, and Owner KPIs
 
-**Revision audited:** `2f4a97e` (`main`)
+**Revision audited:** `fc051fd` (`main`; follow-up verification update to initial `2f4a97e` audit merged in PR #938)
 **Date:** 2026-12-17
-**Audit scope:** Read-only code audit and isolated empirical module reproduction of `board/stats.py`, `board/usage.py`, `board/tokenstats.py`, `board/scorecard.py`, `board/measurements.py`, `board/periods.py`, `board/statscache.py`, `board/runs.py`, `board/intake.py`, `board/reviews.py`, `codex_runner.py`, `codex_cloud_runner.py`, `steer_runner.py`, `cloud_runner.py`, `antigravity_cloud_runner.py`, `board/engines/{codex,claude,pi,antigravity,events}.py`, `board/web.py`, and `static/board.js`.
-**Environment boundary (honesty check):** Conducted in a Linux cloud workspace without access to the user's private Windows `BOARD_DATA` (`usage.jsonl`, `decisions.jsonl`, `data/logs/*.jsonl`, `state.json`). Every bug claim below is proven directly from inspected repository code, executed against real `board/` modules on isolated temporary `BOARD_DATA`, and cross-checked against upstream CLI wire contracts. Items that still require one read-only spot-check on the PC's real `data/logs/` (specifically `agy` `stream-json` `input_tokens` cache-inclusivity and exact historical Codex `usage.jsonl` row distribution) are explicitly tagged **`[Verify on PC logs]`**. No production code was altered in this standalone audit.
+**Audit scope:** Read-only code audit, upstream CLI contract verification, and isolated empirical module reproduction of `board/stats.py`, `board/usage.py`, `board/tokenstats.py`, `board/scorecard.py`, `board/measurements.py`, `board/periods.py`, `board/statscache.py`, `board/runs.py`, `board/intake.py`, `board/reviews.py`, `codex_runner.py`, `codex_cloud_runner.py`, `steer_runner.py`, `cloud_runner.py`, `antigravity_cloud_runner.py`, `board/engines/{codex,claude,pi,antigravity,events}.py`, `board/web.py`, and `static/board.js`.
+**Deliverable boundary:** This audit thread delivers **documentation and concrete fix specifications only**. No production code or prompts were modified; all proposed code changes belong to the follow-up redesign thread.
+**Environment boundary (honesty check):** Conducted in a remote Linux cloud VM without access to the user's private Windows `BOARD_DATA` (`usage.jsonl`, `decisions.jsonl`, `data/logs/*.jsonl`, `state.json`). Verified directly in the VM that no `data/` directory, no `/home/antigravity/upload/`, no `BOARD_*` environment variables, and no `agy`/`codex`/`claude`/`pi` binaries are present. Every bug claim below is proven from inspected repository code, executed against real `board/` modules on isolated temporary `BOARD_DATA`, and cross-checked against official upstream CLI documentation and real captured traces. Specifically:
+- **Resolved:** Antigravity `stream-json` `result.usage` cache semantics (`input_tokens` **excludes** `cache_read_tokens`, confirming `steer_runner.py:435` cache math) AND a newly confirmed `AgyAdapter` cumulative-session overcounting bug (`A1-5b`) proven from official Antigravity CLI docs and real traces.
+- **Remaining PC-only evidence limitation:** Sampling the user's private historical Windows `BOARD_DATA/usage.jsonl` to measure the exact live percentage split between Codex `turn.completed` cumulative-total inflation (`A1-1`) vs `codex_runner.py` subagent oscillation spikes (`A1-2`) cannot be executed from this cloud VM; a ready-to-run read-only PC sampler command is provided in Section 1.3.
 
 ---
 
@@ -15,7 +18,7 @@
 | **A1-2** | Codex `app-server` subagent token oscillation (`codex_runner.py:450-465`) | **Critical** | `thread/tokenUsage/updated` handler never filters by `p.get("threadId") == state["thread"]`. When Codex spawns native subagents on the same app-server pipe (`t3code#5793`), child updates with smaller `total` trigger `now < prev` and overwrite `state["usage_total"] = child_total`. The next parent update computes `step = parent_total - child_total`, **re-emitting the parent's entire cumulative history on every interleaved step** (reproduced: 11 calls → **45.5×** primary blowup, **34.2×** cached blowup). | **Proven bug** (exact handler reproduction). Existing `tests/test_token_counts.py:338-376` (`FAKE_SERVER`) tests only one single-thread turn with no subagents. |
 | **A1-3** | Codex `app-server` resumed first-frame double count (`codex_runner.py:456-461`) | **High** | On `thread/resume`, if the server replays the prior turn's last `thread/tokenUsage/updated` before new model calls, `prev is None` falls back to `step = last`, re-counting the previous run's last model call. | **Proven code gap** (`codex_runner.py:457-458`). |
 | **A1-4** | Antigravity Cloud tokens 100% dropped (`antigravity_cloud_runner.py:314-317`, `board/usage.py:648-698, 753`) | **Critical** | `antigravity_cloud_runner.py` emits `{"type": "result", "usage": {"input_tokens", "output_tokens", "cache_read_input_tokens"}}`. `TokenCount.see()` only reads `modelUsage` or `board_usage` on `type == "result"` and ignores `usage`; `log_tokens()` line filter doesn't even match `"usage"`. Result: **`TokenCount.fields()` returns `{}` — 0 tokens recorded for every Antigravity Cloud run**, and ACP `thoughtTokens` is also dropped by the runner. Directly explains why Antigravity stays `<1B` while Codex hits `26B–27B`. | **Proven bug** (real `TokenCount` replay returns `{}`). Zero tests cover Antigravity Cloud usage ingestion. |
-| **A1-5** | Antigravity local helper usage dropped (`board/engines/antigravity.py:142`) & `AgyAdapter` cache math (`steer_runner.py:434-437`) | **High / Verify** | (a) `Antigravity.ask()` calls `usage.record_call()` and discards `call_id`, never parsing `result.usage` or calling `record_call_use()` (0% of Antigravity decider/summary tokens recorded). (b) `AgyAdapter` emits `input_tokens = u.input_tokens + u.cache_read_tokens`; if `agy` `stream-json` `input_tokens` already includes `cache_read_tokens` (Gemini `promptTokenCount` semantics), `TokenCount` keeps full cached tokens inside `in` (`in = 500k` instead of `50k`). | (a) **Proven bug**. (b) **`[Verify on PC logs]`** — check one real local `agy` `result` line. |
+| **A1-5** | Antigravity local helper usage dropped (`board/engines/antigravity.py:142`) & `AgyAdapter` cumulative-session bug (`steer_runner.py:434-437`, `board/engines/antigravity.py:53-54`) | **High** | (a) `Antigravity.ask()` calls `usage.record_call()` and discards `call_id`, never parsing `result.usage` or calling `record_call_use()` (0% of Antigravity decider/summary tokens recorded). (b) **Cache math verified correct:** real `agy` `stream-json` traces confirm `input_tokens` **excludes** `cache_read_tokens`, so `steer_runner.py:435` + `usage.py:683` cleanly recovers exact `in = input_tokens`, `cr = cache_read_tokens`. (c) **Newly confirmed cumulative-session bug (`A1-5b`):** official `agy` headless docs state `result.usage` tracks the **entire cumulative session**, not just the active turn; `AgyAdapter` emits raw cumulative `result.usage` as `turn.completed` on every steered/resumed (`--conversation`) turn and `usage.py:712` stamps `cum=False` → $\frac{N(N+1)}{2}$ overcount (reproduced: 10-turn run = **5.5×** overcount). | (a) **Proven bug**. (b) **Verified correct** (real `agy` traces + `TokenCount` replay). (c) **Proven bug** (official `agy` docs + `TokenCount`/`tokenstats.window` replay). |
 | **A2-1** | Claude rows dropped from Stats token table when `@internal` field is absent (`board/usage.py:650-665, 710-715`, `board/tokenstats.py:98-101`, `board/runs.py:1125`) | **Critical** | `TokenCount.see()` only populates `use` if **every** `result` event carries Claude Code's undocumented `@internal` field `model_usage_since_last_result` (which is absent on `--output-format json`, older/newer CLI builds, or any multi-result run missing it once → `self.use_ok = False`). `runs.py:1125` never sets `fresh=True` even on unresumed sessions or reviews, and `TokenCount` completely ignores per-run `result.usage`. Runs without `use` are **skipped by `tokenstats.window()`** (`runsWithoutFigures += 1`), making Claude disappear from the table even when `tokens`/`spend` exist. | **Proven bug** (real `TokenCount` + `tokenstats.window` replay yields `rows: []`, `runsWithoutFigures: 1`, `totals.spend: None`). |
 | **A2-2** | Claude ORCH intake & compaction runs record zero tokens (`board/intake.py:534`, `board/runs.py:1901`) | **High** | Both call `usage.record_end(rid, ...)` with `tokens=None` (no `TokenCount` instantiated), dropping 100% of Claude ORCH intake and compaction runs into `runsWithoutFigures`. | **Proven bug** (`intake.py:482-534`, `runs.py:1901`). |
 | **A2-3** | Claude Cloud prompt-dependent usage (`cloud_runner.py:83-104, 165-178, 518-528`), missing `PRICES` (`usage.py:569`), and UI/cache delay (`tokenstats.py:93`, `statscache.py:225, 322`, `static/board.js:2524, 2538`) | **Medium–High** | (a) Claude Cloud relies on the model running a Bash python snippet (`USAGE_SCRIPT`) alone at turn end; errors, limits, plan mode, or parallel tool calls emit zero usage. (b) `usage.py:569` `PRICES` omits `haiku` and `fable` (present in `cloud_runner.py:80`). (c) `tokenstats.py:93` excludes in-flight/crashed runs (no `end`), `statscache.ensure()` serves the previous cached snapshot immediately while rebuilding asynchronously, `_fill_use` runs only once ever, and both `Tokens & generation` and `Run breakdown` (`usageHtml`) start collapsed in closed `<details>`. | **Proven code behavior** across `cloud_runner.py`, `usage.py`, `statscache.py`, `board.js`. |
@@ -99,15 +102,41 @@ Look at `board/usage.py:648-698` (`TokenCount.see`) and `board/usage.py:753` (`l
 - **Reproduced result:** Feeding `antigravity_cloud_runner.py`'s exact `result` event to `usage.TokenCount` produces **`{}` (0 tokens, no `use`)**. Every Antigravity Cloud run falls into `runsWithoutFigures`.
 - On top of that, `board/engines/antigravity.py:142` (`Antigravity.ask()`) never records `call-use`, dropping 100% of Antigravity decider/summary helper tokens.
 
-#### Root Cause 1D — Antigravity Local `AgyAdapter` Cache Subtraction Risk `[Verify on PC logs]`
-`steer_runner.py:434-437` emits:
+#### Root Cause 1D — Antigravity Local `AgyAdapter`: Cache Semantics Verified Correct, **Cumulative-Session Bug Newly Confirmed (`A1-5b`)**
+`steer_runner.py:422-437` translates each `agy` `stream-json` `result` event as:
 ```python
-emit({"type": "turn.completed", "usage": {
-    "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
-    "cached_input_tokens": int(u.get("cache_read_tokens") or 0),
-    "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)}})
+elif kind == "result":
+    u = body.get("usage") or {}
+    ...
+    emit({"type": "turn.completed", "usage": {
+        "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
+        "cached_input_tokens": int(u.get("cache_read_tokens") or 0),
+        "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)}})
 ```
-This assumes `agy`'s `stream-json` `result.usage.input_tokens` **excludes** `cache_read_tokens` (so adding `cache_read_tokens` and letting `TokenCount` subtract `cached_input_tokens` cancels out). If `agy` follows Gemini `usageMetadata.promptTokenCount` semantics where `input_tokens` already **includes** `cache_read_tokens`, then `AgyAdapter` inflates `in` by the full `cache_read_tokens` (reproduced: `500k` total incl. `450k` cached → `in = 500k` instead of `50k`). **`[Verify on PC logs]`**: inspect one local `agy` `result` line (`input_tokens` vs `cache_read_tokens` vs `total_tokens`) before modifying line 435.
+Two separate questions were audited against official Antigravity CLI documentation and real captured `agy` traces:
+
+1. **Cache semantics — VERIFIED CORRECT (`input_tokens` excludes `cache_read_tokens`, no cache double-counting in `steer_runner.py:435`):**
+   - **Sanitized real `agy` traces:**
+     - `google-antigravity/antigravity-cli#1633` (`agy 1.5.10`, `gemini-pro-orchestrator`, Repro B):
+       - Turn 1 Step 9 (warm): `input_tokens = 5,607`, `cache_read_tokens = 49,823` (`89.9%` hit; total prompt = $5{,}607 + 49{,}823 = 55{,}430$).
+       - Turn 1 Step 13 (after `exit_plan_mode` cache reset): `input_tokens = 57,342`, `cache_read_tokens = 0`.
+       - Turn 2 Step 23 (warm): `input_tokens = 9,305`, `cache_read_tokens = 53,381` (`85.2%` hit; total prompt = `62,686`).
+     - `discuss.ai.google.dev/t/.../198137` (Nov 2026 Antigravity telemetry traces):
+       - Conversation `56c28778`: Step 758 warm (`input_tokens = 3,669`, `cache_read_tokens = 323,111`, sum = `326,780`) → Step 761 cache reset (`input_tokens = 318,636`, `cache_read_tokens = 0`).
+       - Conversation `47f18f97`: Step 370 warm (`input_tokens = 2,558`, `cache_read_tokens = 505,667`, sum = `508,225`) → Step 373 cache reset (`input_tokens = 532,755`, `cache_read_tokens = 0`).
+   - Because `input_tokens << cache_read_tokens` on warm steps and jumps to `~prev_input + prev_cache_read` on cache resets (`cache_read_tokens = 0`), `agy`'s `input_tokens` is **uncached input only**.
+   - **Sample calculation (reproduced on real `board.usage.TokenCount`):** Feeding Step 9 (`input_tokens=5607`, `cache_read_tokens=49823`, `output_tokens=300`, `thinking_tokens=100`) through `steer_runner.py:434-437` emits `{"input_tokens": 55430, "cached_input_tokens": 49823, "output_tokens": 400}`. `TokenCount.see()` (`board/usage.py:683-685`) computes `max(0, 55430 - 49823) = 5607` and stores `use[""] = {"in": 5607, "cw": 0, "out": 400, "cr": 49823, "usd": None}`, `tokens = 6007`. **Exact match — zero cache double-counting.**
+
+2. **Cumulative-session totals — NEWLY CONFIRMED BUG (`A1-5b`):**
+   - **Official source quotation (`https://antigravity.google/docs/cli/headless/`, *Common mistakes*):**
+     > *"Treating `num_turns` as a per-turn count — Metadata counters (like turns, duration, and usage) track the entire cumulative session, not just the active turn. Use the `response` field to get the text for the current turn."*
+   - **Exact Board code path:**
+     - Multi-turn steered runs inside one process (`steer_runner.py:381-385, 422-441`): `--input-format stream-json --output-format stream-json` emits **one `result` event per turn**, each carrying cumulative session `result.usage`. `AgyAdapter.on_line()` emits raw cumulative `u` as `turn.completed` on every `result`, and `TokenCount.see()` (`board/usage.py:680-685`) sums every `turn.completed` in the run.
+     - Resumed runs across processes (`board/engines/antigravity.py:53-54`): passes `--conversation <agy_sid>`, so every resumed run emits the session's cumulative `result.usage` as `turn.completed`, which `TokenCount.fields()` (`board/usage.py:712`) stamps **`"cum": False`**.
+   - **Sample calculation (reproduced on real `board.usage.TokenCount` + `board.tokenstats.window`):** Suppose a local `agy` conversation executes $N = 10$ turns (either 10 steered turns in 1 run OR 10 resumed `--conversation` runs), each truly adding `10,000` uncached input, `1,500` output + `500` thinking (`12,000` primary), and `50,000` cache read:
+     - **True 10-turn total:** `100,000` new in + `20,000` out = **`120,000` primary**, **`500,000` cache read**.
+     - **Board reported (identical in both 10-turn steered run and 10 resumed runs):** $\sum_{k=1}^{10} k = 55\times$ per-turn = **`550,000` new in + `110,000` out = `660,000` primary** and **`2,750,000` cache read** (**5.5× overcount**; quadratic $\frac{N(N+1)}{2}$ growth).
+   - *(Note: Even with `A1-5b` inflating local resumed `agy` threads, aggregate Antigravity totals stayed `<1B` while Codex hit `26B–27B` because Antigravity Cloud runs drop 100% of tokens via `A1-4` and `Antigravity.ask()` drops 100% of helper tokens via `A1-5a`, whereas Codex compounded `A1-1` quadratic cloud/resume totals with `A1-2` 45.5× subagent oscillations.)*
 
 ### 1.2 Corrected Formulas & Concrete Fix Spec (Anomaly 1)
 
@@ -125,11 +154,65 @@ This assumes `agy`'s `stream-json` `result.usage.input_tokens` **excludes** `cac
 3. **`antigravity_cloud_runner.py` (lines 314–318) & `board/usage.py` (`TokenCount.see`, `log_tokens`):**
    - Have `antigravity_cloud_runner.py` emit a standard `board.usage` line (matching `codex_runner.py` / `steer_runner.py` Pi) with `"model": cfg.get("model") or ""`, `"in": max(0, inputTokens - cachedReadTokens)` (verified against ACP semantics), `"cw": 0`, `"out": outputTokens + thoughtTokens`, `"cr": cachedReadTokens`, `"usd": None`.
    - Also teach `TokenCount.see()` and `log_tokens()` to parse `type == "result"` with `usage` (for historical Antigravity Cloud logs already on disk!) when neither `modelUsage` nor `board_usage` is present.
-4. **Historical ledger repair (one-time migration `ev: "usage-reconcile-v2"`):**
+4. **`steer_runner.py` (`AgyAdapter`, lines 422–441) & `board/usage.py`:**
+   - Preserve the verified uncached/cached split (`in = input_tokens`, `cr = cache_read_tokens`, `out = output_tokens + thinking_tokens`), preferably emitting `board.usage` directly (avoiding the fragile add-then-subtract round-trip through `turn.completed`).
+   - Within one `steer_runner` process, store `self.prev_usage` on `AgyAdapter` and emit **per-turn deltas** (`now[k] - prev[k]` when monotonic; fallback `now` on reset) so multi-turn steered runs do not sum cumulative `result.usage` $N$ times.
+   - Across resumed `--conversation <agy_sid>` runs, either emit `{"type": "board.usage", "scope": "session_cumulative", "session": self.sid, ...}` (stored as `cum=True` and differenced by `(engine, session_id or thread)` via the same rule as Item 2 above) or subtract the prior run's recorded cumulative snapshot for `agy_sid`.
+5. **Historical ledger repair (one-time migration `ev: "usage-reconcile-v2"`):**
    - Do **not** mutate old lines in place; append correcting `{"ev": "update", "run": rid, ...}` lines (or re-aggregate from `data/logs/*.jsonl` with a versioned marker) that:
      - Re-parse historical Antigravity Cloud logs (`result.usage`) into `use`.
-     - Flag historical `codex` `turn.completed` resumed runs (`kind != "review"` and no `board.usage` lines in log) as `cum=True` and recompute deltas by `(thread, codex_sid)` session continuity.
+     - Flag historical `codex` `turn.completed` resumed runs (`kind != "review"` and no `board.usage` lines in log) AND historical local `antigravity` resumed/multi-result runs as `cum=True` and recompute deltas by `(engine, session_id or thread)` continuity.
      - Detect & cap/re-derive historical `codex_runner.py` runs whose log contains oscillating `board.usage` spikes (e.g., single-step `in` or `cr` jumping by $>10\times$ typical context window), marking unrecoverable historical rows as `"suspect": True` so they don't pollute 7d/all-time totals.
+
+### 1.3 Remaining Evidence Limitation (Private Windows `BOARD_DATA/usage.jsonl` Split)
+
+Because this remote Linux cloud VM has no filesystem access to the user's Windows PC `BOARD_DATA` (`C:\...\data\usage.jsonl` and `data\logs\*.jsonl`), **the exact historical percentage split on the live PC between `A1-1` (`turn.completed` cumulative-total inflation) and `A1-2` (`codex_runner.py` subagent oscillation spikes) cannot be measured from this cloud environment**. Both mechanisms are independently proven in source code and empirically reproduced against live `board/` modules above, and PR 1 fixes both regardless of their relative share.
+
+To measure the exact historical split read-only on the PC before running `usage-reconcile-v2`, run the following non-mutating diagnostic from the local `board` checkout (point `BOARD_DATA` at the live data directory):
+```python
+# Read-only PC diagnostic: separates Codex turn.completed cumulative inflation vs codex_runner.py board.usage spikes
+import json, os
+from collections import defaultdict
+from pathlib import Path
+from board import usage
+
+data = Path(os.environ.get("BOARD_DATA", "data"))
+runs, _ = usage.load(data / "usage.jsonl")
+by_thread = defaultdict(list)
+for r in runs.values():
+    if r.get("engine") == "codex" and r.get("end") and r.get("use"):
+        by_thread[r.get("thread") or ""].append(r)
+
+out = {"turn_completed_runs": 0, "turn_completed_reported": 0, "turn_completed_diffed": 0,
+       "board_usage_runs": 0, "board_usage_reported": 0, "board_usage_spike_runs": 0}
+for tid, truns in by_thread.items():
+    truns.sort(key=lambda x: x.get("at", 0))
+    prev_cum = None
+    for r in truns:
+        tot = sum(u.get("in", 0) + u.get("cw", 0) + u.get("out", 0) + u.get("cr", 0) for u in r["use"].values())
+        log = data / "logs" / f"{tid}-{r['run']}.jsonl"
+        has_bu = has_tc = False
+        max_step = 0
+        if log.is_file():
+            for ln in log.read_text(encoding="utf-8", errors="replace").splitlines():
+                if '"board.usage"' in ln:
+                    has_bu = True
+                    ev = json.loads(ln)
+                    max_step = max(max_step, int(ev.get("in") or 0) + int(ev.get("cr") or 0))
+                elif '"turn.completed"' in ln:
+                    has_tc = True
+        if has_bu and not has_tc:
+            out["board_usage_runs"] += 1
+            out["board_usage_reported"] += tot
+            if max_step > 5_000_000:
+                out["board_usage_spike_runs"] += 1
+        else:
+            out["turn_completed_runs"] += 1
+            out["turn_completed_reported"] += tot
+            out["turn_completed_diffed"] += (tot - prev_cum) if (prev_cum is not None and tot >= prev_cum) else tot
+            prev_cum = tot
+print(json.dumps(out, indent=2))
+```
 
 ---
 
@@ -352,21 +435,21 @@ Let $E_{\text{user}}(lo, hi)$ be deduplicated user-reaching events from `stats.g
 3. **Required Accompanying Guardrail Fields in API Response (`scorecard.current.metrics.powerOfSwarm`):**
    ```json
    {
-     "value": 6.43,
+     "value": 5.71,
      "unit": "pts/day",
-     "swarmPoints": 45,
+     "swarmPoints": 40,
      "days": 7.0,
      "components": {
        "mergedPRs": 12,
-       "weightedMergedPRs": 28,
+       "weightedMergedPRs": 26,
        "completedThreadsTotal": 16,
        "completedThreadsWithoutPR": 7,
-       "weightedCompletedThreadsWithoutPR": 17,
-       "weightedCompletedThreadsTotal": 39,
+       "weightedCompletedThreadsWithoutPR": 14,
+       "weightedCompletedThreadsTotal": 34,
        "activeWorkThreads": 22
      },
      "complexity": {
-       "mean": 2.37,
+       "mean": 2.11,
        "triagedCount": 14,
        "estimatedCount": 5,
        "triagedShare": 0.737
@@ -376,9 +459,9 @@ Let $E_{\text{user}}(lo, hi)$ be deduplicated user-reaching events from `stats.g
    }
    ```
    **Worked 7-day example (Option 1):**
-   - 12 merged PRs: 4 small ($4 \times 1$), 4 medium ($4 \times 2$), 4 large ($4 \times 3$) → **24 pts** (or with 1 hierarchical PR: 4 small, 3 medium, 4 large, 1 hierarchical → $4 + 6 + 12 + 4 = \mathbf{26}$ pts).
+   - 12 merged PRs: 4 small ($4 \times 1$), 3 medium ($3 \times 2$), 4 large ($4 \times 3$), 1 hierarchical ($1 \times 4$) → $4 + 6 + 12 + 4 = \mathbf{26}$ pts.
    - 7 non-PR completed threads (audits/investigations): 2 small ($2$), 3 medium ($6$), 2 large ($6$) → **14 pts**.
-   - $\text{SwarmPoints} = 26 + 14 = 40$ pts over $7$ days → **`Power of the Swarm = 5.71 pts/day`** (`avg complexity = 2.11`, `12 merged PRs`, `7 non-PR completions`, `74% triaged`).
+   - $\text{SwarmPoints} = 26 + 14 = 40$ pts over $7$ days → **`Power of the Swarm = 5.71 pts/day`** (`avg complexity = 40/19 = 2.11`, `12 merged PRs`, `7 non-PR completions`, `14/19 = 73.7% triaged`).
    - Compare with sliver-gaming: splitting 1 `large` PR (3 pts) into 3 `small` PRs gives $3 \times 1 = 3$ pts — **zero score inflation**, while `avg complexity` drops from `3.0` to `1.0` and `decisionsPerThread` exposes the coordination overhead!
 
 ---
@@ -387,14 +470,14 @@ Let $E_{\text{user}}(lo, hi)$ be deduplicated user-reaching events from `stats.g
 
 Execute in four clean, testable PRs (each with real HTTP/disk/subprocess tests and zero mocks on core accounting):
 
-1. **PR 1 — Accurate Token & Helper Telemetry (`codex_runner.py`, `codex_cloud_runner.py`, `antigravity_cloud_runner.py`, `board/usage.py`, `board/runs.py`, `board/intake.py`, `board/engines/antigravity.py`, `board/tokenstats.py`):**
+1. **PR 1 — Accurate Token & Helper Telemetry (`codex_runner.py`, `codex_cloud_runner.py`, `steer_runner.py`, `antigravity_cloud_runner.py`, `board/usage.py`, `board/runs.py`, `board/intake.py`, `board/engines/antigravity.py`, `board/tokenstats.py`):**
    - Fix `codex_runner.py` per-`threadId` delta tracking & resume baseline seeding.
    - Mark resumed `codex exec` / `codex exec --cloud` `turn.completed` runs as `cum=True` (or subtract pre-run session baseline) and difference `cum=True` runs by `(engine, session_id or thread)` across `usage._build_summary`, `stats.gather`, and `tokenstats.window`.
+   - Fix `steer_runner.py` (`AgyAdapter`) cumulative-session overcounting (`A1-5b`): preserve verified `in = input_tokens`, `cr = cache_read_tokens`, `out = output_tokens + thinking_tokens`, emit per-turn `board.usage` deltas via `self.prev_usage` within multi-turn steered runs, and emit `cum=True` + `"session": self.sid` (or subtract prior-run baseline) on resumed `--conversation <agy_sid>` runs.
    - Emit `board.usage` from `antigravity_cloud_runner.py` (including `thoughtTokens`) and support `result.usage` fallback in `TokenCount.see()` & `log_tokens()` (fixing both Antigravity Cloud AND Claude runs without `model_usage_since_last_result`).
    - Pass `fresh=True` for unresumed/review Claude runs; add `TokenCount` to `intake.py` and compaction; sync `PRICES` (`haiku`, `fable`); add `record_call_use` to `Antigravity.ask()`.
    - End-to-end `callId` correlation for `cloud-helper` + `call-end` for failed/zero-usage helpers + fix `runs.py:1298` engine attribution + separate `cloud-helper` poll rows + stop wiping `totals.spend` to `None`.
-   - Add one-time idempotent ledger reconciliation (`usage-reconcile-v2`) to repair poisoned historical Codex rows and backfill Antigravity Cloud / Claude logs.
-   - **`[Verify on PC logs]` gate:** Check one live local `agy` `result` line to confirm whether `input_tokens` excludes or includes `cache_read_tokens` before touching `steer_runner.py:435`.
+   - Add one-time idempotent ledger reconciliation (`usage-reconcile-v2`) to repair poisoned historical Codex & local Antigravity rows and backfill Antigravity Cloud / Claude logs (optionally run the read-only PC sampler in Section 1.3 first to record the exact live pre-migration Codex split).
 
 2. **PR 2 — Review Attribution & Canonical PR/CI/Merge Emitters (`board/reviews.py`, `board/scorecard.py`, `board/periods.py`, `board/cloudmerge.py`, `board/trunk_webhooks.py`, `board/pr_recovery.py`, `board/measurements.py`):**
    - Add `headSha` & `run` to `review-result` (`reviews.py:489`); fix `scorecard.py:27` dedup key and `periods.py:124-127, 146, 229` review spend & model attribution.

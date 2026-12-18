@@ -59,10 +59,8 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
         # a slug that ends in its effort ("gemini-4-hydrogen-low") takes no --effort: agy refuses the two together
         args += ["--effort", EFFORT.get(str(t.get("effort") or "high"), "high")]
     cwd = str(t.get("cwd") or "").strip()
-    rules: dict[str, Any] = {"permissions": {"allow": [], "deny": []}}
-    if cwd:
-        # Trust only this thread's own folder for this session only (never saved to the user's agy settings).
-        rules["trustedWorkspaces"] = [cwd]
+    allow: list[str] = []
+    deny: list[str] = []
     if agents.read_only(t):
         args += ["--mode", "plan"]                         # it only reads and plans
     else:
@@ -73,9 +71,21 @@ def args(tid: str, t: dict[str, Any], run_id: str) -> list[str]:
             # a session setting, never saved to the user's agy settings; the sandbox stays on for everything else.
             # Never the parts of them that make git run a program (hooks, and config: core.hooksPath, aliases,
             # fsmonitor): agy's deny wins over its allow (a real run: commit worked, both writes "Access denied")
-            rules["permissions"] = {"allow": [f"write_file({d})" for d in dirs],
-                                    "deny": [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]}
-    if cwd or rules["permissions"]["allow"] or rules["permissions"]["deny"]:
+            allow += [f"write_file({d})" for d in dirs]
+            deny += [f"write_file({d}/{part})" for d in dirs for part in GIT_RUNS_PROGRAMS]
+        if tid == "ORCH":
+            # agy's terminal sandbox blocks loopback requests, and headless -p= auto-denies unsandboxed commands unless
+            # allowlisted in session settings. On Windows shells (agy 1.5.8+), command() requires exact matches unless
+            # regex: is used across the full line. Scope ORCH's allowlist strictly to this Board's localhost API with no
+            # shell metacharacters; pi_gate.py (--agy PreToolUse) still parses and validates every curl invocation.
+            safe = r"[^;&|`$<>\r\n]"
+            url = rf"http://127[.]0[.]0[.]1:{config.PORT}/api/[A-Za-z0-9_./?=%+-]+"
+            allow.append(f"command(regex:curl([.]exe)? ({safe}* )?[\"']?{url}[\"']?( {safe}*)?)")
+    rules: dict[str, Any] = {"permissions": {"allow": allow, "deny": deny}}
+    if cwd:
+        # Trust only this thread's own folder for this session only (never saved to the user's agy settings).
+        rules["trustedWorkspaces"] = [cwd]
+    if cwd or allow or deny:
         args += ["--settings", json.dumps(rules)]
     return [*args, "-p="]           # print mode, the prompt on stdin ("-p" alone would take the next flag as its prompt)
 
