@@ -14,10 +14,10 @@ def identity(value=None) -> str:
 def links(item: dict, aliases: dict[str, str]) -> dict:
     """Translate only typed references. Never rewrite prose, paths or opaque metadata."""
     out = item.copy()
-    for key in ("thread", "reviewOf", "waitingReview", "probeOf", "spawned_by", "parent"):
+    for key in ("thread", "user_message", "waitingProbe", "reviewOf", "waitingReview", "probeOf", "spawned_by", "parent"):
         if isinstance(item.get(key), str):
             out[key] = aliases.get(item[key], item[key])
-    for key in ("threads", "conds", "until", "start_when", "waitFor", "startWhen", "parked"):
+    for key in ("threads", "followUpOf", "follow_up_of", "followups", "actions", "conds", "until", "start_when", "waitFor", "startWhen", "parked"):
         value = item.get(key)
         if isinstance(value, dict):
             out[key] = links(value, aliases)

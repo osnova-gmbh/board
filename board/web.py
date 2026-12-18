@@ -2090,6 +2090,8 @@ class H(BaseHTTPRequestHandler):
                                      on_created=made, admission=(repository, seq), eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
+            with store.lock:
+                placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)
@@ -2100,8 +2102,6 @@ class H(BaseHTTPRequestHandler):
             if not self._page_or_supervisor():
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
-            with store.lock:
-                placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
                     est = store.state["threads"][tid].get("sizeEstimate", "")

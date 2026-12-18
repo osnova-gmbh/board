@@ -40,6 +40,11 @@ def _journal():
 _checkpoint_threads: set[str] = set()
 
 
+def allocated_codes() -> set[str]:
+    """Avoid reusing codes still present in the last durable snapshot."""
+    return state["threads"].keys() | _checkpoint_threads
+
+
 def record_send(repository: BoardStore, seq: int, msg, before, thread, receipt):
     """Commit the admission receipt and restart patch in one transaction."""
     data = {"message": msg, "set": {k: v for k, v in thread.items() if k not in before or v != before[k]},

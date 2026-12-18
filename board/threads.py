@@ -472,7 +472,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     with store.lock:
         if eligible and not eligible():
             return ""
-        nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
+        nums = [int(k[1:]) for k in store.allocated_codes() if k[:1] == "T" and k[1:].isdigit()]
         width = 1 if os.getenv("BOARD_THREAD_CODES") == "compact" else 2
         tid = f"T{max(nums or [0]) + 1:0{width}d}"
         where = " ".join(str(where or cwd).split())
@@ -508,7 +508,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
         if admission:
             repository, seq = admission
             try:
-                store.record_send(repository, seq, msg, {}, th, {"ok": True, "thread": tid})
+                store.record_send(repository, seq, msg, {}, th, {"ok": True, "thread": tid, "uuid": th["uuid"], "displayId": tid})
             except OSError:
                 store.state["messages"].remove(msg)
                 del store.state["threads"][tid]

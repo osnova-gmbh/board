@@ -424,7 +424,7 @@ class SqliteBoardStore:
             if version < 3:
                 con.execute("BEGIN IMMEDIATE")
                 if con.execute("PRAGMA user_version").fetchone()[0] == 2:
-                    if version:
+                    if version or con.execute("SELECT 1 FROM threads LIMIT 1").fetchone():
                         self._backup(self.path)
                     self._migrate(con)
                     con.execute("PRAGMA user_version=3")
@@ -637,7 +637,7 @@ class SqliteBoardStore:
                 self._put_thread(con, tid, item, ids)
 
             for table, rid, seq, item, tid, body in updates:
-                tid = ids.get(tid)
+                tid = ids.get(tid) if tid is not None else None
                 row = con.execute(f"SELECT seq, body_json, thread_id FROM {table} WHERE id=?", (rid,)).fetchone()  # noqa: S608
                 if table == "messages" and row and message_finished(prior_item := json.loads(row[1])):
                     if canonical(message_content(prior_item)) != canonical(message_content(item)):
@@ -852,8 +852,8 @@ class SqliteBoardStore:
 
     def enqueue(self, seq: int, entry: dict[str, Any], receipt: dict[str, Any]) -> None:
         with self._transaction() as con:
-            if not con.execute("UPDATE inbox SET recovery_json=?, message_id=?, receipt_json=? WHERE seq=? AND state='receiving'",
-                               (canonical(entry), entry["message"]["id"], canonical(receipt), seq)).rowcount:
+            if not con.execute("UPDATE inbox SET thread_id=coalesce(thread_id,?), recovery_json=?, message_id=?, receipt_json=? WHERE seq=? AND state='receiving'",
+                               ((entry.get("newThread") or {}).get("uuid"), canonical(entry), entry["message"]["id"], canonical(receipt), seq)).rowcount:
                 raise RevisionConflict(seq)
 
     def finish(self, seq: int, receipt: dict[str, Any] | None) -> None:
@@ -1043,7 +1043,8 @@ class SqliteBoardStore:
         """Return bounded active cloud guards ordered oldest-updated first for watchdog inspection."""
         with self._connection() as con:
             rows = con.execute(
-                "SELECT id, thread_id, thread_hash, run_id, message_id, state, rev, created_at, updated_at, payload_json "
+                "SELECT id, coalesce((SELECT display_id FROM threads WHERE id=runs.thread_id),thread_id), "
+                "thread_hash, run_id, message_id, state, rev, created_at, updated_at, payload_json "
                 "FROM runs WHERE kind='guard' AND state='active' ORDER BY updated_at ASC LIMIT ?",
                 (max(1, int(limit)),),
             ).fetchall()
