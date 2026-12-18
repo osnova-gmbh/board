@@ -189,6 +189,12 @@ def run_id() -> str:
     return str(cur.get("run") or "") if cur else ""
 
 
+def _active(rid: str) -> dict[str, Any] | None:
+    """Only the current, uncancelled run may publish anything. Caller holds store.lock."""
+    cur = running()
+    return cur if cur and cur.get("run") == rid and not cur.get("stopped") else None
+
+
 def pid() -> int | None:
     cur = running()
     return cur.get("pid") if cur and isinstance(cur.get("pid"), int) else None
@@ -298,11 +304,10 @@ def tick() -> bool:
                         "messages": [m["id"] for m in msgs],
                         "reason": "the orchestrator's main run is busy: these go to a parallel intake run"})
     try:
-        start(rid, msgs)
+        return start(rid, msgs)
     except Exception as e:                      # couldn't start: back to the main lane's queue, nothing lost
-        give_back(msgs, f"the intake run could not start: {type(e).__name__}: {textrules.short(str(e), 160)}")
+        give_back(rid, msgs, f"the intake run could not start: {type(e).__name__}: {textrules.short(str(e), 160)}")
         return False
-    return True
 
 
 def stop(why: str = "stopped by you.") -> bool:
@@ -313,19 +318,20 @@ def stop(why: str = "stopped by you.") -> bool:
         if not cur:
             return False
         cur["stopped"] = why
-        p = _proc.get("p")
         pid_ = cur.get("pid")
+        p = _proc.get("p") if pid_ is not None else None
+        ids = set(cur.get("msgs") or [])
+        msgs = [m for m in store.state["messages"] if m.get("id") in ids]
     store.log_decision({"thread": "ORCH", "decision": "intake-stopped", "source": "user", "run": cur.get("run"),
                         "reason": why})
     if p is None and isinstance(pid_, int):
         p = type("Proc", (), {"pid": pid_})()
-    if p is not None:
-        runs.kill_tree(p)
-    else:                                        # it never started a process: nothing will read it, close it here
-        with store.lock:
-            ids = list(cur.get("msgs") or [])
-            msgs = [m for m in store.state["messages"] if m.get("id") in ids]
-        ended_by_stop(str(cur.get("run") or ""), msgs)
+    # Stop owns cleanup even if no reader ever starts. A late reader cannot publish an answer.
+    try:
+        if p is not None:
+            runs.kill_tree(p)
+    finally:
+        ended_by_stop(str(cur["run"]), msgs)
     return True
 
 
@@ -333,9 +339,10 @@ def ended_by_stop(rid: str, msgs: list[dict[str, Any]]) -> None:
     """The intake run ended on the user's stop: its messages are stopped (the user decides what comes next)."""
     with store.lock:
         cur = running()
-        why = str((cur or {}).get("stopped") or "stopped by you.")
-        if cur and cur.get("run") == rid:
-            box().pop("cur", None)
+        if not cur or cur.get("run") != rid:
+            return
+        why = str(cur.get("stopped") or "stopped by you.")
+        box().pop("cur", None)
         _proc.pop("p", None)
         for m in msgs:
             if m.get("state") in ("intake", "merged"):
@@ -359,9 +366,14 @@ def ended_by_stop(rid: str, msgs: list[dict[str, Any]]) -> None:
         runs.start_run("ORCH", nxt)
 
 
-def give_back(msgs: list[dict[str, Any]], why: str) -> None:
+def give_back(rid: str, msgs: list[dict[str, Any]], why: str) -> bool:
     """The intake run failed: its messages wait for the main run again (never sent to an intake run twice)."""
     with store.lock:
+        if not _active(rid):
+            return False
+        for p in store.state["permissions"]:
+            if p.get("thread") == "ORCH" and p.get("run") == rid and p.get("state") in ("waiting", "deciding"):
+                p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
         for m in msgs:
             if m.get("state") in ("intake", "merged"):
                 m.update(state="queued", intakeFailed=True, live="")
@@ -376,6 +388,7 @@ def give_back(msgs: list[dict[str, Any]], why: str) -> None:
     store.save_and_push()
     if idle and nxt:                            # the main run ended meanwhile: they start there now
         runs.start_run("ORCH", nxt)
+    return True
 
 
 def context_note(o: dict[str, Any], main_msg: dict[str, Any] | None, forked: bool = False) -> str:
@@ -411,8 +424,11 @@ def context_note(o: dict[str, Any], main_msg: dict[str, Any] | None, forked: boo
     return "\n".join(lines)
 
 
-def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
+def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> bool:
     with store.lock:
+        cur = _active(rid)
+        if not cur:
+            return False
         o = store.state["threads"]["ORCH"]
         eng = _local_engine(o)
         if not eng:
@@ -437,10 +453,8 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
                    "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills", "cloudSessionEnv",
                    "cloudToolEvents", "cloudSessionSkills", "cloudEffort"):
             t.pop(sf, None)
-        cur = running()
-        if cur is not None:
-            cur["fork"] = src[:8] if src else ""
-            cur["engine"] = eng
+        cur["fork"] = src[:8] if src else ""
+        cur["engine"] = eng
     env = runs.agent_env(MCP_TOOL_TIMEOUT=str(7 * 24 * 3600 * 1000))
     prompt: str | None = text
     if eng == engines.CLAUDE:
@@ -468,18 +482,27 @@ def start(rid: str, msgs: list[dict[str, Any]], fork: bool = True) -> None:
         env.update(plan.env)
     log_path = config.LOGS / f"{LANE}-{rid}.jsonl"
     facts = runs.launch_facts(args)
+    # Planning and process creation both release the lock. Stop may have already freed the lane
+    # for another run at either boundary. Never register the old child against that replacement.
+    with store.lock:
+        if not _active(rid):
+            return False
     p = runs.spawn(args, o.get("cwd") or str(config.HERE), log_path, env, prompt)
-    _proc["p"] = p
-    with store.lock:                           # first: its first question can come before the ledger line below is written
-        cur = running()
-        if cur is not None:
+    with store.lock:
+        cur = _active(rid)
+        if cur:
+            _proc["p"] = p
             cur.update(pid=p.pid, pidStarted=peers.started(p.pid), log=str(log_path))
+    if cur is None:
+        runs.kill_tree(p)
+        return False
     usage.record_start(LANE, rid, t, kind="orchestrator", **facts)     # the run ledger: what its command line asks for
     store.save_and_push()
     guard = threading.Timer(MAX_S, overdue, args=(rid, p))     # a run that hangs never keeps its messages
     guard.daemon = True
     guard.start()
     threading.Thread(target=read, args=(rid, msgs, p.pid, log_path), daemon=True, name=f"intake-read-{rid}").start()
+    return True
 
 
 def overdue(rid: str, p: Any) -> None:
@@ -527,6 +550,8 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
                 if e.kind == "say" and e.data.get("final"):
                     final = e.text
             with store.lock:
+                if not _active(rid):
+                    continue
                 lead["live"] = "\n".join(live)[-4000:]
             store.save_soon()
         for e in parsed:                    # the same for every engine's lines (board/engines/events.py)
@@ -547,9 +572,9 @@ def read(rid: str, msgs: list[dict[str, Any]], pid_: int, log_path: Any) -> None
                         if cur is not None and cur.get("run") == rid:
                             cur["forkSid"] = seen
     sid = sid or seen
-    usage.record_end(rid, {"state": "failed" if final is None or errored else "answered", "cost": cost})
     try:
-        finish(rid, msgs, final, cost, sid, errored, used)
+        outcome = finish(rid, msgs, final, cost, sid, errored, used)
+        usage.record_end(rid, {"state": outcome, "cost": cost})
     finally:
         if forked:
             drop_fork(sid or seen)
@@ -601,32 +626,22 @@ def tokens(used: Any) -> dict[str, int]:
 
 
 def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, sid: str, errored: bool,
-           used: Any = None) -> None:
-    """The intake run ended: its answer goes under the first message it took, the rest are answered with it."""
+           used: Any = None) -> str:
+    """Commit the result only for the owning run and return its outcome for the ledger."""
     lead = msgs[0]
-    with store.lock:
-        cur = running()
-        by_user = bool(cur and cur.get("run") == rid and cur.get("stopped"))
-        forked = bool(cur and cur.get("run") == rid and cur.get("fork") and not cur.get("overdue"))
-    if by_user:
-        ended_by_stop(rid, msgs)
-        return
     if final is None or errored or not final.strip():
         why = "it ended without an answer" if final is None else "it ended with an error: " + textrules.short(final, 160)
-        if forked and retry_plain(rid, msgs, why):         # the fork did not work: once more, as a separate run
-            return
-        with store.lock:
-            for p in store.state["permissions"]:         # its open cards have nobody waiting for them
-                if p.get("thread") == "ORCH" and str(p.get("run") or "") == rid and p.get("state") in ("waiting", "deciding"):
-                    p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
-            lead.pop("merged", None)
-        give_back(msgs, why)
-        return
+        if retry_plain(rid, msgs, why) or give_back(rid, msgs, why):
+            return "failed"
+        return "stopped"
     relay = None
     with store.lock:
+        cur = _active(rid)
+        if not cur:
+            return "stopped"
         o = store.state["threads"]["ORCH"]
         lane = box()
-        cur = lane.pop("cur", None) or {}
+        lane.pop("cur")
         _proc.pop("p", None)
         if sid and not cur.get("fork") and cur.get("engine", engines.CLAUDE) == engines.CLAUDE:
             lane["ccid"] = sid                           # a separate run: the next one goes on from here (a fork is dropped)
@@ -679,14 +694,15 @@ def finish(rid: str, msgs: list[dict[str, Any]], final: str | None, cost: Any, s
         runs.start_run("ORCH", nxt)
     else:
         tick()                                               # more came in meanwhile: their own intake run
+    return "answered"
 
 
 def retry_plain(rid: str, msgs: list[dict[str, Any]], why: str) -> bool:
     """A forked intake run ended without an answer (the session could not be forked after all): its messages go to one
     separate fresh run at once, logged, never a second fork. True when that run started."""
     with store.lock:
-        cur = running()
-        if not cur or cur.get("run") != rid:
+        cur = _active(rid)
+        if not cur or not cur.get("fork") or cur.get("overdue"):
             return False
         new = uuid.uuid4().hex[:8]
         made = list(cur.get("made") or [])
@@ -701,10 +717,8 @@ def retry_plain(rid: str, msgs: list[dict[str, Any]], why: str) -> bool:
     try:
         start(new, msgs, fork=False)
     except Exception as e:
-        with store.lock:
-            box().pop("cur", None)
         log = f"the separate intake run could not start: {type(e).__name__}: {textrules.short(str(e), 160)}"
-        give_back(msgs, log)
+        give_back(new, msgs, log)
     return True
 
 

@@ -136,6 +136,60 @@ class IntakeLane(Base):
         self.assertEqual(out["settle_s"], 0)
         self.assertTrue(intake.tick())
 
+    def test_stop_during_planning_prevents_spawn(self):
+        self.busy()
+        msg = self.queue("cancel before launch")
+        driver = engines.get(engines.CLAUDE)
+        plan = driver.args
+
+        def cancel_before_launch(*args, **kwargs):
+            argv = plan(*args, **kwargs)
+            intake.stop()
+            return argv
+
+        driver.args = cancel_before_launch
+        self.assertFalse(intake.tick())
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(msg["state"], "stopped")
+        self.assertIsNone(intake.running())
+
+    def test_stop_during_spawn_kills_late_child_and_preserves_replacement(self):
+        self.busy()
+        old = self.queue("cancel during launch")
+        children = []
+        replacement = {}
+        normal_spawn = runs.spawn
+
+        def cancel_before_registration(args, cwd, log, env, prompt):
+            # Put stop and replacement exactly between real process creation and PID registration.
+            child = self.saved["spawn"]([sys.executable, "-c", "import time; time.sleep(60)"], cwd, log, env)
+            children.append(child)
+            self.addCleanup(child.kill)
+            rid = intake.run_id()
+            intake.stop()
+            runs.spawn = normal_spawn
+            fresh = self.queue("new request")
+            intake.tick()
+            replacement.update(old=rid, msg=fresh, rid=intake.run_id(), proc=intake._proc["p"])
+            return child
+
+        runs.spawn = cancel_before_registration
+        self.assertFalse(intake.tick())
+        self.assertEqual(len(children), 1)
+        self.assertNotEqual(children[0].wait(timeout=5), 0)
+        self.assertTrue(replacement["rid"])
+        rid = replacement["old"]
+        self.assertEqual(intake.finish(rid, [old], "FOR THE MAIN RUN: stale answer", 1, "old-session", False), "stopped")
+        self.assertEqual(intake.finish(rid, [old], None, None, "", True), "stopped")
+        intake.ended_by_stop(rid, [old])
+        self.assertEqual(old["state"], "stopped")
+        self.assertEqual(self.steered, [])
+        self.assertEqual(self.decisions("intake-answered"), [])
+        self.assertEqual(intake.run_id(), replacement["rid"])
+        self.assertIs(intake._proc["p"], replacement["proc"])
+        self.assertEqual(intake.pid(), replacement["proc"].pid)
+        self.assertEqual(replacement["msg"]["state"], "intake")
+
     def test_settles_then_one_run_for_request_and_corrections(self):
         self.busy()
         a = self.queue("make a thread for the azure batch, 3 tasks", age=4)
@@ -443,6 +497,13 @@ class Stop(Base):
         fresh = next(m for m in store.state["messages"] if m["id"] == out["id"])
         self.assertEqual(fresh["state"], "queued")
         self.assertTrue(fresh["now"])
+
+    def test_intake_cleanup_preserves_a_main_stop_already_in_progress(self):
+        self.take()
+        orch = store.state["threads"]["ORCH"]
+        orch["stopping"] = True
+        self.assertTrue(intake.stop())
+        self.assertTrue(orch.get("stopping"))
 
     def test_stop_route_when_only_the_intake_run_goes(self):
         a, b, rid = self.take(main=False)
