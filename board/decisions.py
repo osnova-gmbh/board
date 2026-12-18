@@ -1336,15 +1336,68 @@ def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
     return resolved, unresolved
 
 
-def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tuple[str, str]:
+_PR_MERGE_ONLY_LEFT = re.compile(
+    r"(?i)^(?:only\s+|just\s+)?"
+    r"(?:wait(?:ing)?\s+(?:for|on)\s+)?"
+    r"(?:(?:the\s+)?(?:pr|pull\s+request)\s*(?:[\w.-]+/[\w.-]+)?#?\d*\s*(?:to\s+)?)?"
+    r"(?:merge[ds]?|merging|land(?:ing|ed)?|trunk(?:\s+merge(?:\s+queue)?)?|ci(?:\s+and\s+merge)?|merge\s+queue|auto-?merge)"
+    r"(?:\s+(?:of|for|on|in|into)\s+(?:[\w.-]+/[\w.-]+)?#?\d+|\s+(?:to|into)\s+main|\s+on\s+github|\s+via\s+trunk|\s+checks?)?"
+    r"[.\s!]*$"
+)
+
+
+def _left_only_pr_merge(text: str, pr_ref: str = "") -> bool:
+    """True when text is empty or only names waiting for/merging the PR that has now merged."""
+    cleaned = " ".join(str(text or "").split()).strip(" .;")
+    cleaned = re.sub(r"(?i)^(?:left|still\s+open|remaining(?:\s+original)?\s+work)\s*:\s*", "", cleaned).strip(" .;")
+    if not cleaned or EMPTY_LEFT_PLACEHOLDER.fullmatch(cleaned) or textrules.NOTHING_LEFT.match(cleaned):
+        return True
+    if not pr_ref:
+        return False
+    # Never collapse multi-clause LEFT lines that include real follow-up work.
+    if re.search(r"[;\n]|\b(?:then|also|plus|and\s+(?:fix|implement|add|update|write|run|test|deploy|refactor|verify))\b", cleaned, re.I):
+        return False
+    norm = re.sub(r"https?://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)\b", r"\1#\2", cleaned, flags=re.I)
+    if _PR_MERGE_ONLY_LEFT.fullmatch(norm):
+        return True
+    # Also allow "merge <owner/repo#N>" / "wait for <owner/repo#N> to merge" / "PR #N merge"
+    repo_part, _, num_part = pr_ref.lower().partition("#")
+    if num_part:
+        stripped = re.sub(rf"(?i)\b(?:{re.escape(repo_part)}#)?#?{re.escape(num_part)}\b", "", norm)
+        stripped = " ".join(stripped.split()).strip(" .:-")
+        if stripped and _PR_MERGE_ONLY_LEFT.fullmatch(stripped):
+            return True
+    return False
+
+
+def _verified_merged_pr_ref(t: Thread | dict[str, Any] | None) -> str:
+    """Return canonical 'owner/repo#num' when t['pr'] is a verified MERGED PR binding, else ''."""
+    pr = (t or {}).get("pr")
+    if isinstance(pr, dict) and pr.get("verified") is True and str(pr.get("state") or "").upper() == "MERGED":
+        ref = str(pr.get("ref") or "").strip().lower()
+        if ref:
+            return ref
+        repo = str(pr.get("repo") or "").strip().lower()
+        num = pr.get("number") or pr.get("pr")
+        if repo and isinstance(num, int) and num > 0:
+            return f"{repo}#{num}"
+    return ""
+
+
+def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_merged_ref: str = "") -> tuple[str, str]:
     """Hard guard 2b: detect an unmerged, red, or unverifiable PR for tid. Never hold store.lock while calling this."""
+    merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
         ci_open = (store.state.get("ciWatch") or {}).get("open")
-        ci_entries = list(ci_open.values()) if isinstance(ci_open, dict) else []
+        ci_entries = list(ci_open.items()) if isinstance(ci_open, dict) else []
         cwd = str(t.get("cwd") or "")
-    for entry in ci_entries:
-        if isinstance(entry, dict) and entry.get("thread") == tid:
-            label = str(entry.get("pr") or entry.get("repo") or tid)
+    for key, entry in ci_entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("thread") == tid or entry.get("owner") == tid:
+            if merged_ref and str(key).strip().lower() == merged_ref:
+                continue
+            label = str(entry.get("pr") or entry.get("repo") or key or tid)
             return "pr_red", f"CI watch reports red/failing checks on {label}"
     repo = policy.repo_identity(cwd) if cwd else ""
     combined = f"{answer or ''}\n{note or ''}"
@@ -1352,6 +1405,8 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tupl
     for ref in refs:
         pr_now = startwhen.pr_info(ref, caller="auto-accept")
         if not pr_now:
+            if merged_ref and ref.strip().lower() == merged_ref:
+                continue
             return "pr_unknown", f"could not verify PR {ref} state and checks via GitHub"
         if pr_now.get("checks") == "failed":
             return "pr_red", f"PR {ref} has failing/red checks"
@@ -1363,20 +1418,24 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tupl
         if state != "MERGED":
             return "pr_unknown", f"PR {ref} has unexpected state {state or 'unknown'}"
     if unresolved:
-        return "pr_unknown", f"PR {unresolved[0]} repository could not be resolved to verify merge/check status"
+        if not (merged_ref and all(u.lstrip("#") == merged_ref.rsplit("#", 1)[-1] for u in unresolved)):
+            return "pr_unknown", f"PR {unresolved[0]} repository could not be resolved to verify merge/check status"
     for sentence in re.split(r"(?<=[.!?])\s+|\n", combined):
         s = sentence.strip()
         if not s or UNMERGED_PR_NEGATED.search(s):
             continue
         if UNMERGED_OR_RED_PR.search(s):
             code = "pr_red" if re.search(r"(?i)\b(?:red|failing|failed|broken)\b", s) else "pr_unmerged"
+            if code == "pr_unmerged" and merged_ref:
+                continue
             return code, textrules.short(s, 200)
     return "", ""
 
 
 def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = "",
-                                summ: Summary | None = None) -> tuple[str, str]:
+                                summ: Summary | None = None, *, pr_merged_ref: str = "") -> tuple[str, str]:
     """Check all non-negotiable hard guards before guarded auto-accept. Returns ('', '') when safe to accept."""
+    merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
         from . import delivery
         if delivery.pending(tid):
@@ -1385,7 +1444,7 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     if open_p:
         return "active_probe", f"active probe(s) still open: {', '.join(open_p)}"
     left = has_non_empty_left(t, answer, summ)
-    if left:
+    if left and not (merged_ref and _left_only_pr_merge(left, merged_ref)):
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
     gap = textrules.verification_gap(answer, note)
     if gap:
@@ -1394,9 +1453,9 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     if unrun:
         return "unverified", f"unrun check: {unrun}"
     unfinished = textrules.not_finished(answer, note)
-    if unfinished:
+    if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
-    pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note)
+    pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
     if pr_code:
         return pr_code, pr_why
     if not has_live_verification_proof(answer, note):
@@ -1789,6 +1848,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         t["lastDecision"] = {"kind": kind, "words": WORDS[kind], "short": textrules.short(headline, 70), "reason": reason,
                              "at": store.now(), "source": source, "run": msg.get("id")}
         t.pop("escalated", None)
+        t.pop("reopenedAt", None)
         thread_waits.end(tid, t, "a new decision was made for it", "rule")   # a park with WAIT ON below sets it again
 
     if kind in ("continue", "review"):
@@ -1930,11 +1990,11 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
                     review_msg_id: str | None = None) -> list[tuple[str, Message]]:
     """The threads a new decision could move: they wait on a question or are parked, nothing runs or is queued in
     them, and their last turn is a finished run of their own (the user has not written since). Under the lock."""
-    out: list[tuple[str, Message]] = []
-    for tid, t in store.state["threads"].items():
-        if only is not None and tid not in only:
-            continue
-        if status.asks_user(tid, t):
+    only_set = set(only) if only is not None else None
+    threads = store.state["threads"]
+    cands: list[tuple[str, Thread]] = []
+    for tid, t in threads.items():
+        if only_set is not None and tid not in only_set:
             continue
         if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")
                 or t.get("startWhen") or t.get("waitFor")
@@ -1947,10 +2007,29 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
         if t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t) or (t.get("kind") in ("probe", "review") and not
                                                                (t.get("probeDone") or t.get("reviewDone"))):
             continue
-        if any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding") for p in store.state["permissions"]):
+        cands.append((tid, t))
+    if not cands:
+        return []
+    cand_tids = {tid for tid, _ in cands}
+    open_cards = {p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding")}
+    last_any: dict[str, Message] = {}
+    last_non_review: dict[str, Message] = {}
+    for m in store.state["messages"]:
+        if not isinstance(m, dict) or m.get("state") == "deleted":
+            continue
+        mtid = m.get("thread")
+        if mtid not in cand_tids:
+            continue
+        last_any[mtid] = m
+        if not m.get("review") and not m.get("reviewThread"):
+            last_non_review[mtid] = m
+    out: list[tuple[str, Message]] = []
+    for tid, t in cands:
+        if status.asks_user(tid, t, last_msg=last_non_review.get(tid)):
+            continue
+        if tid in open_cards:
             continue                                 # a card is open: that is the question now
-        mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
-        last = mine[-1] if mine else None
+        last = last_any.get(tid)
         if not last or last.get("state") != "answered" or not last.get("answer"):
             continue
         if review_msg_id is not None:
@@ -2019,12 +2098,16 @@ def stale_deciding() -> list[str]:
     user: its last answer is decided again. One that can't be picked up again loses the note and waits as it stood.
     Returns the threads picked."""
     with store.lock:
+        active_tids: set[str] | None = None
         stale = []
         for tid, t in store.state["threads"].items():
             if (tid == "ORCH" or t.get("needs") != DECIDING_NOTE or t.get("deciding") or tid in _engine_busy or tid in _again
                     or tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("needAfterSummary")
-                    or t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t)
-                    or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"])):
+                    or t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t)):
+                continue
+            if active_tids is None:
+                active_tids = {m["thread"] for m in store.state["messages"] if m["state"] in ("queued", "running", "steering")}
+            if tid in active_tids:
                 continue
             if t.get("status") == "working":
                 t["status"] = "need"                 # nothing is going: it waits to be decided again (waiting_threads)
@@ -2053,7 +2136,7 @@ NOT_SETTLING = frozenset({
     "restart-note-dropped", "policy",
     "watchdog-pr-recovery", "watchdog-cloud-observe", "watchdog-cloud-guard-released",
     "watchdog-delivery-recovered", "watchdog-remote-wait-cleared", "watchdog-orphan-run-recovered",
-    "watchdog-idle-working-surfaced", "watchdog-error"})
+    "watchdog-idle-working-surfaced", "watchdog-nightly-ci-dispatch", "watchdog-error"})
 UNDECIDED_GRACE = 180.0          # an answer this old (seconds) with no decision carried out on it is picked up again
 UNDECIDED_GAP = 600.0            # between two tries on the same answer
 UNDECIDED_TRIES = 3              # tries on one answer: after that it waits as it stands
@@ -2165,24 +2248,34 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
     now = time.time() if now_s is None else float(now_s)
     candidates: list[tuple[str, Thread, Message | None, str]] = []
     with store.lock:
-        busy = {m["thread"] for m in store.state["messages"]
-                if m.get("state") in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing")}
+        busy: set[Any] = set()
+        last_non_review: dict[str, Message] = {}
+        last_answered: dict[str, Message] = {}
+        for m in store.state["messages"]:
+            mtid = m.get("thread")
+            mst = m.get("state")
+            if mst in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing"):
+                busy.add(mtid)
+            if mst != "deleted" and not m.get("review"):
+                if not m.get("reviewThread"):
+                    last_non_review[mtid] = m
+                if mst == "answered" and m.get("answer"):
+                    last_answered[mtid] = m
         busy.update(p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding"))
         for tid, t in store.state["threads"].items():
             if (tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
                     or not t.get("complete") or tid in busy or tid in store.procs or t.get("run") == "running"
                     or status.deciding(t) or tid in _engine_busy or tid in _again
                     or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
-                    or status.waiting_review(t) or active_probes_of(tid, t) or status.asks_user(tid, t)):
+                    or status.waiting_review(t) or active_probes_of(tid, t)
+                    or status.asks_user(tid, t, last_msg=last_non_review.get(tid))):
                 continue
             completed_at = (store.ts(t.get("completedAt"))
                             or store.ts((t.get("lastDecision") or {}).get("at"))
                             or store.ts(t.get("updated")))
             if not completed_at or now - completed_at < delay:
                 continue
-            last_msg = next((m for m in reversed(store.state["messages"])
-                             if m.get("thread") == tid and m.get("state") == "answered"
-                             and m.get("answer") and not m.get("review")), None)
+            last_msg = last_answered.get(tid)
             candidates.append((tid, cast(Thread, dict(t)), last_msg, str(t.get("updated") or "")))
     if not candidates:
         return []
@@ -2195,6 +2288,9 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         summ = textrules.parse_summary(answer)
         guard_code, guard_why = auto_accept_guard_violation(tid, t_snap, answer, note, summ)
         if guard_code in ("active_probe", "user_pending"):
+            continue
+        if guard_code == "unverified" and _verified_merged_pr_ref(t_snap) and not textrules.verification_gap(answer, note) and not textrules.unrun_check(answer, note):
+            # Never bounce an already-merged PR thread back into a pointless continue loop; leave orange Accept for the user.
             continue
         if guard_code:
             with store.lock:
@@ -2248,3 +2344,262 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                         by_orch=True, orch_kind="continue",
                         orch_reason=f"guarded auto-accept refused ({guard_code}): {guard_why}")
     return accepted
+
+
+def mark_complete_if_ready(
+    tid: str,
+    *,
+    reason: str = "",
+    source: str = "rule",
+    pr_merged: bool = False,
+    pr_ref: str = "",
+    pr_verified: bool = True,
+    save: bool = True,
+) -> dict[str, Any]:
+    """Set complete=True (clearing stale Continue options) or immediately auto-accept when eligible.
+
+    Safe to call without store.lock: acquires and releases store.lock around state mutations,
+    and runs any guarded auto-accept GitHub/file verification outside store.lock.
+    """
+    if not tid or tid == "ORCH":
+        return {"changed": False, "complete": False, "auto_accepted": False}
+
+    merged_ref = pr_ref.strip().lower()
+    now_iso = store.now()
+    t_snap: Thread | None = None
+    last_msg: Message | None = None
+    expected_updated = ""
+
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if not isinstance(t, dict) or t.get("status") == "done" or t.get("kind") in ("review", "probe"):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+        if (tid in store.procs or t.get("run") == "running" or status.deciding(t)
+                or tid in _engine_busy or tid in _again
+                or holds.hold_of(t) or t.get("held") or startwhen.waiting(t)
+                or status.waiting_review(t) or active_probes_of(tid, t)
+                or t.get("waitingWinVerify") or status.asks_user(tid, t)):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+        from . import delivery
+        if delivery.pending(tid):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+        if any(
+            isinstance(m, dict) and m.get("thread") == tid and (
+                m.get("state") in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing")
+            )
+            for m in store.state["messages"]
+        ):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+        if any(isinstance(p, dict) and p.get("thread") == tid and p.get("state") in ("waiting", "deciding")
+               for p in store.state["permissions"]):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+
+        # Check explicit waitFor (allow through only if no active wait remains).
+        if t.get("waitFor"):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+
+        pr_obj = t.get("pr") if isinstance(t.get("pr"), dict) else None
+        tq = t.get("trunkQueue") if isinstance(t.get("trunkQueue"), dict) else None
+        if not merged_ref:
+            if pr_obj and str(pr_obj.get("state") or "").upper() == "MERGED":
+                merged_ref = str(pr_obj.get("ref") or "").strip().lower()
+                pr_merged = True
+                pr_verified = bool(pr_obj.get("verified"))
+            elif tq and str(tq.get("state") or "").lower() == "merged":
+                merged_ref = str(tq.get("ref") or "").strip().lower()
+                pr_merged = True
+                pr_verified = True
+
+        # Active Trunk queue or open PR blocks restoring complete=True when not a merge transition.
+        if not pr_merged:
+            if tq and str(tq.get("state") or "").lower() in ("queued", "removed", "failed"):
+                return {"changed": False, "complete": False, "auto_accepted": False}
+            if pr_obj and str(pr_obj.get("state") or "").upper() == "OPEN":
+                return {"changed": False, "complete": False, "auto_accepted": False}
+
+        raw_ld = t.get("lastDecision")
+        ld: dict[str, Any] = raw_ld if isinstance(raw_ld, dict) else {}
+        ld_complete = ld.get("kind") == "complete"
+        if not pr_merged and not ld_complete:
+            return {"changed": False, "complete": False, "auto_accepted": False}
+
+        # Respect explicit user reopen of a previously closed thread.
+        reopened_at = store.ts(t.get("reopenedAt"))
+        if reopened_at and (not pr_merged or reopened_at >= store.ts((pr_obj or {}).get("mergedAt") or (tq or {}).get("mergedAt"))):
+            if not ld_complete or reopened_at >= store.ts(ld.get("at")):
+                return {"changed": False, "complete": False, "auto_accepted": False}
+
+        last_msg = next(
+            (m for m in reversed(store.state["messages"])
+             if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"
+             and not m.get("review") and not m.get("compact")),
+            None,
+        )
+        if not pr_merged and ld_complete:
+            ld_at = store.ts(ld.get("at"))
+            if last_msg is not None:
+                if ld.get("run") and last_msg.get("id") and ld["run"] != last_msg["id"]:
+                    return {"changed": False, "complete": False, "auto_accepted": False}
+                msg_at = store.ts(last_msg.get("answeredAt") or last_msg.get("at"))
+                if ld_at and msg_at > ld_at:
+                    return {"changed": False, "complete": False, "auto_accepted": False}
+                if last_msg.get("state") in ("stopped", "failed"):
+                    return {"changed": False, "complete": False, "auto_accepted": False}
+
+        answer = str((last_msg or {}).get("answer") or "")
+        note = textrules.note_of(last_msg) if last_msg else ""
+        summ = textrules.parse_summary(answer) if answer else {}
+        left = has_non_empty_left(t, answer, summ)
+        if left and not (pr_merged and _left_only_pr_merge(left, merged_ref)):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+
+        if pr_merged and not pr_verified and not ld_complete:
+            unfinished = textrules.not_finished(answer, note) if answer else ""
+            if not t.get("claimsDone") or (unfinished and not _left_only_pr_merge(unfinished, merged_ref)):
+                return {"changed": False, "complete": False, "auto_accepted": False}
+        elif not pr_merged and answer:
+            unfinished = textrules.not_finished(answer, note)
+            if unfinished:
+                return {"changed": False, "complete": False, "auto_accepted": False}
+
+        cleaned_opts = status.strip_stale_complete_options(t.get("options"))
+        already_complete = bool(t.get("complete"))
+        old_opts = t.get("options") or []
+        changed = False
+
+        if not already_complete:
+            t["complete"] = True
+            changed = True
+        if t.get("status") != "need":
+            t["status"] = "need"
+            changed = True
+        if not t.get("completedAt"):
+            t["completedAt"] = str((pr_obj or {}).get("mergedAt") or (tq or {}).get("mergedAt") or ld.get("at") or now_iso)
+            changed = True
+        if t.pop("parked", None) is not None:
+            changed = True
+        if cleaned_opts != old_opts:
+            t["options"] = cleaned_opts
+            changed = True
+        if pr_merged and left and _left_only_pr_merge(left, merged_ref) and _non_empty_left_value(t.get("left")):
+            t["left"] = "nothing"
+            changed = True
+
+        headline = reason or (f"PR {merged_ref} merged" if pr_merged and merged_ref else "goal reached")
+        needs_text = (
+            (f"PR {merged_ref} merged: accept as done" if pr_merged and merged_ref else "the goal looks reached: accept as done")
+            + (", or pick an extra below" if cleaned_opts else "")
+        )
+        if not already_complete or textrules.is_none(t.get("needs")) or str(t.get("needs") or "").startswith(("Not finished:", "Waiting for")):
+            if t.get("needs") != needs_text:
+                t["needs"] = needs_text
+                changed = True
+        if not ld_complete:
+            t["lastDecision"] = {
+                "kind": "complete",
+                "words": WORDS["complete"],
+                "short": textrules.short(headline, 70),
+                "reason": reason or headline,
+                "at": now_iso,
+                "source": source,
+                **({"run": last_msg["id"]} if last_msg and last_msg.get("id") else {}),
+            }
+            changed = True
+        if changed:
+            t["updated"] = now_iso
+
+        t_snap = cast(Thread, dict(t))
+        expected_updated = str(t.get("updated") or "")
+
+    if changed:
+        store.log_decision({
+            "thread": tid,
+            "decision": "complete-reconciled",
+            "source": source,
+            "pr": merged_ref,
+            "reason": reason or ("PR merged" if pr_merged else "lastDecision complete"),
+        })
+
+    auto_accepted = False
+    delay = auto_accept_delay_seconds()
+    if delay == 0 and t_snap is not None:
+        answer = str((last_msg or {}).get("answer") or "")
+        note = textrules.note_of(last_msg) if last_msg else ""
+        summ = textrules.parse_summary(answer) if answer else {}
+        guard_code, _guard_why = auto_accept_guard_violation(
+            tid, t_snap, answer, note, summ, pr_merged_ref=merged_ref if (pr_merged and pr_verified) else ""
+        )
+        if not guard_code:
+            with store.lock:
+                cur = store.state["threads"].get(tid)
+                if (isinstance(cur, dict) and cur.get("status") == "need" and cur.get("complete")
+                        and str(cur.get("updated") or "") == expected_updated
+                        and tid not in store.procs and cur.get("run") != "running"
+                        and not status.waiting_review(cur) and not active_probes_of(tid, cur)):
+                    from . import delivery
+                    if not delivery.pending(tid):
+                        closed_at = store.now()
+                        cur.update(status="done", complete=False, needs="", updated=closed_at)
+                        cur["autoAccepted"] = {"at": closed_at, "after_minutes": 0}
+                        cur.pop("snoozeUntil", None)
+                        cur.pop("parked", None)
+                        cur.pop("completedAt", None)
+                        grants.closed(cur)
+                        auto_accepted = True
+                        changed = True
+            if auto_accepted:
+                store.log_decision({
+                    "thread": tid,
+                    "decision": "auto-accept",
+                    "source": source,
+                    "after_minutes": 0,
+                    "pr": merged_ref,
+                    "reason": "guarded auto-accept: verified complete with empty LEFT",
+                    "inputs": {"run": (last_msg or {}).get("id")},
+                })
+
+    if changed and save:
+        store.save_and_push()
+    if auto_accepted:
+        from . import orch
+        orch.user_answered(tid, "auto-accepted as done")
+    return {"changed": changed, "complete": not auto_accepted, "auto_accepted": auto_accepted}
+
+
+def reconcile_complete_threads(now_s: float | None = None, *, limit: int = 64) -> list[str]:
+    """Repair idle non-done threads that have complete=False despite merged PR or lastDecision.kind=='complete'."""
+    del now_s
+    budget = max(1, int(limit))
+    candidates: list[tuple[str, bool, str, bool]] = []
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            if len(candidates) >= budget:
+                break
+            if (tid == "ORCH" or not isinstance(t, dict) or t.get("status") == "done"
+                    or t.get("kind") in ("review", "probe") or t.get("complete")):
+                continue
+            pr_obj = t.get("pr") if isinstance(t.get("pr"), dict) else None
+            tq = t.get("trunkQueue") if isinstance(t.get("trunkQueue"), dict) else None
+            raw_ld = t.get("lastDecision")
+            ld: dict[str, Any] = raw_ld if isinstance(raw_ld, dict) else {}
+            if pr_obj and str(pr_obj.get("state") or "").upper() == "MERGED":
+                candidates.append((tid, True, str(pr_obj.get("ref") or ""), bool(pr_obj.get("verified"))))
+            elif tq and str(tq.get("state") or "").lower() == "merged":
+                candidates.append((tid, True, str(tq.get("ref") or ""), True))
+            elif ld.get("kind") == "complete":
+                candidates.append((tid, False, "", False))
+    repaired: list[str] = []
+    for tid, pr_merged, pr_ref, pr_verified in candidates:
+        res = mark_complete_if_ready(
+            tid,
+            reason=(f"PR {pr_ref} merged" if pr_merged and pr_ref else "restored complete from lastDecision"),
+            source="reconciler",
+            pr_merged=pr_merged,
+            pr_ref=pr_ref,
+            pr_verified=pr_verified,
+            save=True,
+        )
+        if res.get("changed"):
+            repaired.append(tid)
+    return repaired
+

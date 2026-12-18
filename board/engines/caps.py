@@ -20,9 +20,10 @@ class Capabilities:
     review: bool              # an independent review may run on it
     system_prompt: bool       # takes the board's rules as a system prompt (else they go inside the message)
     native_skills: bool       # takes skills as inputs (else the board writes a link text)
+    synthetic: bool = False   # replay/benchmark engine; opt-in only, excluded from default production lists
 
 
-CLAUDE, CODEX, PI, ANTIGRAVITY, CLOUD = "claude", "codex", "pi", "antigravity", "cloud"      # the names callers use (engines.CLAUDE), so no caller spells one
+CLAUDE, CODEX, PI, ANTIGRAVITY, CLOUD, FIXTURE = "claude", "codex", "pi", "antigravity", "cloud", "fixture-agent"      # the names callers use (engines.CLAUDE), so no caller spells one
 
 
 CAPS: dict[str, Capabilities] = {c.name: c for c in (
@@ -37,6 +38,9 @@ CAPS: dict[str, Capabilities] = {c.name: c for c in (
     # a Claude Code session on claude.ai: no engine to pick for a thread (a thread is moved there), no steering
     Capabilities("cloud", "", "claude", "cloud_runner.py", work=False, own_runs=False, steerable=False, read_only=False,
                  compact=False, paid=False, review=False, system_prompt=False, native_skills=False),
+    # zero-cost replay & chaos benchmark CLI (fixture_agent.py): opt-in via BOARD_FIXTURE_AGENT=1 or settings
+    Capabilities("fixture-agent", "fixture_sid", "fixture-agent", "steer_runner.py", work=True, own_runs=True, steerable=True,
+                 read_only=True, compact=False, paid=False, review=False, system_prompt=False, native_skills=False, synthetic=True),
 )}
 
 
@@ -45,14 +49,17 @@ def caps(engine: str) -> Capabilities:
     return CAPS[engine]
 
 
-def names(**want: bool) -> tuple[str, ...]:
-    """The engines (in the table's order) whose capabilities match, e.g. names(work=True, paid=True)."""
+def names(*, include_synthetic: bool = False, **want: bool) -> tuple[str, ...]:
+    """The engines (in the table's order) whose capabilities match, e.g. names(work=True, paid=True).
+    Synthetic benchmark engines are excluded unless include_synthetic=True or synthetic=... is passed."""
+    if not include_synthetic and "synthetic" not in want:
+        want = {**want, "synthetic": False}
     return tuple(n for n, c in CAPS.items() if all(getattr(c, k) == v for k, v in want.items()))
 
 
-def sid_fields() -> dict[str, str]:
+def sid_fields(*, include_synthetic: bool = False) -> dict[str, str]:
     """engine -> the thread field that holds its conversation id, for the engines a thread can run on."""
-    return {n: c.sid_field for n, c in CAPS.items() if c.work}
+    return {n: c.sid_field for n, c in CAPS.items() if c.work and (include_synthetic or not c.synthetic)}
 
 
 def engine_of(t: dict[str, Any]) -> str:

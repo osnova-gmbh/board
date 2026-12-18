@@ -5,6 +5,10 @@ on:
     - cron: '0 3 * * *'
   workflow_dispatch:
 
+concurrency:
+  group: nightly-fuzz-mutation-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -15,58 +19,96 @@ jobs:
   fuzz:
     name: Deep fuzzing
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
-          python-version: '3.11'
-      - run: python -m pip install pytest "pydantic>=2.0,<3"
-      - run: BOARD_FUZZ_ITERS=1000 python -m pytest tests/test_fuzz_invariants.py -v
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: nightly-fuzz
+      - name: Deep fuzz invariants
         env:
+          BOARD_FUZZ_ITERS: '1000'
           BOARD_FUZZ_SEED: ${{ github.run_id }}
+        run: uv run --python 3.11 --with "pydantic>=2.0,<3" --with tzdata --with pytest python -m pytest tests/test_fuzz_invariants.py -v -p no:cacheprovider
 
   mutation:
     name: Sentinel mutation gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-      - run: python -m pip install pytest "pydantic>=2.0,<3"
-      - run: python -I scripts/mutation_gate.py --min-kill 85 --out mutation-report.json
+          node-version: '24'
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: nightly-mutation
+      - name: Run mutation gate
+        run: uv run --python 3.11 --with "pydantic>=2.0,<3" --with tzdata --with pytest python -I scripts/mutation_gate.py --min-kill 85 --out mutation-report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mutation-report
           path: mutation-report.json
+          retention-days: 14
 
   uat:
-    name: Playwright UAT capture
+    name: Playwright UAT & Gemini video review
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BOARD_UAT_OUT: uat-artifacts
+      BOARD_RECORD_UAT: '1'
+      BOARD_RECORD_WALKTHROUGH: '1'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
-          python-version: '3.11'
-      - name: Record browser scenarios
-        env:
-          BOARD_RECORD_UAT: '1'
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: nightly-uat
+      - name: Resolve Playwright version
+        id: pw-ver
+        run: echo "ver=$(uv run --python 3.11 --with playwright python -c 'import importlib.metadata; print(importlib.metadata.version("playwright"))')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: pw-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ steps.pw-ver.outputs.ver }}
+      - name: Install Chromium
         run: |
-          python -m pip install pytest-playwright "pydantic>=2.0,<3"
-          python -m playwright install --with-deps chromium
-          python -m pytest tests/browser/ -v --video=on --screenshot=on
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            uv run --python 3.11 --with playwright python -m playwright install-deps chromium
+          else
+            uv run --python 3.11 --with playwright python -m playwright install --with-deps chromium
+          fi
+      - name: Run nightly browser UAT and low-res walkthrough
+        run: uv run --python 3.11 --with "pydantic>=2.0,<3" --with tzdata --with pytest --with pytest-xdist --with playwright python -m pytest tests/browser/ -n auto --dist worksteal -v -p no:cacheprovider
+      - name: Gemini video review
+        if: success()
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_VIDEO_MODEL: ${{ vars.GEMINI_VIDEO_MODEL || 'gemini-2.5-flash' }}
+        run: |
+          STRICT_FLAG=""
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "${{ github.repository }}" = "osnova-gmbh/board" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            STRICT_FLAG="--strict"
+          fi
+          uv run --no-project --python 3.11 python -I scripts/gemini_video_review.py \
+            --uat-dir uat-artifacts \
+            --out uat-artifacts/gemini-video-review.json \
+            --model "$GEMINI_VIDEO_MODEL" \
+            $STRICT_FLAG
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: playwright-uat
           if-no-files-found: ignore
+          retention-days: 14
           path: |
+            uat-artifacts/
             test-results/
-            artifacts/
-            **/*.webm
-            **/*.mp4
-            **/*.png

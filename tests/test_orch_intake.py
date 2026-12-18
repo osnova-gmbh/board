@@ -448,7 +448,7 @@ class Stop(Base):
         self.assertEqual(code, 200)
         self.assertIn("ORCH", out["stopped"])
         self.assertEqual(self.killed, [4242])
-        self.assertTrue(store.state["threads"]["ORCH"].get("hold"), "held like every stopped agent")
+        self.assertFalse(store.state["threads"]["ORCH"].get("hold"), "ORCH must never get a blocking stop-all hold")
         self.stopped(a, b, rid)
 
     def test_an_answer_that_lands_after_the_stop_stays_stopped(self):
