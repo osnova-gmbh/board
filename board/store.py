@@ -76,12 +76,6 @@ def _recover(got):
     for message in got["messages"]:
         if not message.get("principal"):
             message["principal"] = senders.legacy(message)
-    from . import thread_ids
-    repo = board_store()
-    ids = repo.thread_ids() if isinstance(repo, SqliteBoardStore) else {}
-    for code, t in got["threads"].items():
-        t["displayId"] = code
-        t["uuid"] = ids.get(code) or thread_ids.identity(t.get("uuid"))
     return got
 
 
@@ -189,6 +183,21 @@ def load() -> dict[str, Any]:
 
 CANARY = os.environ.get("BOARD_CANARY") == "1"
 state = {"threads": {}, "messages": [], "permissions": []} if CANARY else load()
+
+
+def _attach_identities() -> None:
+    """Enrich the running Board once. Keep load() lossless for raw snapshots and exports."""
+    from . import thread_ids
+    repo = board_store()
+    ids = repo.thread_ids() if isinstance(repo, SqliteBoardStore) else {}
+    for code, t in state["threads"].items():
+        t["displayId"] = code
+        t["uuid"] = ids.get(code) or thread_ids.identity(t.get("uuid"))
+
+
+if not CANARY:
+    _attach_identities()
+
 
 
 def check_settings(t: dict) -> None:

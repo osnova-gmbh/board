@@ -1020,7 +1020,8 @@ class SqliteBoardStore:
     def get_active_cloud_guard(self, thread_hash: str) -> dict[str, Any] | None:
         with self._connection() as con:
             row = con.execute(
-                "SELECT id, thread_id, thread_hash, run_id, message_id, state, rev, created_at, updated_at, payload_json "
+                "SELECT id, coalesce((SELECT display_id FROM threads WHERE id=runs.thread_id),thread_id), "
+                "thread_hash, run_id, message_id, state, rev, created_at, updated_at, payload_json "
                 "FROM runs WHERE thread_hash=? AND kind='guard' AND state='active'",
                 (thread_hash,),
             ).fetchone()
