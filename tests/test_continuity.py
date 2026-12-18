@@ -80,6 +80,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
+        store.flush(cache=False)
         store.procs.clear()
         shutil.rmtree(TMP / "transcripts", ignore_errors=True)
         # the model pre-check reads fixtures, never this PC's Codex model list or Pi's sign-ins

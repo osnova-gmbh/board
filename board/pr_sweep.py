@@ -4,7 +4,7 @@ import os
 import re
 import subprocess
 
-from . import cloudmerge, config, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, reviewgate, status, store, threads, trunk_webhooks
+from . import agents, cloud, cloudmerge, config, continuity, events, fence, ghcalls, mergequeue, ownbranches, policy, pr_recovery, reviewgate, status, store, threads, trunk_webhooks
 
 BOARD_REPO = "osnova-gmbh/board"
 EXCLUDED_CLIENT_REPOS = {"opera"}
@@ -152,14 +152,34 @@ def idle(tid, *, allow_parked=False, pr_key=""):
     return True
 
 
-def repair(repo, cwd, p, reason, key, tid):
+def _repair_engine(exclude: set[str] | None = None) -> tuple[str, str]:
+    """Choose a healthy cloud engine for PR repair, honoring settings and continuity."""
+    blocked = {str(x or "").strip().lower() for x in (exclude or set()) if x}
+    primary = agents.agents_engine()
+    order = continuity.order("work") if continuity.enabled() else []
+    candidates = list(dict.fromkeys([primary, *order, "antigravity", "codex", "claude"]))
+    cloud_candidates = [e for e in candidates if e in cloud.PROVIDERS and e not in blocked]
+    if not blocked and primary in cloud_candidates and not (continuity.enabled() and continuity.is_out(primary)):
+        return primary, primary
+    for eng in cloud_candidates:
+        if continuity.enabled() and continuity.is_out(eng):
+            continue
+        if not agents.engine_missing(eng):
+            return eng, eng
+    for eng in cloud_candidates:
+        if not (continuity.enabled() and continuity.is_out(eng)):
+            return eng, eng
+    return (cloud_candidates[0], cloud_candidates[0]) if cloud_candidates else ("antigravity", "antigravity")
+
+
+def repair(repo, cwd, p, reason, key, tid, *, exclude_engines: set[str] | None = None):
     number, head = p["number"], p["headRefOid"]
     branch = str(p.get("headRefName") or "")
     base = str(p.get("baseRefName") or "")
     with store.lock:
         t = store.state["threads"].get(tid) or {}
         is_adopted = bool(tid and t.get("adoptedPr") == key)
-        if tid and is_adopted and (t.get("adoptedHead") == head or not t.get("cloud") or t.get("cloudProvider") != "codex"):
+        if tid and is_adopted and (t.get("adoptedHead") == head or not t.get("cloud") or t.get("cloudProvider") not in cloud.PROVIDERS):
             return tid
         if tid and not is_adopted:
             if reason not in ("merge conflict", "Trunk ejection", "behind base with overlapping changes"):
@@ -209,8 +229,9 @@ def repair(repo, cwd, p, reason, key, tid):
         threads.enqueue(tid, text, auto=True, by_orch=True, eligible=eligible,
                         on_admit=lambda: t.update(adoptedHead=head))
         return tid
+    eng, prov = _repair_engine(exclude=exclude_engines)
     return threads.new_thread(f"Repair {key}", f"Restore https://github.com/{repo}/pull/{number}", cwd, text,
-                              engine="codex", cloud=True, cloudProvider="codex", adoptedPr=key, adoptedHead=head,
+                              engine=eng, cloud=True, cloudProvider=prov, adoptedPr=key, adoptedHead=head,
                               eligible=eligible, msg_flags={"auto": True, "by_orch": True})
 
 
@@ -335,7 +356,7 @@ def sweep(repo, w, prs, now):
         start = turns.get(repo, 0) % len(prs) if prs else 0
     for i, pr in enumerate(prs[start:] + prs[:start]):
         p = pr.get("raw")
-        if not p or pr["fork"] or pr["draft"] or pr["branch"].startswith(("exp/", "trunk-merge/")):
+        if not p or pr["fork"] or pr["branch"].startswith(("exp/", "trunk-merge/")):
             continue
         key = f"{repo}#{pr['number']}"
         if (not pr["branch"] or cloudmerge.PROTECTED.match(pr["branch"]) or not re.fullmatch("[0-9a-f]{40}", pr["head"])
@@ -352,7 +373,25 @@ def sweep(repo, w, prs, now):
                         branch=pr["branch"], head=pr["head"], state="OPEN",
                         url=str(pr.get("url") or ""), verified=True,
                     )
+        if pr["draft"]:
+            age = max(0, now - (store.ts(p.get("updatedAt")) or store.ts(p.get("createdAt")) or now))
+            dirty = p.get("mergeable") == "CONFLICTING" or p.get("mergeStateStatus") == "DIRTY"
+            with store.lock:
+                owner_t = store.state["threads"].get(tid) or {} if tid else {}
+                draft_stale = age >= 3600 * threshold("pr_stale_hours", 24) or (dirty and status.cloud_blocked(owner_t))
+                if not draft_stale:
+                    hanging.pop(key, None)
+                    continue
+                sig = pr["head"] + "stale-draft"
+                line = f"{key} stale draft ({'conflicting, ' if dirty else ''}owner {tid or 'none'}), inactive {int(age/60)} min"
+                notified = hanging.get(key, {}).get("notified")
+                hanging[key] = {"line": line, "sig": sig, "owner": tid, "sweep": True, "notified": sig if notified == sig else notified}
+                if notified != sig and enabled():
+                    events.record_event(tid or "", "pr-recovery", line, "now")
+                    hanging[key]["notified"] = sig
+            continue
         reason, age = classify(p, now, tracked.get(key, {}))
+        cloud_stuck_eng = ""
         with store.lock:
             recently_sent = (
                 sent.get(key) == pr["head"]
@@ -368,9 +407,24 @@ def sweep(repo, w, prs, now):
             if reason == "Trunk ejection":
                 sent.pop(key, None)
                 sent_at.pop(key, None)
-            if not budget or not idle(tid, allow_parked=(reason == "green and unqueued"), pr_key=key):
+            owner_idle = idle(tid, allow_parked=(reason == "green and unqueued"), pr_key=key)
+            if not owner_idle:
+                owner_t = store.state["threads"].get(tid) or {} if tid else {}
+                if reason in ("merge conflict", "failed CI", "Trunk ejection", "stale") and status.cloud_blocked(owner_t):
+                    if budget and not any(t.get("adoptedPr") == key for t in store.state["threads"].values()):
+                        cloud_stuck_eng = str(cloud.provider(owner_t) or owner_t.get("engine") or "")
+                    if notified != sig and enabled():
+                        events.record_event(tid, "pr-recovery", f"{key} {reason}: {tid} is blocked on unresolved cloud request", "now")
+                        hanging[key]["notified"] = sig
+                elif (reason != "green and unqueued" and tid and owner_t and owner_t.get("run") != "running"
+                      and not ciwatch.running(tid) and notified != sig and enabled()):
+                    events.record_event(tid, "pr-recovery", hanging[key]["line"] + f" ({tid} stuck/waiting)", "now")
+                    hanging[key]["notified"] = sig
+                if not cloud_stuck_eng:
+                    continue
+            elif not budget:
                 continue
-            if reason != "green and unqueued" and tid and store.state["threads"][tid].get("adoptedHead") == pr["head"]:
+            if not cloud_stuck_eng and reason != "green and unqueued" and tid and store.state["threads"][tid].get("adoptedHead") == pr["head"]:
                 continue
             turns[repo] = start + i + 1
         if not own(repo):
@@ -381,7 +435,7 @@ def sweep(repo, w, prs, now):
             continue
         if not enabled() or ghcalls.low("core") or ghcalls.low("graphql"):
             continue
-        if not tid and ownbranches.claimed_elsewhere("", pr["branch"]):
+        if not tid and not cloud_stuck_eng and ownbranches.claimed_elsewhere("", pr["branch"]):
             continue
         budget -= 1
         if reason == "green and unqueued":
@@ -391,10 +445,12 @@ def sweep(repo, w, prs, now):
                     sent_at[key] = now
                     hanging.pop(key, None)
         else:
-            owner = repair(repo, w["cwd"], p, reason, key, tid)
+            target_tid = "" if cloud_stuck_eng else tid
+            why_reason = f"{reason} (owner {tid} stuck on unresolved cloud guard)" if cloud_stuck_eng else reason
+            owner = repair(repo, w["cwd"], p, why_reason, key, target_tid, exclude_engines={cloud_stuck_eng} if cloud_stuck_eng else None)
             with store.lock:
                 hanging[key]["owner"] = owner
-                if tid and notified != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
+                if not cloud_stuck_eng and tid and notified != sig and reason != "failed CI" and not store.state["threads"][tid].get("adoptedPr"):
                     events.record_event(tid, "pr-recovery", hanging[key]["line"], "now")
                     hanging[key]["notified"] = sig
     with store.lock:

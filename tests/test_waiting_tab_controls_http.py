@@ -83,8 +83,16 @@ class _LiveBoard:
 
     def __exit__(self, *_exc):
         if self._proc is not None:
-            self._proc.terminate()
-            self._proc.wait(timeout=5)
+            if sys.platform == "win32":
+                subprocess.run(["taskkill", "/PID", str(self._proc.pid), "/T", "/F"],
+                               capture_output=True, timeout=10, check=False)
+            else:
+                self._proc.terminate()
+            try:
+                self._proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                self._proc.wait(timeout=5)
         if self._err is not None:
             self._err.close()
         err_text = self.log.read_text(errors="replace")
