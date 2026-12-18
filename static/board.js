@@ -682,12 +682,19 @@
   }
   async function hydrateThread(tid){
     if(!tid||hydrating.has(tid)) return;
-    hydrating.add(tid);
+    const requested=tid;
+    hydrating.add(requested);
     try{
       const r=await fetchWithin("/api/threads?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT);
       if(r.status===404&&S.threads&&tid in S.threads){ const th={...S.threads}; delete th[tid]; S={...S,threads:th}; return; }
       if(!r.ok) return;
       const d=await r.json();
+      const code=Object.keys(d.threads||{}).find(k=>d.threads[k].uuid===tid.toLowerCase());
+      if(code){
+        if(sel===tid) sel=code;
+        if(scrPin===tid) scrPin=code;
+        tid=code;
+      }
       const t=(d.threads||{})[tid];
       if(!t) return;
       const wasMissing=!(S.threads&&tid in S.threads)||Boolean(S.threads[tid]&&S.threads[tid].lazyStub);
@@ -697,7 +704,7 @@
       (d.permissions||[]).forEach(x=>byP.set(String(x.id),x));
       S={...S, threads:{...(S.threads||{}),[tid]:t}, messages:[...byM.values()], permissions:[...byP.values()], ...(d.tabCounts?{tabCounts:d.tabCounts}:{})};
       if(wasMissing&&view==="screens"&&(sel===tid||scrPin===tid)) scrFresh=true;
-    }catch(_){} finally{ hydrating.delete(tid); render(); }
+    }catch(_){} finally{ hydrating.delete(requested); render(); }
   }
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
@@ -1130,6 +1137,8 @@
     finally{ clearTimeout(timer); }
   }
   async function post(path, body, wait=POST_WAIT){
+    const uid=body?.thread&&S.threads?.[body.thread]?.uuid;
+    if(uid) body={...body,thread:uid};
     const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
     let r, j;
     try{
@@ -1852,7 +1861,11 @@
     else if(!S.threads[tid]&&S.tabCounts) hydrateThread(tid);
     if(view==="screens"){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; }
     render(); }
-  function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&(S.threads[h]||(/^T\d+$/.test(h)&&S.tabCounts))){ selectThread(h); } }
+  function hashThread(){
+    const h=decodeURIComponent(location.hash.slice(1));
+    return Object.values(S.threads).find(t=>t.uuid===h.toLowerCase())?.id||h;
+  }
+  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); } }
   window.addEventListener("hashchange",goHash);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
@@ -2396,7 +2409,7 @@
         if(filter==="done"||filter==="all") ensureTabLoaded(filter);
         if(view==="chat"&&sel&&d.threads.del.includes(sel)) hydrateThread(sel);
       }
-      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^T\d+$/.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
+      if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first) render(); else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;

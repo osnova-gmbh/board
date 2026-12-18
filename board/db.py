@@ -17,6 +17,8 @@ import tempfile
 from typing import Any, Protocol
 import uuid
 
+from . import thread_ids
+
 
 def canonical(value: Any) -> str:
     """Deterministic JSON for Board's JSON-only envelopes (not arbitrary RFC 8785 numbers)."""
@@ -326,7 +328,7 @@ class SqliteBoardStore:
             if str(con.execute("PRAGMA journal_mode").fetchone()[0]).lower() != "wal":
                 con.execute("PRAGMA journal_mode=WAL")
             version = con.execute("PRAGMA user_version").fetchone()[0]
-            if version > 2:
+            if version > 3:
                 raise ValueError(f"Unsupported Board database schema {version}")
             if version == 0:
                 con.execute("BEGIN IMMEDIATE")
@@ -419,6 +421,81 @@ class SqliteBoardStore:
                         con.rollback()
                         raise
 
+            if version < 3:
+                con.execute("BEGIN IMMEDIATE")
+                if con.execute("PRAGMA user_version").fetchone()[0] == 2:
+                    if version:
+                        self._backup(self.path)
+                    self._migrate(con)
+                    con.execute("PRAGMA user_version=3")
+                con.commit()
+
+    @staticmethod
+    def _backup(path: Path) -> None:
+        # Called with the writer reservation held. A second connection sees the
+        # last committed snapshot, including pages still in the WAL.
+        fd, name = tempfile.mkstemp(prefix=path.name + ".pre-uuid-", suffix=".tmp", dir=path.parent)
+        os.close(fd)
+        tmp = Path(name)
+        try:
+            with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(tmp)) as target:
+                source.backup(target)
+                if target.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise ValueError("Invalid pre-UUID backup")
+            tmp.rename(tmp.with_suffix(".bak"))
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+    @staticmethod
+    def _migrate(con: sqlite3.Connection) -> None:
+        """Upgrade inside the caller's transaction, including all dependent indexes."""
+        con.execute("PRAGMA defer_foreign_keys=ON")
+        con.execute("ALTER TABLE inbox ADD COLUMN thread_id TEXT")
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "threads" not in tables:
+            return
+        con.execute("ALTER TABLE threads ADD COLUMN display_id TEXT")
+        con.execute("CREATE UNIQUE INDEX threads_display ON threads(display_id)")
+        rows = con.execute("SELECT id, body_json FROM threads").fetchall()
+        ids = {code: thread_ids.identity(json.loads(body).get("uuid")) for code, body in rows}
+        for code, body in rows:
+            encoded = canonical(thread_ids.links(json.loads(body), ids))
+            con.execute("UPDATE threads SET id=?, display_id=?, body_json=? WHERE id=?", (ids[code], code, encoded, code))
+        for table in ("messages", "permissions", "runs", "outbox", "changes"):
+            if table in tables:
+                con.execute(f"""UPDATE {table} SET thread_id=(SELECT id FROM threads WHERE display_id={table}.thread_id)
+                                WHERE thread_id IN (SELECT display_id FROM threads)""")  # noqa: S608
+        # Preserve the exact replay keys, digests and receipts, even on settled rows.
+        con.execute("DROP TRIGGER inbox_UPDATE")
+        con.execute("""UPDATE inbox SET thread_id=(SELECT id FROM threads WHERE display_id=coalesce(
+                       json_extract(inbox.envelope_json,'$.thread'),inbox.scope))""")
+        con.execute("""CREATE TRIGGER inbox_UPDATE BEFORE UPDATE ON inbox WHEN OLD.state='settled'
+                       BEGIN SELECT RAISE(ABORT, 'immutable'); END""")
+        con.execute("""CREATE TRIGGER immutable_thread BEFORE UPDATE OF id ON threads WHEN NEW.id IS NOT OLD.id
+                       BEGIN SELECT RAISE(ABORT, 'immutable thread UUID'); END""")
+        con.execute("""CREATE TRIGGER require_display BEFORE INSERT ON threads WHEN NEW.display_id IS NULL
+                       BEGIN SELECT RAISE(ABORT, 'missing display code'); END""")
+        # Cloud guards can precede the first snapshot. Keep their stable hashes
+        # and serialized wire payloads, indexing by UUID once the thread exists.
+        for event in ("INSERT", "UPDATE OF thread_id"):
+            con.execute(f"""CREATE TRIGGER runs_uuid_{event.split()[0]} AFTER {event} ON runs
+                           WHEN EXISTS(SELECT 1 FROM threads WHERE display_id=NEW.thread_id)
+                           BEGIN UPDATE runs SET thread_id=(SELECT id FROM threads WHERE display_id=NEW.thread_id)
+                           WHERE id=NEW.id; END""")  # noqa: S608
+        con.execute("""CREATE TRIGGER bind_runs AFTER INSERT ON threads
+                       BEGIN UPDATE runs SET thread_id=NEW.id WHERE thread_id=NEW.display_id; END""")
+        if con.execute("PRAGMA foreign_key_check").fetchone():
+            raise ValueError("Invalid thread reference")
+
+    @staticmethod
+    def _ids(con: sqlite3.Connection) -> dict[str, str]:
+        return dict(con.execute("SELECT display_id, id FROM threads"))
+
+    def thread_ids(self) -> dict[str, str]:
+        with self._connection() as con:
+            return self._ids(con)
+
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
         try:
@@ -469,7 +546,9 @@ class SqliteBoardStore:
             keys = json.loads(marker[0])
             state = {k.removeprefix("state:"): json.loads(v) for k, v in con.execute("SELECT key, value_json FROM kv WHERE key LIKE 'state:%'")}
             if "threads" in keys:
-                state["threads"] = {k: json.loads(v) for k, v in con.execute("SELECT id, body_json FROM threads")}
+                codes = {uid: code for code, uid in self._ids(con).items()}
+                state["threads"] = {codes[k]: thread_ids.links(json.loads(v), codes)
+                                    for k, v in con.execute("SELECT id, body_json FROM threads")}
             if "permissions" in keys:
                 state["permissions"] = [json.loads(v) for (v,) in con.execute("SELECT body_json FROM permissions ORDER BY seq")]
             if "messages" in keys:
@@ -502,7 +581,7 @@ class SqliteBoardStore:
         old = previous or {}
         threads = state.get("threads", {})
         before = old.get("threads", {})
-        changed = {k: canonical(v) for k, v in threads.items() if v is not before.get(k)}
+        changed = {k: v for k, v in threads.items() if v is not before.get(k)}
         values = {"state:" + k: canonical(v) for k, v in state.items()
                   if k not in ("threads", "messages", "permissions") and (k not in old or v is not old[k])}
         if previous is None or list(state) != list(old):
@@ -549,10 +628,16 @@ class SqliteBoardStore:
                 for table in ("messages", "permissions"):
                     removed.extend((table, rid) for rid, in con.execute(f"SELECT id FROM {table}")  # noqa: S608
                                    if (table, rid) not in keep)
-                before = dict.fromkeys(tid for tid, in con.execute("SELECT id FROM threads"))
-            for tid, body in changed.items():
-                self._put_thread(con, tid, body)
+                before = dict.fromkeys(tid for tid, in con.execute("SELECT display_id FROM threads"))
+            ids = self._ids(con)
+            for tid in changed:
+                if tid not in ids:
+                    ids[tid] = thread_ids.identity(threads[tid].get("uuid"))
+            for tid, item in changed.items():
+                self._put_thread(con, tid, item, ids)
+
             for table, rid, seq, item, tid, body in updates:
+                tid = ids.get(tid)
                 row = con.execute(f"SELECT seq, body_json, thread_id FROM {table} WHERE id=?", (rid,)).fetchone()  # noqa: S608
                 if table == "messages" and row and message_finished(prior_item := json.loads(row[1])):
                     if canonical(message_content(prior_item)) != canonical(message_content(item)):
@@ -582,7 +667,8 @@ class SqliteBoardStore:
                 con.execute(f"DELETE FROM {table} WHERE id=?", (rid,))  # noqa: S608
                 if table == "messages":
                     obsolete.add("@view:" + rid)
-            for tid in before.keys() - threads.keys():
+            for code in before.keys() - threads.keys():
+                tid = ids[code]
                 con.execute("UPDATE messages SET thread_id=NULL WHERE thread_id=?", (tid,))
                 con.execute("UPDATE permissions SET thread_id=NULL WHERE thread_id=?", (tid,))
                 con.execute("DELETE FROM threads WHERE id=?", (tid,))
@@ -607,17 +693,24 @@ class SqliteBoardStore:
                 obsolete.update(k for k, in con.execute("SELECT key FROM kv") if k not in values)
             con.executemany("DELETE FROM kv WHERE key=?", ((k,) for k in obsolete))
 
-    def _put_thread(self, con: sqlite3.Connection, tid: str, body: str) -> None:
-        item = json.loads(body)
-        con.execute("INSERT INTO threads (id, rev, status, updated_at, body_json) VALUES (?, 1, ?, ?, ?) "
-                    "ON CONFLICT(id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
-                    "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE threads.body_json<>excluded.body_json",
-                    (tid, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body))
+    def _put_thread(self, con, code, item, ids, *, force=False):
+        uid = ids[code]
+        if item.get("uuid", uid) != uid or item.get("displayId", code) != code:
+            raise ValueError("Thread identity mismatch")
+        body = canonical(thread_ids.links(item, ids))
+        con.execute("INSERT INTO threads (id, display_id, rev, status, updated_at, body_json) VALUES (?, ?, 1, ?, ?, ?) "
+                    "ON CONFLICT(display_id) DO UPDATE SET rev=threads.rev+1, status=excluded.status, "
+                    "updated_at=excluded.updated_at, body_json=excluded.body_json WHERE ? OR threads.body_json<>excluded.body_json",
+                    (uid, code, item.get("status"), utc_stamp(item.get("updatedAt") or item.get("updated")), body, force))
 
     def get_thread(self, thread_id: str) -> tuple[dict[str, Any], int] | None:
         with self._connection() as con:
-            row = con.execute("SELECT body_json, rev FROM threads WHERE id=?", (thread_id,)).fetchone()
-            return (json.loads(row[0]), row[1]) if row else None
+            con.execute("BEGIN")
+            row = con.execute("SELECT body_json, rev FROM threads WHERE id=? OR display_id=?", (thread_id, thread_id)).fetchone()
+            if not row:
+                return None
+            codes = {uid: code for code, uid in self._ids(con).items()}
+            return thread_ids.links(json.loads(row[0]), codes), row[1]
 
     def read_message_row(self, row_id: str) -> dict[str, Any] | None:
         """Return the committed message body for one internal row id, or None."""
@@ -632,11 +725,14 @@ class SqliteBoardStore:
         by_tid: dict[str, list[dict[str, Any]]] = {}
         counts: dict[str, int] = {}
         with self._connection() as con:
+            con.execute("BEGIN")
+            ids = self._ids(con)
+            codes = {uid: code for code, uid in ids.items()}
             for tid, cnt in con.execute(
                 "SELECT thread_id, COUNT(*) FROM messages WHERE thread_id IS NOT NULL "
                 "AND (state IS NULL OR state != 'deleted') GROUP BY thread_id"
             ):
-                counts[str(tid)] = int(cnt)
+                counts[tid if tid in limits_by_thread else codes[tid]] = int(cnt)
             want = [(tid, lim) for tid, lim in limits_by_thread.items() if lim > 0]
             if not want:
                 return by_tid, counts
@@ -655,11 +751,11 @@ class SqliteBoardStore:
                 for rid, seq, body in con.execute(
                     "SELECT id, seq, body_json FROM messages WHERE thread_id=? "
                     "AND (state IS NULL OR state != 'deleted') ORDER BY seq DESC LIMIT ?",
-                    (tid, lim),
+                    (ids.get(tid, tid), lim),
                 ):
                     rows_map[str(rid)] = (int(seq), json.loads(body))
                 if active_sql:
-                    for rid, seq, body in con.execute(active_sql, (tid, *active_states)):
+                    for rid, seq, body in con.execute(active_sql, (ids.get(tid, tid), *active_states)):
                         if str(rid) not in rows_map:
                             rows_map[str(rid)] = (int(seq), json.loads(body))
                 if rows_map:
@@ -690,18 +786,16 @@ class SqliteBoardStore:
         return by_tid, counts
 
     def put_thread(self, thread_id: str, body: dict[str, Any], expected_rev: int) -> int:
-        encoded = canonical(body)
         with self._transaction() as con:
-            row = con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()
+            ids = self._ids(con)
+            code = next((k for k, v in ids.items() if v == thread_id), thread_id)
+            row = con.execute("SELECT rev FROM threads WHERE display_id=?", (code,)).fetchone()
             if (row[0] if row else 0) != expected_rev:
                 raise RevisionConflict(thread_id)
-            if row:
-                con.execute("UPDATE threads SET rev=rev+1, status=?, updated_at=?, body_json=? WHERE id=? AND rev=?",
-                            (body.get("status"), utc_stamp(body.get("updatedAt") or body.get("updated")),
-                             encoded, thread_id, expected_rev))
-            else:
-                self._put_thread(con, thread_id, encoded)
-            return con.execute("SELECT rev FROM threads WHERE id=?", (thread_id,)).fetchone()[0]
+            if code not in ids:
+                ids[code] = thread_ids.identity(body.get("uuid"))
+            self._put_thread(con, code, body, ids, force=True)
+            return expected_rev + 1
 
     @staticmethod
     def _delivery(con, item):
@@ -710,12 +804,12 @@ class SqliteBoardStore:
         envelope = canonical({k: item[k] for k in ("thread", "text", "attachments", "sendKey") if k in item})
         digest = hashlib.sha256(envelope.encode()).hexdigest()
         state = "waiting for remote turn" if item.get("remoteWait") and not item.get("dropped") else item["state"]
-        con.execute("""INSERT INTO inbox(seq,scope,principal_id,op,idempotency_key,request_hash,state,envelope_json,receipt_json,created_at)
-                       VALUES ((SELECT COALESCE(MAX(seq),0)+1 FROM inbox),'native',?,'deliver',?,?,?,?,?,?)
+        con.execute("""INSERT INTO inbox(thread_id,seq,scope,principal_id,op,idempotency_key,request_hash,state,envelope_json,receipt_json,created_at)
+                       VALUES ((SELECT id FROM threads WHERE display_id=?),(SELECT COALESCE(MAX(seq),0)+1 FROM inbox),'native',?,'deliver',?,?,?,?,?,?)
                        ON CONFLICT(scope,principal_id,op,idempotency_key) DO UPDATE SET state=excluded.state""",
-                    (item["thread"], key, digest, state, envelope, canonical({"id": key}), utc_stamp(item.get("at"))))
+                    (item["thread"], item["thread"], key, digest, state, envelope, canonical({"id": key}), utc_stamp(item.get("at"))))
         con.execute("""INSERT INTO outbox(delivery_id,target_board,thread_id,request_id,intent_sha256,envelope_json,outcome,updated_at)
-                       VALUES (?,'subscription-cloud',?,?,?,?,?,?)
+                       VALUES (?,'subscription-cloud',(SELECT id FROM threads WHERE display_id=?),?,?,?,?,?)
                        ON CONFLICT(delivery_id) DO UPDATE SET outcome=excluded.outcome,updated_at=excluded.updated_at
                        WHERE outbox.outcome != excluded.outcome""",
                     ("native:" + key, item["thread"], key, digest, envelope, state, utc_stamp()))
@@ -749,9 +843,9 @@ class SqliteBoardStore:
                 if con.execute(pending).fetchone()[0] >= global_limit:
                     raise CapacityError(False)
             seq = con.execute("SELECT COALESCE(MAX(seq), 0)+1 FROM inbox").fetchone()[0]
-            con.execute("INSERT INTO inbox (seq, scope, principal_id, op, idempotency_key, request_hash, state, "
-                        "envelope_json, receipt_json, created_at, retain_until, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (seq, scope, principal_id, op, key, digest, "receiving" if receipt is None else "settled",
+            con.execute("INSERT INTO inbox (thread_id, seq, scope, principal_id, op, idempotency_key, request_hash, state, "
+                        "envelope_json, receipt_json, created_at, retain_until, expires_at) VALUES ((SELECT id FROM threads WHERE display_id=?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (envelope.get("thread") if isinstance(envelope.get("thread"), str) else scope, seq, scope, principal_id, op, key, digest, "receiving" if receipt is None else "settled",
                          encoded, canonical(receipt), utc_stamp(),
                          (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z"), envelope.get("expires_at") if isinstance(envelope.get("expires_at"), str) else None))
             return seq

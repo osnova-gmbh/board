@@ -200,7 +200,7 @@ def test_guard_versioning_and_db_copy_paste_portability_and_cloud_observation(tm
 
 
 def test_normal_saves_write_zero_bytes_to_state_json_and_existing_v1_db_gains_runs_table(tmp_path: Path) -> None:
-    """Opening a pre-T913 user_version=1 board.db adds runs idempotently without bumping user_version, and saves never touch state.json."""
+    """Opening a pre-T913 user_version=1 board.db adds runs idempotently and upgrades thread identities, and saves never touch state.json."""
     db_path = tmp_path / "board.db"
     # Build a legacy user_version=1 database without the runs table (matching pre-T913 #801 DBs).
     with sqlite3.connect(db_path) as con:
@@ -236,7 +236,7 @@ def test_normal_saves_write_zero_bytes_to_state_json_and_existing_v1_db_gains_ru
         cloudturns.claim({"thread": "T1", "message": "m1", "run": "r1", "request_guard": str(cloudturns.guard("T1"))})
         assert cloudturns.has_guard("T1")
         with sqlite3.connect(config.DATA / "board.db") as con:
-            assert con.execute("PRAGMA user_version").fetchone()[0] == 2
+            assert con.execute("PRAGMA user_version").fetchone()[0] == 3
             assert con.execute("SELECT COUNT(*) FROM runs WHERE kind='guard' AND state='active'").fetchone()[0] == 1
     """)
 

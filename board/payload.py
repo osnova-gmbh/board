@@ -34,7 +34,7 @@ KEYS = ("threads", "messages", "permissions", "alwaysAllowed", "batches")    # t
 # Internal backend bookkeeping on threads that the browser never reads (saves ~280 KB on large boards).
 THREAD_INTERNAL = frozenset({"reviewSeen", "reviewFix", "reviewRecheck", "reviewOk", "compactions"})
 _WAITING_STUB_KEYS = frozenset({
-    "id", "title", "status", "tab", "updated", "effective", "pinned", "snoozeUntil",
+    "id", "uuid", "displayId", "title", "status", "tab", "updated", "effective", "pinned", "snoozeUntil",
     "hold", "held", "waitFor", "startWhen", "slotWait", "waitingReview", "waitingProbe",
     "waitingWinVerify", "trunkQueue", "limit", "handoff", "parked", "batch", "whereShort",
     "where", "cwd", "engine", "model", "cloud", "cloudUrl", "cloudProvider", "localWhy",
