@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -15,14 +16,122 @@ from . import config, policy
 # Serialize the read/comment pair across cloud workers. Never hold store.lock during gh calls.
 _TRUNK_LOCK = threading.Lock()
 _MISSING = object()
+BOARD_REPO = "osnova-gmbh/board"
+DEFAULT_INTEGRATION_BRANCH = "staging"
 TRUNK_MODES = ("trunk", "trunk-direct")
 _TRUNK_COMMANDS = frozenset({"/trunk merge", "/trunk merge --direct"})
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
 _FALSE_VALUES = frozenset({"0", "false", "no", "off"})
 _HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+_BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
 _ISSUE_COMMENT_RE = re.compile(r"https?://\S+#issuecomment-(\d+)\b", re.IGNORECASE)
 _TRUNK_CHECK_RE = re.compile(r"(?i)^(?:trunk-merge|trunk merge queue\b)")
 _ACTIVE_STATUSES = frozenset({"PENDING", "QUEUED", "IN_PROGRESS", "RUNNING", "WAITING", "REQUESTED"})
+
+
+def _valid_branch(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    name = value.strip()
+    if (
+        not name
+        or not _BRANCH_NAME_RE.fullmatch(name)
+        or name.startswith(("-", "/", "."))
+        or name.endswith(("/", "."))
+        or ".." in name
+        or "//" in name
+    ):
+        return ""
+    return name
+
+
+def has_origin_branch(cwd: str, branch: str = DEFAULT_INTEGRATION_BRANCH) -> bool:
+    """Return True when `origin/<branch>` resolves to a commit in `cwd` (safe git flags, no store.lock)."""
+    clean = _valid_branch(branch)
+    if not cwd or not clean:
+        return False
+    try:
+        res = subprocess.run(
+            ["git", *config.GIT_SAFE, "-C", cwd, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{clean}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=config.NO_WINDOW if os.name == "nt" else 0,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _lookup_branch_map(raw: Any, repo: str) -> str:
+    if isinstance(raw, str):
+        return _valid_branch(raw)
+    if isinstance(raw, dict):
+        repos = raw.get("repos")
+        if isinstance(repos, dict):
+            matched = next((v for k, v in repos.items() if isinstance(k, str) and k.lower() == repo.lower()), _MISSING)
+            if matched is not _MISSING:
+                return _valid_branch(matched)
+        matched_direct = next(
+            (v for k, v in raw.items() if isinstance(k, str) and "/" in k and k.lower() == repo.lower()),
+            _MISSING,
+        )
+        if matched_direct is not _MISSING:
+            return _valid_branch(matched_direct)
+        if "default" in raw:
+            return _valid_branch(raw.get("default"))
+    return ""
+
+
+def _configured_target_branch(repo: str, settings: dict) -> str:
+    env_branch = _valid_branch(os.getenv("BOARD_TARGET_BRANCH"))
+    if env_branch:
+        return env_branch
+    mq = settings.get("merge_queue")
+    if isinstance(mq, dict):
+        for key in ("target_branches", "target_branch"):
+            if key in mq:
+                found = _lookup_branch_map(mq.get(key), repo)
+                if found:
+                    return found
+    for key in ("target_branches", "target_branch"):
+        if key in settings:
+            found = _lookup_branch_map(settings.get(key), repo)
+            if found:
+                return found
+    return ""
+
+
+def target_branch_for(
+    repo: str,
+    settings: dict | None = None,
+    *,
+    default_branch: str = "",
+    cwd: str = "",
+    origin_staging: bool | None = None,
+) -> str:
+    """Resolve the integration/target branch for feature/fix PRs in `repo`.
+
+    Honors explicit configuration (`BOARD_TARGET_BRANCH`, `merge_queue.target_branches`,
+    `merge_queue.target_branch`, or top-level `target_branches`/`target_branch`).
+    When unconfigured, defaults to `staging` for `osnova-gmbh/board` whenever `origin/staging`
+    exists, otherwise falls back to `default_branch`.
+    """
+    settings = config.settings() if settings is None else settings
+    configured = _configured_target_branch(repo, settings)
+    if configured:
+        return configured
+    if repo.strip().lower() == BOARD_REPO:
+        has_staging = (
+            bool(origin_staging)
+            if origin_staging is not None
+            else (has_origin_branch(cwd, DEFAULT_INTEGRATION_BRANCH) if cwd else False)
+        )
+        if has_staging:
+            return DEFAULT_INTEGRATION_BRANCH
+    return _valid_branch(default_branch)
 
 
 def _parse_bool(value: Any) -> bool | None:
@@ -100,7 +209,20 @@ def _trunk(check: dict) -> bool:
     return bool(_TRUNK_CHECK_RE.search(name)) or "app.trunk.io" in url
 
 
-def mode_for(repo: str, settings: dict | None = None, pr_info: dict | None = None) -> str:
+def mode_for(
+    repo: str,
+    settings: dict | None = None,
+    pr_info: dict | None = None,
+    *,
+    base_branch: str = "",
+    default_branch: str = "",
+) -> str:
+    base = _valid_branch(base_branch or (pr_info or {}).get("baseRefName"))
+    default = _valid_branch(default_branch)
+    # Dedicated integration branches (e.g. staging when default is main) land directly so they
+    # do not hit main's Trunk/admin bottlenecks; main remains gated for explicit promotions.
+    if base and default and base != default:
+        return "direct"
     settings = config.settings() if settings is None else settings
     mode = _configured(repo, settings)
     if mode == "auto":
@@ -391,7 +513,7 @@ def trunk_running(info: dict, sha: str) -> bool:
 
 
 def land(repo: str, pr: int, sha: str, cwd: str, *, run: Callable, view: Callable,
-         mode: str | None = None, pr_info: dict | None = None) -> dict[str, Any]:
+         mode: str | None = None, pr_info: dict | None = None, default_branch: str = "") -> dict[str, Any]:
     """The caller has verified ownership and CI. A failed queue operation never retries with --admin."""
     target = [str(pr), "-R", repo]
     if mode is not None:
@@ -405,10 +527,10 @@ def land(repo: str, pr: int, sha: str, cwd: str, *, run: Callable, view: Callabl
             else:
                 settings = {**settings, "merge_queue": "auto"}
         if _configured(repo, settings) == "auto" and pr_info is None:
-            pr_info = view(["pr", "view", *target, "--json", "headRefOid,statusCheckRollup"], cwd)
+            pr_info = view(["pr", "view", *target, "--json", "headRefOid,baseRefName,statusCheckRollup"], cwd)
             if not isinstance(pr_info, dict) or pr_info.get("headRefOid") != sha:
                 return dict(ok=False, queued=False, queue="auto", commit="", reason="Could not verify queue status for this head")
-        mode = mode_for(repo, settings, pr_info)
+        mode = mode_for(repo, settings, pr_info, default_branch=default_branch)
     result: dict[str, Any] = dict(ok=False, queued=False, queue=mode, commit="", reason="")
     if mode in TRUNK_MODES:
         if pr_info and trunk_running(pr_info, sha):

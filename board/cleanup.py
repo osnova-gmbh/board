@@ -566,6 +566,7 @@ def run_once(
     *,
     include_storage: bool | None = None,
     pressure: str | None = None,
+    policy_override: Any = None,
 ) -> dict[str, Any] | None:
     """One cleanup round. Returns the logged entry, or None when nothing was there to clean."""
     if not _lock.acquire(blocking=False):
@@ -610,7 +611,7 @@ def run_once(
         run_storage = (not explicit_root and not is_test_data()) if include_storage is None else include_storage
         if run_storage:
             from . import storage
-            if storage.storage_policy()["enabled"]:
+            if storage.storage_policy(policy_override)["enabled"]:
                 rep = storage.prune(
                     dry_run=False,
                     now=now,
@@ -618,6 +619,7 @@ def run_once(
                     temp_root=root,
                     categories=("worktrees", "artifacts", "tool_caches"),
                     pressure_override=pressure,
+                    policy_override=policy_override,
                     kept_by_boards=kept,
                     log_result=False,
                     acquire_lock=False,
