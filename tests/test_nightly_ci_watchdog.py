@@ -323,7 +323,7 @@ def _make_gh_fixture(bin_dir: pathlib.Path, script_body: str) -> pathlib.Path:
 
 def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_path: pathlib.Path) -> None:
     """Real end-to-end behavioral test:
-    - Real git repo, real isolated BOARD_DATA + SQLite store, real executable `gh` shim, real stand-in claude binary.
+    - Real git repo, real isolated BOARD_DATA + SQLite store, real executable `gh` shim, real fixture-agent subprocess.
     - Proves store.lock is released while `gh` runs.
     - Proves scheduled failures in fuzzing, mutation gate, and nightly video UAT create 3 distinct follow-up fix threads with fenced untrusted logs.
     - Proves repeated watchdog + ciwatch ticks do NOT create duplicate threads or duplicate notifications.
@@ -336,15 +336,6 @@ def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_pat
     repo_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo_dir, check=True, timeout=15)
     subprocess.run(["git", "remote", "add", "origin", "https://github.com/osnova-gmbh/nightly-demo.git"], cwd=repo_dir, check=True, timeout=15)
-
-    fixtures_dir = str(ROOT / "tests" / "fixtures")
-    if fixtures_dir not in sys.path:
-        sys.path.insert(0, fixtures_dir)
-    from continuity.stand_in import make_claude
-
-    claude_bin = make_claude(tmp_path / "claude-bin")
-    ctl = tmp_path / "provider.json"
-    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
 
     scenario_file = tmp_path / "gh-scenario.json"
     gh_gate = tmp_path / "gh-entered.flag"
@@ -395,15 +386,14 @@ def test_watchdog_nightly_ci_signal_detection_and_non_duplicate_dispatch(tmp_pat
     )
 
     cfg = data / "board-settings.json"
-    cfg.write_text(json.dumps({"ci_watch": True, "nightly_ci_autodispatch": True, "default_where": "local"}), encoding="utf-8")
+    cfg.write_text(json.dumps({"ci_watch": True, "nightly_ci_autodispatch": True, "default_where": "local", "agents": "fixture-agent"}), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
     env.update(
         BOARD_DATA=str(data),
         BOARD_SETTINGS=str(cfg),
         BOARD_CANARY="0",
         BOARD_NO_BROWSER="1",
-        BOARD_CLAUDE=str(claude_bin),
-        FAKE_CLAUDE_CTL=str(ctl),
+        BOARD_FIXTURE_AGENT="1",
         PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
         NW_REPO_DIR=str(repo_dir),
         NW_SCENARIO=str(scenario_file),
@@ -493,7 +483,7 @@ assert res1["detected"] == 3, res1
 assert res1["created"] == 3, res1
 assert res1["notified"] == 0, res1
 
-# Wait briefly for stand-in claude runs to finish so threads settle cleanly.
+# Wait briefly for fixture-agent runs to finish so threads settle cleanly.
 deadline = time.monotonic() + 10.0
 while time.monotonic() < deadline and store.procs:
     time.sleep(0.05)
@@ -509,6 +499,7 @@ for cat, (tid, t) in nightly_threads.items():
     first_msg = next(m for m in store.state["messages"] if m["thread"] == tid)
     assert "<<UNTRUSTED " in first_msg["text"], first_msg["text"]
     assert "untrusted GitHub output" in first_msg["text"]
+    assert t["engine"] == "fixture-agent", t["engine"]
     assert t["nightlySignal"]["runId"] == "91001"
 
 decs = [json.loads(ln) for ln in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if ln.strip()]
