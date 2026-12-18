@@ -1,6 +1,7 @@
 """Playwright E2E tests for the dedicated Paused tab, pure Waiting tab, and Option A contextual primary actions."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -25,13 +26,21 @@ def _make_provider(data: Path) -> Path:
     script = data / "fake_claude.py"
     script.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, sys, time\n"
-        "text = ' '.join(sys.argv[1:])\n"
+        "import json, os, pathlib, sys, time\n"
+        "if '--input-format' in sys.argv:\n"
+        "    message = json.loads(sys.stdin.readline())\n"
+        "    text = message['message']['content'][0]['text']\n"
+        "    print(json.dumps({'type': 'user', 'isReplay': True, 'uuid': message['uuid'], 'message': message['message']}), flush=True)\n"
+        "else:\n"
+        "    message = {}\n"
+        "    text = sys.stdin.read()\n"
+        "with pathlib.Path(__file__).with_suffix('.calls').open('a') as calls:\n"
+        "    calls.write(json.dumps({'pid': os.getpid(), 'text': text}) + '\\n')\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'sess-live'}), flush=True)\n"
         "if 'KEEP_RUNNING' in text:\n"
-        "    print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'sess-live'}), flush=True)\n"
-        "    for _ in range(120):\n"
-        "        time.sleep(0.25)\n"
-        "print(json.dumps({'type': 'result', 'result': 'DONE: ok\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes', 'session_id': 'sess-ok'}), flush=True)\n",
+        "    time.sleep(120)\n"
+        "answer = 'DONE: ok\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes'\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'result': answer, 'session_id': 'sess-live', 'user_message_uuids': [message['uuid']] if message else []}), flush=True)\n",
         encoding="utf-8",
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -92,7 +101,7 @@ def _seed_state(data: Path) -> None:
             },
             "T108": {
                 "id": "T108", "title": "browser screenshot audit", "status": "working", "run": "idle",
-                "driver": "board", "updated": now, "cloud": True, "now": "queued behind active cloud runs", "cwd": cwd,
+                "driver": "board", "updated": now, "cloud": True, "cloudProvider": "codex", "now": "queued behind active cloud runs", "cwd": cwd,
                 "slotWait": {"since": now, "msg": "m108", "text": "waits for a free codex slot (2 running)"},
                 "whereShort": "board",
             },
@@ -116,7 +125,7 @@ def _seed_state(data: Path) -> None:
         },
         "messages": [
             {"id": "m107", "thread": "T107", "state": "pending", "text": "Draft release notes", "at": now},
-            {"id": "m108", "thread": "T108", "state": "queued", "text": "Audit screenshots", "at": now},
+            {"id": "m108", "thread": "T108", "state": "queued", "remoteWait": True, "text": "Audit screenshots", "at": now},
         ],
         "permissions": [
             {"id": "p103", "thread": "T103", "state": "waiting", "tool": "Bash",
@@ -125,7 +134,13 @@ def _seed_state(data: Path) -> None:
         "batches": {},
         "alwaysAllowed": {},
     }
-    SqliteBoardStore(data / "board.db").write_state(state)
+    database = SqliteBoardStore(data / "board.db")
+    database.write_state(state)
+    # Keep the seeded cloud queue fail-closed without submitting a real provider job.
+    # Startup recovery otherwise drains an artificial slotWait when no cloud run occupies its pool.
+    digest = lambda value: hashlib.sha256(value.encode()).hexdigest()
+    database.claim_cloud_guard("T108", digest("T108"), "cloud-pending", digest("cloud-pending"),
+                               "m108", digest("m108"), {"provider": "codex", "thread": "T108", "run": "cloud-pending"})
     (data / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
 
 
@@ -239,14 +254,16 @@ def test_paused_tab_layout_contrast_and_visual_matrix(tmp_path: Path, theme: str
         browser.close()
 
 
-def test_contextual_primary_actions_end_to_end(tmp_path: Path) -> None:
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width: int, height: int) -> None:
     """Exercise all four contextual primary actions end-to-end against real HTTP, process lifecycle & SQLite."""
     _seed_state(tmp_path)
     provider = _make_provider(tmp_path)
     with server(tmp_path, reset=False, claude=provider) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
-        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
-        page.goto(url, wait_until="networkidle")
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": height})
+        page.goto(f"{url}/?theme={theme}", wait_until="networkidle")
         _launch_live_run(page, url, "T104")
 
         # 1. Needs you -> accept (2): closes T101 and T102, leaves T103 permission card untouched.
