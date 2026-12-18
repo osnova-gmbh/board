@@ -721,18 +721,73 @@ def _git_safe(*args: str, timeout: float = 10) -> tuple[int, str]:
         return 1, type(e).__name__
 
 
-def health_info() -> dict[str, Any]:
-    """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
+_health_git_lock = threading.Lock()
+_health_git_cache: tuple[str, tuple[int, int], float, tuple[str, str, bool]] | None = None
+
+
+def _git_stat_sig(repo: pathlib.Path) -> tuple[int, int]:
+    git_dir = repo / ".git"
+    if git_dir.is_file():
+        # Linked worktree: .git is a file pointing to the gitdir; use its mtime and repo dir mtime.
+        try:
+            st = git_dir.stat()
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return (0, 0)
+    sig0 = sig1 = 0
+    try:
+        sig0 = int((git_dir / "HEAD").stat().st_mtime_ns)
+    except OSError:
+        pass
+    try:
+        sig1 = int((git_dir / "index").stat().st_mtime_ns)
+    except OSError:
+        pass
+    return (sig0, sig1)
+
+
+def _health_git_status(*, max_age: float = 0.0) -> tuple[str, str, bool]:
+    global _health_git_cache
+    if not (REPO / ".git").exists():
+        return "", "", False
+    repo_key = str(REPO)
+    sig = _git_stat_sig(REPO) if max_age > 0 else (0, 0)
+    now = time.monotonic()
+    if max_age > 0:
+        with _health_git_lock:
+            cached = _health_git_cache
+            if cached is not None and cached[0] == repo_key and cached[1] == sig and now - cached[2] < max_age:
+                return cached[3]
+    rc, out = _git_safe("status", "--porcelain=v2", "--branch", "--untracked-files=no")
     folder = ""
     branch = ""
     dirty = False
-    if (REPO / ".git").exists():
-        rc_head, head = _git_safe("rev-parse", "--verify", "-q", "HEAD^{commit}")
-        folder = head if rc_head == 0 else ""
-        rc_br, br_out = _git_safe("symbolic-ref", "--short", "-q", "HEAD")
-        branch = br_out if rc_br == 0 else ("HEAD" if folder else "")
-        rc_st, dirty_out = _git_safe("status", "--porcelain", "--untracked-files=no")
-        dirty = bool(rc_st == 0 and dirty_out)
+    if rc == 0:
+        for line in out.splitlines():
+            if line.startswith("# branch.oid "):
+                oid = line[len("# branch.oid "):].strip()
+                if oid and oid != "(initial)":
+                    folder = oid
+            elif line.startswith("# branch.head "):
+                head = line[len("# branch.head "):].strip()
+                if head == "(detached)":
+                    branch = "HEAD"
+                elif head:
+                    branch = head
+            elif line and not line.startswith("# "):
+                dirty = True
+        if branch == "HEAD" and not folder:
+            branch = ""
+    result = (folder, branch, dirty)
+    if max_age > 0:
+        with _health_git_lock:
+            _health_git_cache = (repo_key, sig, time.monotonic(), result)
+    return result
+
+
+def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
+    """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
+    folder, branch, dirty = _health_git_status(max_age=max_age)
     from . import storage
     effective_mode = mode()
     return {
@@ -746,7 +801,7 @@ def health_info() -> dict[str, Any]:
         "selfUpdateMode": effective_mode,
         "selfUpdateBranch": target_branch(),
         "selfUpdateState": "off" if effective_mode == "off" else _s["state"],
-        "saveProblem": bool(store.save_problem()),
+        "saveProblem": store.has_save_problem(),
         "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
         "canary": bool(store.CANARY),
         "storage": storage.health_summary(),

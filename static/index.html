@@ -73,6 +73,10 @@
       </div>
     </div>
     <p class="tab-note" id="tab-note" hidden></p>
+    <div class="waiting-bar" id="waiting-bar" role="toolbar" aria-label="waiting tab actions" hidden>
+      <button type="button" class="waiting-btn" id="waiting-release-hold" title="Release all held threads on the Waiting tab without touching startWhen or dependency-waiting threads" disabled>Release Hold</button>
+      <button type="button" class="waiting-btn waiting-btn-warn" id="waiting-run-all" title="Start all waiting threads, including threads waiting on startWhen or upstream dependencies" disabled>Run All</button>
+    </div>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
     <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
     <div class="table-container">
@@ -121,6 +125,18 @@
     <label>other repositories in the cloud (owner/name, comma-separated)<input name="repos" id="nt-repos" autocomplete="off" spellcheck="false" placeholder="optional"></label>
     <div class="nt-foot"><span id="nt-foot" role="status"></span><button type="submit" class="view-switch" id="nt-go">start</button></div>
   </form>
+</dialog>
+
+<dialog class="who marked confirm-dlg" id="run-all-confirm" aria-labelledby="run-all-h" aria-describedby="run-all-desc">
+  <div class="who-head"><strong id="run-all-h">run all waiting threads?</strong><button type="button" class="qb" id="run-all-x" aria-label="close" title="close">✕</button></div>
+  <div class="confirm-body">
+    <p class="confirm-warn" id="run-all-desc"></p>
+    <p class="confirm-detail" id="run-all-detail" hidden></p>
+  </div>
+  <div class="confirm-foot">
+    <button type="button" class="button" id="run-all-cancel">cancel</button>
+    <button type="button" class="button confirm-go" id="run-all-go">run all anyway</button>
+  </div>
 </dialog>
 
 <script src="/static/board.js"></script>

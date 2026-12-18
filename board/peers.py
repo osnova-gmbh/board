@@ -116,6 +116,8 @@ def _win_started(pid: int) -> int | None:
         times = [wintypes.FILETIME() for _ in range(4)]
         if not k32.GetProcessTimes(wintypes.HANDLE(h), *(ctypes.byref(t) for t in times)):
             return None
+        if times[1].dwHighDateTime or times[1].dwLowDateTime:
+            return None
         return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
     finally:
         k32.CloseHandle(h)
