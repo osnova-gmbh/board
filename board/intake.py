@@ -45,7 +45,9 @@ from . import agents, config, continuity, engines, fence, orch, peers, runs, ste
 from .engines import events
 
 LANE = "ORCH_intake"          # its runs' mark (board/peers.py); the board's routes read it as the orchestrator
-SETTLE = float(os.environ.get("BOARD_INTAKE_SETTLE") or 12)     # s after the last message before the run starts
+# An explicit settle interval opts user messages into the same correction window as thread notes.
+USER_SETTLE = float(os.environ.get("BOARD_INTAKE_SETTLE") or 0)
+SETTLE = float(os.environ.get("BOARD_INTAKE_SETTLE") or 12)
 MAX_S = float(os.environ.get("BOARD_INTAKE_MAX_S") or 900)    # an intake run is short: ended after this
 KEEP_LOG = 12                 # intake results kept for the main run's note
 MAIN_LINE = re.compile(r"(?im)^\W*FOR THE MAIN RUN:\s*(.+)$")

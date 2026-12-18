@@ -240,7 +240,7 @@ def _orch_fast_route(tid: str, msg: dict[str, Any] | None) -> dict[str, Any] | N
             return None
         if use_intake:
             msg.pop("notifyOrch", None)
-            immediate = steer.is_user_message(msg)
+            immediate = steer.is_user_message(msg) and intake.USER_SETTLE <= 0
             if immediate:
                 msg["now"] = True
             intake.offer(immediate=immediate)
