@@ -67,6 +67,7 @@ def _run_paths_filter(tmp_path: pathlib.Path, changed_path: str) -> str:
 @pytest.mark.parametrize(
     "changed_path,want_ui,want_win,want_pydantic",
     [
+        (".github/workflows/checks.yml", False, True, True),
         ("docs/readme.md", False, False, False),
         ("board/startwhen.py", False, False, True),
         ("tests/test_waits.py", False, False, True),
@@ -113,6 +114,9 @@ def test_ci_workflow_batching_caching_and_nightly_wiring() -> None:
     for step in uv_steps:
         assert step.get("with", {}).get("enable-cache") is True
         assert step.get("with", {}).get("cache-dependency-glob") == "pyproject.toml"
+    win_setup = next(step for step in checks["jobs"]["tests-windows"]["steps"]
+                     if str(step.get("uses", "")).startswith("astral-sh/setup-uv@"))
+    assert win_setup["with"]["prune-cache"] is False
     ui_steps = checks["jobs"]["ui-gate"]["steps"]
     assert any(
         str(s.get("uses", "")).startswith("actions/cache@") and "~/.cache/ms-playwright" in str(s.get("with", {}).get("path", ""))
