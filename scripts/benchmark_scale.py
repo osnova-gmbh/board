@@ -548,6 +548,9 @@ def audit_zero_cost(data_dir: Path) -> dict[str, Any]:
                 run_engines[run] = eng
             engines_seen[eng] = engines_seen.get(eng, 0) + 1
             # A row can report both measured cost and estimated spend. Count it once.
+            # record_end writes null when an injected failure prevents a result.
+            if event == "end" and row.get("outcome") == "failed" and row.get("cost") is None:
+                row.pop("cost", None)
             amounts = [row[k] for k in ("cost", "spend", "cost_usd") if k in row]
             if any(type(v) not in (int, float) or not 0 <= v < math.inf for v in amounts):
                 invalid_rows += 1
