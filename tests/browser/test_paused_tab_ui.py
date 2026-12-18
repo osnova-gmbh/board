@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 
 from board.db import SqliteBoardStore
+from board.runs import pid_alive
 from test_ui_e2e import server, theme_contrast
 
 
@@ -125,7 +126,7 @@ def _seed_state(data: Path) -> None:
         },
         "messages": [
             {"id": "m107", "thread": "T107", "state": "pending", "text": "Draft release notes", "at": now},
-            {"id": "m108", "thread": "T108", "state": "queued", "remoteWait": True, "text": "Audit screenshots", "at": now},
+            {"id": "m108", "thread": "T108", "state": "queued", "text": "Audit screenshots", "at": now},
         ],
         "permissions": [
             {"id": "p103", "thread": "T103", "state": "waiting", "tool": "Bash",
@@ -266,6 +267,19 @@ def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width
         page.goto(f"{url}/?theme={theme}", wait_until="networkidle")
         _launch_live_run(page, url, "T104")
 
+        # Observe the actual child, rather than treating status=working as process evidence.
+        calls = provider.with_suffix(".calls")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            entries = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+            active = next((entry for entry in entries if "KEEP_RUNNING" in entry["text"]), None)
+            if active and pid_alive(active["pid"]):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("provider never received the live run over stdin")
+        live_pid = active["pid"]
+
         # 1. Needs you -> accept (2): closes T101 and T102, leaves T103 permission card untouched.
         expect(page.locator("#accept-done")).to_have_text("accept (2)")
         with page.expect_response("**/api/accept-done") as resp:
@@ -285,8 +299,9 @@ def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width
             page.locator("#stop-confirm-go").click()
         assert resp.value.status == 200
         assert resp.value.json()["stopped"] == ["T104"]
-        expect(page.locator("#n-working")).to_have_text("0")
+        expect(page.locator("#n-working")).to_have_text("0", timeout=15000)
         expect(page.locator("#n-paused")).to_have_text("3")
+        assert not pid_alive(live_pid), "Stop left the provider child alive"
 
         # 3. Paused -> resume (2): resumes user-held T104 & T105, leaves orchestrator-held T106 in Paused.
         page.locator('.toolbar .tab[data-f="paused"]').click()
@@ -313,6 +328,7 @@ def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width
         expect(page.locator("#accept-done")).to_be_disabled()
         state = page.request.get("/api/state").json()
         assert state["threads"]["T108"]["tab"] == "waiting"
+        assert state["threads"]["T108"]["slotWait"]["msg"] == "m108"
         assert state["threads"]["T109"]["tab"] == "waiting"
         assert "snoozeUntil" not in state["threads"]["T110"]
 
@@ -326,4 +342,19 @@ def test_contextual_primary_actions_end_to_end(tmp_path: Path, theme: str, width
         else:
             raise AssertionError("SQLite store did not persist contextual primary action updates")
 
+        browser.close()
+
+    # Restart the real server on the same isolated database: accepted and held work stays put.
+    with server(tmp_path, reset=False, claude=provider) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": height})
+        page.goto(f"{url}/?theme={theme}", wait_until="networkidle")
+        state = page.request.get("/api/state").json()
+        assert state["threads"]["T101"]["status"] == "done"
+        assert state["threads"]["T102"]["status"] == "done"
+        assert state["threads"]["T106"]["tab"] == "paused"
+        assert state["threads"]["T108"]["slotWait"]["msg"] == "m108"
+        assert state["threads"]["T109"]["tab"] == "waiting"
+        assert "startWhen" not in state["threads"]["T107"]
+        assert "snoozeUntil" not in state["threads"]["T110"]
         browser.close()
