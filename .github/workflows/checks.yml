@@ -172,6 +172,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
+          prune-cache: false
           cache-dependency-glob: pyproject.toml
           cache-suffix: windows-tests
       - name: Windows smoke tests
