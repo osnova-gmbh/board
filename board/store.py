@@ -86,7 +86,9 @@ def _db_file_sig(path: pathlib.Path) -> tuple[str, int, int, int] | None:
         return None
     if st.st_size <= 0:
         return None
-    return (str(path.resolve()), int(st.st_dev), int(st.st_ino), int(st.st_ctime_ns))
+    # st_ctime_ns is creation time on Windows but inode change time on POSIX (updated on every write).
+    created_ns = int(st.st_ctime_ns) if os.name == "nt" else int(getattr(st, "st_birthtime_ns", 0))
+    return (str(path.resolve()), int(st.st_dev), int(st.st_ino), created_ns)
 
 
 def board_store() -> BoardStore:
