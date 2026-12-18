@@ -24,6 +24,7 @@ import binascii
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import threading
@@ -158,28 +159,33 @@ def webhook_secret(settings: dict[str, Any] | None = None) -> str:
     return ""
 
 
-def reconcile_interval_s(settings: dict[str, Any] | None = None) -> float:
-    """Periodic reconciliation interval in seconds (0 disables periodic reconciliation)."""
-    env_raw = os.environ.get("BOARD_TRUNK_RECONCILE_MINUTES")
-    raw: Any = env_raw if (env_raw is not None and env_raw.strip() != "") else None
-    if raw is None:
-        cfg = config.settings() if settings is None else settings
-        if isinstance(cfg, dict):
-            if "trunk_reconcile_minutes" in cfg:
-                raw = cfg.get("trunk_reconcile_minutes")
-            elif isinstance(cfg.get("trunk_webhooks"), dict) and "reconcile_minutes" in cfg["trunk_webhooks"]:
-                raw = cfg["trunk_webhooks"].get("reconcile_minutes")
-            elif isinstance(cfg.get("merge_queue"), dict) and "reconcile_minutes" in cfg["merge_queue"]:
-                raw = cfg["merge_queue"].get("reconcile_minutes")
-    if raw is None:
-        return float(DEFAULT_RECONCILE_MINUTES * 60)
-    if isinstance(raw, bool):
-        return float(DEFAULT_RECONCILE_MINUTES * 60) if raw else 0.0
+def _parse_reconcile_minutes(raw: Any) -> float:
+    if raw is False:
+        return 0.0
     try:
         mins = float(str(raw).strip())
     except ValueError:
-        return float(DEFAULT_RECONCILE_MINUTES * 60)
-    return max(0.0, mins * 60.0)
+        return DEFAULT_RECONCILE_MINUTES
+    return max(0.0, mins) if math.isfinite(mins * 60) else DEFAULT_RECONCILE_MINUTES
+
+
+def saved_reconcile_minutes(cfg: dict[str, Any]) -> float:
+    """Read the file value independently of any environment override."""
+    if "trunk_reconcile_minutes" in cfg:
+        return _parse_reconcile_minutes(cfg["trunk_reconcile_minutes"])
+    for key in ("trunk_webhooks", "merge_queue"):
+        section = cfg.get(key)
+        if isinstance(section, dict) and "reconcile_minutes" in section:
+            return _parse_reconcile_minutes(section["reconcile_minutes"])
+    return DEFAULT_RECONCILE_MINUTES
+
+
+def reconcile_interval_s(settings: dict[str, Any] | None = None) -> float:
+    """Periodic reconciliation interval in seconds (0 disables periodic reconciliation)."""
+    override = os.environ.get("BOARD_TRUNK_RECONCILE_MINUTES", "").strip()
+    if override:
+        return _parse_reconcile_minutes(override) * 60.0
+    return saved_reconcile_minutes(config.settings() if settings is None else settings) * 60.0
 
 
 def max_thread_turns(settings: dict[str, Any] | None = None) -> int:

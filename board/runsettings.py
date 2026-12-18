@@ -219,19 +219,7 @@ def describe() -> dict[str, Any]:
         elif s["key"] == "continuity.order.work" and not own:
             v = [primary, *[e for e in ENGINES if e != primary]]
         elif s["key"] == "trunk_reconcile_minutes":
-            if not own:
-                for sec_k in ("trunk_webhooks", "merge_queue"):
-                    sec = raw.get(sec_k)
-                    if isinstance(sec, dict) and "reconcile_minutes" in sec:
-                        cand = sec.get("reconcile_minutes")
-                        if (
-                            not isinstance(cand, bool)
-                            and isinstance(cand, (int, float))
-                            and math.isfinite(cand)
-                            and cand >= 0
-                        ):
-                            v = int(cand) if cand == int(cand) else cand
-                            break
+            v = trunk_webhooks.saved_reconcile_minutes(raw)
             env_val = (os.environ.get("BOARD_TRUNK_RECONCILE_MINUTES") or "").strip()
             if env_val:
                 eff_s = trunk_webhooks.reconcile_interval_s(raw)

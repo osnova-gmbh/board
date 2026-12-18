@@ -856,7 +856,9 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
     screenshots = []
     with server(tmp_path, overrides={"BOARD_TRUNK_RECONCILE_MINUTES": "5"}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
-        page = browser.new_page(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844})
+        context = browser.new_context(record_video_dir=OUT / "settings-videos",
+                                      viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844})
+        page = context.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(url)
@@ -883,7 +885,11 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
         saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
         assert saved["trunk_reconcile_minutes"] == 0
         assert not errors, errors
+        video = page.video.path()
+        context.close()
         browser.close()
+    video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots, [video_rel]))
 
 
 @pytest.mark.parametrize("viewport_width", [1440, 390])

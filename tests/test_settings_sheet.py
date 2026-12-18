@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 
+import pytest
+
 _TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-settings-sheet-test-"))
 os.environ["BOARD_DATA"] = str(_TMP)
 os.environ.setdefault("BOARD_POLICY", "strict")
@@ -416,7 +418,31 @@ def test_trunk_reconcile_and_pr_sweep_polling_settings(tmp_path, monkeypatch):
     assert trunk_webhooks.reconcile_interval_s() == 1500.0
 
 
-def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("raw", "expected"), [
+    ({"trunk_webhooks": {"reconcile_minutes": "2.5"}}, 2.5),
+    ({"merge_queue": {"reconcile_minutes": False}}, 0),
+    ({"trunk_webhooks": {"reconcile_minutes": -3}}, 0),
+    ({"trunk_webhooks": {"reconcile_minutes": "bad"}, "merge_queue": {"reconcile_minutes": 9}}, 15),
+    ({"trunk_reconcile_minutes": "4", "trunk_webhooks": {"reconcile_minutes": 3}}, 4),
+    ({"trunk_reconcile_minutes": "inf"}, 15),
+])
+def test_saved_reconcile_matches_runtime(tmp_path, monkeypatch, raw, expected):
+    from board import trunk_webhooks
+
+    path = tmp_path / "board-settings.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    monkeypatch.delenv("BOARD_TRUNK_RECONCILE_MINUTES", raising=False)
+    assert trunk_webhooks.reconcile_interval_s() == expected * 60
+    monkeypatch.setenv("BOARD_TRUNK_RECONCILE_MINUTES", "8")
+    item = next(it for g in runsettings.describe()["groups"] for it in g["items"]
+                if it["key"] == "trunk_reconcile_minutes")
+    assert item["value"] == expected
+    assert item["env_override"]["effective"] == 8
+
+
+@pytest.mark.parametrize("endpoint", ["/api/settings", "/api/run-settings"])
+def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monkeypatch, endpoint):
     import http.client
     import threading
     from http.server import ThreadingHTTPServer
@@ -451,7 +477,14 @@ def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monke
             finally:
                 conn.close()
 
-        st_get, desc = req("GET", "/api/run-settings")
+        tid = "T42"
+        permissions = {"mode": "default", "allowed": ["Read"]}
+        monkeypatch.setitem(store.state["threads"], tid, permissions)
+        assert req("POST", "/api/settings", {"thread": tid, "mode": "plan"}) == (
+            200, {"ok": True, "mode": "plan", "allowed": ["Read"]})
+        mixed = {"thread": tid, "mode": "auto", "key": "trunk_reconcile_minutes", "value": 20}
+        assert req("POST", "/api/settings", mixed)[0] == 400
+        st_get, desc = req("GET", endpoint)
         assert st_get == 200
         runs_items = {it["key"]: it for g in desc["groups"] if g["name"] == "Runs" for it in g["items"]}
         assert runs_items["trunk_reconcile_minutes"]["value"] == 15
@@ -460,23 +493,29 @@ def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monke
         assert "env_override" not in runs_items["trunk_reconcile_minutes"]
 
         # Unauthenticated POST must still be rejected.
-        st_unauth, _ = req("POST", "/api/run-settings", {"key": "trunk_reconcile_minutes", "value": 20}, authed=False)
+        st_unauth, _ = req("POST", endpoint, {"key": "trunk_reconcile_minutes", "value": 20}, authed=False)
         assert st_unauth == 403
 
         # Authenticated POST updates board-settings.json and runtime readers immediately.
-        st_post, updated = req("POST", "/api/run-settings", {"key": "trunk_reconcile_minutes", "value": 25})
+        st_post, updated = req("POST", endpoint, {"key": "trunk_reconcile_minutes", "value": 25})
         assert st_post == 200
         updated_runs = {it["key"]: it for g in updated["groups"] if g["name"] == "Runs" for it in g["items"]}
         assert updated_runs["trunk_reconcile_minutes"]["value"] == 25
         assert trunk_webhooks.reconcile_interval_s() == 1500.0
 
-        st_zero, updated_zero = req("POST", "/api/run-settings", {"key": "trunk_reconcile_minutes", "value": 0})
+        status, reread = req("GET", endpoint)
+        assert status == 200
+        assert next(it["value"] for g in reread["groups"] for it in g["items"]
+                    if it["key"] == "trunk_reconcile_minutes") == 25
+        assert permissions["mode"] == "plan" and permissions["allowed"] == ["Read"]
+
+        st_zero, updated_zero = req("POST", endpoint, {"key": "trunk_reconcile_minutes", "value": 0})
         assert st_zero == 200
         assert {it["key"]: it for g in updated_zero["groups"] for it in g["items"]}["trunk_reconcile_minutes"]["value"] == 0
         assert trunk_webhooks.reconcile_interval_s() == 0.0
 
-        st_unq, _ = req("POST", "/api/run-settings", {"key": "pr_unqueued_minutes", "value": 5})
-        st_stale, _ = req("POST", "/api/run-settings", {"key": "pr_stale_hours", "value": 48})
+        st_unq, _ = req("POST", endpoint, {"key": "pr_unqueued_minutes", "value": 5})
+        st_stale, _ = req("POST", endpoint, {"key": "pr_stale_hours", "value": 48})
         assert st_unq == 200 and st_stale == 200
         assert pr_sweep.threshold("pr_unqueued_minutes", 10) == 5
         assert pr_sweep.threshold("pr_stale_hours", 24) == 48
@@ -489,15 +528,15 @@ def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monke
 
         # Invalid values return HTTP 400 and leave disk unchanged.
         before = path.read_text(encoding="utf-8")
-        st_bad, err = req("POST", "/api/run-settings", {"key": "trunk_reconcile_minutes", "value": -5})
+        st_bad, err = req("POST", endpoint, {"key": "trunk_reconcile_minutes", "value": -5})
         assert st_bad == 400 and "from 0 to 1440" in err["error"]
-        st_bad_stale, err_stale = req("POST", "/api/run-settings", {"key": "pr_stale_hours", "value": 0})
+        st_bad_stale, err_stale = req("POST", endpoint, {"key": "pr_stale_hours", "value": 0})
         assert st_bad_stale == 400 and "from 1 to 8760" in err_stale["error"]
         assert path.read_text(encoding="utf-8") == before
 
-        # Env override is surfaced via GET /api/run-settings.
+        # Env override is surfaced via GET.
         monkeypatch.setenv("BOARD_TRUNK_RECONCILE_MINUTES", "7")
-        st_ov, desc_ov = req("GET", "/api/run-settings")
+        st_ov, desc_ov = req("GET", endpoint)
         assert st_ov == 200
         ov_item = next(it for g in desc_ov["groups"] for it in g["items"] if it["key"] == "trunk_reconcile_minutes")
         assert ov_item["env_override"] == {"var": "BOARD_TRUNK_RECONCILE_MINUTES", "value": "7", "effective": 7}
@@ -506,4 +545,3 @@ def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monke
         srv.shutdown()
         srv.server_close()
         thread.join(timeout=3)
-
