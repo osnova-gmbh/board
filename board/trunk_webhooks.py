@@ -159,7 +159,7 @@ def webhook_secret(settings: dict[str, Any] | None = None) -> str:
     return ""
 
 
-def _parse_reconcile_minutes(raw: Any) -> float:
+def parse_reconcile_minutes(raw: Any) -> float:
     if raw is False:
         return 0.0
     try:
@@ -172,11 +172,11 @@ def _parse_reconcile_minutes(raw: Any) -> float:
 def saved_reconcile_minutes(cfg: dict[str, Any]) -> float:
     """Read the file value independently of any environment override."""
     if "trunk_reconcile_minutes" in cfg:
-        return _parse_reconcile_minutes(cfg["trunk_reconcile_minutes"])
+        return parse_reconcile_minutes(cfg["trunk_reconcile_minutes"])
     for key in ("trunk_webhooks", "merge_queue"):
         section = cfg.get(key)
         if isinstance(section, dict) and "reconcile_minutes" in section:
-            return _parse_reconcile_minutes(section["reconcile_minutes"])
+            return parse_reconcile_minutes(section["reconcile_minutes"])
     return DEFAULT_RECONCILE_MINUTES
 
 
@@ -184,7 +184,7 @@ def reconcile_interval_s(settings: dict[str, Any] | None = None) -> float:
     """Periodic reconciliation interval in seconds (0 disables periodic reconciliation)."""
     override = os.environ.get("BOARD_TRUNK_RECONCILE_MINUTES", "").strip()
     if override:
-        return _parse_reconcile_minutes(override) * 60.0
+        return parse_reconcile_minutes(override) * 60.0
     return saved_reconcile_minutes(config.settings() if settings is None else settings) * 60.0
 
 

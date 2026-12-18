@@ -854,7 +854,9 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
     """Settings renders the BOARD_TRUNK_RECONCILE_MINUTES env-override hint cleanly and saves 0 = off."""
     OUT.mkdir(parents=True, exist_ok=True)
     screenshots = []
-    with server(tmp_path, overrides={"BOARD_TRUNK_RECONCILE_MINUTES": "5"}) as (url, _), sync_playwright() as pw:
+    sweep = {"pr_unqueued_minutes": "37", "pr_stale_hours": "72"}
+    override = "0.001" if viewport_width == 390 else "5"
+    with server(tmp_path, settings=sweep, overrides={"BOARD_TRUNK_RECONCILE_MINUTES": override}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         context = browser.new_context(record_video_dir=OUT / "settings-videos",
                                       viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844})
@@ -870,8 +872,8 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
         expect(reconcile_input).to_have_value("15")
         hint = page.locator('[data-env-override="trunk_reconcile_minutes"]')
         expect(hint).to_be_visible()
-        expect(hint).to_contain_text("BOARD_TRUNK_RECONCILE_MINUTES=5")
-        expect(hint).to_contain_text("effective: 5 min")
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
+        expect(hint).to_contain_text(f"effective: {override} min")
 
         reconcile_input.scroll_into_view_if_needed()
         assert page.locator(".settings-content").evaluate("el => el.scrollWidth <= el.clientWidth")
@@ -881,9 +883,12 @@ def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
         page.locator("#settings-save").click()
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
         expect(reconcile_input).to_have_value("0")
-        expect(hint).to_contain_text("BOARD_TRUNK_RECONCILE_MINUTES=5")
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
         saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
         assert saved["trunk_reconcile_minutes"] == 0
+        assert {key: saved[key] for key in sweep} == sweep
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("10")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("24")
         assert not errors, errors
         video = page.video.path()
         context.close()

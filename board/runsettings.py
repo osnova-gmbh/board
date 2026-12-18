@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, engines, policy, rounds, runs, selfupdate, store, trunk_webhooks
+from . import agents, config, engines, policy, pr_sweep, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -218,16 +218,17 @@ def describe() -> dict[str, Any]:
             v = selfupdate.mode()
         elif s["key"] == "continuity.order.work" and not own:
             v = [primary, *[e for e in ENGINES if e != primary]]
+        elif s["key"] in ("pr_unqueued_minutes", "pr_stale_hours"):
+            # Compare edits against the runtime value so saving another field cannot activate a numeric string.
+            v = pr_sweep.threshold_value(v, s["default"])
         elif s["key"] == "trunk_reconcile_minutes":
             v = trunk_webhooks.saved_reconcile_minutes(raw)
             env_val = (os.environ.get("BOARD_TRUNK_RECONCILE_MINUTES") or "").strip()
             if env_val:
-                eff_s = trunk_webhooks.reconcile_interval_s(raw)
-                eff_m: int | float = int(eff_s // 60) if eff_s % 60 == 0 else round(eff_s / 60.0, 2)
                 extra["env_override"] = {
                     "var": "BOARD_TRUNK_RECONCILE_MINUTES",
                     "value": env_val,
-                    "effective": eff_m,
+                    "effective": trunk_webhooks.parse_reconcile_minutes(env_val),
                 }
         items.append({**s, "value": v, "set": own, **extra})
     groups: list[dict[str, Any]] = []

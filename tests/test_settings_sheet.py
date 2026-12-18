@@ -398,6 +398,13 @@ def test_trunk_reconcile_and_pr_sweep_polling_settings(tmp_path, monkeypatch):
     assert ov_item["env_override"] == {"var": "BOARD_TRUNK_RECONCILE_MINUTES", "value": "5", "effective": 5}
     assert trunk_webhooks.reconcile_interval_s() == 300.0
 
+    monkeypatch.setenv("BOARD_TRUNK_RECONCILE_MINUTES", "0.001")
+    fractional = next(
+        it for g in runsettings.describe()["groups"] for it in g["items"] if it["key"] == "trunk_reconcile_minutes"
+    )
+    assert fractional["env_override"]["effective"] == 0.001
+    assert trunk_webhooks.reconcile_interval_s() == 0.06
+
     monkeypatch.setenv("BOARD_TRUNK_RECONCILE_MINUTES", "0")
     ov_off = next(
         it for g in runsettings.describe()["groups"] for it in g["items"] if it["key"] == "trunk_reconcile_minutes"
