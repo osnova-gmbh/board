@@ -96,7 +96,7 @@ def auto_provision() -> dict[str, Any]:
     from .. import cleanup
     if os.environ.get("BOARD_AUTO_PROVISION_CODEX_CLOUD", "1") == "0":
         return {"ok": True, "status": "skipped", "reason": "disabled by BOARD_AUTO_PROVISION_CODEX_CLOUD"}
-    if cleanup.is_test_data():
+    if cleanup.is_test_data(config.DATA):
         return {"ok": True, "status": "skipped", "reason": "test data directory"}
     if os.environ.get("BOARD_CODEX_CLOUD") or config.setting("codex_cloud_executable", ""):
         return {"ok": True, "status": "skipped", "reason": "explicit codex_cloud_executable configured"}

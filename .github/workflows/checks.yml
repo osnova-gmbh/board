@@ -27,7 +27,9 @@ jobs:
     outputs:
       ui: ${{ steps.paths.outputs.ui }}
       windows: ${{ steps.paths.outputs.windows }}
+      pydantic: ${{ steps.paths.outputs.pydantic }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,8 +47,11 @@ jobs:
           elif grep -zEq '^(static/|tests/browser/|board/(web|pagefiles|payload|senders|buttons|filelinks|relay|local_worktree|statsview)\.py)' "$RUNNER_TEMP/changed"; then
             echo "ui=true" >> "$GITHUB_OUTPUT"
           fi
-          if grep -zEq '^(policy_hook\.py|pi_gate\.py|[^/]*_runner\.py|board/local_worktree\.py|board/engines/|scripts/test_shard\.py|.*\.(cmd|ps1)$)' "$RUNNER_TEMP/changed"; then
+          if grep -zEq '^(policy_hook\.py|pi_gate\.py|[^/]*_runner\.py|board/(local_worktree|winverify)\.py|board/engines/|scripts/(test_shard|board_env)\.py|.*\.(cmd|ps1)$)' "$RUNNER_TEMP/changed"; then
             echo "windows=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -zEq '^(board/(startwhen|startwhen_models|waits|shapes|config|store)\.py|tests/(test_start_when|test_waits)\.py|\.github/workflows/checks\.yml)$' "$RUNNER_TEMP/changed"; then
+            echo "pydantic=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/setup-node@v4
         with:
@@ -57,6 +62,10 @@ jobs:
       - run: node --check static/board.js
       - run: python -I scripts/check_encoding.py
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: lint
       - name: ruff
         run: uvx ruff check .
       - name: mypy
@@ -75,8 +84,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: ui-gate
+      - name: Resolve Playwright version
+        id: pw-ver
+        run: echo "ver=$(uv run --python 3.11 --with playwright python -c 'import importlib.metadata; print(importlib.metadata.version("playwright"))')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: pw-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ steps.pw-ver.outputs.ver }}
       - name: Install Chromium
-        run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with playwright python -m playwright install --with-deps chromium
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" = "true" ]; then
+            uv run --python 3.11 --with playwright python -m playwright install-deps chromium
+          else
+            uv run --python 3.11 --with playwright python -m playwright install --with-deps chromium
+          fi
       - name: Browser contracts
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with playwright python -m pytest tests/browser -n auto --dist worksteal -v -p no:cacheprovider
       - uses: actions/upload-artifact@v4
@@ -84,22 +110,31 @@ jobs:
         with:
           name: board-uat
           path: uat-artifacts/
+          retention-days: 7
 
+  # Batched into one runner (instead of 3 matrix runners) and path-filtered on PRs to cut billed minutes.
   pydantic-compat:
+    needs: lint
+    if: github.event_name != 'pull_request' || needs.lint.outputs.pydantic == 'true'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        pydantic: ['2.0', '2.0.3', '2.1.0']
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - name: Assert isolated Pydantic version and test legacy APIs
-        run: >-
-          uv run --isolated --no-project --python 3.11
-          --with "pydantic==${{ matrix.pydantic }}" --with pytest --with tzdata
-          python -c "import sys, pydantic, pytest; print('Pydantic:', pydantic.__version__); assert pydantic.__version__ == sys.argv[1]; sys.exit(pytest.main(['tests/test_start_when.py', 'tests/test_waits.py', '-q', '-p', 'no:cacheprovider']))"
-          "${{ matrix.pydantic }}"
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: pydantic-compat
+      - name: Assert isolated Pydantic versions and test legacy APIs
+        run: |
+          for ver in 2.0 2.0.3 2.1.0; do
+            echo "::group::pydantic==$ver"
+            uv run --isolated --no-project --python 3.11 \
+              --with "pydantic==$ver" --with pytest --with tzdata \
+              python -c "import sys, pydantic, pytest; print('Pydantic:', pydantic.__version__); assert pydantic.__version__ == sys.argv[1]; sys.exit(pytest.main(['tests/test_start_when.py', 'tests/test_waits.py', '-q', '-p', 'no:cacheprovider']))" \
+              "$ver"
+            echo "::endgroup::"
+          done
 
   tests-ubuntu-shard:
     name: tests-ubuntu-shard (${{ matrix.shard }}/3)
@@ -108,9 +143,14 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: ubuntu-tests
       - name: tests
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --shard ${{ matrix.shard }} --total 3 --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider
 
@@ -119,6 +159,7 @@ jobs:
     needs: tests-ubuntu-shard
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Verify Ubuntu test shards
         if: needs.tests-ubuntu-shard.result != 'success'
@@ -133,5 +174,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          prune-cache: false
+          cache-dependency-glob: pyproject.toml
+          cache-suffix: windows-tests
       - name: Windows smoke tests
         run: uv run --python 3.11 --with pydantic --with tzdata --with pytest --with pytest-xdist --with pip --with pyyaml python scripts/test_shard.py --windows-smoke --run -- -n auto --dist loadfile --no-loadscope-reorder -q -p no:cacheprovider

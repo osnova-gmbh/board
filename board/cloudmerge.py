@@ -25,7 +25,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from . import mergequeue, ownbranches, policy, store
+from . import mergequeue, ownbranches, policy, status, store
 
 REQUEST = re.compile(
     r"(?im)^[ \t>*_`-]*MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
@@ -118,6 +118,10 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
                 "thread made and pushed"), ""
     from . import pr_recovery, winverify
     pr_recovery.track(repo, pr, tid, branch, target)
+    with store.lock:
+        live_t = store.state["threads"].get(tid)
+        if isinstance(live_t, dict):
+            status.bind_pr(live_t, repo, pr, branch=branch, head=sha, state="OPEN", verified=True)
     if pr_recovery.review_required(repo, pr, tid, sha):
         return "the repaired head needs an independent quality review before landing", ""
     win_why = winverify.merge_gate_reason(tid, repo, pr, sha, info)
@@ -173,6 +177,18 @@ def land_verified(tid, repo, pr, sha, cwd, mode, info):
         store.log_decision({"thread": tid or "BOARD", "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
                             "queue": res["queue"], "source": "rule", "repo": repo, "pr": pr,
                             "head": sha, "commit": res["commit"]})
+        if tid and tid != "ORCH":
+            with store.lock:
+                live_t = store.state["threads"].get(tid)
+                if isinstance(live_t, dict):
+                    status.bind_pr(
+                        live_t, repo, pr,
+                        branch=str(info.get("headRefName") or ""),
+                        head=sha,
+                        state="OPEN" if res["queued"] else "MERGED",
+                        merge_commit=str(res.get("commit") or ""),
+                        verified=True,
+                    )
         if res["queued"] and mergequeue.is_trunk_mode(res["queue"]):
             from . import trunk_webhooks
             trunk_webhooks.record_queued(
@@ -268,23 +284,68 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
             if policy.repo_identity(cwd) != repo.lower():
                 continue
             info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
-                         "state,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,author,commits"], cwd)
+                         "state,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,author,commits,mergeCommit,mergedAt,url"], cwd)
             meta = VIEW(["api", f"repos/{repo}"], cwd)
             user = VIEW(["api", "user"], cwd)
+            pr_state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
             default = str(meta.get("default_branch") or "") if isinstance(meta, dict) else ""
             target = mergequeue.target_branch_for(repo, default_branch=default, cwd=cwd) if default else ""
+            allowed_bases = {b for b in (target, default) if b}
             if (isinstance(info, dict) and isinstance(meta, dict) and isinstance(user, dict)
-                    and info.get("state") == "OPEN" and target
-                    and info.get("baseRefName") == target):
+                    and pr_state in ("OPEN", "MERGED") and target
+                    and info.get("baseRefName") in allowed_bases):
                 from . import pr_recovery
                 branch = str(info.get("headRefName") or "")
+                head = str(info.get("headRefOid") or "")
+                mc = info.get("mergeCommit")
+                merge_commit = str(mc.get("oid") or "").strip().lower() if isinstance(mc, dict) else ""
+                merged_at = str(info.get("mergedAt") or "").strip()
+                pr_url = str(info.get("url") or "").strip()
                 if cloud.provider(thread) in ("codex", "antigravity"):
                     owned = ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""))
                 else:
                     owned = (info.get("isCrossRepository") is False and not PROTECTED.match(branch)
                              and branch in ownbranches.of(tid) and not ownbranches.claimed_elsewhere(tid, branch))
                 if owned:
-                    pr_recovery.track(repo, pr, tid, branch, target)
+                    with store.lock:
+                        live_t = store.state["threads"].get(tid)
+                        if isinstance(live_t, dict):
+                            status.bind_pr(
+                                live_t, repo, pr,
+                                branch=branch, head=head, state=pr_state,
+                                merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=True,
+                            )
+                    if pr_state == "OPEN":
+                        pr_recovery.track(repo, pr, tid, branch, str(info.get("baseRefName") or target))
+                    elif pr_state == "MERGED":
+                        from . import decisions
+                        decisions.mark_complete_if_ready(
+                            tid,
+                            reason=f"PR {repo}#{pr} merged",
+                            source="cloudmerge",
+                            pr_merged=True,
+                            pr_ref=f"{repo}#{pr}",
+                            pr_verified=True,
+                        )
+                elif info.get("isCrossRepository") is False:
+                    with store.lock:
+                        live_t = store.state["threads"].get(tid)
+                        if isinstance(live_t, dict):
+                            status.bind_pr(
+                                live_t, repo, pr,
+                                head=head, state=pr_state,
+                                merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=False,
+                            )
+                    if pr_state == "MERGED":
+                        from . import decisions
+                        decisions.mark_complete_if_ready(
+                            tid,
+                            reason=f"PR {repo}#{pr} merged",
+                            source="cloudmerge",
+                            pr_merged=True,
+                            pr_ref=f"{repo}#{pr}",
+                            pr_verified=False,
+                        )
         except Exception as exc:
             store.log_decision({"thread": tid, "decision": "cloud-branch-attribution-refused", "source": "rule",
                                 "repo": repo, "pr": pr, "reason": type(exc).__name__})

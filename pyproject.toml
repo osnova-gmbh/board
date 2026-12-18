@@ -3,7 +3,7 @@ name = "board"
 version = "0.1.0"
 description = "A local control panel for coding agents: threads, permission cards and an orchestrator."
 requires-python = ">=3.11"
-dependencies = ["pydantic>=2.0,<3", "tzdata; sys_platform == 'win32'", "pywinpty>=3.0.2,<4; sys_platform == 'win32'"]
+dependencies = ["pydantic>=2.0,<3", "cryptography>=42.0", "tzdata; sys_platform == 'win32'", "pywinpty>=3.0.2,<4; sys_platform == 'win32'"]
 license = "MIT"
 
 [tool.ruff]
@@ -20,6 +20,6 @@ ignore = ["E501", "E731", "S603", "S607", "RUF001", "RUF002", "RUF003"]
 
 [tool.mypy]
 python_version = "3.11"
-files = ["server.py", "board", "perm_mcp.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py", "antigravity_cloud_runner.py", "tools/build_codex_cloud_client.py", "skills.py", "policy_hook.py", "pi_gate.py", "steer_runner.py", "scripts"]
+files = ["server.py", "board", "fixture_agent.py", "perm_mcp.py", "codex_runner.py", "cloud_runner.py", "codex_cloud_runner.py", "antigravity_cloud_runner.py", "tools/build_codex_cloud_client.py", "skills.py", "policy_hook.py", "pi_gate.py", "steer_runner.py", "scripts"]
 ignore_missing_imports = true
 check_untyped_defs = true
