@@ -80,7 +80,7 @@ class Base(unittest.TestCase):
         agents.claude_transcript = lambda ccid: f"/x/{ccid}.jsonl" if ccid else ""
         store.DECISIONS_LOG.unlink(missing_ok=True)
         intake.read = lambda *a, **k: None
-        intake.offer = lambda: None
+        intake.offer = lambda **kwargs: None
         summaries.summarize = lambda m: None
         steer.can_steer = lambda tid, t, m=None: tid == "ORCH" and "ORCH" in store.procs
         steer.steer_into = lambda t, m: (self.steered.append(m["id"]), m.update(state="steering"))
@@ -128,11 +128,13 @@ class IntakeLane(Base):
     def test_send_while_busy_goes_to_intake(self):
         self.busy()
         offered = []
-        intake.offer = lambda: offered.append(1)
+        intake.offer = lambda *, immediate: offered.append(immediate)
         code, out = post("/api/send", {"thread": "ORCH", "text": "make a thread to fix the login page"})
         self.assertEqual(code, 200)
         self.assertTrue(out.get("intake") and out.get("queued"))
-        self.assertEqual(offered, [1])
+        self.assertEqual(offered, [True])
+        self.assertEqual(out["settle_s"], 0)
+        self.assertTrue(intake.tick())
 
     def test_settles_then_one_run_for_request_and_corrections(self):
         self.busy()
@@ -434,6 +436,13 @@ class Stop(Base):
         self.assertIn(4242, self.killed, "the intake run's process is ended")
         self.assertIn(1111, self.killed, "and the main run as before")
         self.stopped(a, b, rid)
+        self.assertTrue(store.state["threads"]["ORCH"].get("stopping"), "main process is still draining")
+        code, out = post("/api/send", {"thread": "ORCH", "text": "fresh request", "via": "typed"})
+        self.assertEqual(code, 200)
+        self.assertFalse(out.get("intake") or out.get("steered"))
+        fresh = next(m for m in store.state["messages"] if m["id"] == out["id"])
+        self.assertEqual(fresh["state"], "queued")
+        self.assertTrue(fresh["now"])
 
     def test_stop_route_when_only_the_intake_run_goes(self):
         a, b, rid = self.take(main=False)

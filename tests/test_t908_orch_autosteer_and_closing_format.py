@@ -106,7 +106,6 @@ class RealBoardHTTPBase(unittest.TestCase):
             BOARD_SESSION="",
             BOARD_MOBILE_BEARER_TOKEN=self.bearer_token,
             BOARD_PORT="0",
-            BOARD_INTAKE_SETTLE="0.1",
             BOARD_CLAUDE=self.claude_exe,
             BOARD_AGY=self.agy_exe,
             BOARD_PI=str(self.pi_js),
@@ -254,7 +253,7 @@ class BusyOrchImmediateRoutingTests(RealBoardHTTPBase):
                         self.assertIn("The user wrote to you while you work", payload["text"])
                         self.assertIn(f"Status on T908 ({engine}/{by_val})?", payload["text"])
 
-    def test_busy_claude_orch_routes_immediately_to_intake_or_autosteer_when_intake_off(self) -> None:
+    def test_busy_claude_orch_answers_before_default_intake_settle(self) -> None:
         # With orch_intake enabled (default): immediate parallel intake routing
         self.store.background = True
         steer_dir = self.make_busy_orch("claude", runner=True, orch_intake=True)
@@ -263,7 +262,20 @@ class BusyOrchImmediateRoutingTests(RealBoardHTTPBase):
         self.assertTrue(resp.get("intake"), resp)
         self.assertEqual(list(steer_dir.glob("*.json")), [])
 
-        # With orch_intake disabled: falls back cleanly to immediate live auto-steering
+        self.assertEqual(resp["settle_s"], 0)
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            with self.store.lock:
+                msg = next(m for m in self.store.state["messages"] if m["id"] == resp["id"])
+                if msg["state"] == "answered":
+                    break
+            time.sleep(0.05)
+        self.assertEqual(msg["state"], "answered")
+        self.assertIn("answered", msg["answer"])
+        self.assertEqual(self.store.state["threads"]["ORCH"]["run"], "running")
+
+    def test_busy_claude_orch_steers_when_intake_disabled(self) -> None:
+        self.store.background = True
         steer_dir2 = self.make_busy_orch("claude", runner=True, orch_intake=False)
         resp2 = self.api_post("/api/send", {"thread": "ORCH", "text": "Dispatch task B", "by": "user", "via": "typed"})
         self.assertTrue(resp2.get("ok"))
@@ -315,11 +327,9 @@ class BusyOrchImmediateRoutingTests(RealBoardHTTPBase):
         self.assertTrue(resp.get("ok"))
         self.assertTrue(resp.get("intake"), resp)
         mid = resp["id"]
-        # Age the message past SETTLE and trigger intake.tick() to run the real stub codex executable
+        self.assertEqual(resp["settle_s"], 0)
         with self.store.lock:
             msg = next(m for m in self.store.state["messages"] if m["id"] == mid)
-            msg["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 30))
-        self.assertTrue(self.intake.tick())
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             with self.store.lock:

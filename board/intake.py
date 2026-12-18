@@ -5,8 +5,8 @@ the run ended (12 Dec: a request and two corrections waited for many minutes whi
 step, and the user's unrelated work could not be dispatched). Now:
 
 - Other engines, cloud runs and unavailable Claude sessions use the main run's steering or queue.
-- A message to ORCH that is the user's own, or a thread's note, and that comes while ORCH's main run is busy, waits a
-  few seconds (SETTLE: a correction typed right after it joins it) and then goes to an intake run: a short, separate
+- User messages wake available intake immediately. Thread notes settle for a few seconds (SETTLE) so that
+  corrections join them. Both go to an intake run: a short, separate
   Claude run with the orchestrator's own rules and permissions, that triages, creates threads, answers and sends to
   threads, in parallel with the main run. It reads the board's state itself; it never waits on long steps.
 - Everything that waits when an intake run starts goes into that one run, read as one request: a later message
@@ -213,8 +213,11 @@ def main_busy() -> bool:
     return "ORCH" in store.procs or o.get("run") == "running"
 
 
-def offer() -> None:
-    """A message for ORCH came while its main run is busy: start the intake lane once it settled."""
+def offer(*, immediate: bool = False) -> None:
+    """Wake intake outside the send lock. A later note must never postpone a user's wake."""
+    if immediate:
+        threading.Thread(target=tick, daemon=True, name="orch-intake").start()
+        return
     t = threading.Timer(SETTLE + 0.2, tick)
     t.daemon = True
     old, _timer["t"] = _timer.get("t"), t
@@ -257,6 +260,8 @@ def due(now_s: float | None = None) -> list[dict[str, Any]]:
     if o.get("hold") or o.get("stopping") or not can_intake(o):
         return []
     pend = [m for m in store.state["messages"] if eligible(m)]
+    if any(m.get("now") for m in pend):
+        return pend
     if not pend or max(store.ts(m.get("at")) for m in pend) > now_s - SETTLE:
         return []                                   # nothing, or the last one is too fresh: a correction may follow
     return pend
@@ -341,8 +346,11 @@ def ended_by_stop(rid: str, msgs: list[dict[str, Any]]) -> None:
             if p.get("thread") == "ORCH" and str(p.get("run") or "") == rid and p.get("state") in ("waiting", "deciding"):
                 p.update(state="expired", message="The run that asked this is over.", endedAt=store.now())
         o = store.state["threads"].get("ORCH") or {}
-        o.pop("stopping", None)
-        idle = not main_busy() and not runs.stop_held(o)
+        # Only the main run can clear its stop while it is still draining.
+        idle = not main_busy()
+        if idle:
+            o.pop("stopping", None)
+        idle = idle and not runs.stop_held(o)
         nxt = next((m for m in store.state["messages"] if m.get("thread") == "ORCH" and m.get("state") == "queued"), None)
     store.save_and_push()
     if idle and nxt:
