@@ -326,6 +326,13 @@ def check_controls(page, screenshots):
     expect(cards.first).to_be_in_viewport()
     expect(cost).to_contain_text("API-equivalent", use_inner_text=True)
     assert page.locator(".sc").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    # the narrow-screen rule that hides the thread list's third column leaves the token table's Input column alone
+    input_th = engines.locator("thead th").nth(2)
+    expect(input_th).to_have_text("Input")
+    engines.evaluate("el=>el.scrollIntoView({block:'start',behavior:'instant'})")
+    expect(input_th).to_be_visible()
+    expect(engines.locator("tbody tr").first.locator("td").nth(2)).to_be_visible()
+    expect(engines.locator("tbody tr").last.locator("td").nth(2)).to_be_visible()
     capture(page, screenshots, "04_mobile_390_stats.png", "stats evidence")
     page.set_viewport_size(desktop)
     expect(green.locator("strong")).to_have_text("70%")
