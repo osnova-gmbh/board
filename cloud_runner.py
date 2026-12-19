@@ -60,6 +60,8 @@ QUIET_FAILS = 3                           # failed reads in a row before one is 
 IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
 LAUNCH_GAP = 30                           # seconds between two session creations, across the board's cloud runs
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
+WAIT_BEAT = 60                            # seconds between two signs of life while a run waits for its launch slot
+RUN_AHEAD = 90                            # seconds a new cloud task's run time lies ahead when the create goes in
 CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
 STALE_LOCK = 180                          # a launch lock older than this was left by a run that died
@@ -303,9 +305,20 @@ def _launch_state(path, change=None):
             pass
 
 
+def now_utc():
+    return datetime.datetime.now(datetime.UTC)
+
+
+def run_at(ahead=RUN_AHEAD):
+    """The one-off task's run time, `ahead` seconds from now, in the form the cloud takes."""
+    return (now_utc() + datetime.timedelta(seconds=ahead)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def launch_slot(path):
     """Wait for this run's turn to create a session: no sooner than LAUNCH_GAP seconds after the one before, and not
-    before a rate limit any run met has passed. The slot is taken under the lock, so two runs never get the same one."""
+    before a rate limit any run met has passed. The slot is taken under the lock, so two runs never get the same one.
+    The wait can last minutes, and the board closes a run that prints nothing for a quarter of an hour: every WAIT_BEAT
+    seconds of waiting the run says it is alive ("board.alive"), so a wait for a slot is never taken for silence."""
     if not path:
         return
     taken = {}
@@ -317,8 +330,11 @@ def launch_slot(path):
         return {**state, "next": at + LAUNCH_GAP}
     _launch_state(path, take)
     wait = taken["at"] - clock()
-    if wait > 0:
-        nap(wait)
+    while wait > 0:
+        step = min(wait, WAIT_BEAT)
+        nap(step)
+        wait -= step
+        emit({"type": "board.alive", "session": ""})
 
 
 def rate_limited(path, seconds):
@@ -331,6 +347,8 @@ def create(cfg, body):
     """Create the one-off cloud task, spaced out from the board's other launches and tried again after a 429."""
     for attempt in range(CREATE_TRIES):
         launch_slot(cfg.get("launch_file"))
+        # the slot may have taken minutes: the run time is set only now, so it lies ahead when the create goes in
+        body["run_once_at"] = run_at()
         answer = remote(cfg["claude"], {"action": "create", "body": body})
         if not answer.startswith("HTTP 429"):
             return api_json(answer)
@@ -339,9 +357,6 @@ def create(cfg, body):
         wait = min(int(m.group(1)) + 1, MAX_WAIT) if m else min(30 * 2 ** attempt, MAX_WAIT)
         say(f"· the cloud refused a new session for now (rate limit); trying again in {wait} s")
         rate_limited(cfg.get("launch_file"), wait)
-        # the body's run time must still lie ahead when the create finally goes in
-        body["run_once_at"] = (datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=90 + wait)
-                               ).strftime("%Y-%m-%dT%H:%M:%SZ")
     raise RuntimeError(f"the cloud refused a new session {CREATE_TRIES} times (rate limit)")
 
 
@@ -392,9 +407,8 @@ def start(cfg):
     if check:
         opener = SKILL_OPENER.format(skill=check["skill"])
         tools.append("Skill")
-    at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=90)
     body = {"name": cfg["name"][:90], "enabled": True, "clear_mcp_connections": True,
-            "run_once_at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "run_once_at": run_at(),
             "job_config": {"ccr": {"environment_id": cfg["env_id"],
                                    "events": [{"data": {"message": {"content": opener, "role": "user"},
                                                         "parent_tool_use_id": None, "session_id": "", "type": "user",

@@ -2,6 +2,7 @@
 its task goes in, and session creations spaced out under the cloud's rate limit. No model and no cloud are called.
 Run:  python -I tests\\test_cloud_skills.py
 """
+import datetime
 import io
 import json
 import os
@@ -333,7 +334,8 @@ class TheLaunches(unittest.TestCase):
         def sleep(s):
             self.slept.append(s)
             self.clock[0] += s
-        for name, fn in (("clock", lambda: self.clock[0]), ("nap", sleep)):
+        self.printed: list[dict] = []
+        for name, fn in (("clock", lambda: self.clock[0]), ("nap", sleep), ("emit", self.printed.append)):
             p = mock.patch.object(cloud_runner, name, fn)
             p.start()
             self.addCleanup(p.stop)
@@ -364,6 +366,61 @@ class TheLaunches(unittest.TestCase):
         cloud_runner.rate_limited(self.file, 100)
         cloud_runner.launch_slot(self.file)
         self.assertGreaterEqual(self.clock[0] - before, 100)
+
+    def test_run_once_at_is_ahead_when_a_long_slot_wait_ends(self):
+        wall = lambda: datetime.datetime.fromtimestamp(self.clock[0], datetime.UTC)
+        sent = []
+
+        def remote(claude, inp, timeout=240):
+            sent.append((inp["body"]["run_once_at"], wall()))
+            return 'HTTP 200\n{"trigger":{"id":"t"}}'
+        body = {"run_once_at": cloud_runner.run_at()}
+        cloud_runner.rate_limited(self.file, 200)                 # the slot makes this launch wait 200 s
+        with mock.patch.object(cloud_runner, "remote", remote), mock.patch.object(cloud_runner, "now_utc", wall), \
+                mock.patch.object(cloud_runner, "emit"):
+            cloud_runner.create({"claude": "c", "launch_file": self.file}, body)
+        self.assertGreaterEqual(sum(self.slept), 200)
+        at = datetime.datetime.strptime(sent[0][0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC)
+        self.assertGreater(at, sent[0][1])                        # not the 90 s ahead of before the wait
+        self.assertGreaterEqual((at - sent[0][1]).total_seconds(), cloud_runner.RUN_AHEAD - 1)
+
+    def test_run_once_at_is_ahead_after_every_try_of_a_refused_create(self):
+        wall = lambda: datetime.datetime.fromtimestamp(self.clock[0], datetime.UTC)
+        sent = []
+        answers = iter(["HTTP 429\nTrigger creation rate limit reached. Try again in 300s",
+                        'HTTP 200\n{"trigger":{"id":"t"}}'])
+
+        def remote(claude, inp, timeout=240):
+            sent.append((inp["body"]["run_once_at"], wall()))
+            return next(answers)
+        with mock.patch.object(cloud_runner, "remote", remote), mock.patch.object(cloud_runner, "now_utc", wall), \
+                mock.patch.object(cloud_runner, "emit"):
+            cloud_runner.create({"claude": "c", "launch_file": self.file}, {})
+        self.assertEqual(len(sent), 2)
+        for sent_at, now in sent:
+            at = datetime.datetime.strptime(sent_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC)
+            self.assertGreaterEqual((at - now).total_seconds(), cloud_runner.RUN_AHEAD - 1)
+
+    def test_waiting_for_a_slot_prints_a_sign_of_life_every_beat(self):
+        out = []
+        cloud_runner.rate_limited(self.file, 400)                 # a wait far longer than any quiet limit's beat
+        with mock.patch.object(cloud_runner, "emit", out.append):
+            cloud_runner.launch_slot(self.file)
+        self.assertGreaterEqual(sum(self.slept), 400)
+        self.assertLessEqual(max(self.slept), cloud_runner.WAIT_BEAT)       # never one long silent sleep
+        self.assertEqual(len(out), len(self.slept))                         # a line after every nap
+        self.assertTrue(all(ev["type"] == "board.alive" for ev in out))
+
+    def test_no_wait_no_line(self):
+        out = []
+        with mock.patch.object(cloud_runner, "emit", out.append):
+            cloud_runner.launch_slot(self.file)
+        self.assertEqual((self.slept, out), ([], []))
+
+    def test_a_slot_wait_is_never_silence_to_the_boards_watchdog(self):
+        """The watchdog closes a run after STALL_QUIET without log growth: the longest wait the runner can make (the
+        longest 429 wait) must give a line at least that often."""
+        self.assertLess(cloud_runner.WAIT_BEAT * 2, runs.STALL_QUIET)
 
     def test_a_named_wait_is_capped(self):
         answers = iter(["HTTP 429\nTrigger creation rate limit reached. Try again in 999999s",
