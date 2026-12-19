@@ -2743,7 +2743,7 @@ def test_panel_engine_switch_control(tmp_path):
 
 
 def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
-    """Waiting tab exposes Release Hold (immediate, skips startWhen/waitFor) and warned Run All (cancel/confirm)."""
+    """Held threads sit on Paused, Waiting keeps scheduled/dependency waits, and Waiting has a contextual Start button."""
     OUT.mkdir(parents=True, exist_ok=True)
     screenshots = []
     work = tmp_path / "work"
@@ -2811,105 +2811,49 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         page.on("request", lambda req: run_all_requests.append(req.url) if req.url.endswith("/api/waiting/run-all") else None)
         page.goto("/")
 
-        bar = page.locator("#waiting-bar")
-        rel_btn = page.locator("#waiting-release-hold")
-        run_btn = page.locator("#waiting-run-all")
-        dlg = page.locator("#run-all-confirm")
+        primary = page.locator("#accept-done")
 
-        # Hidden on Needs You tab.
-        expect(bar).to_be_hidden()
+        # The old Waiting bar (Release Hold / Run All) is gone: held threads live on Paused, bulk actions follow their tab.
+        expect(page.locator("#waiting-bar")).to_have_count(0)
+        expect(primary).to_have_text("accept")
+        expect(primary).to_be_disabled()
 
-        # Visible on Waiting tab with exact counts and no overflow across light, dark, and mobile viewports.
+        # Paused tab owns the held threads and its primary action resumes them.
+        page.locator('[data-f="paused"]').click()
+        expect(page.locator('#rows tr[data-t="T_HELD"]')).to_have_count(1)
+        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(0)
+        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+        # Waiting tab keeps only startWhen / dependency / snoozed threads and shows a contextual Start button.
         page.locator('[data-f="waiting"]').click()
-        expect(bar).to_be_visible()
-        expect(rel_btn).to_be_enabled()
-        expect(rel_btn).to_have_text("Release Hold (2)")
-        expect(run_btn).to_be_enabled()
-        expect(run_btn).to_have_text("Run All (4)")
+        expect(page.locator('#rows tr[data-t="T_HELD"]')).to_have_count(0)
+        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(1)
+        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
+        expect(primary).to_be_enabled()
+        expect(primary).to_contain_text("start")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         capture(page, screenshots, "waiting-controls-desktop-light.png", "waiting")
 
-        # Dark mode check on Waiting tab controls.
         page.locator("#theme-toggle").click()
         expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
         capture(page, screenshots, "waiting-controls-desktop-dark.png", "waiting")
         page.locator("#theme-toggle").click()
         expect(page.locator("html")).not_to_have_class(re.compile(r"\bdark\b"))
 
-        # Mobile 390px check on Waiting tab controls.
         page.set_viewport_size({"width": 390, "height": 844})
-        expect(bar).to_be_visible()
+        expect(primary).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         capture(page, screenshots, "waiting-controls-mobile-light.png", "waiting mobile")
         page.set_viewport_size({"width": 1440, "height": 900})
 
-        # 1. Release Hold: immediately releases held threads without confirmation dialog and leaves startWhen/waitFor untouched.
-        with page.expect_response(lambda r: r.url.endswith("/api/waiting/release-hold") and r.request.method == "POST") as resp:
-            rel_btn.click()
-        assert resp.value.status == 200
-        assert set(resp.value.json()["released"]) == {"T_HELD", "T_SNOOZE_HOLD"}
-        expect(dlg).to_be_hidden()
-        wait_for_runs({"T_HELD", "T_SNOOZE_HOLD"})
-
-        expect(page.locator('#rows tr[data-t="T_HELD"]')).to_have_count(0)
-        expect(page.locator('#rows tr[data-t="T_SNOOZE_HOLD"]')).to_have_count(0)
-        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(1)
-        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
-        expect(rel_btn).to_be_disabled()
-        expect(rel_btn).to_have_text("Release Hold")
-        expect(run_btn).to_be_enabled()
-        expect(run_btn).to_have_text("Run All (2)")
-        state_after_rel = page.request.get("/api/state").json()["threads"]
-        assert "startWhen" in state_after_rel["T_START_WHEN"]
-        assert "waitFor" in state_after_rel["T_WAIT_FOR"]
-        capture(page, screenshots, "waiting-controls-after-release-hold.png", "waiting")
-
-        # 2. Run All -> Cancel: opens explicit warning dialog, safe focus on cancel, cancel leaves waiting threads untouched.
-        run_btn.click()
-        expect(dlg).to_be_visible()
-        expect(page.locator("#run-all-desc")).to_contain_text("startWhen")
-        expect(page.locator("#run-all-desc")).to_contain_text("upstream dependencies")
-        expect(page.locator("#run-all-detail")).to_contain_text("T_START_WHEN")
-        expect(page.locator("#run-all-detail")).to_contain_text("T_WAIT_FOR")
-        assert page.evaluate("document.activeElement && document.activeElement.id") == "run-all-cancel"
-        capture(page, screenshots, "waiting-run-all-confirm-light.png", "waiting confirm light")
-
-        page.locator("#run-all-cancel").click()
-        expect(dlg).to_be_hidden()
-        assert run_all_requests == []
-        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(1)
-        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
-
-        # Dark theme check on Run All confirmation dialog (cancel again leaves untouched).
-        page.locator("#theme-toggle").click()
-        run_btn.click()
-        expect(dlg).to_be_visible()
-        capture(page, screenshots, "waiting-run-all-confirm-dark.png", "waiting confirm dark")
-        page.locator("#run-all-cancel").click()
-        expect(dlg).to_be_hidden()
-        assert run_all_requests == []
-        page.locator("#theme-toggle").click()
-
-        # 3. Run All -> Confirm: sends confirmed request and force-starts startWhen and waitFor threads.
-        run_btn.click()
-        expect(dlg).to_be_visible()
-        with page.expect_response(lambda r: r.url.endswith("/api/waiting/run-all") and r.request.method == "POST") as resp:
-            page.locator("#run-all-go").click()
+        # Start never touches dependency waits (waitFor): only unblocked startWhen / snoozed threads move.
+        with page.expect_response(lambda r: r.url.endswith("/api/start-waiting") and r.request.method == "POST") as resp:
+            primary.click()
         assert resp.value.status == 200
         body = resp.value.json()
-        assert set(body["force_started"]) == {"T_START_WHEN", "T_WAIT_FOR"}
-        assert set(body["started"]) == {"T_START_WHEN", "T_WAIT_FOR"}
-        expect(dlg).to_be_hidden()
-        wait_for_runs({"T_START_WHEN", "T_WAIT_FOR"})
-
-        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(0)
-        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(0)
-        expect(rel_btn).to_be_disabled()
-        expect(run_btn).to_be_disabled()
-        state_after_all = page.request.get("/api/state").json()["threads"]
-        assert "startWhen" not in state_after_all["T_START_WHEN"]
-        assert "waitFor" not in state_after_all["T_WAIT_FOR"]
-        capture(page, screenshots, "waiting-controls-after-run-all.png", "waiting")
+        assert "T_WAIT_FOR" not in (body.get("started") or []) + (body.get("woken") or [])
+        assert page.request.get("/api/state").json()["threads"]["T_WAIT_FOR"].get("waitFor")
         browser.close()
     _update_manifest(lambda m: _merge_manifest_media(m, screenshots=screenshots))
 
