@@ -16,7 +16,7 @@ so the findings carry over. What the mock cannot show is how well a real model r
 ## Live probe (real OpenRouter models, from the probe summary)
 
 Run on the user's PC (thread T1317) with Pi 1.6.1 and the OpenRouter key. The cloud VM had no key and cannot reach `openrouter.ai`.
-These values are from the probe summary; the probe folder files (r1–r5, a1–a4, c1) were not reachable from the cloud VM.
+These results are quoted from the T1317 probe summary, not re-derived from its raw files (r1–r5, a1–a4, c1). Thread T1317 holds the raw files.
 Commands: `pi -p --no-session --no-extensions --no-context-files --no-skills --tools read --model openrouter/<slug> "Read shot.png …"`, and the `@shot.png` / `@clip.webm --no-tools` variants.
 
 | Case | Result |
