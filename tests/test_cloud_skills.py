@@ -358,13 +358,13 @@ class TheLaunches(unittest.TestCase):
         with mock.patch.object(cloud_runner, "remote", remote), mock.patch.object(cloud_runner, "emit"):
             made = cloud_runner.create({"claude": "c", "launch_file": self.file}, body)
         self.assertEqual(made["trigger"]["id"], "trig_2")
+        # the named 42 s is a floor for this run (a create before it only burns a try), and only this run waits
         self.assertGreaterEqual(calls[1] - calls[0], 43)
         self.assertNotEqual(body["run_once_at"], "x")             # still ahead when the create finally goes in
-        # every other run of the board waits for it too
+        # no other run of the board waits for it
         before = self.clock[0]
-        cloud_runner.rate_limited(self.file, 100)
         cloud_runner.launch_slot(self.file)
-        self.assertGreaterEqual(self.clock[0] - before, 100)
+        self.assertLessEqual(self.clock[0] - before, cloud_runner.LAUNCH_GAP)
 
     def test_run_once_at_is_ahead_when_a_long_slot_wait_ends(self):
         wall = lambda: datetime.datetime.fromtimestamp(self.clock[0], datetime.UTC)
@@ -381,6 +381,20 @@ class TheLaunches(unittest.TestCase):
         at = datetime.datetime.strptime(sent[0][0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC)
         self.assertGreater(at, sent[0][1])
 
+    def test_a_named_300_s_is_waited_out_without_giving_up(self):
+        calls = []
+
+        def remote(claude, inp, timeout=240):
+            calls.append(self.clock[0])
+            if len(calls) == 1:
+                return 'HTTP 429\n{"error":"Trigger creation rate limit reached. Try again in 300s"}'
+            return 'HTTP 200\n{"trigger":{"id":"trig_3"}}'
+        with mock.patch.object(cloud_runner, "remote", remote), mock.patch.object(cloud_runner, "emit"):
+            made = cloud_runner.create({"claude": "c", "launch_file": self.file}, {})
+        self.assertEqual(made["trigger"]["id"], "trig_3")
+        self.assertEqual(len(calls), 2)                           # one refusal, one create: no tries burnt early
+        self.assertGreaterEqual(calls[1] - calls[0], 300)
+
     def test_a_named_wait_is_capped(self):
         answers = iter(["HTTP 429\nTrigger creation rate limit reached. Try again in 999999s",
                         'HTTP 200\n{"trigger":{"id":"t"}}'])
@@ -391,11 +405,13 @@ class TheLaunches(unittest.TestCase):
 
     def test_a_429_without_seconds_backs_off_and_gives_up_at_last(self):
         with mock.patch.object(cloud_runner, "remote", lambda *a, **k: "HTTP 429\nToo many"), \
-                mock.patch.object(cloud_runner, "emit"):
+                mock.patch.object(cloud_runner, "emit"), \
+                mock.patch.object(cloud_runner.random, "uniform", lambda a, b: b):
             with self.assertRaises(RuntimeError) as e:
                 cloud_runner.create({"claude": "c", "launch_file": self.file}, {})
         self.assertIn("rate limit", str(e.exception))
-        self.assertIn(30, self.slept)
+        self.assertIn(10, self.slept)                             # starts short, doubles
+        self.assertLessEqual(max(self.slept), cloud_runner.RETRY_429_MAX)
 
     def test_other_errors_are_not_retried(self):
         with mock.patch.object(cloud_runner, "remote", lambda *a, **k: "HTTP 400\nbad body"):

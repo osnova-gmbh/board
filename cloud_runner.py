@@ -57,6 +57,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import subprocess
 import sys
@@ -73,8 +74,9 @@ QUIET_FAILS = 3                           # failed reads in a row before one is 
 # how long a session may show no event of its own and still be taken as working: past it the runner stops saying
 # "board.alive", so a session that went idle or hung without a result is closed by the board's watchdog as usual
 IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
-LAUNCH_GAP = 30                           # seconds between two session creations, across the board's cloud runs
+LAUNCH_GAP = 0.25                         # seconds between two session creations: burst smoothing only, never a queue
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
+RETRY_429_MAX = 120                       # one run's longest back-off after a 429 naming no wait (jittered, its own)
 CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
 WAIT_REPORT = float(os.environ.get("BOARD_CLOUD_WAIT_REPORT_S") or 60)   # a run waiting for its launch slot says so this often
@@ -368,7 +370,10 @@ def _recount(state, now):
     limited = float(state.get("limited") or 0)
     if not isinstance(slots, dict):
         slots, limited = {}, max(limited, float(state.get("next") or 0))
-    slots = {str(k): float(v) for k, v in slots.items() if isinstance(v, (int, float)) and float(v) + LAUNCH_GAP >= now}
+    if limited > now + MAX_WAIT:                 # a stale far-future limit (an older board's queue): healed, not obeyed
+        limited = 0.0
+    slots = {str(k): float(v) for k, v in slots.items()
+             if isinstance(v, (int, float)) and float(v) + LAUNCH_GAP >= now and float(v) <= now + MAX_WAIT}
     nxt = max([limited] + [at + LAUNCH_GAP for at in slots.values()])
     return {**state, "slots": slots, "limited": limited, "next": nxt}
 
@@ -420,10 +425,17 @@ def create(cfg, body):
         if not answer.startswith("HTTP 429"):
             return api_json(answer)
         m = RATE_LIMIT.search(answer)
-        # the wait the cloud names, never longer than MAX_WAIT: a wrong or hostile answer can't park the run for days
-        wait = min(int(m.group(1)) + 1, MAX_WAIT) if m else min(30 * 2 ** attempt, MAX_WAIT)
-        say(f"· the cloud refused a new session for now (rate limit); trying again in {wait} s")
-        rate_limited(cfg.get("launch_file"), wait)
+        # this run's own wait: a 429 never holds the board's other runs back. The wait the cloud names is a floor (a
+        # create before it only burns one of this run's tries); otherwise a short, jittered, doubling back-off. Capped
+        # at MAX_WAIT, so a bogus figure can't park the run.
+        named = int(m.group(1)) + 1 if m else 0
+        backoff = min(10 * 2 ** attempt, RETRY_429_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
+        wait = min(max(named, backoff), MAX_WAIT)
+        say(f"· the cloud refused a new session for now (rate limit); trying again in {round(wait)} s")
+        until = clock() + wait
+        while (left := until - clock()) > 0:     # reported, so the board never closes a run waiting here as silent
+            emit({"type": "board.waiting", "for": "launch", "until": round(until, 3), "why": "rate limit"})
+            nap(min(left, WAIT_REPORT))
     raise RuntimeError(f"the cloud refused a new session {CREATE_TRIES} times (rate limit)")
 
 
