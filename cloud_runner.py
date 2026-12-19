@@ -35,16 +35,16 @@ How (the route a board thread proved on 11 Dec 2026):
           for this turn and for the whole session). The runner reads that line from the tool output and reports the
           turn as {"type": "turn.completed", "usage": ...} (the board's run ledger and stats count it as Codex's) and
           the result's total_cost_usd as the relay's cost plus the turn's model cost at PRICES.
-  full    get_run_log trims every event to about 2,000 characters, ends it with "… [+N chars]" and puts each event
-          on one line (its line breaks become spaces), and RemoteTrigger has no other read of a session's events (its
-          actions: list, get, create, update, run, list_runs, get_run_log; get_run_log takes only session_id and
-          cursor, and its cursor pages through events, never through one event). So an answer whose last line is cut
-          is read again from the session itself: one more message asks it to run FETCH_SCRIPT once per part, which
-          finds the answer in its own Claude Code transcript and prints it in parts small enough for the log, base64
-          (line breaks kept) with its length and sha256. The runner reads the parts through get_run_log as usual and
-          checks them. When that fails, the cut answer is never given as a whole one: its marker stays, a note says
-          the rest could not be read, and the result line carries {"board_incomplete": {...}} (the board keeps it on
-          the message as "incomplete").
+  full    get_run_log trims a message to about 2,000 characters and a tool output to about 400, ends it with
+          "… [+N chars]" and puts each event on one line (its line breaks become spaces), and RemoteTrigger has no
+          other read of a session's events (its actions: list, get, create, update, run, list_runs, get_run_log;
+          get_run_log takes only session_id and cursor, and its cursor pages through events, never through one
+          event). So an answer whose last line is cut is read again from the session itself: one more message asks it
+          to run FETCH_SCRIPT once per part, which finds the answer in its own Claude Code transcript and prints it
+          zlib-compressed in parts small enough for a tool output, base64, with its length and the start of its
+          sha256. The runner reads the parts through get_run_log as usual and checks them. When that fails, the cut
+          answer is never given as a whole one: its marker stays, a note says the rest could not be read, and the
+          result line carries {"board_incomplete": {...}} (the board keeps it on the message as "incomplete").
 stdout: {"type": "board.cloud", "session", "url", "trigger", "model", "env"} once the session is known, then the
 lines above.
 There is no way to stop a cloud session from here: stopping the run stops watching it. The session goes on, and
@@ -62,6 +62,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zlib
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 HELPER_MODEL = "claude-haiku-5-5"        # only makes one tool call per step
@@ -119,15 +120,18 @@ USAGE_STEP = ("\n\n(board bookkeeping: as the very last step of this turn, after
               "Claude Code session transcripts in this container (~/.claude/projects) and prints only the token totals "
               "per model, for this turn and for the whole session:\n{script}\n)")
 clock, nap = time.time, time.sleep          # the launch spacing's own clock (tests replace these, not the time module)
-# an answer cut in the log is read again in parts (module docstring, "full"): each part is a tool output of its own,
-# well under get_run_log's ~2,000 characters
-PART_BYTES = 1050                          # bytes of the answer per part: 1,400 characters of base64
-MAX_PARTS = 60                             # longer answers (over 63 kB) are not read again: marked incomplete
+# an answer cut in the log is read again in parts (module docstring, "full"): each part is a tool output of its own.
+# get_run_log shows an assistant or user message up to ~2,000 characters but a tool output only up to ~400 (measured
+# on the live session of T1240, Dec 2026: every tool_result line ended "â€¦ [+N chars]" at 398 characters), so a part,
+# header and base64 together, stays well under 400. The answer is zlib-compressed first: three to four times more of
+# it fits in the same number of parts.
+PART_BYTES = 195                           # bytes of the compressed answer per part: 260 characters of base64
+MAX_PARTS = 100                            # longer answers (over ~19 kB compressed) are not read again: marked incomplete
 HEAD_CHARS = 160                           # the start of the answer the session finds it by, as the log shows it
 FETCH_WAIT = float(os.environ.get("BOARD_CLOUD_FETCH_S") or 15 * 60)   # longest wait for the parts
-PART = re.compile(r"BOARD_PART ([0-9a-f]{16}) (?:(\d+)/(\d+) ([0-9a-f]{64}) (\d+) ([A-Za-z0-9+/=]*)|(none))")
+PART = re.compile(r"BOARD_PART ([0-9a-f]{16}) (?:(\d+)/(\d+) ([0-9a-f]{32}) (\d+) ([A-Za-z0-9+/=]*)|(none))")
 FETCH_SCRIPT = r"""python3 - '{nonce}' 0 '{head}' <<'EOF'
-import json,glob,os,sys,base64,hashlib
+import json,glob,os,sys,base64,hashlib,zlib
 n,k,h=sys.argv[1],int(sys.argv[2]),base64.b64decode(sys.argv[3]).decode('utf-8','replace')
 best=None
 for f in glob.glob(os.path.expanduser('~/.claude/projects/**/*.jsonl'),recursive=True):
@@ -146,8 +150,8 @@ for f in glob.glob(os.path.expanduser('~/.claude/projects/**/*.jsonl'),recursive
 if best is None:
     print('BOARD_PART '+n+' none')
     sys.exit()
-b=best[1].encode('utf-8');m=max(1,-(-len(b)//{size}))
-print('BOARD_PART %s %d/%d %s %d %s'%(n,k,m,hashlib.sha256(b).hexdigest(),len(b),base64.b64encode(b[k*{size}:(k+1)*{size}]).decode()))
+b=best[1].encode('utf-8');z=zlib.compress(b,9);m=max(1,-(-len(z)//{size}))
+print('BOARD_PART %s %d/%d %s %d %s'%(n,k,m,hashlib.sha256(b).hexdigest()[:32],len(b),base64.b64encode(z[k*{size}:(k+1)*{size}]).decode()))
 EOF"""
 FETCH_ASK = ("(board relay: your last answer is longer than the board can read from this session's log, so the board "
              "reads it in parts. Run the command below in Bash, exactly as written. It prints one line, BOARD_PART, "
@@ -600,6 +604,8 @@ def fetch_full(cfg, sid, shown):
                     try:
                         parts[k] = base64.b64decode(m.group(6), validate=True)
                     except ValueError:
+                        if CUT.search(text):
+                            return None, f"the log cut part {k + 1} short (a tool output is shown up to about 400 characters)"
                         return None, f"part {k + 1} came back unreadable"
         if total and len(parts) == total:
             break
@@ -610,8 +616,11 @@ def fetch_full(cfg, sid, shown):
         emit({"type": "board.alive", "session": sid})
     else:
         return None, why if not total else f"only {len(parts)} of {total} parts came within {int(FETCH_WAIT)} s"
-    whole = b"".join(parts[k] for k in range(total))
-    if len(whole) != size or hashlib.sha256(whole).hexdigest() != digest:
+    try:
+        whole = zlib.decompress(b"".join(parts[k] for k in range(total)))
+    except zlib.error:
+        return None, "the parts did not add up to the answer the session holds (they do not unpack)"
+    if len(whole) != size or hashlib.sha256(whole).hexdigest()[:32] != digest:
         return None, "the parts did not add up to the answer the session holds (length or checksum)"
     text = whole.decode("utf-8", "replace")
     if not flat(text).startswith(head):

@@ -87,7 +87,7 @@ class LongCloudAnswers(unittest.TestCase):
         self.assertEqual(cloudmerge.parse(msg["answer"]), [("osnova-gmbh/board", 42, SHA)])
 
     def test_an_answer_whose_rest_cannot_be_read_is_marked_incomplete(self):
-        for fetch, why in (("ignore", "without printing the parts"), ("garble", "checksum"), ("drop", "of its")):
+        for fetch, why in (("ignore", "without printing the parts"), ("garble", "did not add up"), ("drop", "of its")):
             with self.subTest(fetch=fetch):
                 self.setUp()
                 events = self.run_runner(fetch)

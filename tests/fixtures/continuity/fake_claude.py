@@ -36,6 +36,7 @@ import uuid
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 CTL = pathlib.Path(os.environ.get("FAKE_CLAUDE_CTL") or "fake-claude.json")
 LOG_CUT = 2000                    # get_run_log's cut of one event (Dec 2026: answers end at 2,013-2,049 characters)
+TOOL_CUT = 400                    # and of a tool call or its output (T1240's live log, Dec 2026: 398 characters, then the marker)
 CUT_MARK = re.compile(r"… \[\+\d+ chars\]$")
 MERGE_LINE = "MERGE REQUEST: osnova-gmbh/board#42 " + "0123456789abcdef" * 2 + "01234567"
 CLOSING = ("DONE: {done}\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\n"
@@ -274,10 +275,11 @@ def plan_turn(c, sid, text, start):
     save_session(c, sid, s)
 
 
-def condensed(text):
-    """One event as get_run_log shows it: on one line, cut after LOG_CUT characters."""
+def condensed(text, kind=""):
+    """One event as get_run_log shows it: on one line, cut after LOG_CUT characters (a tool call or output: TOOL_CUT)."""
     flat = " ".join(str(text).split())
-    return flat if len(flat) <= LOG_CUT else flat[:LOG_CUT] + f"… [+{len(flat) - LOG_CUT} chars]"
+    cut = TOOL_CUT if kind.startswith("tool_") else LOG_CUT
+    return flat if len(flat) <= cut else flat[:cut] + f"… [+{len(flat) - cut} chars]"
 
 
 def helper_call(c):
@@ -299,7 +301,7 @@ def helper_call(c):
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
         body = "HTTP 200\n" + json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]})
     elif action == "get_run_log":
-        lines = [f"[{iso(at)}] {kind}: {condensed(text)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
+        lines = [f"[{iso(at)}] {kind}: {condensed(text, kind)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
                  if at <= now]
         body = "HTTP 200\n" + json.dumps({"next_cursor": None}) + "\n" + "\n".join(lines)
     else:
