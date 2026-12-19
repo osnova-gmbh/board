@@ -1,0 +1,2 @@
+{"method":"session/update","params":{"sessionId":"SID","update":{"sessionUpdate":"usage_update","used":17978,"size":1048576,"_meta":{"antigravity":{"turnUsage":{"inputTokens":20042,"outputTokens":625,"cachedReadTokens":15063,"cachedWriteTokens":0,"thoughtTokens":468,"totalTokens":35730}}}}}}
+{"stopReason":"end_turn","usage":{"inputTokens":20042,"outputTokens":625,"cachedReadTokens":15063,"cachedWriteTokens":0,"thoughtTokens":468,"totalTokens":35730}}
