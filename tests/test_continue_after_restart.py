@@ -97,3 +97,45 @@ class RedecideAfterRestart(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RelaunchGently(unittest.TestCase):
+    """A restart cuts off every running thread at once: they go on a few per round, rounds apart, never all at once."""
+
+    def setUp(self):
+        self.started = []
+        self.addCleanup(setattr, runs, "start_run", runs.start_run)
+        runs.start_run = lambda tid, m: self.started.append(tid)
+        self.saved = {k: dict(v) for k, v in store.state["threads"].items()}
+        self.addCleanup(self.restore)
+        for k in ("RELAUNCH_PER_ROUND", "RELAUNCH_GAP", "_relaunched_at"):
+            self.addCleanup(setattr, app, k, getattr(app, k))
+
+    def restore(self):
+        store.state["threads"].clear()
+        store.state["threads"].update(self.saved)
+
+    def test_forty_cut_off_threads_go_on_two_per_round_rounds_apart(self):
+        for i in range(40):
+            tid = f"TR{i}"
+            store.state["threads"][tid] = {"id": tid, "title": "r", "status": "working", "run": "idle", "engine": "claude",
+                                           "cloud": True, "driver": "board", "cwd": "."}
+            store.state["messages"].append({"id": f"mr{i}", "thread": tid, "text": "go", "state": "stopped", "answer": store.CUT_OFF_ANSWER,
+                                            "at": store.now()})
+            store.state["threads"][tid]["cutOff"] = f"mr{i}"
+        self.addCleanup(lambda: store.state.__setitem__("messages", [m for m in store.state["messages"]
+                                                                     if not str(m.get("thread", "")).startswith("TR")]))
+        app.RELAUNCH_PER_ROUND, app.RELAUNCH_GAP, app._relaunched_at = 2, 3600, 0.0
+        first = [t for t in app.continue_cut_off() if t.startswith("TR")]
+        self.assertEqual(len(first), 2)
+        self.assertEqual(app.continue_cut_off(), [], "the next round comes only after the gap")
+        # a cloud thread's continue says when its cut-off run began: its runner looks at the session before sending
+        cont = [m for m in store.state["messages"] if m["thread"] in first and m.get("resumed")]
+        self.assertEqual(len(cont), 2)
+        self.assertTrue(all(m.get("attachSince") for m in cont))
+        app._relaunched_at -= 3601
+        second = [t for t in app.continue_cut_off() if t.startswith("TR")]
+        self.assertEqual(len(second), 2)
+        self.assertFalse(set(first) & set(second))
+        left = [tid for tid, t in store.state["threads"].items() if tid.startswith("TR") and t.get("cutOff")]
+        self.assertEqual(len(left), 36, "the rest keep their marker and go on in later rounds")

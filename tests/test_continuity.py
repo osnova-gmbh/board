@@ -1524,6 +1524,26 @@ class FallbackBudget(Checked):
         self.assertNotIn("engine-retry", kinds)
         self.assertEqual(kinds.count("engine-fallback"), 3)
 
+    def test_a_step_check_on_an_engine_marked_out_logs_no_retry(self):
+        from board import steps
+        self.cfg["order"]["decider"] = ["codex", "claude"]
+        self.addCleanup(setattr, agents, "agents_engine", agents.agents_engine)
+        agents.agents_engine = lambda: "codex"
+        continuity.mark_out({"engine": "codex", "kind": "limit", "until": stamp(4 * 86400)})
+        self.addCleanup(setattr, decider, "ENGINE", decider.ENGINE)
+        decider.ENGINE = decider.run_engine
+        self.addCleanup(setattr, decider, "ENGINE_FALLBACK", decider.ENGINE_FALLBACK)
+        decider.ENGINE_FALLBACK = lambda prompt, cwd: ("STEP: allow\nCLASS: local-work\nREASON: a local check", {"secs": 0.1})
+        self.message()
+        req = {"id": "stepreq00001", "thread": "T1", "run": "r1", "tool": "Bash", "input": {"command": "ls"},
+               "state": "deciding", "policy": {"classes": ["local-work"]}}
+        store.state["permissions"].append(req)
+        self.addCleanup(lambda: store.state["permissions"].remove(req) if req in store.state["permissions"] else None)
+        steps._decide(req["id"])
+        kinds = self.decisions()
+        self.assertNotIn("engine-retry", kinds, "the engine known to be out was never called: nothing was retried")
+        self.assertIn("engine-fallback", kinds)
+
     def test_a_limit_with_no_reset_is_out_for_wait_minutes(self):
         self.cfg["wait_minutes"] = 45
         until = continuity.unknown_until()
