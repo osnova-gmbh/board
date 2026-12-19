@@ -1973,15 +1973,40 @@ def _eslint_command(root: Path) -> list[str] | None:
     return None
 
 
-# Variables git exports to hooks (pre-push from a linked worktree sets GIT_DIR, ...). Inherited by the checks, they
-# point every test's own temporary repository at this one (`git worktree add` exits 255, tests fail only when run
-# from the hook), so the checks get the caller's environment without them.
-GIT_HOOK_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_NAMESPACE", "GIT_QUARANTINE_PATH")
+# Repository-locating variables git exports to hooks. Tests must never inherit them, or their own
+# git commands act on the pushing repository instead of their temporary ones.
+_GIT_REPO_ENV = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_PREFIX",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_QUARANTINE_PATH",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_GRAFT_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_PUSH_OPTION_COUNT",
+        "GIT_CONFIG",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    }
+)
 
 
 def _child_env(root: Path, extra: dict[str, str] | None = None, active_token: str | None = None) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if k not in GIT_HOOK_ENV}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in _GIT_REPO_ENV and not k.upper().startswith(("GIT_PUSH_OPTION_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
     if extra:
         env.update(extra)
     active = [p for p in env.get("BOARD_PRE_PR_ROOT", "").split(os.pathsep) if p]
