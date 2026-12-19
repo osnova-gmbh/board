@@ -49,7 +49,10 @@ with app.Server(("127.0.0.1", 0), web.H) as server:
     try:
         while not (control / "stop").exists():
             for path in sorted(control.glob("command-*.json")):
-                command = json.loads(path.read_text(encoding="utf-8"))
+                try:
+                    command = json.loads(path.read_text(encoding="utf-8"))
+                except (PermissionError, FileNotFoundError, json.JSONDecodeError):
+                    continue
                 if command["op"] == "register":
                     with store.lock:
                         from board import peers

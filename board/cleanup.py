@@ -110,7 +110,15 @@ def protected() -> list[pathlib.Path]:
 
 def is_test_data(data: pathlib.Path | None = None) -> bool:
     """A board whose data folder lies in the temp folder is a test board."""
-    return _inside(_real(data or config.DATA), _real(temp_root()))
+    root = _real(temp_root())
+    target = _real(data or config.DATA)
+    if _inside(target, root):
+        return True
+    # When a test session redirects TEMP to <outer_tmp>/board-testrun-XXXXXXXX mid-collection,
+    # test modules imported earlier still live directly under <outer_tmp>.
+    if owned_name(root.name) and _inside(target, root.parent):
+        return True
+    return False
 
 
 # ---- test boards -----------------------------------------------------------------------------------------------------
@@ -558,6 +566,7 @@ def run_once(
     *,
     include_storage: bool | None = None,
     pressure: str | None = None,
+    policy_override: Any = None,
 ) -> dict[str, Any] | None:
     """One cleanup round. Returns the logged entry, or None when nothing was there to clean."""
     if not _lock.acquire(blocking=False):
@@ -602,7 +611,7 @@ def run_once(
         run_storage = (not explicit_root and not is_test_data()) if include_storage is None else include_storage
         if run_storage:
             from . import storage
-            if storage.storage_policy()["enabled"]:
+            if storage.storage_policy(policy_override)["enabled"]:
                 rep = storage.prune(
                     dry_run=False,
                     now=now,
@@ -610,6 +619,7 @@ def run_once(
                     temp_root=root,
                     categories=("worktrees", "artifacts", "tool_caches"),
                     pressure_override=pressure,
+                    policy_override=policy_override,
                     kept_by_boards=kept,
                     log_result=False,
                     acquire_lock=False,

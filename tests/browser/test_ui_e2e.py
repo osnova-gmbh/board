@@ -2255,6 +2255,7 @@ class SendTimeout(RelayBoard):
                                              'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
                                              self.proc.pid, self.server_pid))
                 page.locator('#msg').fill(text)
+                page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
                 with suspended_process(self.server_pid):
                     with page.expect_request('**/api/send') as sent:
                         page.locator('#msg').press('Enter')
