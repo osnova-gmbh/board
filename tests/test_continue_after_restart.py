@@ -129,6 +129,10 @@ class RelaunchGently(unittest.TestCase):
         first = [t for t in app.continue_cut_off() if t.startswith("TR")]
         self.assertEqual(len(first), 2)
         self.assertEqual(app.continue_cut_off(), [], "the next round comes only after the gap")
+        # a cloud thread's continue says when its cut-off run began: its runner looks at the session before sending
+        cont = [m for m in store.state["messages"] if m["thread"] in first and m.get("resumed")]
+        self.assertEqual(len(cont), 2)
+        self.assertTrue(all(m.get("attachSince") for m in cont))
         app._relaunched_at -= 3601
         second = [t for t in app.continue_cut_off() if t.startswith("TR")]
         self.assertEqual(len(second), 2)

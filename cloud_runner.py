@@ -118,6 +118,7 @@ ACCOUNT_OUT = re.compile(r"(?i)(?:hit|reached)\s+(?:your|the)\s+(?:[\w-]+\s+){0,
 # what `claude --cloud <session>` answers for a session that was archived: {"ok":false,...,"error":"cloud session
 # session_... is archived and cannot accept new messages"} and "Error: failed to send message to cloud session ..."
 ARCHIVED = re.compile(r"cloud session \S+ is archived|archived and cannot accept new messages", re.I)
+ATTACH_IDLE = float(os.environ.get("BOARD_CLOUD_ATTACH_IDLE_S") or 15 * 60)   # quiet this long: not working any more
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
 usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run
@@ -1004,6 +1005,30 @@ def watch(cfg, sid, since, sent="", usage_since=""):
             emit({"type": "board.alive", "session": sid})
 
 
+def attach_point(cfg, sid):
+    """After a restart (cfg["attach_since"]: when the cut-off run began): the time to watch the session from when it
+    worked on meanwhile, and still does or finished then; "" when it stands still (no event of its own since, or none
+    for ATTACH_IDLE seconds and no result) or can't be read, so the continue goes in as before."""
+    since = str(cfg["attach_since"]).rstrip("Z")
+    try:
+        lines = [x for x in read_since(cfg, sid, since) if x[0] > since]
+    except (RuntimeError, subprocess.TimeoutExpired, OSError):
+        return ""
+    own = [x for x in lines if not x[1].startswith(("env[", "user"))]
+    if any(k == "result" for _, k, _ in own):
+        return since                                 # it finished while the board was down: its answer is read
+    if any(k.startswith("env[error]") for _, k, _ in lines):
+        return ""
+    if own:
+        try:
+            newest = datetime.datetime.fromisoformat(own[-1][0]).replace(tzinfo=datetime.UTC)
+        except ValueError:
+            return ""
+        if (datetime.datetime.now(datetime.UTC) - newest).total_seconds() < ATTACH_IDLE:
+            return since                             # it still works: watched, nothing sent
+    return ""
+
+
 def main():
     cfg = json.load(open(sys.argv[1], encoding="utf-8"))
     sid = cfg.get("session") or ""
@@ -1013,6 +1038,12 @@ def main():
             emit({"type": "board.cloud", "session": sid, "url": url, "trigger": trig, "model": cfg["model"],
                   "env": cfg.get("env_id"), **({"effort": cfg["effort"]} if cfg.get("effort") else {})})
             say(f"· the cloud session started: {url}")
+        if cfg.get("attach_since") and cfg.get("session"):
+            since = attach_point(cfg, sid)
+            if since:
+                say("· the board restarted while the cloud session worked; it is watched again, nothing was sent")
+                watch(cfg, sid, since)
+                return
         since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
         sid, at, sent, since, _ = deliver(cfg, sid, cfg["text"], since)
         say("· the message went to the cloud session; its replies show here as they come")

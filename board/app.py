@@ -115,7 +115,13 @@ def continue_cut_off() -> list[str]:
     for tid, t, cut in todo:
         if len(continued) >= RELAUNCH_PER_ROUND:
             break
-        msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True,
+        # a cloud thread's session ran on while the board was down: its runner looks at the session first and only
+        # watches it when it still works or finished meanwhile (cloud_runner attach_since); the message goes in only
+        # when the session stands still
+        cut_msg = next((m for m in store.state["messages"] if m.get("id") == cut), None) or {}
+        attach = ({"attachSince": cut_msg.get("startedAt") or cut_msg.get("at")}
+                  if t.get("cloud") and (cut_msg.get("startedAt") or cut_msg.get("at")) else {})
+        msg = threads.enqueue(tid, CONTINUE, auto=True, resumed=True, **attach,
                               eligible=partial(_resume_ready, tid, t, cut, check_cloud=False),
                               on_admit=partial(t.pop, "cutOff", None))
         if msg is not None:
