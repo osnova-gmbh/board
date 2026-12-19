@@ -331,13 +331,26 @@ def condensed(text, kind="assistant"):
 
 def helper_call(c):
     ask = arg("-p") or ""
-    m = re.search(r"field\):\n(.*)\nThen reply", ask, re.S)
+    m = re.search(r"field\):\n(.*?)\n(?:If RemoteTrigger|Then reply)", ask, re.S)
     inp = json.loads(m.group(1)) if m else {}
     record(c, "cloud-helper", json.dumps(inp)[:2000], action=inp.get("action"))
     out({"type": "system", "subtype": "init", "session_id": "fake-helper"})
     if limited(c):
         limit_lines(c, "fake-helper")
         return
+    if c.get("deferred"):
+        # Claude Code with deferred tools: RemoteTrigger has no schema until ToolSearch loads it. Without ToolSearch
+        # allowed the helper only looks it up and ends with "done", no call made (the live failure, 19 Dec 21:0x)
+        out({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "toolu_search", "name": "ToolSearch", "input": {"query": "select:RemoteTrigger"}}]}})
+        if "ToolSearch" not in (arg("--allowedTools") or "").replace(",", " ").split():
+            out({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_search", "is_error": True,
+                 "content": [{"type": "text", "text": "Permission to use ToolSearch has been denied."}]}]}})
+            out({"type": "result", "subtype": "success", "is_error": False, "result": "done", "total_cost_usd": 0.0})
+            return
+        out({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_search", "content": [{"type": "text", "text": "RemoteTrigger loaded"}]}]}})
     action, now = inp.get("action"), time.time()
     if action == "create":
         trig = "trig_" + uuid.uuid4().hex[:10]
@@ -394,7 +407,7 @@ def main():
     a = sys.argv[1:]
     if "--cloud" in a:
         cloud_send(c)
-    elif "RemoteTrigger" in a:
+    elif any("RemoteTrigger" in x for x in a):
         helper_call(c)
     elif "stream-json" in a:
         stream_run(c)
