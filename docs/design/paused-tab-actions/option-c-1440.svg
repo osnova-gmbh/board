@@ -1,0 +1,164 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 900" width="1440" height="900">
+
+  <defs>
+    <style>
+      .sans{font-family:"DM Sans",system-ui,sans-serif;fill:#292d27}
+      .muted{font-family:"DM Sans",system-ui,sans-serif;fill:#595c53}
+      .mono{font-family:"JetBrains Mono",ui-monospace,monospace;fill:#595c53}
+      .mono-ink{font-family:"JetBrains Mono",ui-monospace,monospace;fill:#292d27}
+      .head{font-family:"Newsreader",Georgia,serif;fill:#292d27}
+      .th{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:10px;fill:#555f49;letter-spacing:0.5px}
+      .btn-t{font-family:"DM Sans",system-ui,sans-serif;font-size:12.5px;fill:#292d27}
+      .pri-t{font-family:"DM Sans",system-ui,sans-serif;font-size:12.5px;font-weight:500;fill:#fbfaf5}
+    </style>
+  </defs>
+
+  <rect width="1440" height="900" fill="#f4f2eb"/>
+
+  <!-- Left chat panel (unchanged Board editorial panel) -->
+  <rect x="23" y="23" width="342" height="854" rx="10" fill="#fbfaf5" stroke="#565c4b" stroke-width="1.7"/>
+  <rect x="27" y="27" width="334" height="846" rx="7" fill="none" stroke="#565c4b" stroke-opacity="0.22" stroke-width="1"/>
+  <text x="48" y="66" class="mono-ink" font-size="23" font-weight="700" letter-spacing="-0.6">board</text>
+  <circle cx="136" cy="58" r="4.5" fill="#3b5948"/>
+  <circle cx="136" cy="58" r="7.5" fill="#3b5948" fill-opacity="0.16"/>
+  <!-- Panel keys: screens, clean, compact, run -->
+  <rect x="182" y="42" width="34" height="34" rx="5" fill="#eceee2" stroke="#879277"/>
+  <rect x="193" y="51" width="12" height="16" rx="1.5" fill="none" stroke="#3b5948" stroke-width="1.4"/>
+  <rect x="222" y="42" width="34" height="34" rx="5" fill="#eceee2" stroke="#879277"/>
+  <path d="M233 54h12M236 54v11h6V54" fill="none" stroke="#8f4527" stroke-width="1.4"/>
+  <rect x="262" y="42" width="34" height="34" rx="5" fill="#eceee2" stroke="#879277"/>
+  <path d="M273 57h4v-4M285 57h-4v-4M273 61h4v4M285 61h-4v4" fill="none" stroke="#595c53" stroke-width="1.4"/>
+  <rect x="302" y="42" width="34" height="34" rx="5" fill="#eceee2" stroke="#879277"/>
+  <path d="M315 53l10 6-10 6z" fill="none" stroke="#3b5948" stroke-width="1.4"/>
+
+  <text x="48" y="98" class="mono" font-size="11">T972 · mobile auth token refresh</text>
+  <rect x="278" y="84" width="58" height="20" rx="4" fill="#eceee2" stroke="#879277"/>
+  <text x="307" y="98" class="mono-ink" font-size="10" text-anchor="middle">codex ▾</text>
+  <text x="48" y="122" class="muted" font-size="11.5">held by you · paused until you resume or write.</text>
+
+  <line x1="48" y1="140" x2="340" y2="140" stroke="#d9d9cd"/>
+  <text x="48" y="160" class="mono" font-size="10">agent · 14 min ago</text>
+  <text x="48" y="182" class="sans" font-size="12.5">Refreshed token probe on staging emulator.</text>
+  <text x="48" y="202" class="sans" font-size="12.5">Paused mid-run when you pressed stop to</text>
+  <text x="48" y="222" class="sans" font-size="12.5">inspect the OAuth refresh logs.</text>
+  <rect x="48" y="242" width="96" height="28" rx="5" fill="#eceee2" stroke="#879277"/>
+  <text x="96" y="260" class="sans" font-size="11.5" text-anchor="middle">continue here</text>
+
+  <!-- Composer at bottom of panel -->
+  <rect x="48" y="794" width="226" height="62" rx="6" fill="#f4f3ed" stroke="#3b5948" stroke-width="1.2"/>
+  <text x="60" y="818" class="muted" font-size="12">type here to lift hold &amp; send</text>
+  <circle cx="310" cy="825" r="26" fill="#e7ecdf" stroke="#3b5948" stroke-width="1.8"/>
+  <circle cx="310" cy="825" r="22" fill="none" stroke="#939d84" stroke-opacity="0.55"/>
+  <circle cx="310" cy="825" r="8" fill="#3b5948"/>
+
+  <!-- Right workspace: Toolbar -->
+  <text x="391" y="58" class="muted" font-size="13">needs you</text>
+  <text x="471" y="58" class="mono" font-size="10.5" text-anchor="end">3</text>
+  <text x="491" y="58" class="muted" font-size="13">working</text>
+  <text x="555" y="58" class="mono" font-size="10.5" text-anchor="end">2</text>
+  <rect x="571" y="32" width="96" height="42" rx="7" fill="#3b5948"/>
+  <rect x="571" y="74" width="96" height="3" rx="1" fill="#ad5c3a"/>
+  <text x="587" y="58" font-family="DM Sans,sans-serif" font-size="16" font-weight="600" fill="#fbfaf5">paused</text>
+  <text x="653" y="57" font-family="JetBrains Mono,monospace" font-size="11" fill="#fbfaf5" fill-opacity="0.88" text-anchor="middle">3</text>
+  <line x1="677" y1="40" x2="677" y2="68" stroke="#939d84" stroke-opacity="0.65" stroke-width="1"/>
+  <text x="693" y="58" class="muted" font-size="13">waiting</text>
+  <text x="753" y="58" class="mono" font-size="10.5" text-anchor="end">4</text>
+  <text x="773" y="58" class="muted" font-size="13">done</text>
+  <text x="817" y="58" class="mono" font-size="10.5" text-anchor="end">8</text>
+  <text x="837" y="58" class="muted" font-size="13">all</text>
+  <text x="873" y="58" class="mono" font-size="10.5" text-anchor="end">20</text>
+  <rect x="1377" y="34" width="40" height="40" rx="6" fill="#eceee2" stroke="#879277"/>
+  <text x="1397" y="60" class="sans" font-size="17" text-anchor="middle">⚙</text>
+  <rect x="1331" y="34" width="40" height="40" rx="6" fill="#eceee2" stroke="#879277"/>
+  <path d="M1356 55a7 7 0 1 1-7.5-7.5 5 5 0 0 0 7.5 7.5z" fill="none" stroke="#595c53" stroke-width="1.6"/>
+  <rect x="1231" y="34" width="92" height="40" rx="6" fill="#eceee2" stroke="#879277"/>
+  <text x="1277.0" y="58" class="btn-t" text-anchor="middle">new thread</text>
+  <rect x="1165" y="34" width="58" height="40" rx="6" fill="#eceee2" stroke="#879277"/>
+  <text x="1194.0" y="58" class="btn-t" text-anchor="middle">stats</text>
+
+  <!-- Table container -->
+  <rect x="387" y="80" width="1030" height="482" fill="#fbfaf5" fill-opacity="0.7"/>
+  <line x1="387" y1="80" x2="1417" y2="80" stroke="#939d84" stroke-width="1.2"/>
+  
+
+  <!-- Table header -->
+  <line x1="387" y1="120" x2="1417" y2="120" stroke="#d1d6c6"/>
+  <text x="399" y="104" class="th">thread</text>
+  <text x="463" y="104" class="th">goal · where it stands</text>
+  <text x="855" y="104" class="th">next</text>
+  <rect x="1131" y="87" width="96" height="26" rx="5" fill="#ad5c3a" stroke="#8f4527"/><text x="1179" y="104" font-family="DM Sans,sans-serif" font-size="11.5" font-weight="500" fill="#fbfaf5" text-anchor="middle">resume (2)</text>
+  <text x="1405" y="104" class="th" text-anchor="end">updated</text>
+
+  <!-- Table rows -->
+  
+  <rect x="387" y="120" width="1030" height="82" fill="#eef0e6"/>
+  
+  <line x1="387" y1="202" x2="1417" y2="202" stroke="#e0e3d6"/>
+  <text x="399" y="146" class="mono-ink" font-size="12" font-weight="500" fill="#3b5948">ORCH</text>
+  
+  <text x="463" y="145" class="sans" font-size="12.5" font-weight="600">orchestrator</text>
+  <rect x="463" y="153" width="68" height="18" rx="4" fill="#f5e8df" stroke="#8f4527" stroke-width="0.9"/>
+  <text x="497.0" y="165" font-family="JetBrains Mono,monospace" font-size="9.5" fill="#8f4527" text-anchor="middle">needs you</text>
+  <text x="541" y="165" class="mono" font-size="10">board</text>
+  <text x="463" y="188" class="muted" font-size="11">watching 2 working · 3 paused · 4 waiting</text>
+  <text x="855" y="148" class="muted" font-size="11">left: review T987 once tests finish</text>
+  <text x="855" y="165" class="muted" font-size="11"></text>
+  <text x="1131" y="150" class="mono" font-size="11">—</text>
+  <text x="1405" y="148" class="mono" font-size="11" text-anchor="end">2 min ago</text>
+
+  <rect x="387" y="202" width="1030" height="96" fill="#e7ecdf"/>
+  <rect x="387" y="202" width="3" height="96" fill="#3b5948"/>
+  <line x1="387" y1="298" x2="1417" y2="298" stroke="#e0e3d6"/>
+  <text x="399" y="228" class="mono-ink" font-size="12" font-weight="500" fill="#292d27">T972</text>
+  <rect x="399" y="238" width="22" height="22" rx="4" fill="#eceee2" stroke="#879277"/><path d="M404 249l3.5 3.5 7-7" fill="none" stroke="#595c53" stroke-width="1.6"/>
+  <text x="463" y="227" class="sans" font-size="12.5" font-weight="600">mobile auth token refresh</text>
+  <rect x="463" y="235" width="80" height="18" rx="4" fill="#f4f3ed" stroke="#87432c" stroke-width="0.9"/>
+  <text x="503.0" y="247" font-family="JetBrains Mono,monospace" font-size="9.5" fill="#87432c" text-anchor="middle">held by you</text>
+  <text x="553" y="247" class="mono" font-size="10">board-app · codex</text>
+  <text x="463" y="270" class="muted" font-size="11">stopped mid-turn to inspect token logs</text>
+  <text x="855" y="230" class="muted" font-size="11">held by you: stopped to inspect logs ·</text>
+  <text x="855" y="247" class="muted" font-size="11">write to go on</text>
+  <rect x="1131" y="216" width="88" height="25" rx="5" fill="#eceee2" stroke="#879277"/><text x="1175" y="232" class="sans" font-size="11" text-anchor="middle">continue here</text>
+  <text x="1405" y="230" class="mono" font-size="11" text-anchor="end">14 min ago</text>
+
+  <rect x="387" y="298" width="1030" height="96" fill="#fbfaf5"/>
+  
+  <line x1="387" y1="394" x2="1417" y2="394" stroke="#e0e3d6"/>
+  <text x="399" y="324" class="mono-ink" font-size="12" font-weight="500" fill="#292d27">T976</text>
+  <rect x="399" y="334" width="22" height="22" rx="4" fill="#eceee2" stroke="#879277"/><path d="M404 345l3.5 3.5 7-7" fill="none" stroke="#595c53" stroke-width="1.6"/>
+  <text x="463" y="323" class="sans" font-size="12.5" font-weight="600">relay reconnect backoff</text>
+  <rect x="463" y="331" width="80" height="18" rx="4" fill="#f4f3ed" stroke="#87432c" stroke-width="0.9"/>
+  <text x="503.0" y="343" font-family="JetBrains Mono,monospace" font-size="9.5" fill="#87432c" text-anchor="middle">held by you</text>
+  <text x="553" y="343" class="mono" font-size="10">board · claude</text>
+  <text x="463" y="366" class="muted" font-size="11">stopped by stop all agents</text>
+  <text x="855" y="326" class="muted" font-size="11">held by you: you stopped every agent</text>
+  <text x="855" y="343" class="muted" font-size="11"></text>
+  <rect x="1131" y="312" width="88" height="25" rx="5" fill="#eceee2" stroke="#879277"/><text x="1175" y="328" class="sans" font-size="11" text-anchor="middle">continue here</text>
+  <text x="1405" y="326" class="mono" font-size="11" text-anchor="end">38 min ago</text>
+
+  <rect x="387" y="394" width="1030" height="96" fill="#fbfaf5"/>
+  
+  <line x1="387" y1="490" x2="1417" y2="490" stroke="#e0e3d6"/>
+  <text x="399" y="420" class="mono-ink" font-size="12" font-weight="500" fill="#292d27">T979</text>
+  <rect x="399" y="430" width="22" height="22" rx="4" fill="#eceee2" stroke="#879277"/><path d="M404 441l3.5 3.5 7-7" fill="none" stroke="#595c53" stroke-width="1.6"/>
+  <text x="463" y="419" class="sans" font-size="12.5" font-weight="600">night benchmark sweep</text>
+  <rect x="463" y="427" width="134" height="18" rx="4" fill="#f4f3ed" stroke="#595c53" stroke-width="0.9"/>
+  <text x="530.0" y="439" font-family="JetBrains Mono,monospace" font-size="9.5" fill="#595c53" text-anchor="middle">held by orchestrator</text>
+  <text x="607" y="439" class="mono" font-size="10">board · agy</text>
+  <text x="463" y="462" class="muted" font-size="11">paused until staging judge lands</text>
+  <text x="855" y="422" class="muted" font-size="11">held by orchestrator: waiting for judge</text>
+  <text x="855" y="439" class="muted" font-size="11">· nothing needed</text>
+  <rect x="1131" y="408" width="88" height="25" rx="5" fill="#eceee2" stroke="#879277"/><text x="1175" y="424" class="sans" font-size="11" text-anchor="middle">continue here</text>
+  <text x="1405" y="422" class="mono" font-size="11" text-anchor="end">2 h ago</text>
+
+
+  <!-- Table footer -->
+  <text x="1417" y="584" class="mono" font-size="10" text-anchor="end">enter sends · shift+enter new line</text>
+
+  <!-- Contextual action mapping reference strip (outside product UI) -->
+  
+  <rect x="387" y="758" width="1030" height="82" rx="7" fill="#f4f3ed" stroke="#d9d9cd" stroke-dasharray="4 3"/>
+  <text x="403" y="780" class="mono-ink" font-size="11" font-weight="600">Option C · Active (needs/working/paused) | Deferred (waiting/done/all) divider + bulk action in action header</text>
+  <text x="403" y="810" class="mono" font-size="10">needs you →</text><rect x="479" y="795" width="78" height="22" rx="4" fill="#ad5c3a" stroke="#8f4527"/><text x="518.0" y="810" font-family="DM Sans,sans-serif" font-size="11" fill="#fbfaf5" text-anchor="middle">accept (2)</text><text x="575" y="810" class="mono" font-size="10">working →</text><rect x="639" y="795" width="78" height="22" rx="4" fill="#ad5c3a" stroke="#8f4527"/><text x="678.0" y="810" font-family="DM Sans,sans-serif" font-size="11" fill="#fbfaf5" text-anchor="middle">stop (2)</text><text x="735" y="810" class="mono" font-size="10">paused →</text><rect x="795" y="795" width="78" height="22" rx="4" fill="#ad5c3a" stroke="#8f4527"/><text x="834.0" y="810" font-family="DM Sans,sans-serif" font-size="11" fill="#fbfaf5" text-anchor="middle">resume (2)</text><text x="891" y="810" class="mono" font-size="10">waiting →</text><rect x="953" y="795" width="78" height="22" rx="4" fill="#ad5c3a" stroke="#8f4527"/><text x="992.0" y="810" font-family="DM Sans,sans-serif" font-size="11" fill="#fbfaf5" text-anchor="middle">start (3)</text><text x="1049" y="810" class="mono" font-size="10">done →</text><rect x="1097" y="795" width="78" height="22" rx="4" fill="#eceee2" stroke="#d9d9cd"/><text x="1136.0" y="810" font-family="DM Sans,sans-serif" font-size="11" fill="#595c53" text-anchor="middle">no button</text><text x="1193" y="810" class="mono" font-size="10">all →</text><rect x="1231" y="795" width="78" height="22" rx="4" fill="#eceee2" stroke="#d9d9cd"/><text x="1270.0" y="810" font-family="DM Sans,sans-serif" font-size="11" fill="#595c53" text-anchor="middle">no button</text>
+
+</svg>
