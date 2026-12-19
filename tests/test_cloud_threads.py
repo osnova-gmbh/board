@@ -737,5 +737,57 @@ class ContinuityWiring(unittest.TestCase):
             self.assertFalse(cloud_runner.ACCOUNT_OUT.search(other), other)
 
 
+class MergeRequestFromTheCondensedLog(unittest.TestCase):
+    """The session log gives a whole reply on one line, its line breaks turned into spaces (19 Dec: no request of any
+    cloud thread was carried out). The request at the end of such a reply still reaches the board's merge, through the
+    runner and the board's reading of the run, and the merge is logged as a decision."""
+    SHA = "3e4114d54472506ed48df819eb5caf7828633791"
+
+    def setUp(self):
+        store.state["threads"], store.state["messages"] = {}, []
+        store.procs.clear()
+
+    def test_a_request_inside_a_flattened_reply_is_carried_out_and_logged(self):
+        reply = ("Message nwzh3qzk: PR #12 is green on all its checks. - **Checks:** `tests` and `lint` are green. "
+                 f"MERGE REQUEST: osnova-gmbh/board#12 {self.SHA} DONE: Both tests are fixed. LEFT: Merging #12. "
+                 "NEEDS YOU: nothing GOAL REACHED: no")
+        log = ("HTTP 200\n{\"session_id\":\"session_1\",\"next_cursor\":null}\n\n"
+               "[2026-12-11T16:26:01.735508Z] user: carry on\n"
+               f"[2026-12-11T16:26:04.711433Z] assistant: {reply}\n"
+               f"[2026-12-11T16:26:04.770327Z] result: success is_error=false turns=3 duration=3s — {reply[:60]}… [+90 chars]\n")
+        cfg = {"claude": "claude", "name": "n", "repos": ["https://github.com/osnova-gmbh/board"], "model": "m",
+               "env_id": "e", "text": "carry on", "session": "session_1", "poll": 1}
+        out, _ = TheRunner.run_main(self, cfg, {"get_run_log": lambda i: log})
+        self.assertEqual(out[-1]["result"], reply)                  # what the board gets: one line, as the log gave it
+
+        thread(cloud=True, run="running", status="working")
+        msg = {"id": "mr1", "thread": "T5", "text": "carry on", "state": "running", "at": store.now()}
+        store.state["messages"].append(msg)
+        cm = runs.cloudmerge
+        landed, told = [], []
+
+        def land(repo, pr, sha, cwd, **kw):                         # GitHub's side only: the merge command's answer
+            landed.append((repo, pr, sha))
+            return {"ok": True, "queued": False, "queue": "direct", "commit": "c" * 40, "reason": ""}
+        with mock.patch.object(runs, "tail", return_value=iter(json.dumps(x) for x in out)), \
+                mock.patch.object(store, "save_and_push"), mock.patch.object(runs.summaries, "summarize_then_settle"), \
+                mock.patch.object(runs.decisions, "decide_next"), \
+                mock.patch.object(cm, "refusal", return_value=("", "direct")), \
+                mock.patch.object(cm.mergequeue, "land", land), \
+                mock.patch.object(threads, "enqueue", lambda tid, text, **kw: told.append((tid, text))):
+            runs.read_run("T5", msg, 0, TMP / "T5-merge-request.jsonl")
+            deadline = time.monotonic() + 5
+            while not told and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertEqual(msg["state"], "answered")
+        self.assertTrue(msg.get("mergeAsked"))
+        self.assertEqual(landed, [("osnova-gmbh/board", 12, self.SHA)])
+        logged = [d for d in store.recent_decisions("T5", 20) if d.get("decision") == "cloud-merge"]
+        self.assertEqual([(d["repo"], d["pr"], d["head"], d["commit"]) for d in logged],
+                         [("osnova-gmbh/board", 12, self.SHA, "c" * 40)])
+        self.assertEqual(len(told), 1)
+        self.assertIn("The board merged pull request #12", told[0][1])
+
+
 if __name__ == "__main__":
     unittest.main()
