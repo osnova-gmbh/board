@@ -867,6 +867,39 @@ class TrunkWebhooksTest(unittest.TestCase):
         lines = [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if x.strip()]
         self.assertEqual(sorted(d["pr"] for d in lines if d.get("decision") == "trunk-pr-not-queued"), [1000, 1005])
 
+    def test_rejected_deliveries_leave_decision_log_untouched(self) -> None:
+        raw = json.dumps({"type": "pull_request.queued", "repository": REPO, "pull_request": {"number": 1100, "head_sha": HEAD1}}).encode()
+        log = store.DECISIONS_LOG
+        before = log.read_bytes() if log.exists() else b""
+        bad = trunk_webhooks.sign_svix(raw, SECRET, svix_id="msg_rej_bad", svix_timestamp=int(time.time()))
+        bad["svix-signature"] = "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        for _ in range(25):
+            self.assertEqual(_http_post(self.port, "/webhooks/trunk", raw, {})[0], 401)
+            self.assertEqual(_http_post(self.port, "/webhooks/trunk", raw, bad)[0], 401)
+        self.assertEqual(log.read_bytes() if log.exists() else b"", before)
+        self.assertGreaterEqual(trunk_webhooks.REJECTED.get("invalid svix signature", 0), 25)
+
+    def test_testing_pr_link_without_usable_number_does_not_crash(self) -> None:
+        self._add_thread("T60", pr=1110)
+        now_int = int(time.time())
+        q = json.dumps({"type": "pull_request.queued", "data": {"repository": REPO, "pull_request": {"number": 1110, "head_sha": HEAD1}}}).encode()
+        self.assertEqual(_http_post(self.port, "/webhooks/trunk", q, trunk_webhooks.sign_svix(q, SECRET, svix_id="msg_t60_q", svix_timestamp=now_int - 30))[0], 200)
+        rem = json.dumps({"type": "pull_request.removed", "data": {
+            "repository": REPO, "pull_request": {"number": 1110, "head_sha": HEAD1}, "reason": "Trunk removed the PR",
+            "temp_pr": {"html_url": f"https://github.com/{REPO}/pull/0"}}}).encode()
+        code, resp = _http_post(self.port, "/webhooks/trunk", rem, trunk_webhooks.sign_svix(rem, SECRET, svix_id="msg_t60_rem", svix_timestamp=now_int - 20))
+        self.assertEqual(code, 200, resp)
+        self.assertTrue(resp["woke"])
+        self.assertIsNone(resp["temp_pr"])
+        self.assertEqual(resp["temp_pr_url"], "")
+        # A caller (e.g. the reconciler) handing over only a testing-PR link takes its number from the link.
+        self._add_thread("T61", pr=1111)
+        res = trunk_webhooks.process_event({"action": "removed", "event": "pull_request.removed", "repo": REPO, "pr": 1111,
+                                            "head_sha": HEAD2, "temp_pr_url": f"https://github.com/{REPO}/pull/589"},
+                                           source="reconciler")
+        self.assertTrue(res["ok"], res)
+        self.assertEqual((res["temp_pr"], res["temp_pr_url"]), (589, f"https://github.com/{REPO}/pull/589"))
+
 
 if __name__ == "__main__":
     unittest.main()
