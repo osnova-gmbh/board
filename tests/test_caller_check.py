@@ -120,6 +120,8 @@ class CallerIdentity(HTTPBoard):
 
 class IntakeStartup(HTTPBoard):
     def prepare_environment(self, env):
+        # Exercise correction merging with an explicit batching window. Default user intake starts immediately.
+        env['BOARD_INTAKE_SETTLE'] = '4'
         self.receipt = self.data / 'early-permissions.jsonl'
         control = self.data / 'provider.json'
         control.write_text(json.dumps({'dir': str(self.data / 'provider')}), encoding='utf-8')
