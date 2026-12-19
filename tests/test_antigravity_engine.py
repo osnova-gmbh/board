@@ -517,12 +517,15 @@ with open(sys.argv[1], encoding="utf-8") as cfg:
         answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
         self.assertEqual(answers, ["answer 1"])
         turn = next(e for e in evs if e.get("type") == "turn.completed")
-        self.assertEqual(turn["usage"], {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 12})
+        self.assertEqual(turn["usage"], {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 12,
+                                         "reasoning_output_tokens": 7})
+        self.assertEqual(turn["model"], "gemini-4-hydrogen-low")
         tc = usage.TokenCount()
         tc.see(turn)
         got = tc.fields()
         self.assertEqual((got["tokens"], got["cum"]), (112, False))
-        self.assertEqual(got["use"][""], {"in": 100, "cw": 0, "out": 12, "cr": 900, "usd": None})
+        self.assertEqual(got["use"]["gemini-4-hydrogen-low"], {"in": 100, "cw": 0, "out": 12, "cr": 900, "re": 7,
+                                                               "usd": round((100 * 1.25 + 12 * 10 + 900 * 0.31) / 1e6, 6)})
         self.assertEqual(evs[-1]["type"], "board.finished")
 
     def test_a_message_sent_while_it_works_is_its_next_turn(self):

@@ -472,9 +472,13 @@ Sections 1–6 were written against `2f4a97e`. Since then, SQLite Phase 3 federa
 
 **Impact.** Anyone holding a trusted `manager`/`master` federation key, or a prompt-injected agent that drives one (for example a VPS-hosted `ORCH`), can start arbitrary-prompt agent runs on the user's PC, including in the user's repositories, under the PC's policy hook but with no user present. This is exactly the cross-boundary blast radius §4.3 warns about. It is mitigated today only by federation being off by default and keys being explicitly trusted.
 
+**Rule (owner decision, 19 Dec 2026):** a federation message never starts a local agent run on the PC without an explicit click by the user on the PC. This holds for every message carrying `untrusted_remote: True` or `source: "federation"`, for every trusted board and role, and regardless of `allow_local_agents`. There is no Settings exception for trusted boards. Such a message holds the thread and raises a card, and only a click in the local browser starts the run.
+
+**Prerequisite for enabling federation with a `manager` key:** the rule above, and controls 1–4 and 6 below, must be implemented and covered by tests first. Until then, trust no `manager`/`master` federation key on a board that runs local agents.
+
 **Required controls (fold into Phase 1, before anyone enables federation with a `manager` key):**
 1. `allow_local_agents` must be checked in `runs.start_run` (the universal choke point in §3.2), so it also stops `sweep_queue` starts; federation must not be the exception.
-2. Independently of the toggle, a message carrying `untrusted_remote: True` (or `source: "federation"`) must not start a **local** run without a user go-ahead: hold the thread (`held`) and raise a card, matching the proposed `local_agent_mode: "confirm"` (Phase 4, now worth moving earlier).
+2. Independently of the toggle, a message carrying `untrusted_remote: True` (or `source: "federation"`) never starts a **local** run without an explicit click on the PC (the rule above): hold the thread (`held`) and raise a card, matching the proposed `local_agent_mode: "confirm"` (moved from Phase 4 into Phase 1 for federation).
 3. Refuse `thread.send` to `ORCH` from federation, mirroring the existing create/delete refusals; offer a dedicated, fenced `orch.note` op if remote boards need to inform `ORCH`.
 4. Make `thread.create` placement explicit: accept a `cloud: true` field (or map `where`), and refuse remote creation of local threads when `allow_local_agents` is false.
 5. `reconcile_live_mutation` assigns the SQLite thread body over the live thread wholesale (`threads_map[tid] = dict(mutation["thread"])`). If the debounced save of live state into `board.db` lags, live-only keys (`cloud`, holds, `stop`) could be overwritten for that window. Merge only the allowlisted fields instead. *(Not reproduced; flagged for a test.)*
@@ -483,10 +487,10 @@ Sections 1–6 were written against `2f4a97e`. Since then, SQLite Phase 3 federa
 ### 7.3 Effect on the Phased Plan
 
 - **Phase 0:** unchanged (G4 `board_own()` data-path gap is still open).
-- **Phase 1:** add G7 controls 1–4 and 6. `allow_local_agents` in `runs.start_run` now protects two remote ingress paths (cloud `ORCH` dispatch and federation), not one.
+- **Phase 1:** add the G7 rule and controls 1–4 and 6; this is the gate before any `manager` federation key is trusted. `allow_local_agents` in `runs.start_run` now protects two remote ingress paths (cloud `ORCH` dispatch and federation), not one.
 - **Phase 2:** build on `federation_http` (Ed25519, role table, field allowlists, local-agent refusal) and add the run lease, read projections, quotas and the `orch` scope, instead of a new `board/bridge.py` listener.
 - **Phase 3–4:** unchanged, except that the `local_agent_mode: "confirm"` hold becomes the default handling for `untrusted_remote` messages.
 
-### 7.4 Open Decision Added for the Owner
+### 7.4 Owner Decision Recorded
 
-4. **Federation and local runs:** Should an `untrusted_remote` message ever start a local run without a click? *(Recommendation: no. Hold the thread with a card by default; allow automatic starts only for specific trusted boards, set in Settings.)*
+4. **Federation and local runs (decided 19 Dec 2026):** An `untrusted_remote` message never starts a local agent run without an explicit click on the PC. No trusted-board exception. Implementing this is a prerequisite for enabling federation with a `manager` key (see the G7 rule in §7.2).
