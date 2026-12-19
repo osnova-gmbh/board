@@ -682,7 +682,7 @@ class H(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(ex)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
-        elif self.path == "/api/run-settings":
+        elif self.path in ("/api/run-settings", "/api/settings"):
             self._json(200, runsettings.describe())
         elif self.path == "/api/usage":
             self._json(200, usage.summary())
@@ -1538,7 +1538,10 @@ class H(BaseHTTPRequestHandler):
                 got = rounds.set_rounds(on=body.get("on"), every_min=every)
             store.save_and_push()
             return self._json(200, {"ok": True, **got})
-        if self.path == "/api/run-settings":
+        board_setting = self.path == "/api/settings" and "key" in body
+        if board_setting and any(field in body for field in ("thread", "mode", "allow", "revoke")):
+            return self._json(400, {"error": "change board settings and thread permissions separately"})
+        if self.path == "/api/run-settings" or board_setting:
             why = runsettings.save(body.get("key"), body.get("value"), body.get("reset") is True)
             return self._json(400 if why else 200, {"error": why} if why else runsettings.describe())
         if self.path == "/api/storage/cleanup":
