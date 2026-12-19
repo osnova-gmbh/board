@@ -1,0 +1,637 @@
+{
+ "steering_off": {
+  "s": 200,
+  "j": {
+   "ok": true,
+   "steering": false
+  }
+ },
+ "s1_idle_running": {
+  "png": "s1_idle_send_running.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   }
+  ],
+  "p_sub": "started."
+ },
+ "s2_busy": {
+  "png": "s2_busy_two_more.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "intake",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "queued",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   }
+  ],
+  "p_sub": "taken by parallel intake."
+ },
+ "s3_idle_after_s": 12.4,
+ "s3_drained": {
+  "png": "s3_after_queue_drained.png",
+  "orch_run": "idle",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   }
+  ],
+  "p_sub": "new: a message you send while an agent is working waits in a queue you can see; edit it, send it now or remove it."
+ },
+ "s4a_before": {
+  "png": "s4a_before_send_now.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   },
+   {
+    "id": "6b2fef642d",
+    "principal": "user",
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG4 long turn"
+   },
+   {
+    "id": "1976f34962",
+    "principal": "user",
+    "state": "intake",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG5 send-now target"
+   }
+  ],
+  "p_sub": "taken by parallel intake."
+ },
+ "s4_idle_after_s": 13.9,
+ "s4c_settled": {
+  "png": "s4c_settled.png",
+  "orch_run": "idle",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   },
+   {
+    "id": "6b2fef642d",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG4 long turn"
+   },
+   {
+    "id": "1976f34962",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG5 send-now target"
+   }
+  ],
+  "p_sub": "new: the screens show each question as one small card; the switch beside the panel's title shows the chat again."
+ },
+ "s5a_screen": {
+  "png": "s5a_screen_mode_midturn.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   },
+   {
+    "id": "6b2fef642d",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG4 long turn"
+   },
+   {
+    "id": "1976f34962",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG5 send-now target"
+   },
+   {
+    "id": "2a350b6512",
+    "principal": "user",
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG6 screen-mode turn"
+   },
+   {
+    "id": "d3a40546a2",
+    "principal": "user",
+    "state": "intake",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG7 queued for screen view"
+   }
+  ],
+  "p_sub": "taken by parallel intake."
+ },
+ "s5_screen_queue_controls": 0,
+ "s5_idle_after_s": 12.4,
+ "s5b_screen_after": {
+  "png": "s5b_screen_mode_after.png",
+  "orch_run": "idle",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   },
+   {
+    "id": "6b2fef642d",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG4 long turn"
+   },
+   {
+    "id": "1976f34962",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG5 send-now target"
+   },
+   {
+    "id": "2a350b6512",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG6 screen-mode turn"
+   },
+   {
+    "id": "d3a40546a2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG7 queued for screen view"
+   }
+  ],
+  "p_sub": ""
+ },
+ "s5c_chat": {
+  "png": "s5c_back_to_chat.png",
+  "orch_run": "idle",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   },
+   {
+    "id": "6b2fef642d",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG4 long turn"
+   },
+   {
+    "id": "1976f34962",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG5 send-now target"
+   },
+   {
+    "id": "2a350b6512",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG6 screen-mode turn"
+   },
+   {
+    "id": "d3a40546a2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG7 queued for screen view"
+   }
+  ],
+  "p_sub": ""
+ },
+ "desktop_pageerrors": [],
+ "s6a_mobile_chat": {
+  "png": "s6a_mobile_chat_queued.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   },
+   {
+    "id": "6b2fef642d",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG4 long turn"
+   },
+   {
+    "id": "1976f34962",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG5 send-now target"
+   },
+   {
+    "id": "2a350b6512",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG6 screen-mode turn"
+   },
+   {
+    "id": "d3a40546a2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG7 queued for screen view"
+   },
+   {
+    "id": "9e572435ef",
+    "principal": "user",
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG8 mobile turn"
+   },
+   {
+    "id": "6756da10be",
+    "principal": "user",
+    "state": "intake",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG9 mobile queued"
+   }
+  ],
+  "p_sub": "taken by parallel intake."
+ },
+ "s6_mobile_qb_sizes": [],
+ "s6b_mobile_screen": {
+  "png": "s6b_mobile_screen_queued.png",
+  "orch_run": "running",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   },
+   {
+    "id": "6b2fef642d",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG4 long turn"
+   },
+   {
+    "id": "1976f34962",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG5 send-now target"
+   },
+   {
+    "id": "2a350b6512",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG6 screen-mode turn"
+   },
+   {
+    "id": "d3a40546a2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG7 queued for screen view"
+   },
+   {
+    "id": "9e572435ef",
+    "principal": "user",
+    "state": "running",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG8 mobile turn"
+   },
+   {
+    "id": "6756da10be",
+    "principal": "user",
+    "state": "intake",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG9 mobile queued"
+   }
+  ],
+  "p_sub": "taken by parallel intake."
+ },
+ "s6_idle_after_s": 12.4,
+ "s6c_mobile_after": {
+  "png": "s6c_mobile_screen_after.png",
+  "orch_run": "idle",
+  "orch_status": "working",
+  "intake": false,
+  "messages": [
+   {
+    "id": "c2c81d53c1",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG1 first request"
+   },
+   {
+    "id": "2b2f8eed80",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG2 second while busy"
+   },
+   {
+    "id": "b0675063b2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG3 third while busy"
+   },
+   {
+    "id": "6b2fef642d",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG4 long turn"
+   },
+   {
+    "id": "1976f34962",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG5 send-now target"
+   },
+   {
+    "id": "2a350b6512",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG6 screen-mode turn"
+   },
+   {
+    "id": "d3a40546a2",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG7 queued for screen view"
+   },
+   {
+    "id": "9e572435ef",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "SLOW TAG8 mobile turn"
+   },
+   {
+    "id": "6756da10be",
+    "principal": "user",
+    "state": "answered",
+    "mergedInto": null,
+    "now": null,
+    "text": "TAG9 mobile queued"
+   }
+  ],
+  "p_sub": ""
+ },
+ "mobile_pageerrors": [],
+ "server_traceback": false
+}
