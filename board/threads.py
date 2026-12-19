@@ -76,6 +76,7 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
         if sid_field:
             t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
+    _drop_foreign_limit(tid, t, str(old_engine or ""))
     if was_cloud:
         from . import cloud
         if old_engine != engine:
@@ -86,6 +87,37 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
     store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source})
     return ""
+
+
+def _drop_foreign_limit(tid: str, t: Thread, old_engine: str) -> None:
+    """A usage-limit wait belongs to the account of the engine whose run hit it: after a move to another account it
+    would only keep the thread waiting (18 Dec: T1013 kept 'until 2026-12-22' after it moved to Claude, and the limit
+    kept its timed wake from firing). The wait goes; its message runs on the new engine, at once, or after that
+    engine's own reset when the board knows it is out (runs.start_run's guard). A rest of the board's own and the
+    decision engine's limit stay. Under the lock."""
+    from . import continuity, limits
+    lim = t.get("limit")
+    if not isinstance(lim, dict) or lim.get("rest") or lim.get("what") != "run":
+        return
+    owner = continuity.account(str(lim.get("engine") or old_engine or ""))
+    new = continuity.account(continuity.engine_of(t))
+    if not owner or owner == new:
+        return
+    t.pop("limit", None)
+    msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg") and m.get("thread") == tid), None)
+    if msg and msg.get("state") in ("failed", "queued"):
+        store.preserve_finished(msg, carry_authority=True)
+        for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+            msg.pop(key, None)
+        msg.update(state="queued", now=True)
+        back = continuity.back_at(new)
+        if back:                                 # the new engine is out too: its own reset, not the old one's
+            t["limit"] = {"until": limits._stamp(continuity._secs(back) + limits.MARGIN_SECS), "when": "",
+                          "msg": msg.get("id"), "what": "run", "at": store.now(), "engine": new, "prestart": True}
+    if isinstance(t.get("parked"), dict) and t["parked"].get("on") == "outside":
+        t.pop("parked", None)
+    store.log_decision({"thread": tid, "decision": "limit-dropped", "source": "rule", "engine": new, "was": owner,
+                        "until": lim.get("until"), "reason": f"the wait was for {owner}'s reset; the thread runs on {new} now"})
 
 
 ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "answer"}   # board-made work for a thread

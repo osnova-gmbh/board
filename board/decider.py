@@ -142,7 +142,7 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
     with store.lock:
         if continuity.enabled():
             continuity.mark_out({"engine": failed, "kind": "limit", "when": when,
-                                 "until": limits.until(when) if when else ""}, tid)
+                                 "until": limits.until(when, engine=failed) if when else ""}, tid)
         chain = continuity.decider_chain(failed)
     for name in chain:
         runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)

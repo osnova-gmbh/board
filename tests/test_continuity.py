@@ -1247,5 +1247,178 @@ class AgentsPrecedenceAndDeciderFallback(unittest.TestCase):
         self.assertIn("antigravity", decider.FALLBACKS)
 
 
+class ReHome(Base):
+    """18 Dec 2026, replayed: Antigravity out until 23 Dec, Codex until 22 Dec, Claude until 19 Dec 10:01:30Z. A Codex
+    thread that ran out while Claude was out too waited for Codex's own reset; when Claude came back nothing moved it.
+    (Relative times: the same days apart from now.)"""
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["order"]["work"] = ["codex", "claude", "antigravity"]
+        self.sent = []
+        self.addCleanup(setattr, events, "record_event", events.record_event)
+        events.record_event = lambda tid, kind, line, level=None, **kw: self.sent.append((tid, kind, line)) or True
+        self.slot = []
+        self.addCleanup(setattr, runs, "waits_for_slot", runs.waits_for_slot)
+        runs.waits_for_slot = lambda tid, msg: self.slot.append((tid, msg["id"], store.state["threads"][tid]["engine"])) or True
+        with store.lock:
+            continuity.mark_out({"engine": "antigravity", "kind": "limit", "until": stamp(4.5 * 86400), "when": ""})
+            continuity.mark_out({"engine": "claude", "kind": "limit", "until": stamp(2 * 3600), "when": "11am"})
+
+    def codex_ran_out(self, tid="T1013"):
+        t = self.thread(tid, engine="codex")
+        msg = self.message(tid, text="Land the PR.")
+        reset = time.strftime("%b %d, %Y %I:%M %p", time.localtime(time.time() + 3.5 * 86400))
+        self.run_ends(msg, f"You've hit your usage limit. Upgrade to Pro or try again at {reset}.", tid=tid)
+        return t, msg
+
+    def test_a_thread_that_waited_for_its_own_reset_moves_when_another_engine_is_back_sooner(self):
+        t, _ = self.codex_ran_out()
+        # what the board did on 18 Dec: every engine out, so the thread waits for Codex's reset, days away
+        self.assertEqual(t["engine"], "codex")
+        self.assertEqual(t["limit"]["engine"], "codex")
+        self.assertGreater(t["limit"]["until"], stamp(3 * 86400))
+        self.assertEqual(self.started, [])
+        claude_back = store.state["accounts"]["claude"]["until"]
+        self.assertEqual(continuity.rehome_due(), ["T1013"])
+        self.assertEqual(t["engine"], "claude")
+        # the wait is now Claude's reset plus the margin, no longer Codex's
+        self.assertEqual(t["limit"]["until"], limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS))
+        self.assertEqual(t["limit"]["engine"], "claude")
+        self.assertEqual(self.started, [])                    # Claude is not back yet: nothing starts
+        at = time.strftime("%H:%M", time.localtime(continuity._secs(claude_back)))
+        self.assertRegex(t["now"], rf"^next run on claude at {at} \(codex out until \d{{1,2}} \w{{3}}\)$")
+        self.assertEqual(continuity.row_note(t), t["now"])
+        self.assertIn("codex ended at its usage limit", t["handoverNote"])
+        self.assertIn("rehome", self.decisions("T1013"))
+        queued = next(m for m in store.state["messages"] if m["thread"] == "T1013" and m["state"] == "queued")
+        self.assertEqual((queued["text"], queued["failoverFrom"]), ("Land the PR.", "codex"))
+        self.assertTrue(any("moved to claude" in line for _, _, line in self.sent), self.sent)
+        # again: it is on claude now, nothing moves twice
+        self.assertEqual(continuity.rehome_due(), [])
+        # Claude is back: the limit wait is over and the same message starts there
+        self.assertEqual(limits.resume_due(now=limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS + 1)),
+                         ["T1013"])
+        self.assertEqual([(tid, m["id"]) for tid, m in self.started], [("T1013", queued["id"])])
+
+    def test_claude_back_moves_every_waiting_thread_and_the_orchestrator_hears_it_once(self):
+        moved = []
+        for tid in ("T1013", "T1075", "T1009"):
+            moved.append(self.codex_ran_out(tid)[0])
+        with store.lock:
+            store.state["accounts"]["claude"]["until"] = stamp(-30)   # 19 Dec 10:01:30Z has passed
+        self.assertEqual(sorted(continuity.rehome_due()), ["T1009", "T1013", "T1075"])
+        self.assertEqual([t["engine"] for t in moved], ["claude"] * 3)
+        self.assertTrue(all("limit" not in t for t in moved))
+        self.assertEqual(sorted(tid for tid, _ in self.started), ["T1009", "T1013", "T1075"])
+        back = [line for _, _, line in self.sent if "claude is back: 3 threads moved to it" in line]
+        self.assertEqual(len(back), 1, self.sent)
+        self.assertTrue(all(t["now"].startswith("next run on claude at ") for t in moved))
+
+    def test_what_stays_where_it_is(self):
+        held, _ = self.codex_ran_out("THELD")
+        held["held"] = True
+        adopted, _ = self.codex_ran_out("TPR")
+        adopted["adoptedPr"] = {"number": 7}
+        done, _ = self.codex_ran_out("TDONE")
+        done["status"] = "done"
+        with store.lock:
+            store.state["accounts"]["claude"]["until"] = stamp(-30)
+        self.assertEqual(continuity.rehome_due(), [])
+        self.assertEqual([held["engine"], adopted["engine"], done["engine"]], ["codex"] * 3)
+        # continuity off: nothing moves at all
+        self.cfg["enabled"] = False
+        self.codex_ran_out("TOFF")
+        self.assertEqual(continuity.rehome_due(), [])
+
+    def test_a_reset_within_the_wait_is_waited_for_not_rehomed(self):
+        self.cfg["wait_minutes"] = 45
+        t = self.thread("TSOON", engine="codex", run="idle")
+        msg = self.message("TSOON", state="failed", limit="in 10m")
+        with store.lock:
+            continuity.mark_out({"engine": "codex", "kind": "limit", "until": stamp(600), "when": "in 10m"})
+            store.state["accounts"]["claude"]["until"] = stamp(-30)
+            limits.hold("TSOON", t, msg, "run", "in 10m")
+        self.assertEqual(continuity.rehome_due(), [])
+        self.assertEqual(t["engine"], "codex")
+
+    def test_a_cloud_thread_never_moves_onto_pi(self):
+        self.cfg["order"]["work"] = ["claude", "pi"]
+        t = self.thread("T988", engine="claude", cloud=True, cloudProvider="claude", run="idle")
+        self.message("T988", state="queued")
+        self.assertEqual(continuity.rehome_due(), [])
+        self.assertEqual((t["engine"], t["cloudProvider"]), ("claude", "claude"))
+
+    def test_no_run_starts_on_an_engine_known_out(self):
+        # 18 Dec 12:48: T988/T953/T961 switched to Claude started Claude runs at once, which failed on the weekly limit
+        self.cfg["enabled"] = False
+        t = self.thread("T953", engine="claude", run="idle")
+        msg = self.message("T953", state="queued")
+        REAL_START("T953", msg)
+        self.assertEqual(self.slot, [])                         # it never got as far as a start
+        self.assertEqual(msg["state"], "queued")
+        claude_back = store.state["accounts"]["claude"]["until"]
+        self.assertEqual(t["limit"], {**t["limit"], "msg": msg["id"], "what": "run", "engine": "claude", "prestart": True,
+                                      "until": limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS)})
+        self.assertIn("start-held", self.decisions("T953"))
+        self.assertTrue(t["now"].startswith("waits for claude: out until "))
+        # the wait holds with the message queued (stranded() skips it), and runs it once Claude is back
+        with store.lock:
+            self.assertEqual(limits.due(), [])
+            self.assertEqual(runs.stranded(), [])
+        self.assertEqual(limits.resume_due(now=limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS + 1)),
+                         ["T953"])
+        self.assertEqual([(tid, m["id"]) for tid, m in self.started], [("T953", msg["id"])])
+
+    def test_the_start_guard_rehomes_when_another_engine_is_in(self):
+        t = self.thread("T961", engine="claude", run="idle")
+        msg = self.message("T961", state="queued")
+        REAL_START("T961", msg)
+        self.assertEqual(t["engine"], "codex")                  # (Codex is in: the next of the order after claude)
+        self.assertNotIn("limit", t)
+        self.assertEqual(self.slot, [("T961", msg["id"], "codex")])   # the start went on, on codex
+        self.assertTrue(t["now"].startswith("next run on codex at "))
+
+    def test_changing_the_engine_drops_the_old_engines_wait(self):
+        t, msg = self.codex_ran_out()
+        t["run"] = "idle"
+        with store.lock:
+            store.state["accounts"]["claude"]["until"] = stamp(-30)
+            self.assertEqual(threads.change_engine("T1013", "claude", ""), "")
+        self.assertNotIn("limit", t)                        # (T1013 kept 'until 2026-12-22' after its move to Claude)
+        self.assertEqual(msg["state"], "queued")
+        self.assertIn("limit-dropped", self.decisions("T1013"))
+
+    def test_changing_to_an_engine_that_is_out_waits_for_ITS_reset(self):
+        t, msg = self.codex_ran_out()
+        t["run"] = "idle"
+        t["limit"].pop("engine")                              # a wait from before the field: it is the old engine's
+        claude_back = store.state["accounts"]["claude"]["until"]
+        with store.lock:
+            self.assertEqual(threads.change_engine("T1013", "claude", ""), "")
+        self.assertEqual(t["limit"]["until"], limits._stamp(continuity._secs(claude_back) + limits.MARGIN_SECS))
+        self.assertEqual((t["limit"]["engine"], t["limit"]["msg"]), ("claude", msg["id"]))
+
+    def test_a_board_rest_survives_an_engine_change(self):
+        t = self.thread("TREST", engine="codex", run="idle")
+        msg = self.message("TREST", state="failed")
+        t["limit"] = {"until": stamp(600), "msg": msg["id"], "what": "retry", "rest": "retry", "at": store.now()}
+        with store.lock:
+            threads.change_engine("TREST", "claude", "")
+        self.assertEqual(t["limit"]["rest"], "retry")
+
+    def test_a_passed_time_of_day_uses_the_accounts_known_reset(self):
+        lt = time.localtime()
+        now = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 13, 48, 0, 0, 0, -1))
+        back = now + 20 * 3600 + 90 * 60                      # the next morning, as the account's notice said
+        with store.lock:
+            store.state["accounts"]["claude"]["until"] = limits._stamp(back)
+        when = "11am (Europe/Berlin)"
+        self.assertEqual(limits.until(when, now), limits._stamp(now + limits.RETRY_SECS))     # as before, with no engine
+        self.assertEqual(limits.until(when, now, engine="claude"), limits._stamp(back + limits.MARGIN_SECS))
+        self.assertEqual(limits.until(when, now, engine="cloud:claude"), limits._stamp(back + limits.MARGIN_SECS))
+        self.assertEqual(limits.until(when, now, engine="codex"), limits._stamp(now + limits.RETRY_SECS))  # codex is in
+
+
 if __name__ == "__main__":
     unittest.main()
