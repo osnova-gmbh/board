@@ -91,25 +91,6 @@ class Base(unittest.TestCase):
 
 
 
-class UserOnly(Base):
-
-
-    # one or more per line of authority.md "Always passed to the user"
-
-    # real hard-limit sentences the engine sent on the live board: negated lists, they must not be held back
-    # look-alikes that DO ask for a user-only action
-
-
-
-
-    def test_reviewer_cases_never_go_out_as_continue(self):
-        for m in ("Change the Ubuntu setup to start the worker at boot, then confirm it with systemctl status.",
-                  "Access production and read the failing invoice rows, then report what you find."):
-            self.setUp()
-            self.reply = f"DECISION: continue\nREASON: authority rule 1: local work inside the goal\nMESSAGE: {m}"
-            self.assertEqual(self.run_decide(self.answered()), "ask-user", m)
-            self.assertEqual(self.started, [], m)
-
 
 
 
@@ -191,16 +172,7 @@ class Routing(Base):
         self.assertNotIn("T1", decisions._engine_busy)
         self.assertIn("codex exploded", (config.LOGS / "engine-errors.log").read_text(encoding="utf-8"))
 
-    def test_genuine_ask_user_may_notify(self):
-        self.reply = ("DECISION: ask-user\nREASON: business choice: which customer format\nASK USER: CSV or JSON export?\n"
-                      "OPTION: CSV | Use CSV\nOPTION: JSON | Use JSON\nNOTIFY: T2 | T1 is waiting on the export format choice")
-        self.assertEqual(self.run_decide(self.answered()), "ask-user")
-        self.assertEqual([m["thread"] for m in self.started], ["T2"])
 
-    def test_reasonless_spawn_starts_no_probe(self):
-        self.reply = SPAWN_REPLY.replace("REASON: needs evidence: does the parser handle UTF-16 files?", "REASON:")
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertFalse([k for k, v in store.state["threads"].items() if v.get("kind") == "probe"])
 
     def test_garbage_reply(self):
         self.reply = "I think it is fine."           # no DECISION line: an engine failure, retried, never "asks you"
@@ -209,19 +181,7 @@ class Routing(Base):
         self.assertEqual(store.state["threads"]["T1"]["needs"], "")
 
 
-    def test_not_while_running(self):
-        store.procs["T1"] = object()
-        self.assertIsNone(self.run_decide(self.answered()))
-        self.assertEqual(self.engine_calls, [])
 
-    def test_user_message_wins(self):
-        def engine(prompt, cwd):
-            store.state["messages"].append({"id": "user", "thread": "T1", "text": "stop, do X", "at": store.now(), "state": "queued"})
-            return "DECISION: continue\nREASON: authority rule 1: local work inside the goal\nMESSAGE: Wire the parser into cli.py and run pytest tests/test_cli.py to check.", {}
-        decider.ENGINE = engine
-        self.assertEqual(self.run_decide(self.answered()), "superseded")
-        self.assertEqual(self.started, [])
-        self.assertEqual(self.decisions()[-1]["decision"], "superseded")
 
     def test_stalled_gets_an_approach_review_then_rests(self):
         self.answered(ago=300, by_orch=True)
@@ -261,19 +221,6 @@ class EngineRetry(Base):
             return replies[min(len(self.engine_calls), len(replies)) - 1]
         decider.ENGINE = engine
 
-    def test_two_empty_replies_then_a_valid_continue(self):
-        self.scripted([("", {"secs": 1}), ("", {"error": "TimeoutExpired"}), (self.GOOD, {"secs": 2})])
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertEqual(len(self.engine_calls), 3)
-        self.assertEqual(len(self.started), 1)
-        self.assertTrue(self.started[0]["text"].startswith("Decision: Wire the parser"))
-        ds = self.decisions()
-        self.assertEqual([d["decision"] for d in ds], ["engine-retry", "engine-retry", "continue"])
-        self.assertEqual([(d["attempt"], d["error"]) for d in ds[:2]], [(1, "empty reply"), (2, "TimeoutExpired")])
-        self.assertFalse([d for d in ds if d["decision"] == "ask-user"])
-        self.assertEqual(sum(self.sleeps), config.ENGINE_RETRY_WAITS[0] + config.ENGINE_RETRY_WAITS[1])   # the growing pauses
-        self.assertEqual(events.events_box()["pending"], [])
-        self.assertNotIn("deciding", store.state["threads"]["T1"])
 
     def test_always_failing_engine_comes_to_the_user_honestly(self):
         store.state["threads"]["T1"]["options"] = [{"label": "wire it", "text": "Wire it into the CLI", "rec": True}]
@@ -454,12 +401,6 @@ class Probes(Base):
             self.assertIsNone(f, bad)
             self.assertTrue(why)
 
-    def test_one_open_probe_per_parent(self):
-        self.probe("T1")
-        f, why = probes.spawn_check("T1", store.state["threads"]["T1"], self.spec())
-        self.assertIsNone(f)
-        self.assertIn("already has an open probe", why)
-        self.assertIsNotNone(probes.spawn_check("T2", store.state["threads"]["T2"], self.spec())[0])   # another parent may
 
     def test_two_at_once_on_board(self):
         self.probe("T2"); self.probe("T3")
@@ -487,38 +428,7 @@ class Probes(Base):
         self.assertIsNone(f)
         self.assertIn("only you may approve", why)
 
-    def test_spawn_end_to_end(self):
-        self.reply = SPAWN_REPLY
-        self.assertEqual(self.run_decide(self.answered()), "spawn")
-        made = [k for k, v in store.state["threads"].items() if v.get("kind") == "probe"]
-        self.assertEqual(len(made), 1)
-        p = store.state["threads"][made[0]]
-        self.assertEqual(p["spawned_by"], "T1")
-        self.assertEqual(p["engine"], "claude")
-        self.assertTrue(p["probeScratch"])
-        self.assertIn(probes.PROBES_DIR.resolve(), pathlib.Path(p["cwd"]).parents)
-        self.assertEqual(len(self.started), 1)
-        first = self.started[0]["text"]
-        self.assertTrue(first.startswith("Find out whether the parser reads UTF-16 files. Collect evidence: a tiny UTF-16 sample"))
-        self.assertIn("End with RESULT / EVIDENCE / CONFIDENCE lines", first)
-        parent = store.state["threads"]["T1"]
-        self.assertEqual(parent["waitingProbe"], made[0])
-        self.assertEqual(parent["needs"], f"waiting for probe {made[0]}")
-        self.assertEqual(parent["lastDecision"]["words"], "probe")
-        self.assertEqual(self.decisions()[-1]["probe"], made[0])
-        # the same parent can't get a second one while the first is open
-        self.answered(answer=ANSWER.replace("fixed the parser bug", "other"))
-        parent.pop("waitingProbe")
-        self.assertEqual(self.run_decide(store.state["messages"][-1]), "continue")
-        self.assertEqual(len([k for k, v in store.state["threads"].items() if v.get("kind") == "probe"]), 1)
 
-    def test_refused_spawn_sends_the_agent_to_check_itself(self):
-        self.reply = SPAWN_REPLY.replace("| scratch |", r"| C:\Windows |")
-        self.assertEqual(self.run_decide(self.answered()), "continue")
-        self.assertFalse([k for k, v in store.state["threads"].items() if v.get("kind") == "probe"])
-        self.assertIn("no probe", self.decisions()[-1]["reason"])
-        self.assertIn("whether the parser reads UTF-16 files", self.started[0]["text"])
-        self.assertIn("read-only checks", self.started[0]["text"])
 
     def test_probe_run_args(self):
         """The cap is held by the CLI (--max-budget-usd); in the parent's folder a probe can't edit files."""

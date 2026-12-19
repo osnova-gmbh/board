@@ -1,0 +1,34 @@
+{
+  "base": "0c46ecc03377f50aabeced36222bc0b5f1a44860",
+  "development_test_sha256": "986b952c2ef819383b70c1e2cac829b733c6c702122b35b7fbf0440fade22fbe",
+  "receipts": [
+    {
+      "name": "main-events",
+      "test": "test_transport_newest_workflow",
+      "baseline_exit": 0,
+      "mutant_exit": 1,
+      "production_restored": true
+    },
+    {
+      "name": "repository-rotation",
+      "test": "test_transport_real_repository_rotation",
+      "baseline_exit": 0,
+      "mutant_exit": 1,
+      "production_restored": true
+    },
+    {
+      "name": "red-maturity",
+      "test": "test_a_fresh_actual_red_pr",
+      "baseline_exit": 0,
+      "mutant_exit": 1,
+      "production_restored": true
+    },
+    {
+      "name": "empty-failure-cache",
+      "test": "test_transport_empty_failure",
+      "baseline_exit": 0,
+      "mutant_exit": 1,
+      "production_restored": true
+    }
+  ]
+}

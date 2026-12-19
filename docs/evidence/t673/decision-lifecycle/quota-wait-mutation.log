@@ -1,0 +1,22 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ DecisionLimit.test_limit_on_the_reason_correction_persists_a_wait_without_worker_or_question _
+
+self = <test_reason_limit_http.DecisionLimit testMethod=test_limit_on_the_reason_correction_persists_a_wait_without_worker_or_question>
+
+    def test_limit_on_the_reason_correction_persists_a_wait_without_worker_or_question(self):
+        first = 'DECISION: continue\nMESSAGE: Wire the parser into cli.py and run the CLI tests.'
+        limit = {'result': "You've hit your 5-hour limit · resets 4:30am (Europe/Berlin)",
+                 'is_error': True, 'total_cost_usd': 0.001}
+        thread, _ = self.decide([first, limit], 'limit-wait')
+        self.assertEqual(len(self.records(self.prompts)), 2)
+        self.assertEqual(thread['needs'], '')
+>       self.assertEqual({o['label'] for o in thread['options']}, {'continue', 'retry'})
+E       AssertionError: Items in the second set but not the first:
+E       'continue'
+E       'retry'
+
+tests/test_reason_limit_http.py:23: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_reason_limit_http.py::DecisionLimit::test_limit_on_the_reason_correction_persists_a_wait_without_worker_or_question
+1 failed in 3.55s

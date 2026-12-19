@@ -1,0 +1,9 @@
+{
+  "source_revision": "b2205f80",
+  "baseline_modes": "initial harness failed due Chromium Unix socket path length; rerun used a short owned /tmp directory",
+  "restart_survival": "initial restart timeout mutation survived because FullBoard served Git-committed assets",
+  "correction": "FullBoard sets BOARD_PAGE_FROM_DISK=1; the actual working-tree timeout mutant then failed",
+  "restored_before_commit": true,
+  "private_worktree_removed": true,
+  "complete_audit_plan": false
+}

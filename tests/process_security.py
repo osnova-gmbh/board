@@ -111,3 +111,45 @@ def suspended_process(pid):
                 raise OSError('NtResumeProcess failed', status)
     finally:
         kernel.CloseHandle(handle)
+
+
+def reap_fixture_children():
+    """Kill and reap actual children of this disposable Linux subreaper only."""
+    if not sys.platform.startswith('linux'):
+        return
+    import signal
+    import time
+    from pathlib import Path
+
+    def children():
+        result = []
+        for entry in Path('/proc').iterdir():
+            if not entry.name.isdigit():
+                continue
+            try:
+                fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
+                if int(fields[1]) == os.getpid():
+                    result.append(int(entry.name))
+            except (OSError, ValueError, IndexError):
+                pass
+        return result
+
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        owned = children()
+        if not owned:
+            return
+        for pid in owned:
+            try:
+                if os.getpgid(pid) == pid:
+                    os.killpg(pid, signal.SIGKILL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+        time.sleep(.02)
+    assert not children(), 'fixture children survived native cleanup'

@@ -503,7 +503,6 @@ def test_real_board_repo_before_after_selection_and_recall() -> None:
     res_send = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=["board/web.py"], diff=real_send_diff)
     assert res_send.routes == ["/api/send"]
     assert "tests/test_hold.py" in res_send.test_files
-    assert "tests/test_send_never_hangs.py" in res_send.test_files
     assert res_send.ui_changed is True
     assert len(res_send.browser_tests) == len(pre_pr_check.all_browser_test_files(ROOT))
 

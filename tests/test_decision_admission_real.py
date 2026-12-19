@@ -22,9 +22,13 @@ class DecisionAdmission(HTTPBoard):
         control.write_text(json.dumps({'dir': str(self.calls.parent)}), encoding='utf-8')
         (self.data / 'settings.json').write_text(json.dumps({'agents': 'claude', 'continuity': {}}), encoding='utf-8')
         script = self.data / 'provider.py'
-        script.write_text(f'''import json,pathlib,runpy,sys
+        script.write_text(f'''import importlib.util,json,pathlib,sys,time
 if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format')+1]=='json':
     text=sys.stdin.read()
+    if all(field in text for field in ('"title"','"subtitle"','"summary"','"buttons"')):
+        summary=json.dumps({{'title':'Checked result','subtitle':'Ready','summary':'Task: check the result.\\nDone.','open':'','buttons':[]}})
+        print(json.dumps({{'result':summary,'is_error':False,'total_cost_usd':0.001}}),flush=True)
+        sys.exit(0)
     with open({str(self.prompts)!r},'a',encoding='utf-8') as f:f.write(json.dumps({{'text':text,'argv':sys.argv[1:]}})+'\\n')
     replies=pathlib.Path({str(self.reply_file)!r})
     queue=json.loads(replies.read_text(encoding='utf-8'))
@@ -33,7 +37,14 @@ if '--output-format' in sys.argv and sys.argv[sys.argv.index('--output-format')+
     replies.write_text(json.dumps(queue),encoding='utf-8')
     print(json.dumps({{'result':reply,'is_error':False,'total_cost_usd':0.001}}),flush=True)
 else:
-    runpy.run_path({str(FAKE)!r},run_name='__main__')
+    spec=importlib.util.spec_from_file_location('external_provider',{str(FAKE)!r})
+    provider=importlib.util.module_from_spec(spec);spec.loader.exec_module(provider)
+    def work(text,cwd,say):
+        say('external provider is processing the turn')
+        time.sleep(120)
+        return 'Done.'
+    provider.work=work
+    provider.main()
 ''', encoding='utf-8')
         env.update(BOARD_CLAUDE=make_python_cli(self.data / 'bin', script, name='claude'),
                    FAKE_CLAUDE_CTL=str(control), BOARD_SELF_UPDATE='0', BOARD_CLEANUP='0')

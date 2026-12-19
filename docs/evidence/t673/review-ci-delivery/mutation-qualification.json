@@ -1,0 +1,13 @@
+{
+  "revision": "ec362f5f2d80786f44452cd4f73788b707746aee",
+  "baseline": "8 passed in 106.88 seconds",
+  "production_mutants": [
+    "review inline rules",
+    "retry waits removed",
+    "session authorization bypassed",
+    "body read before authorization"
+  ],
+  "fixture_mutant": "owner-death containment disabled",
+  "restored": true,
+  "private_worktree_removed": true
+}

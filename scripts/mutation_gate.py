@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 JS = "static/board.js"
 ROW = "index_ui.py::WorkingTab::test_done_row_ignores_stale_fields"
 PAGE = "page_payload.py::PageState::test_done_threads_lazy_load_messages_and_strip_internal_fields"
-STDIN = "security.py::PromptsOnStdin::test_engine_and_summary_prompts_go_on_stdin"
+STDIN = "provider_stdin_security.py::ProviderStdin::test_private_decider_and_summary_text_reaches_only_stdin"
 
 
 class Mutation(NamedTuple):
@@ -35,8 +35,6 @@ MUTATIONS = [
     Mutation("M04 review title", JS, 'if(p&&p.title)', 'if(false)', "index_ui.py::WorkingTab::test_review_title_includes_parent"),
     Mutation("M05 closed panel", JS, 't.complete && !isOrch(t) && t.status!=="done"', 't.complete && !isOrch(t)',
              "board_menu.py::NotDoneYet::test_page_offers_no_accept_on_a_closed_thread"),
-    Mutation("M06 stuck send", JS, 'finally{ sending=false;', 'finally{ sending=true;',
-             "send_never_hangs.py::PageNeverStuck::test_send_button_and_box_never_depend_on_a_running_thread"),
     Mutation("M09 leaked fields", "board/payload.py", " if k not in THREAD_INTERNAL", "", PAGE),
     Mutation("M10 stale timestamp", "board/payload.py", 'nt["updated"] = done_last[tid]', 'pass', PAGE),
     Mutation("M11 eager history", "board/payload.py", 'if t.get("status") == "done" and tid != "ORCH":', "if False:", PAGE),

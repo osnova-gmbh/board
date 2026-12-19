@@ -1,0 +1,113 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________ test_live_concurrency_parallel_intake_and_steering_ui _____________
+
+tmp_path = PosixPath('/tmp/pytest-of-agent/pytest-53/test_live_concurrency_parallel0')
+
+    def test_live_concurrency_parallel_intake_and_steering_ui(tmp_path: Path) -> None:
+        # 1) Codex ORCH auto-steer + concurrent Antigravity & Pi work threads
+        with live_board(tmp_path / "codex-multi", {"agents": "codex", "orch_intake": True}) as (url, _data, _log):
+            with sync_playwright() as p:
+                browser = p.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+                ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+                page = ctx.new_page()
+                console_errors: list[str] = []
+                page.on("pageerror", lambda e: console_errors.append(str(e)))
+                page.goto(url, wait_until="domcontentloaded")
+                expect(page.locator("#rows [data-t='ORCH']")).to_be_visible()
+    
+                # Switch panel to Chat mode so we inspect live streaming, steering, and queue controls.
+                page.locator("#rows [data-t='ORCH'] .row-name").click()
+                if page.locator("#panel-view").get_attribute("aria-pressed") == "true":
+                    page.locator("#panel-view").click()
+                expect(page.locator("#conv")).to_be_visible()
+    
+                # Start main Codex ORCH turn and send two concurrent follow-ups while it works.
+                page.locator("#msg").fill("Start main Codex orchestration watch")
+                page.locator("#orb").click()
+                expect(page.locator("#conv")).to_contain_text("running since", timeout=25000)
+    
+                page.locator("#msg").fill("Concurrent steer one on Codex")
+                page.locator("#orb").click()
+                expect(page.locator("#p-sub")).to_contain_text("sent into the running turn.", timeout=5000)
+    
+                page.locator("#msg").fill("Concurrent steer two on Codex")
+                page.locator("#orb").click()
+                expect(page.locator("#conv")).to_contain_text("Codex steered live reply", timeout=10000)
+                _snap(page, "01_desktop_codex_orch_concurrent_steer.png")
+    
+                # Switch to "all" tab so newly created working threads appear immediately in #rows.
+                page.locator("[data-f='all']").click()
+    
+                # Launch two concurrent work threads (Antigravity + Pi) via API and steer both via UI.
+                work_dir = tmp_path / "work"
+                work_dir.mkdir(parents=True, exist_ok=True)
+                for eng, msg_txt in (("antigravity", "Run Agy concurrent task"), ("pi", "Run Pi concurrent task")):
+                    resp = page.request.post(
+                        f"{url}/api/threads/new",
+                        headers={"Origin": url},
+                        data={"title": f"{eng} work", "cwd": str(work_dir), "first_message": msg_txt, "engine": eng, "cloud": False},
+                    )
+                    assert resp.ok, resp.text()
+                    tid = resp.json()["thread"]
+                    page.locator(f"#rows [data-t='{tid}'] .row-name").click()
+                    page.locator("#msg").fill(f"Follow-up for {eng}")
+                    page.locator("#orb").click()
+                    # Click Send Now (➤) to steer live into the running Agy/Pi thread.
+                    qnow = page.locator("#conv [data-qnow]").first
+                    expect(qnow).to_be_visible(timeout=5000)
+                    qnow.click()
+    
+                page.locator("[data-f='working']").click()
+                expect(page.locator("#n-working")).not_to_have_text("0", timeout=5000)
+                _snap(page, "02_desktop_working_multithread_agy_pi.png")
+    
+                # Mobile viewport check on working concurrency & chat layout
+                page.set_viewport_size({"width": 390, "height": 844})
+                expect(page.locator("#rows")).to_be_visible()
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                _snap(page, "03_mobile_working_steering.png")
+                page.set_viewport_size({"width": 1440, "height": 900})
+    
+                # Wait for Agy and Pi threads to finish and verify closing report + steered reply both survived.
+                page.locator("[data-f='all']").click()
+                page.locator("#rows [data-t='T01'] .row-name").click()
+>               expect(page.locator("#conv")).to_contain_text("Antigravity handled steered follow-up.", timeout=15000)
+E               AssertionError: Locator expected to contain text 'Antigravity handled steered follow-up.'
+E               Actual value: 🚀 welcome to T01antigravity workhi, i'm T01's agent 🤖 – i work on: Run Agy concurrent taskwhere it stands: agy built feature👉 >> write a message, type / for a skill, or pick an action belowunknown sender · 06:02 PMcopyRun Agy concurrent taskanswered 06:02 PMagent (antigravity) · summarizing…Agy work finished.you · 06:02 PMcopyFollow-up for antigravityanswered 06:02 PMagent (antigravity)copyAgy work finished. 
+E               Call log:
+E                 - Expect "to_contain_text" locator("#conv") with timeout 15000ms
+E                 - waiting for locator("#conv")
+E                   5 × locator resolved to <div id="conv" role="log" tabindex="0" class="conversation">…</div>
+E                     - unexpected value "earlier messages load as you scroll upunknown sender · 06:02 PMcopyRun Agy concurrent taskanswered 06:02 PMagent (antigravity) · summarizing…Agy work finished.answered ✓you · 06:02 PMcopyFollow-up for antigravityrunning since 06:02 PM"
+E                   - locator resolved to <div id="conv" role="log" tabindex="0" class="conversation">…</div>
+E                   - unexpected value "🚀 welcome to T01antigravity workhi, i'm T01's agent 🤖 – i work on: Run Agy concurrent taskwhere it stands: agy built feature👉 >> write a message, type / for a skill, or pick an action belowunknown sender · 06:02 PMcopyRun Agy concurrent taskanswered 06:02 PMagent (antigravity) · summarizing…Agy work finished.answered ✓you · 06:02 PMcopyFollow-up for antigravityrunning since 06:02 PM"
+E                   4 × locator resolved to <div id="conv" role="log" tabindex="0" class="conversation">…</div>
+E                     - unexpected value "🚀 welcome to T01antigravity workhi, i'm T01's agent 🤖 – i work on: Run Agy concurrent taskwhere it stands: agy built feature👉 >> write a message, type / for a skill, or pick an action belowunknown sender · 06:02 PMcopyRun Agy concurrent taskanswered 06:02 PMagent (antigravity) · summarizing…Agy work finished.answered ✓you · 06:02 PMcopyFollow-up for antigravityrunning since 06:02 PMagent (antigravity) · workingnow: echo agy"
+E                   5 × locator resolved to <div id="conv" role="log" tabindex="0" class="conversation">…</div>
+E                     - unexpected value "🚀 welcome to T01antigravity workhi, i'm T01's agent 🤖 – i work on: Run Agy concurrent taskwhere it stands: agy built feature👉 >> write a message, type / for a skill, or pick an action belowunknown sender · 06:02 PMcopyRun Agy concurrent taskanswered 06:02 PMagent (antigravity)copyAgy work finished.answered ✓you · 06:02 PMcopyFollow-up for antigravityrunning since 06:02 PMagent (antigravity) · workingAgy work finished.now: echo agy"
+E                   5 × locator resolved to <div id="conv" role="log" tabindex="0" class="conversation">…</div>
+E                     - unexpected value "🚀 welcome to T01antigravity workhi, i'm T01's agent 🤖 – i work on: Run Agy concurrent taskwhere it stands: agy built feature👉 >> write a message, type / for a skill, or pick an action belowunknown sender · 06:02 PMcopyRun Agy concurrent taskanswered 06:02 PMagent (antigravity) · summarizing…Agy work finished.you · 06:02 PMcopyFollow-up for antigravityanswered 06:02 PMagent (antigravity) · summarizing…Agy work finished."
+E                   13 × locator resolved to <div id="conv" role="log" tabindex="0" class="conversation">…</div>
+E                      - unexpected value "🚀 welcome to T01antigravity workhi, i'm T01's agent 🤖 – i work on: Run Agy concurrent taskwhere it stands: agy built feature👉 >> write a message, type / for a skill, or pick an action belowunknown sender · 06:02 PMcopyRun Agy concurrent taskanswered 06:02 PMagent (antigravity) · summarizing…Agy work finished.you · 06:02 PMcopyFollow-up for antigravityanswered 06:02 PMagent (antigravity)copyAgy work finished."
+E               
+E               Aria snapshot:
+E               - log:
+E                 - text: 🚀 welcome to T01 antigravity work
+E                 - paragraph: "hi, i'm T01's agent 🤖 – i work on: Run Agy concurrent task"
+E                 - paragraph: "where it stands: agy built feature"
+E                 - text: 👉 >> write a message, type / for a skill, or pick an action below unknown sender · 06:02 PM
+E                 - button "copy message": copy
+E                 - text: Run Agy concurrent task answered 06:02 PM agent (antigravity) · summarizing… Agy work finished. you · 06:02 PM
+E                 - button "copy message": copy
+E                 - text: Follow-up for antigravity answered 06:02 PM agent (antigravity)
+E                 - button "copy answer": copy
+E                 - text: Agy work finished.
+
+tests/browser/test_concurrency_steering_ui.py:351: AssertionError
+----------------------------- Captured stdout call -----------------------------
+made the orchestrator's row
+the board: http://127.0.0.1:37545
+=========================== short test summary info ============================
+FAILED tests/browser/test_concurrency_steering_ui.py::test_live_concurrency_parallel_intake_and_steering_ui
+1 failed in 32.69s

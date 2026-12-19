@@ -319,22 +319,6 @@ class NewThreadDefaults(Base):
 
 
 class RecentFolders(Base):
-    def test_most_recent_first_once_each_only_existing(self):
-        a, b, gone = TMP / "ra", TMP / "rb", TMP / "gone"
-        a.mkdir(exist_ok=True); b.mkdir(exist_ok=True)
-        store.state["threads"].update({
-            "ORCH": {"id": "ORCH", "cwd": str(HERE), "updated": "2026-12-09T00:00:00Z"},
-            "T01": {"id": "T01", "cwd": str(a), "updated": "2026-12-01T00:00:00Z"},
-            "T02": {"id": "T02", "cwd": str(b), "updated": "2026-12-05T00:00:00Z"},
-            "T03": {"id": "T03", "cwd": str(a).upper() if os.name == "nt" else str(a), "updated": "2026-12-04T00:00:00Z"},
-            "T04": {"id": "T04", "cwd": str(gone), "updated": "2026-12-08T00:00:00Z"},
-            "T05": {"id": "T05", "cwd": r"\\server\share", "updated": "2026-12-07T00:00:00Z"},
-            "T06": {"id": "T06", "updated": "2026-12-06T00:00:00Z"}})
-        got = threads.recent_folders()
-        self.assertEqual([threads._folder_key(x) for x in got], [threads._folder_key(str(b)), threads._folder_key(str(a))])
-        r = FakeRequest("/api/folders", {})
-        r.do_GET()
-        self.assertEqual(r.out, (200, {"folders": got, "default": got[0]}))
 
     def test_no_threads_yet_is_the_setting_or_the_folder_above_the_board(self):
         self.assertEqual(threads.recent_folders(), [])

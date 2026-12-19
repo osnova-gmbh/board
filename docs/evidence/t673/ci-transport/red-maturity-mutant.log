@@ -1,0 +1,9 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ CIWatch.test_a_fresh_actual_red_pr_waits_in_persistence_without_launching_orch _
+tests/test_ci_watch_real.py:257: in test_a_fresh_actual_red_pr_waits_in_persistence_without_launching_orch
+    self.assertIsNotNone(self.watch.run_watch(now_s=now + 11 * 60, force=True))
+E   AssertionError: unexpectedly None
+=========================== short test summary info ============================
+FAILED tests/test_ci_watch_real.py::CIWatch::test_a_fresh_actual_red_pr_waits_in_persistence_without_launching_orch
+1 failed, 20 deselected in 1.18s

@@ -129,64 +129,6 @@ class OpenReviewItems(Base):
         self.assertEqual(reviewgate.tier("codex", "deep", {"model": "gpt-big", "engine": "codex"})["model"], "gpt-big")
 
 
-class Rounds(Base):
-    def test_an_ok_verdict_counts_until_much_new_work(self):
-        t = store.state["threads"]["T1"]
-        self.answered()
-        self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": "", "sig": "s1"}
-        self.assertEqual(reviewgate.gate("T1", t)["review"], "quality")
-        self.assertTrue(reviewgate.record("T1", t, "quality", "ok", "nothing", reviewgate.snapshot("T1", t)))
-        self.assertNotIn("review", reviewgate.gate("T1", t))
-        self.answered()                                   # a little more work: the pass stands
-        self.diff = {"files": 6, "lines": 400, "paths": ["a.py"], "added": "", "sig": "s2"}
-        self.assertNotIn("review", reviewgate.gate("T1", t))
-        self.diff = {"files": 6, "lines": 500, "paths": ["a.py"], "added": "", "sig": "s3"}    # 200 more lines: new work
-        g = reviewgate.gate("T1", t)
-        self.assertEqual((g["review"], g["mode"]), ("quality", "full"))
-
-    def test_a_run_that_changed_nothing_needs_no_new_review(self):
-        t = store.state["threads"]["T1"]
-        self.answered()
-        self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": "", "sig": "abc"}
-        reviewgate.record("T1", t, "quality", "ok", "nothing", {"work": "m1", "sig": "abc"})
-        self.answered()                                   # it only re-reported: the same changes
-        self.assertNotIn("review", reviewgate.gate("T1", t))
-        self.diff = {**self.diff, "sig": "changed"}
-        self.assertEqual(reviewgate.gate("T1", t)["review"], "quality")
-
-    def test_must_fix_or_stop_does_not_pass(self):
-        t = store.state["threads"]["T1"]
-        self.answered()
-        self.assertFalse(reviewgate.record("T1", t, "quality", "concerns", "the CLI flag is not wired", reviewgate.snapshot("T1", t)))
-        self.assertFalse(reviewgate.record("T1", t, "quality", "stop", "nothing", reviewgate.snapshot("T1", t)))
-        self.assertTrue(reviewgate.record("T1", t, "quality", "concerns", "nothing", reviewgate.snapshot("T1", t)))
-
-    def test_quality_first_then_security(self):
-        t = store.state["threads"]["T1"]
-        self.answered()
-        self.diff = {"files": 6, "lines": 300, "paths": ["auth.py"], "added": ""}
-        self.assertEqual(reviewgate.gate("T1", t)["review"], "quality")
-        reviewgate.record("T1", t, "quality", "ok", "nothing", reviewgate.snapshot("T1", t))
-        g = reviewgate.gate("T1", t)
-        self.assertEqual((g["review"], g["level"]), ("security", "deep"))
-        reviewgate.record("T1", t, "security", "ok", "nothing", reviewgate.snapshot("T1", t))
-        self.assertEqual(set(reviewgate.gate("T1", t)), {"assessment"})
-
-    def test_reviews_are_capped_per_thread_on_starts(self):
-        t = store.state["threads"]["T1"]
-        self.answered()
-        self.diff = {"files": 6, "lines": 300, "paths": ["auth.py"], "added": "", "sig": "s1"}
-        reviewgate.started(t, "quality")
-        reviewgate.record("T1", t, "quality", "ok", "nothing", reviewgate.snapshot("T1", t))
-        reviewgate.started(t, "security")
-        reviewgate.record("T1", t, "security", "concerns", "the session key leaks", reviewgate.snapshot("T1", t))
-        reviewgate.started(t, "security")
-        self.assertEqual(reviewgate.starts(t), 3, "a pass does not reset the count")
-        self.diff = {**self.diff, "sig": "s2"}
-        g = reviewgate.gate("T1", t)
-        self.assertIn("stop", g)
-        self.assertIn("3 independent reviews already ran", g["stop"])
-        self.assertEqual(reviewgate.starts({"gateRounds": {"quality": 2, "security": 1}}), 3)    # an older state
 
 
 class Tiers(Base):
@@ -205,23 +147,7 @@ class Tiers(Base):
 
 
 class ThroughTheEngine(Base):
-    def test_small_and_green_completes(self):
-        self.diff = {"files": 1, "lines": 10, "paths": ["parse.py"], "added": ""}
-        self.assertEqual(self.decide(self.answered()), "complete")
-        self.assertTrue(store.state["threads"]["T1"]["complete"])
-        self.assertEqual(self.last_decision()["gate"]["reviews"], [])
 
-    def test_medium_runs_a_deep_quality_review_first(self):
-        self.diff = {"files": 6, "lines": 300, "paths": ["parse.py"], "added": ""}
-        self.assertEqual(self.decide(self.answered()), "review")
-        t = store.state["threads"]["T1"]
-        self.assertFalse(t.get("complete"))
-        m = self.started[-1]
-        self.assertEqual((m["review"], m["reviewLevel"]), ("quality", "deep"))
-        d = self.last_decision()
-        self.assertEqual((d["decision"], d["proposed"], d["gate"]["level"], d["gate"]["mode"]), ("review", "complete", "deep", "full"))
-        self.assertEqual((d["gate"]["code_files"], d["gate"]["code_lines"]), (1, 300))
-        self.assertIn("runs a quality review", d["reason"])
 
     def test_after_an_ok_verdict_the_next_complete_goes_through(self):
         self.diff = {"files": 6, "lines": 300, "paths": ["parse.py"], "added": ""}
@@ -290,12 +216,6 @@ class ReviewThreads(Base):
         made = self.spawn("light", "pi")                  # an older queued "light" runs as deep
         self.assertEqual((made["engine"], made["effort"]), ("pi", "high"))
 
-    def test_a_review_the_user_asked_for_runs_on_the_review_model_and_counts_no_start(self):
-        """12 Dec: six reviews started outside the gate ran on the CLI's default model."""
-        store.state["threads"]["T1"]["effort"] = "xhigh"
-        made = self.spawn("", "claude")
-        self.assertEqual((made["model"], made["effort"]), ("opus", "xhigh"))
-        self.assertEqual(reviewgate.starts(store.state["threads"]["T1"]), 0)
 
     def test_the_claude_and_codex_reviewers_get_their_model_and_effort(self):
         launched = []
@@ -339,56 +259,8 @@ class ReviewThreads(Base):
 
 
 class Delivery(Base):
-    def test_an_ok_verdict_is_recorded_and_a_must_fix_is_not(self):
-        work = self.answered()
-        t = store.state["threads"]["T1"]
-        t["waitingReview"] = "T9"
-        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "reviewSeen": {"work": work["id"], "sig": ""}}
-        pm = {"id": "q1", "thread": "T1", "text": "Independent quality review", "state": "answered", "review": "quality",
-              "reviewThread": "T9", "answer": "runs in T9"}
-        store.state["messages"].append(pm)
-        sent = []
-        old, old_decide = threads.enqueue, decisions.decide_next
-        threads.enqueue = lambda tid, text, read_as=None, **kw: sent.append(text)
-        try:
-            reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "wire the flag"}, "x", False)
-            self.assertNotIn("reviewOk", t)
-            self.assertIn("wire the flag", sent[-1])
-            decisions.decide_next = lambda *a: None
-            reviews.deliver_review("T1", "T9", "quality", {"verdict": "ok", "must_fix": "nothing"}, "x", False)
-            self.assertEqual({k: t["reviewOk"]["quality"][k] for k in ("work", "sig")}, {"work": work["id"], "sig": ""})
-        finally:
-            threads.enqueue, decisions.decide_next = old, old_decide
-        logged = [d for d in store.recent_decisions("T1", n=99) if d["decision"] == "review-result"]
-        self.assertEqual([d["passed"] for d in logged], [False, True])
-        # the outcome, for the stats: how many must-fix items, and that the review did not break off
-        self.assertEqual([(d["must_count"], d["should_count"], d["failed"]) for d in logged], [(1, 0, False), (0, 0, False)])
 
-    def test_a_concerns_report_with_empty_lines_found_something(self):
-        self.answered()
-        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1"}
-        old = threads.enqueue
-        threads.enqueue = lambda tid, text, read_as=None, **kw: {"id": "f1"}
-        try:
-            # its body goes on as should-fix (review_findings), so its counts say it found something
-            reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "nothing", "should_fix": ""},
-                                   "The retry loop never ends when the server is down.\nVERDICT: concerns", False)
-        finally:
-            threads.enqueue = old
-        d = [d for d in store.recent_decisions("T1", n=99) if d["decision"] == "review-result"][-1]
-        self.assertEqual((d["must_count"], d["should_count"]), (0, 1))
 
-    def test_the_findings_message_says_which_review_it_fixes(self):
-        self.answered()
-        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1"}
-        got = []
-        old = threads.enqueue
-        threads.enqueue = lambda tid, text, read_as=None, **kw: got.append(kw) or {"id": "f1"}
-        try:
-            reviews.send_findings("T1", "T9", "quality", [("must-fix", "wire the flag")])
-        finally:
-            threads.enqueue = old
-        self.assertEqual(got[0]["reviewFix"], "T9")
 
     def test_must_fix_items_are_counted(self):
         self.assertEqual(reviews.count_items("nothing"), 0)
@@ -398,70 +270,8 @@ class Delivery(Base):
         self.assertEqual(reviews.count_items("fix the 2-step flow in x.py"), 1)
 
 
-class FindingsAndUserSteps(Base):
-    """Must-fix items always reach the thread to fix, also when the reviewer names a step that is only the user's."""
-
-    def setUp(self):
-        super().setUp()
-        self.work = self.answered()
-        store.state["threads"]["T9"] = {"id": "T9", "kind": "review", "reviewOf": "T1", "status": "done",
-                                        "reviewSeen": {"work": self.work["id"], "sig": ""}}
-        store.state["messages"].append({"id": "q1", "thread": "T1", "text": "Independent quality review", "state": "answered",
-                                        "review": "quality", "reviewThread": "T9", "answer": "runs in T9"})
-
-    def sent(self):
-        return [m for m in self.started if m["thread"] == "T1"]
-
-    def test_must_fix_items_go_on_when_the_reviewer_also_asks_a_user_step(self):
-        s = {"verdict": "concerns", "must_fix": "the date parser drops the time zone", "needs": "merge PR #12 into main"}
-        reviews.deliver_review("T1", "T9", "quality", s, "x", False)
-        m = self.sent()
-        self.assertEqual(len(m), 1)
-        self.assertIn("> the date parser drops the time zone", m[0]["text"])
-        self.assertIn("The reviewer also asks the user: merge PR #12 into main", m[0]["text"])
-        self.assertFalse(store.state["threads"]["T1"]["needs"].startswith("quality review (T9)"), "no question for the user")
-
-    def test_findings_that_name_a_user_step_send_the_rest(self):
-        must = "The date parser drops the time zone and must keep it. Then deploy it to production and merge the PR."
-        reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": must}, "x", False)
-        m = self.sent()
-        self.assertEqual(len(m), 1, "not held for the user as a whole")
-        self.assertIn("> The date parser drops the time zone and must keep it.", m[0]["text"])
-        self.assertNotIn("> Then deploy it", m[0]["text"])
-        self.assertIn("The reviewer also asks the user: Then deploy it to production", m[0]["text"])
-
-    def test_findings_that_are_only_a_user_step_go_to_the_user(self):
-        reviews.deliver_review("T1", "T9", "quality", {"verdict": "concerns", "must_fix": "Deploy it to production."}, "x", False)
-        self.assertEqual(self.sent(), [])
-        t = store.state["threads"]["T1"]
-        self.assertEqual(t["status"], "need")
-        self.assertIn("only you may approve", t["needs"])           # the board's own hold, with its buttons
-        self.assertTrue(t["options"])
 
 
-class RoundsAndAcceptance(Base):
-    def test_an_ok_verdict_does_not_reset_the_count(self):
-        """12 Dec: with the count reset on every pass, ok-plus-should-fix loops had no bound."""
-        t = store.state["threads"]["T1"]
-        self.answered()
-        t["gateStarts"] = 2
-        reviewgate.record("T1", t, "quality", "ok", "nothing", reviewgate.snapshot("T1", t))
-        self.assertEqual(reviewgate.starts(t), 2)
-
-    def test_an_acceptance_holds_for_the_work_it_accepted_only(self):
-        t = store.state["threads"]["T1"]
-        t["id"] = "T1"
-        w1 = self.answered()
-        self.diff = {"files": 40, "lines": 2000, "paths": ["a.py"], "added": "", "sig": "s"}
-        t["gateRounds"] = {"quality": reviewgate.MAX_ROUNDS}
-        self.assertEqual(reviewgate.accept("T1", t, "orchestrator", "fine as it is"), ["quality", "security"])
-        self.assertNotIn("review", reviewgate.gate("T1", t))
-        self.assertEqual(t["gateAccepted"]["quality"]["work"], w1["id"])
-        time.sleep(1.1)
-        self.answered()                                       # the run going when it was accepted reports: still accepted
-        self.assertTrue(reviewgate.accepted(t, "quality", reviewgate.last_work("T1")["id"]))
-        self.answered()                                       # new work after that: reviewed again
-        self.assertFalse(reviewgate.accepted(t, "quality", reviewgate.last_work("T1")["id"]))
 
 
 class StuckWaits(Base):
@@ -498,15 +308,6 @@ class StuckWaits(Base):
 
 
 class WhatTheReviewSaw(Base):
-    def test_work_done_while_the_review_ran_is_not_covered_by_its_ok(self):
-        self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": "", "sig": "before"}
-        t = store.state["threads"]["T1"]
-        self.answered()
-        seen = reviewgate.snapshot("T1", t)                  # the review starts
-        self.answered()                                       # the thread goes on working meanwhile: much new work
-        self.diff = {**self.diff, "lines": 600, "sig": "after"}
-        self.assertTrue(reviewgate.record("T1", t, "quality", "ok", "nothing", seen))
-        self.assertEqual(reviewgate.gate("T1", t)["review"], "quality")      # the new work still needs its review
 
     def test_spawn_review_keeps_the_snapshot_and_delivery_uses_it(self):
         self.diff = {"files": 6, "lines": 300, "paths": ["a.py"], "added": "", "sig": "s1"}
@@ -542,11 +343,6 @@ class WhatTheReviewSaw(Base):
         ok = store.state["threads"]["T1"]["reviewOk"]["quality"]
         self.assertEqual((ok["work"], ok["sig"]), (work["id"], "s1"))
 
-    def test_without_a_snapshot_an_ok_counts_for_nothing(self):
-        t = store.state["threads"]["T1"]
-        self.answered()
-        self.assertTrue(reviewgate.record("T1", t, "quality", "ok", "nothing", None))
-        self.assertNotIn("reviewOk", t)
 
     def test_last_work_reads_under_the_lock(self):
         self.answered()

@@ -1,0 +1,22 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+___ RefusalDecisions.test_only_the_unrelated_remainder_reaches_a_real_worker ___
+
+self = <test_refusal_decisions_http.RefusalDecisions testMethod=test_only_the_unrelated_remainder_reaches_a_real_worker>
+
+    def test_only_the_unrelated_remainder_reaches_a_real_worker(self):
+        reply = ('DECISION: continue\nREASON: tests pass\nMESSAGE: Write the release notes into CHANGELOG.md and run '
+                 'the unit tests. Then deploy the new image to production.')
+>       thread, messages = self.decide([self.slow(reply)] * 4)
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_refusal_decisions_http.py:63: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_policy_decisions_real.py:32: in decide
+    self.assertEqual(result, expected)
+E   AssertionError: 'park' != 'continue'
+E   - park
+E   + continue
+=========================== short test summary info ============================
+FAILED tests/test_refusal_decisions_http.py::RefusalDecisions::test_only_the_unrelated_remainder_reaches_a_real_worker
+1 failed in 2.45s

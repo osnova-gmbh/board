@@ -1,0 +1,23 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ RecentFolders.test_http_orders_and_filters_real_folders_and_uses_the_most_recent_default _
+
+self = <test_recent_folders_http.RecentFolders testMethod=test_http_orders_and_filters_real_folders_and_uses_the_most_recent_default>
+
+    def test_http_orders_and_filters_real_folders_and_uses_the_most_recent_default(self):
+        result = self.folders()
+>       self.assertEqual([os.path.normcase(p) for p in result['folders']],
+                         [os.path.normcase(str(self.b)), os.path.normcase(str(self.a))])
+E       AssertionError: Lists differ: ['/tmp/board-http-71q4a2bu/a', '/tmp/board-http-71q4a2bu/b'] != ['/tmp/board-http-71q4a2bu/b', '/tmp/board-http-71q4a2bu/a']
+E       
+E       First differing element 0:
+E       '/tmp/board-http-71q4a2bu/a'
+E       '/tmp/board-http-71q4a2bu/b'
+E       
+E       - ['/tmp/board-http-71q4a2bu/a', '/tmp/board-http-71q4a2bu/b']
+E       + ['/tmp/board-http-71q4a2bu/b', '/tmp/board-http-71q4a2bu/a']
+
+tests/test_recent_folders_http.py:41: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_recent_folders_http.py::RecentFolders::test_http_orders_and_filters_real_folders_and_uses_the_most_recent_default
+1 failed in 2.79s

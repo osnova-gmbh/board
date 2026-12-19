@@ -89,6 +89,9 @@ class SecurityHTTP(HTTPBoard):
                            *((p, {}) for p in ('/api/policy', '/api/permission', '/api/status',
                                               '/api/settings', '/api/restart'))):
             self.post_as(agent, path, body, cookie=True, expected=403, descendant=True)
+        self.post_as(agent, '/api/send', {'thread': 'T6', 'text': 'native credential is no user authority', 'via': 'typed'},
+                     extra_headers={'Authorization': 'Bearer ' + self.env['BOARD_MOBILE_BEARER_TOKEN']},
+                     expected=403, descendant=True)
         self.assertEqual(self.snapshot(), before)
         self.assertTrue(any(e.get('decision') == 'agent-refused' and e.get('thread') == 'T5'
                             for e in self.decisions()))

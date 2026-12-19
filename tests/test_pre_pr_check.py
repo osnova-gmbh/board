@@ -157,7 +157,8 @@ def test_discovery_finds_cross_cutting_api_send_callers() -> None:
     )
     assert "/api/send" in res.routes
     assert "tests/test_hold.py" in res.test_files
-    assert "tests/test_send_never_hangs.py" in res.test_files
+    assert "tests/test_send_capacity_http.py" in res.test_files
+    assert "tests/test_one_run_per_thread.py" in res.test_files
     assert res.ui_changed is True
 
 
