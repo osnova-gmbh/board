@@ -15,18 +15,29 @@ What a call does when the account is in:
   --allowedTools RemoteTrigger (cloud_runner.py's helper): the RemoteTrigger call it asks for, against a simulated
       cloud session (create, list_runs, get_run_log)
   --cloud <session> (cloud_runner.py's send): the message goes into the simulated session, which works on it as above
+The simulated session's log reads like the real get_run_log: each event on one line (its white space one space each),
+cut after LOG_CUT characters with "… [+N chars]". A message with FAKE-LONG N gets an answer of about N characters, in
+lines, that ends with a MERGE REQUEST line; the session keeps its answers in a Claude Code transcript of its own
+(<dir>/home/.claude/projects), and a message holding cloud_runner's BOARD_PART command is worked on as a model would:
+the command runs (this interpreter, that home) once per part. Control "fetch": "ignore" makes the session answer
+without running it, "drop" leaves the last part out, "garble" changes a character of the first part.
 """
 import datetime
 import json
 import os
 import pathlib
 import re
+import shlex
+import subprocess
 import sys
 import time
 import uuid
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 CTL = pathlib.Path(os.environ.get("FAKE_CLAUDE_CTL") or "fake-claude.json")
+LOG_CUT = 2000                    # get_run_log's cut of one event (Dec 2026: answers end at 2,013-2,049 characters)
+CUT_MARK = re.compile(r"… \[\+\d+ chars\]$")
+MERGE_LINE = "MERGE REQUEST: osnova-gmbh/board#42 " + "0123456789abcdef" * 2 + "01234567"
 CLOSING = ("DONE: {done}\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes\nCHECKPOINT: none\n"
            "OPTION: Check the file | Show me engines.txt")
 
@@ -169,8 +180,74 @@ def save_session(c, sid, s):
     session_file(c, sid).write_text(json.dumps(s), encoding="utf-8")
 
 
+def home(c):
+    return pathlib.Path(c.get("dir") or ".") / "home"
+
+
+def transcribe(c, sid, at, text):
+    """The session's own Claude Code transcript: one assistant entry, as Claude Code writes it."""
+    d = home(c) / ".claude" / "projects" / "-home-user-repo"
+    d.mkdir(parents=True, exist_ok=True)
+    with open(d / f"{sid}.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "assistant", "timestamp": iso(at), "sessionId": sid, "uuid": str(uuid.uuid4()),
+                            "message": {"id": "msg_" + uuid.uuid4().hex[:12], "role": "assistant", "model": "claude-opus-5-5",
+                                        "content": [{"type": "text", "text": text}]}}) + "\n")
+
+
+def long_answer(n):
+    """An answer of about n characters in paragraphs and lines, ending with a MERGE REQUEST line."""
+    paras, i = [], 0
+    while sum(len(p) + 2 for p in paras) < n - len(MERGE_LINE) - 60:
+        i += 1
+        paras.append(f"Part {i}: checked the store module, step {i} of the plan.\n- tests for step {i} pass\n- "
+                     f"nothing left for step {i}; the next one ü starts from its own branch.")
+    return "\n\n".join(paras) + "\n\nDONE: the work above.\n" + MERGE_LINE
+
+
+def run_part(c, command, k):
+    """What one Bash call of the BOARD_PART command prints, with k for its 0: the script runs here, in the home."""
+    first, _, rest = command.partition("\n")
+    script = rest.rsplit("\nEOF", 1)[0]
+    args = shlex.split(first.split("<<", 1)[0])[2:]
+    args[1] = str(k)
+    env = dict(os.environ, HOME=str(home(c)), USERPROFILE=str(home(c)))
+    p = subprocess.run([sys.executable, "-I", "-", *args], input=script, capture_output=True, text=True,
+                       encoding="utf-8", env=env, timeout=60)
+    return (p.stdout + p.stderr).strip()
+
+
+def plan_fetch(c, sid, text, start):
+    """The session's turn on cloud_runner's request for the rest of an answer: the command once per part."""
+    s = load_session(c, sid)
+    ev = s["events"]
+    ev.append([start, "user", text.splitlines()[0][:200]])
+    command = text[text.index("python3 - "):]
+    t = start + 1
+    if c.get("fetch") != "ignore":
+        out0 = run_part(c, command, 0)
+        m = re.search(r" 0/(\d+) ", out0)
+        n = int(m.group(1)) if m else 1
+        for k in range(n):
+            if c.get("fetch") == "drop" and k == n - 1 and n > 1:
+                break
+            got = out0 if k == 0 else run_part(c, command, k)
+            if c.get("fetch") == "garble" and k == 0:
+                got = got[:-10] + ("A" if got[-10] != "A" else "B") + got[-9:]
+            ev.append([t, "tool_use Bash", json.dumps({"command": command.replace(" 0 ", f" {k} ", 1)})])
+            ev.append([t + 0.5, "tool_result", got])
+            t += 1
+    said = "parts sent." if c.get("fetch") != "ignore" else "I can't run that here."
+    ev.append([t, "assistant", said])
+    ev.append([t + 1, "result", f"success is_error=false — {said}"])
+    transcribe(c, sid, t, said)
+    save_session(c, sid, s)
+
+
 def plan_turn(c, sid, text, start):
     """The simulated session's turn on a message: its lines, each at the time it happens."""
+    if "BOARD_PART" in text and "python3 - " in text:
+        plan_fetch(c, sid, text, start)
+        return
     s = load_session(c, sid)
     ev = s["events"]
     ev.append([start, "user", text.splitlines()[0][:200] if text else ""])
@@ -188,9 +265,19 @@ def plan_turn(c, sid, text, start):
     ev.append([t + 1.5, "tool_use Bash", json.dumps({"command": f"git push origin {c.get('branch') or 'e2e/cloud-work'}"})])
     ev.append([t + 1.6, "tool_result", "pushed"])
     done = "Done in the cloud session." + (f" Ticked for {slow.group(1)} s." if slow else "")
+    long = re.search(r"FAKE-LONG (\d+)", text)
+    if long:
+        done = long_answer(int(long.group(1)))
     ev.append([t + 2, "assistant", done])
     ev.append([t + 3, "result", f"success is_error=false — {done}"])
+    transcribe(c, sid, t + 2, done)
     save_session(c, sid, s)
+
+
+def condensed(text):
+    """One event as get_run_log shows it: on one line, cut after LOG_CUT characters."""
+    flat = " ".join(str(text).split())
+    return flat if len(flat) <= LOG_CUT else flat[:LOG_CUT] + f"… [+{len(flat) - LOG_CUT} chars]"
 
 
 def helper_call(c):
@@ -212,7 +299,7 @@ def helper_call(c):
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
         body = "HTTP 200\n" + json.dumps({"data": [{"id": "run_" + rid, "url": "https://claude.ai/code/session_" + rid}]})
     elif action == "get_run_log":
-        lines = [f"[{iso(at)}] {kind}: {text}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
+        lines = [f"[{iso(at)}] {kind}: {condensed(text)}" for at, kind, text in load_session(c, inp.get("session_id")).get("events", [])
                  if at <= now]
         body = "HTTP 200\n" + json.dumps({"next_cursor": None}) + "\n" + "\n".join(lines)
     else:

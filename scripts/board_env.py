@@ -444,7 +444,12 @@ def start_env(repo_dir: pathlib.Path, *, open_browser: bool = False, wait_s: flo
     env.setdefault("BOARD_NO_BROWSER", "1")
     py = _find_python(repo_dir)
     cmd = [*py, "-I", str(repo_dir / "server.py")]
-    with log_path.open("a", encoding="utf-8") as log_file:
+    try:
+        log_file = log_path.open("a", encoding="utf-8")
+    except OSError:                  # held without sharing (an editor, a tail): as board/runs.server_log does
+        log_path = logs_dir / f"board-server-{os.getpid()}-{int(time.time())}.log"
+        log_file = log_path.open("a", encoding="utf-8")
+    with log_file:
         proc = subprocess.Popen(
             cmd,
             cwd=str(repo_dir),

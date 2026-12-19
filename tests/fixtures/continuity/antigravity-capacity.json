@@ -1,0 +1,6 @@
+{
+ "engine": "antigravity",
+ "kind": "capacity",
+ "source": "real: antigravity_cloud_runner's error, 210 rests on Main 18-19 Dec 2026 (T956 and others), the account's cap of cloud environments running at once",
+ "text": "the run ended with an error: Antigravity Remote Agents reached its running-environment limit; stop an unused cloud environment and retry."
+}
