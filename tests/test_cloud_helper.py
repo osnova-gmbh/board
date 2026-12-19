@@ -327,6 +327,43 @@ def test_the_board_keeps_one_helper_starts_it_again_and_it_ends_with_the_board(s
         assert s.connect_ex(("127.0.0.1", port)) != 0                              # nobody listens there any more
 
 
+AFTER_RESTART = """
+import json, sys
+from board import cloudhelper, store
+store.state.clear()
+store.state.update(threads=json.loads(sys.argv[1]), messages=[], permissions=[])
+cloudhelper.tick()
+print(json.dumps({"keeper": cloudhelper._keeper is not None}), flush=True)
+sys.stdin.read()
+"""
+
+
+def restarted(stage, threads):
+    """A board that just started and finds these threads, at its first round of watches."""
+    settings = stage.dir / "settings.json"
+    settings.write_text("{}", encoding="utf-8")
+    p = subprocess.Popen([sys.executable, "-c", AFTER_RESTART, json.dumps(threads)], cwd=str(HERE), stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, text=True,
+                         env=stage.env(BOARD_DATA=str(stage.data), BOARD_CLAUDE=stage.claude, BOARD_SETTINGS=str(settings)))
+    stage.started.append(p)
+    return json.loads(p.stdout.readline())["keeper"]
+
+
+def test_a_restarted_board_brings_the_helper_back_for_claude_cloud_runs_still_going(stage):
+    going = {"T01": {"id": "T01", "engine": "claude", "cloud": True, "run": "running"}}
+    assert restarted(stage, going) is True
+    wait_for(lambda: cloud_helper.ping(stage.file), 30, "the helper is up before any new run starts")
+
+
+def test_a_restarted_board_starts_no_helper_when_no_claude_cloud_run_is_going(stage):
+    others = {"T01": {"id": "T01", "engine": "claude", "cloud": True, "run": "idle"},              # its run is over
+              "T02": {"id": "T02", "engine": "claude", "run": "running"},                         # a run on this PC
+              "T03": {"id": "T03", "engine": "codex", "cloud": True, "cloudProvider": "codex", "run": "running"}}
+    assert restarted(stage, others) is False
+    time.sleep(1.5)
+    assert not os.path.exists(stage.file)
+
+
 def test_the_setting_turns_the_helper_off(stage):
     p, file = board(stage, {"cloud_helper": False})
     assert file == ""
