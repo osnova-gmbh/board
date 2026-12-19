@@ -351,7 +351,9 @@ def test_damaged_abandoned_archives_block_retired_run_replay_and_stay_fail_close
     assert (ab_torn_only / "request.json").exists()
     assert ab_empty.exists()
     assert (col_dir / f"{_h('T_E')}-{_h('m_e')}.json").exists()
-    assert ab_link.is_symlink() or (hasattr(ab_link, "is_junction") and ab_link.is_junction())
+    # A junction (Windows without the symlink privilege) is a reparse point; Path.is_junction exists only from 3.12.
+    reparse = getattr(os.lstat(ab_link), "st_file_attributes", 0) & 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+    assert ab_link.is_symlink() or bool(reparse)
 
     # Copy ONLY board.db to a clean machine (no cloud-requests/ directory) and verify replay blocks survive inside board.db.
     src_con = sqlite3.connect(src_data / "board.db")
