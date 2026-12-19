@@ -1746,14 +1746,18 @@ def _read_run(
             t.pop("limit", None)
         if msg.get("state") == "answered":
             t.pop("chainExhausted", None)    # an engine works for it again: the next failure may fail over again
+            t.pop("outageResumes", None)     # (and the next outage gets its own restarts)
             gen_for_eng = run_account_gen if continuity.account(eng) == continuity.account(_start_eng) else None
             continuity.clear(eng, started_gen=gen_for_eng, started_at=run_started_at)  # only clear if no newer outage started after this run began
         if not moved and msg.get("account") == continuity.SESSION and not closed:
-            continuity.exhaust(tid, t, msg, f"session lost on {eng}, and no other engine of your order can take it")
+            continuity.exhaust(tid, t, msg, f"session lost on {eng}, and no other engine of your order can take it",
+                               continuity.SESSION)
         if closed or moved:
             pass                             # closed by the user while stopping, or moved to the next engine
         elif t.get("chainExhausted"):
             pass                             # every engine failed: the user decides, nothing goes on by itself
+        elif isinstance(t.get("limit"), dict) and t["limit"].get("outage") and t["limit"].get("msg") == msg.get("id"):
+            pass                             # every engine failed on an outage: it waits for one to be back (continuity.wait_out)
         elif msg.get("limit") and tid != "ORCH" and not msg.get("review") and t.get("kind") not in ("probe", "review"):
             limits.hold(tid, t, msg, "run")  # it waits for the reset: the board starts this message again then
         elif (current and not sandbox_down and msg.get("state") == "failed" and not msg.get("review") and not msg.get("brokeOff") and not msg.get("ungated")

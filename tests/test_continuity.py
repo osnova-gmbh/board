@@ -22,6 +22,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
 from board import (agents, cloud, config, continuity, decider, decisions, events, limits, ownbranches, probes, reviews, runs, stats,
                    store, summaries, threads, usage)
+from board import status as status_mod
 assert config.DATA == TMP, "tests must never touch the real data folder"
 decider.ENGINE_FALLBACK = None
 
@@ -1511,7 +1512,7 @@ class FallbackBudget(Checked):
         self.assertNotIn("rest", self.decisions())
         self.assertIn("failover", self.decisions())
 
-    def test_an_exhausted_chain_lands_in_need_and_stays_there_after_a_restart(self):
+    def test_a_chain_exhausted_by_a_refused_model_lands_in_need_and_stays_there_after_a_restart(self):
         self.cfg["order"]["work"] = ["claude", "codex"]
         first = self.message()
         self.run_ends(first, LOST)
@@ -1520,7 +1521,7 @@ class FallbackBudget(Checked):
         self.started.clear()
         self.t["run"] = "running"
         second = self.message(text="Fix the parser, again.")
-        self.run_ends(second, LOST)
+        self.run_ends(second, fixtures()["codex-model"]["text"])
         self.assertEqual(self.t["engine"], "codex")         # no second pass along the order
         self.assertEqual((self.t["status"], self.t["run"]), ("need", "idle"))
         self.assertTrue(self.t.get("chainExhausted"))
@@ -1530,10 +1531,12 @@ class FallbackBudget(Checked):
         kinds = self.decisions()
         self.assertEqual(kinds.count("failover-exhausted"), 1)
         self.assertNotIn("rest", kinds)
+        self.assertNotIn("outage-wait", kinds)
         store.flush(cache=False)
         code = (f"import json,sys; sys.path.insert(0, {str(HERE)!r})\n"
-                "from board import runs, store\n"
+                "from board import limits, runs, store\n"
                 "runs.sweep_queue()\n"
+                "limits.resume_due()\n"
                 "t = store.state['threads']['T1']\n"
                 "print(json.dumps([t['status'], bool(t.get('chainExhausted')), sorted(store.procs), runs.stranded()]))")
         out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120,
@@ -1642,6 +1645,134 @@ class OtherEndings(Checked):
             rounds.box()["seen"]["T1"] = {"misses": 2, "handoff": dict(self.t["handoff"]), "msg": self.round_msg()}
             rounds.reconcile_handoffs(time.time())
         self.assertEqual(self.t["status"], "need")
+
+
+
+class OutageResume(Checked):
+    """19 Dec: ~170 threads whose chain ran out on usage limits and lost sessions stayed in needs-you after the accounts
+    came back. A chain spent on an outage waits for an engine of the order to be in again, then the same message starts
+    again once, by itself; a few times, then it asks."""
+
+    def setUp(self):
+        super().setUp()
+        store.DECISIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        self.mark = store.DECISIONS_LOG.stat().st_size if store.DECISIONS_LOG.exists() else 0
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        store.state["accounts"] = {}
+
+    decisions = FallbackBudget.decisions
+
+    def after_floor(self, extra=5):
+        return stamp(continuity.RESUME_FLOOR_SECS + extra)
+
+    def both_signed_out(self):
+        """Claude's sign-in fails, the thread moves to Codex, whose sign-in fails too: both out for hours."""
+        msg = self.message()
+        self.run_ends(msg, fixtures()["claude-auth"]["text"])
+        self.assertEqual(self.t["engine"], "codex")
+        self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
+        self.started.clear()
+        msg["state"], self.t["run"] = "running", "running"         # its restart on codex runs (the start is stubbed)
+        self.run_ends(msg, fixtures()["codex-auth"]["text"])
+        return msg
+
+    def assert_waits(self, msg):
+        self.assertFalse(self.t.get("chainExhausted"))
+        self.assertNotIn("Retry it", self.t.get("needs") or "")
+        self.assertEqual(self.t["run"], "idle")
+        self.assertTrue(status_mod.is_outside_limit(self.t))       # the same wait a usage limit is
+        self.assertEqual((self.t.get("parked") or {}).get("on"), "outside")
+        self.assertFalse(status_mod.asks_user("T1", self.t))
+        self.assertEqual(self.t["limit"]["msg"], msg["id"])
+        self.assertEqual(msg["state"], "failed")
+        self.assertEqual(self.started, [])                          # nothing restarted yet
+        self.assertIn("outage-wait", self.decisions())
+        self.assertNotIn("failover-exhausted", self.decisions())
+
+    def test_a_chain_spent_on_an_outage_waits_instead_of_asking(self):
+        msg = self.both_signed_out()
+        self.assert_waits(msg)
+        self.assertEqual(limits.resume_due(self.after_floor()), [])   # both still out
+        self.assertEqual(self.started, [])
+
+    def test_the_same_message_starts_again_once_when_an_engine_is_marked_in(self):
+        msg = self.both_signed_out()
+        self.assert_waits(msg)
+        with store.lock:
+            continuity.clear("codex")                             # a run elsewhere worked on codex again
+        self.assertEqual(limits.resume_due(self.after_floor()), ["T1"])
+        self.assertEqual(limits.resume_due(self.after_floor()), [])
+        self.assertEqual([(tid, m["id"]) for tid, m in self.started], [("T1", msg["id"])])
+        self.assertEqual(msg["state"], "queued")
+        self.assertNotIn("limit", self.t)
+        self.assertEqual(len(self.t["outageResumes"]), 1)
+        self.assertEqual(self.decisions().count("outage-resume"), 1)
+
+    def test_the_same_message_starts_again_once_when_the_reset_passes(self):
+        msg = self.both_signed_out()
+        self.assert_waits(msg)
+        later = stamp(continuity.OUT_SECS["auth"] + 120)
+        self.assertEqual(limits.resume_due(later), ["T1"])
+        self.assertEqual(limits.resume_due(later), [])
+        self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
+
+    def test_the_wait_and_the_restart_survive_a_board_restart(self):
+        msg = self.both_signed_out()
+        self.assert_waits(msg)
+        store.flush(cache=False)
+        code = (f"import json,sys; sys.path.insert(0, {str(HERE)!r})\n"
+                "from board import continuity, limits, runs, store\n"
+                "started = []\n"
+                "runs.start_run = lambda tid, m: started.append([tid, m['text'], m['state']])\n"   # no engine runs here
+                "runs.sweep_queue()\n"
+                "after = sys.argv[1]\n"
+                "first = limits.resume_due(after)\n"
+                "with store.lock:\n"
+                "    continuity.clear('codex')\n"
+                "second = limits.resume_due(after)\n"
+                "third = limits.resume_due(after)\n"
+                "t = store.state['threads']['T1']\n"
+                "print(json.dumps([first, second, third, started, len(t.get('outageResumes') or []), 'limit' in t]))")
+        out = subprocess.run([sys.executable, "-I", "-c", code, self.after_floor()], capture_output=True, text=True,
+                             timeout=120, env=dict(os.environ, BOARD_DATA=str(TMP)), cwd=str(HERE))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]),
+                         [[], ["T1"], [], [["T1", msg["text"], "queued"]], 1, False])
+
+    def test_a_lost_session_waits_then_starts_fresh_on_the_same_message(self):
+        first = self.message()
+        self.run_ends(first, LOST)
+        self.assertEqual(self.t["engine"], "codex")
+        self.started.clear()
+        self.t.update(run="running", codex_sid="gone-thread-id")
+        first["state"] = "running"
+        self.run_ends(first, LOST)
+        self.assert_waits(first)
+        self.assertNotIn("codex_sid", self.t)                     # the conversation is gone: a fresh one, with a hand-over
+        self.assertIn("session lost", self.t.get("handoverNote", ""))
+        self.assertEqual(limits.resume_due(stamp(10)), [])          # not at once: a short pause first
+        self.assertEqual(limits.resume_due(self.after_floor()), ["T1"])
+        self.assertEqual([m["id"] for _, m in self.started], [first["id"]])
+
+    def test_after_the_restarts_are_used_up_the_next_outage_asks(self):
+        msg = self.both_signed_out()
+        for _ in range(continuity.RESUMES_MAX):
+            self.assert_waits(msg)
+            with store.lock:
+                continuity.clear("codex")
+            self.assertEqual(limits.resume_due(self.after_floor()), ["T1"])
+            self.assertEqual(len(self.started), 1)
+            self.started.clear()
+            msg["state"], self.t["run"] = "running", "running"
+            self.run_ends(msg, fixtures()["codex-auth"]["text"])
+        self.assertTrue(self.t.get("chainExhausted"))
+        self.assertEqual(self.t["status"], "need")
+        self.assertIn("Retry it, or move it to done?", self.t["needs"])
+        self.assertNotIn("limit", self.t)
+        self.assertEqual(limits.resume_due(stamp(continuity.OUT_SECS["auth"] + 120)), [])
+        self.assertEqual(self.started, [])
+        self.assertEqual(self.decisions().count("outage-resume"), continuity.RESUMES_MAX)
+        self.assertEqual(self.decisions().count("failover-exhausted"), 1)
 
 
 if __name__ == "__main__":

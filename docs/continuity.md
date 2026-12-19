@@ -113,10 +113,19 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   with session ID", an Antigravity cloud startup without a verified remote session) is kind `session`. The thread moves
   to the next engine of its order with a hand-over, as for a limit, but the account is **not** marked out: other
   threads on it are fine. Resting and resuming the same session would fail the same way.
-- Each thread gets one pass along its order: `len(order) - 1` failovers within `CHAIN_HOURS` (6 h). After that, or
-  when a lost session has no engine left, the thread goes to needs-you with one question ("Retry it, or move it to
-  done?") and `chainExhausted` is set. Then nothing continues it by itself: no retry rest and no wait for a reset. It
-  survives a restart. A run that answers clears it.
+- Each thread gets one pass along its order: `len(order) - 1` failovers within `CHAIN_HOURS` (6 h).
+- When that pass (or a lost session with no engine left) ends on an **outage** (`OUTAGES`: `limit`, `quota`, `auth`,
+  `capacity`, `session`), nobody is asked: the thread waits like a usage-limit wait (`t["limit"]` with `"outage"`, its
+  order's `"engines"` and a `"notBefore"` floor of `RESUME_FLOOR_SECS`, 5 min). `limits.due` ends the wait at the
+  earliest of its recorded reset or the moment any engine of the order is no longer `is_out` (its reset passed, or a run
+  marked it in); the check reads state only, under the lock, with no probe. `limits.resume_due` (every round, and after a
+  restart, since the wait is in the state) then starts the same message once; the pre-start guard moves it to an engine
+  that is in when its own is still out. A lost session starts fresh: the dead conversation id is dropped and the run
+  gets a hand-over. Each restart is counted on the thread (`outageResumes`); after `RESUMES_MAX` (3) within
+  `CHAIN_HOURS`, the next exhaustion asks as below. A run that answers clears the count.
+- Any other exhaustion (a refused model, a given-up handoff), or an outage past that count, goes to needs-you with one
+  question ("Retry it, or move it to done?") and `chainExhausted` is set. Then nothing continues it by itself: no retry
+  rest and no wait for a reset. It survives a restart. A run that answers clears it.
 - Antigravity's cap on cloud environments running at once ("reached its running-environment limit") is kind
   `capacity`: an account notice like a limit, out for 15 minutes (environments free up as runs end), and the thread
   moves to the next engine.

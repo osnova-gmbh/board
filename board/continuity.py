@@ -57,6 +57,11 @@ WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed",
 SESSION_LOST = re.compile(r"(?i)\b(session not found|no conversation found with session id|"
                           r"cloud startup did not produce a verified remote session)\b")
 CHAIN_HOURS = 6        # failovers of one thread within this many hours count against its one pass along the order
+# what an engine or its account runs out of for a while: a chain spent on one of these waits for an engine of the order
+# to be in again instead of asking the user (a refused model or a given-up handoff still asks)
+OUTAGES = ("limit", "quota", "auth", "capacity", SESSION)
+RESUMES_MAX = 3        # outage waits that started the thread's message again within CHAIN_HOURS; then it asks the user
+RESUME_FLOOR_SECS = 300   # an outage wait lasts at least this long (a lost session marks no engine out)
 OUT_SECS = {"limit": 1800, "quota": 6 * 3600, "auth": 6 * 3600, "model": 6 * 3600,
             "capacity": 900}   # environments free up as runs end: the engine is tried again soon   # out this long when no reset is named
 WAIT_MINUTES = 45
@@ -303,16 +308,86 @@ def chain_spent(t: Thread, kind: str) -> bool:
     return len(recent) >= max(1, len(order(kind)) - 1)
 
 
-def exhaust(tid: str, t: Thread, msg: Message, why: str) -> None:
-    """Every engine of the user's order failed for this thread: it asks the user once and nothing continues it by
-    itself (no retry, no wait for a reset) until the user answers. Under the lock."""
+def resumes(t: Thread, now: float | None = None) -> int:
+    """How often an outage wait started the thread's message again within CHAIN_HOURS (t["outageResumes"])."""
+    cut = _stamp((time.time() if now is None else now) - CHAIN_HOURS * 3600)
+    return len([s for s in t.get("outageResumes") or [] if str(s) >= cut])
+
+
+def outage_engines(tid: str, t: Thread) -> list[str]:
+    """The engines whose return ends an outage wait: the thread's order (by its kind), else its own engine."""
+    return order(kind_of(tid, t)) or [engine_of(t)]
+
+
+def outage_back(lim: dict[str, Any], now: str | None = None) -> str:
+    """The engine of an outage wait (t["limit"] with "outage") that is in again, '' while every one is out or the wait's
+    floor has not passed. Pure state: no probe, safe under the lock."""
+    now = now or store.now()
+    if not lim.get("outage") or str(lim.get("notBefore") or "") > now:
+        return ""
+    return next((e for e in lim.get("engines") or [] if isinstance(e, str) and not is_out(e, now)), "")
+
+
+def wait_out(tid: str, t: Thread, msg: Message, why: str, kind: str) -> None:
+    """Every engine of the order failed for this thread on an outage (a limit, a spent quota, a sign-in, a capacity cap,
+    a lost session): nobody's question. The thread waits, as for a usage limit (t["limit"], what "run", "outage"), until
+    the first engine of its order is in again (its reset passed, or a run marked it in), at least RESUME_FLOOR_SECS;
+    then limits.resume_due starts the same message once. Under the lock."""
+    from . import status
+    now_s = time.time()
+    engs = outage_engines(tid, t)
+    backs = [back_at(e) for e in engs]
+    back = min(backs) if backs and all(backs) else ""
+    floor = _stamp(now_s + RESUME_FLOOR_SECS)
+    until = max(back, floor) if back else floor
+    eng = engine_of(t)
+    if kind == SESSION:
+        # the conversation is gone: the restart is a fresh one on whichever engine is in, with a hand-over
+        if t.get("cloud"):
+            prov = cloud.provider(t)
+            for k in cloud.KEYS:
+                t.pop(k, None)
+            t.update(cloud=True, cloudProvider=prov)
+        t.pop(SIDS.get(str(t.get("engine") or ""), ""), None)
+        t["handoverNote"] = handover_note(tid, t, eng, eng, WHY[SESSION], "", _cloud_branch(tid, t) if t.get("cloud") else "",
+                                          from_cloud=bool(t.get("cloud")), to_cloud=bool(t.get("cloud")))
+    t.pop("autoContinue", None)
+    t["limit"] = {"until": until, "when": "", "msg": msg.get("id"), "what": "run", "at": store.now(), "outage": kind,
+                  "engines": engs, "notBefore": floor, "why": why[:240], **({"engine": account(eng)} if eng else {})}
+    at = _when_text(until, store.now())
+    ground = (f"{why[:1].upper()}{why[1:]}. The board starts the same message again once an engine of the order is "
+              f"back (by {at} at the latest). Nothing for you to do")
+    status.park(tid, t, msg, f"an engine of the order to be back (by {at})", check_latest=False,
+                ground={"on": "outside", "why": ground}, ask=False)
+    t.update(run="idle", needs="", updated=store.now())
+    t["now"] = f"waits for {' / '.join(engs)} to be back (by {at}); the same message starts again then"
+    t["lastDecision"] = {"kind": "park", "words": "waits", "short": "an engine of the order has to be back",
+                         "reason": ground, "at": store.now(), "source": "rule"}
+    store.log_decision({"thread": tid, "decision": "outage-wait", "source": "rule", "reason": why, "kind": kind,
+                        "until": until, "engines": engs, "resumes": resumes(t, now_s), "inputs": {"run": msg.get("id")}})
+
+
+def exhaust(tid: str, t: Thread, msg: Message, why: str, kind: str = "") -> None:
+    """Every engine of the user's order failed for this thread. On an outage (OUTAGES) it waits for an engine to be in
+    again and the same message starts again by itself (wait_out), up to RESUMES_MAX times within CHAIN_HOURS. Otherwise,
+    or past that, it asks the user once and nothing continues it by itself (no retry, no wait for a reset) until the
+    user answers. Under the lock."""
     if t.get("chainExhausted") or tid == "ORCH" or t.get("kind") in ("probe", "review"):
         return                               # (the orchestrator, reviews and probes have fallbacks of their own)
+    lim = t.get("limit")
+    if isinstance(lim, dict) and lim.get("outage") and lim.get("msg") == msg.get("id"):
+        return                               # this run's outage wait is already set
+    if kind in OUTAGES:
+        if resumes(t) < RESUMES_MAX:
+            wait_out(tid, t, msg, why, kind)
+            return
+        why = f"{why}; it was started again {resumes(t)} times after outages within {CHAIN_HOURS} h"
     t["chainExhausted"] = {"at": store.now(), "msg": msg.get("id"), "why": why}
     t.update(run="idle", status="need", updated=store.now(),
              needs=f"{why[:1].upper()}{why[1:]}. Retry it, or move it to done?"[:300])
     t.pop("autoContinue", None)
     t.pop("limit", None)
+    t.pop("parked", None)
     store.log_decision({"thread": tid, "decision": "failover-exhausted", "source": "rule", "reason": why,
                         "inputs": {"run": msg.get("id")}})
 
@@ -763,7 +838,8 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     kind = kind_of(tid, t)
     if chain_spent(t, kind):
         exhaust(tid, t, msg, f"every engine in your {kind} order failed within {CHAIN_HOURS} h, the last with "
-                             f"{WHY.get(str(sig['kind']), 'native history unavailable')} on {src_cloud or t.get('engine') or 'claude'}")
+                             f"{WHY.get(str(sig['kind']), 'native history unavailable')} on {src_cloud or t.get('engine') or 'claude'}",
+                str(sig["kind"]))
         return False
     old = str(t.get("engine") or "claude")
     if wait_instead(sig):
@@ -936,8 +1012,9 @@ def rehome_one(tid: str, t: Thread, *, available_cloud: frozenset[str] | set[str
     if not is_out(old, now):
         return {}
     lim = t.get("limit")
-    if isinstance(lim, dict) and (lim.get("rest") or lim.get("what") != "run"):
-        return {}                                    # a rest of the board's own, or the decision engine's limit
+    if isinstance(lim, dict) and (lim.get("rest") or lim.get("what") != "run" or lim.get("outage")):
+        return {}                                    # a rest of the board's own, the decision engine's limit, or an
+    #                                                  outage wait (limits.resume_due starts it, counted)
     msg = pending_message(tid, t)
     if not msg or msg.get("state") not in ("queued", "failed"):
         return {}

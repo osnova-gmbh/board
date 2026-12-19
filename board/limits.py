@@ -296,6 +296,7 @@ def engine_rest_secs(tid: str) -> float:
 def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
     """The threads whose wait is over, and where it no longer applies (the user went on, the thread is closed): those
     lose the mark here. Under the lock."""
+    from . import continuity                    # (continuity imports limits lazily too)
     now = now or store.now()
     out: list[tuple[str, dict[str, Any]]] = []
     for tid, t in store.state["threads"].items():
@@ -316,8 +317,8 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
             moved_on = True
         if moved_on:
             t.pop("limit", None)
-        elif tid not in store.procs and str(lim.get("until") or "") <= now:
-            out.append((tid, dict(lim)))
+        elif tid not in store.procs and (str(lim.get("until") or "") <= now or continuity.outage_back(lim, now)):
+            out.append((tid, dict(lim)))        # (an outage wait also ends once an engine of its order is in again)
     return out
 
 
@@ -343,6 +344,10 @@ def resume_due(now: str | None = None) -> list[str]:
                 t.pop("limit", None)
                 continue
             t.pop("limit", None)
+            if lim.get("outage"):
+                # counted on the thread, so a restart keeps it: past continuity.RESUMES_MAX the next outage asks the user
+                t.setdefault("outageResumes", []).append(store.now())
+                t.pop("parked", None)
             if lim.get("what") == "run":
                 store.preserve_finished(msg, carry_authority=True)
                 for key in ("limit", "answer", "answeredAt", "cost", "live"):
@@ -351,9 +356,12 @@ def resume_due(now: str | None = None) -> list[str]:
             revision = t.get("decisionRevision", 0)
             tries = int(msg.get("retryTry") or 0) + 1       # a run that broke off: which try the next one is
         over = (f"the rest is over ({REST_WORDS.get(lim['rest'], lim['rest'])}): the board goes on" if lim.get("rest")
-                else "the usage limit's reset time has come: the board goes on")
-        store.log_decision({"thread": tid, "decision": "limit-over", "what": lim.get("what"), "source": "rule",
-                            "reason": over, "inputs": {"run": lim.get("msg")}, **({"rest": lim["rest"]} if lim.get("rest") else {})})
+                else "an engine of the thread's order is in again after the outage: the same message starts again"
+                if lim.get("outage") else "the usage limit's reset time has come: the board goes on")
+        store.log_decision({"thread": tid, "decision": "outage-resume" if lim.get("outage") else "limit-over",
+                            "what": lim.get("what"), "source": "rule", "reason": over, "inputs": {"run": lim.get("msg")},
+                            **({"rest": lim["rest"]} if lim.get("rest") else {}),
+                            **({"outage": lim["outage"]} if lim.get("outage") else {})})
         if lim.get("what") == "retry":
             # the run that broke off goes on as a new turn: a continue from the board, no go-ahead of the old one
             threads.enqueue(tid, f"Orchestrator: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "
