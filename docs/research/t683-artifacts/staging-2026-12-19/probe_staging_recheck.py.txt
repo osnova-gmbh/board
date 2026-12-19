@@ -1,0 +1,102 @@
+"""Live T683 staging re-check: slow non-steerable Codex ORCH (codex exec), queue, intake, Send now, Screen mode."""
+import json, sys, time, pathlib, shutil, textwrap
+sys.path.insert(0, "/home/user/board/tests/browser"); sys.path.insert(0, "/home/user/board")
+import test_concurrency_steering_ui as T
+from playwright.sync_api import sync_playwright
+OUT = pathlib.Path(sys.argv[1]); shutil.rmtree(OUT, ignore_errors=True); OUT.mkdir(parents=True)
+SETTINGS = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {"agents": "codex"}
+CHROME = "<full chromium binary>"
+SLOW_EXEC = textwrap.dedent('''
+    import json, sys, time
+    if "--version" in sys.argv:
+        print("codex-cli 99.0.0", flush=True); raise SystemExit(0)
+    if "app-server" in sys.argv:
+        raise SystemExit(3)
+    txt = sys.stdin.read()
+    print(json.dumps({"type": "thread.started", "thread_id": "codex-exec-1"}), flush=True)
+    lines = [l.strip() for l in txt.splitlines() if l.strip()]
+    if "SLOW" in txt or "INTAKE" in txt:
+        print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "working on it..."}}), flush=True)
+        time.sleep(12 if "SLOW" in txt else 4)
+        tags = sorted({w for w in txt.replace(".", " ").split() if w.startswith("TAG")})
+        ans = "Exec answer for " + ",".join(tags) + "\\nDONE: ok\\nLEFT: nothing\\nNEEDS YOU: nothing\\nGOAL REACHED: yes"
+    else:
+        ans = "DECISION: continue\\nREASON: ok"
+    print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": ans}}), flush=True)
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}), flush=True)
+''')
+obs = {}
+def state(pg):
+    return pg.evaluate("fetch('/api/state').then(r=>r.json())")
+def orch_msgs(pg):
+    s = state(pg)
+    return [{k: m.get(k) for k in ("id", "principal", "state", "mergedInto", "now")} | {"text": (m.get("text") or "")[:40]}
+            for m in s["messages"] if m["thread"] == "ORCH" and not m.get("review") and not m.get("event")], s["threads"]["ORCH"]
+def api(pg, path, body):
+    return pg.evaluate("([p,b])=>fetch(p,{method:'POST',headers:{'Content-Type':'application/json','X-Board-Token':(document.querySelector('meta[name=board-token]')||{}).content||''},body:JSON.stringify(b)}).then(async r=>({s:r.status,j:await r.json().catch(()=>({}))}))", [path, body])
+def send(pg, text):
+    pg.locator("#msg").fill(text); pg.locator("#orb").click(); time.sleep(0.8)
+def snap(pg, name, key):
+    pg.screenshot(path=str(OUT / name)); ms, o = orch_msgs(pg)
+    obs[key] = {"png": name, "orch_run": o.get("run"), "orch_status": o.get("status"), "intake": bool((o.get("intakeLane") or {}).get("run")),
+                "messages": ms, "p_sub": pg.locator("#p-sub").inner_text() if pg.locator("#p-sub").count() else ""}
+    print(key, json.dumps(obs[key])[:900], flush=True)
+def wait_idle(pg, limit=40):
+    t0 = time.time()
+    while time.time() - t0 < limit:
+        ms, o = orch_msgs(pg)
+        if o.get("run") != "running" and not any(m["state"] in ("queued", "running", "intake", "steering", "merged") for m in ms):
+            return round(time.time() - t0, 1)
+        time.sleep(0.5)
+    return None
+with T.live_board(OUT / "srv", SETTINGS) as (url, data, log):
+    (OUT / "srv" / "bin" / "codex_stub.py").write_text(SLOW_EXEC)
+    with sync_playwright() as p:
+        b = p.chromium.launch(executable_path=CHROME)
+        ctx = b.new_context(viewport={"width": 1440, "height": 900}, record_video_dir=str(OUT / "video_desktop"), record_video_size={"width": 1440, "height": 900})
+        pg = ctx.new_page(); errs = []; pg.on("pageerror", lambda e: errs.append(str(e))); pg.on("dialog", lambda d: d.accept())
+        pg.goto(url); pg.locator("#rows [data-t='ORCH'] .row-name").click()
+        if pg.locator("#panel-view").get_attribute("aria-pressed") == "true": pg.locator("#panel-view").click()
+        obs["steering_off"] = api(pg, "/api/steering", {"thread": "ORCH", "on": False})
+        # S1: idle single message
+        send(pg, "SLOW TAG1 first request"); time.sleep(2); snap(pg, "s1_idle_send_running.png", "s1_idle_running")
+        # S2: rapid back-to-back while busy
+        send(pg, "TAG2 second while busy"); send(pg, "TAG3 third while busy"); time.sleep(1.5)
+        snap(pg, "s2_busy_two_more.png", "s2_busy")
+        # S3: leave untouched -> auto delivery?
+        obs["s3_idle_after_s"] = wait_idle(pg, 60); snap(pg, "s3_after_queue_drained.png", "s3_drained")
+        # S4: Send now on non-steerable run
+        send(pg, "SLOW TAG4 long turn"); time.sleep(2); send(pg, "TAG5 send-now target"); time.sleep(1)
+        ms, o = orch_msgs(pg); tgt = next((m for m in ms if "TAG5" in m["text"] and m["state"] == "queued"), None)
+        snap(pg, "s4a_before_send_now.png", "s4a_before")
+        if tgt:
+            btn = pg.locator(f"[data-now='{tgt['id']}'], .qb[title*='send now' i]").first
+            if btn.count():
+                btn.click(); obs["s4_send_now_via"] = "ui"
+            else:
+                obs["s4_send_now_via"] = "api"; obs["s4_api"] = api(pg, "/api/send-now", {"id": tgt["id"]})
+            time.sleep(2.5); snap(pg, "s4b_after_send_now.png", "s4b_after")
+        obs["s4_idle_after_s"] = wait_idle(pg, 60); snap(pg, "s4c_settled.png", "s4c_settled")
+        # S5: switch to Screen view mid-turn with a queued message
+        send(pg, "SLOW TAG6 screen-mode turn"); time.sleep(1.5); send(pg, "TAG7 queued for screen view"); time.sleep(1)
+        pg.locator("#panel-view").click(); time.sleep(1.5); snap(pg, "s5a_screen_mode_midturn.png", "s5a_screen")
+        obs["s5_screen_queue_controls"] = pg.locator(".scr-mine button").count()
+        obs["s5_idle_after_s"] = wait_idle(pg, 60); time.sleep(1); snap(pg, "s5b_screen_mode_after.png", "s5b_screen_after")
+        pg.locator("#panel-view").click(); time.sleep(1); snap(pg, "s5c_back_to_chat.png", "s5c_chat")
+        obs["desktop_pageerrors"] = errs
+        ctx.close()
+        # S6: mobile screen + chat
+        mctx = b.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True, record_video_dir=str(OUT / "video_mobile"), record_video_size={"width": 390, "height": 844})
+        mp = mctx.new_page(); merrs = []; mp.on("pageerror", lambda e: merrs.append(str(e)))
+        mp.goto(url); time.sleep(1); mp.locator("#rows [data-t='ORCH'] .row-name").click(); time.sleep(1)
+        if mp.locator("#panel-view").get_attribute("aria-pressed") == "true": mp.locator("#panel-view").click()
+        send(mp, "SLOW TAG8 mobile turn"); time.sleep(1.5); send(mp, "TAG9 mobile queued"); time.sleep(1)
+        snap(mp, "s6a_mobile_chat_queued.png", "s6a_mobile_chat")
+        qb = mp.locator("#conv .qb"); obs["s6_mobile_qb_sizes"] = [qb.nth(i).bounding_box() for i in range(min(qb.count(), 4))]
+        mp.locator("#panel-view").click(); time.sleep(1.5); snap(mp, "s6b_mobile_screen_queued.png", "s6b_mobile_screen")
+        obs["s6_idle_after_s"] = wait_idle(mp, 60); time.sleep(1); snap(mp, "s6c_mobile_screen_after.png", "s6c_mobile_after")
+        obs["mobile_pageerrors"] = merrs
+        mctx.close(); b.close()
+    obs["server_traceback"] = "Traceback" in log.read_text(errors="replace")
+(OUT / "observations.json").write_text(json.dumps(obs, indent=1))
+print("DONE")
