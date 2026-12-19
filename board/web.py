@@ -126,6 +126,7 @@ RELAY_ACTIONS: dict[str, dict[str, Any]] = {
     "/api/status": {"status": "done"},                   # close / accept a thread as done (never reopen it)
     "/api/continue": {},                                  # continue an idle thread
     "/api/threads/cloud-request/abandon": {},             # retire a stuck native cloud request
+    "/api/engines/back": {},                              # an engine marked out (usage limit) is back before its reset
 }
 
 
@@ -1496,6 +1497,24 @@ class H(BaseHTTPRequestHandler):
         if self._relayed:
             store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "supervisor:" + self._relayed,
                                 "via": self._relayed, "message": self.path.split("?", 1)[0]})
+        if self.path == "/api/engines/back":
+            # the user's (or a verified relay's) word that an engine marked out by a usage limit works again before the
+            # reset its notice named: only a successful run clears the mark, and none starts while it is set (19 Dec:
+            # Codex reset early and stayed blocked for days)
+            from . import continuity
+            if not self._authed and not self._relayed:
+                return self._json(403, {"error": "only the board page or a signed supervisor may do this"})
+            engine = str(body.get("engine") or "").strip().lower()
+            with store.lock:
+                was = (store.state.get("accounts") or {}).get(continuity.account(engine))
+                cleared = continuity.clear(engine) if engine else False
+            if not cleared:
+                return self._json(404, {"error": f"{engine or 'no engine'} is not marked out"})
+            who = ("supervisor:" + self._relayed) if self._relayed else "user"
+            store.log_decision({"thread": "BOARD", "decision": "engine-back", "engine": engine, "by": who,
+                                "was": was if isinstance(was, dict) else {}})
+            store.save_and_push()
+            return self._json(200, {"ok": True, "engine": engine, "by": who})
         if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
