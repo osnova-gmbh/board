@@ -516,6 +516,87 @@ make cloud test runs match local ones.
 Real-engine checks (actual Codex `turn/steer`, Antigravity, cloud providers) remain outside what this VM can run;
 section 2.2 still applies.
 
+### 8.3a Root cause, fix and verification for each open item
+
+All line numbers are on `staging @ 877b569` (unchanged on this branch, which only adds documents).
+None of these fixes is built in this PR; T683 is a research thread.
+
+#### O1 (P0): "Send now" stops a non-steerable ORCH run instead of trying the intake lane
+
+- **Root cause.** `/api/send-now` (`board/web.py:2486-2512`) has only two outcomes. Either
+  `steer.send_now()` steers (`board/steer.py:217-223`, true only when `can_steer()` holds, `board/steer.py:33-37`),
+  or the handler marks the running message `stopped` (`board/web.py:2505-2506`) and calls `runs.kill_tree(p)`
+  (`board/web.py:2507-2508`). It never asks `intake.can_intake()`. The intake path that `/api/send` uses for the
+  same situation (`_orch_fast_route`, `board/web.py:251-275`: `intake.enabled() and intake.eligible(msg)` →
+  `intake.can_intake(snap)` → `intake.offer(...)`) is skipped. Two side effects follow. First, the kill goes
+  straight to `kill_tree` and bypasses `runs.stop_run()` (`board/runs.py:2097-2129`). For a cloud run, that means
+  no `cloudStopFile` soft stop, no `t["stopping"]` flag and no 20 s grace. Second, the stopped card always reads
+  "you stopped this run." because the renderer keys only on `m.state==="stopped"` (`static/board.js:928`). It has no
+  reason field to say Send now caused it.
+- **Proposed fix.**
+  1. In `/api/send-now`, when `steer.send_now()` returns False and `tid == "ORCH"`, run the intake branch of
+     `_orch_fast_route` with `immediate=True` (set `msg["intakeNow"]`, call `intake.offer(immediate=True)`) and return
+     `{"ok": true, "intake": true}`. Split that branch out of `_orch_fast_route` into one helper so both routes use
+     the same checks, and call `intake.can_intake()` outside `store.lock`, as `_orch_fast_route` already does.
+  2. Only when no intake lane can take it: return `409 {"needs_confirm": "stop"}` unless the body carries
+     `"confirm": "stop"`. With confirmation, call `runs.stop_run(tid)` (soft stop and cloud stop file) instead of
+     `kill_tree`, and set `cur["stopReason"] = "send-now"`.
+  3. In `static/board.js:928`, render `stopReason==="send-now"` as "stopped to send your next message now".
+- **How to verify.**
+  - Server test in `tests/test_steering.py`, next to `test_send_now_on_a_run_that_cant_take_input_keeps_the_old_way`
+    (`tests/test_steering.py:120`). Use an ORCH `codex` run without a runner and a healthy local engine. Send now must
+    return `intake: true`, leave the running message `running` and call `kill_tree` 0 times. A second case with intake
+    disabled must return 409 without a kill, and with `confirm` must go through `stop_run`. For a cloud thread, the
+    stop file must be written and `kill_tree` not called within the grace period.
+  - Live: rerun `t683-artifacts/staging-2026-12-19/probe_staging_recheck.py.txt` with `{"orch_intake": true}` and
+    with `false`. Pass means `s4b_after` shows `SLOW TAG4` still `running` and `TAG5` in `intake`, and the
+    screenshot has no "you stopped this run".
+
+#### O2 (P1): one ➤ for two different actions
+
+- **Root cause.** The queued row is always drawn with the same button, `data-qnow`, the ➤ glyph and one fixed
+  title ("send now: steer it into the running turn (where that can't be done: stop the run and start this)")
+  (`static/board.js:894`). The click handler posts `/api/send-now` without asking (`static/board.js:2009`). The page
+  never learns whether the run can take steering: nothing in `/api/state` exposes `steer.can_steer()`.
+- **Proposed fix.**
+  1. Publish a per-thread `canSteer` boolean (from `steer.can_steer(tid, t)`) and `canIntake` for ORCH in the
+     thread snapshot.
+  2. In `board.js:894`, draw ➤ "send into the running turn" when `canSteer`, and ➤ "answer now in a second run"
+     when `canIntake`. Otherwise draw a distinct stop-and-send icon whose title says the current run will be
+     stopped. On `409 needs_confirm` from O1, ask before re-posting with `confirm: "stop"`.
+  3. The icon and wording go through `design-board` (`AGENTS.md`).
+- **How to verify.** A Playwright test in `tests/browser/test_concurrency_steering_ui.py` with three ORCH setups:
+  steerable Codex app-server, non-steerable Codex exec with intake, and non-steerable with intake off. Assert the
+  button's `title` and `aria-label` per case. Assert that clicking in the third case shows a confirmation and stops
+  nothing until it is accepted. Check the three PNGs by eye.
+
+#### O3 (P2): Screen mode has no queue controls
+
+- **Root cause.** `scrMineHtml` (`static/board.js:2223`) prints each waiting message as plain text with its state
+  and no buttons. The only control under the box is the card's `stop`. The edit, send now and remove buttons exist
+  only in the Chat renderer (`static/board.js:894`), and the delegated click handler for them
+  (`static/board.js:2009`) only sees buttons that carry `data-qnow`, `data-qedit` or `data-del`.
+- **Proposed fix.** For `m.state==="queued"`, append the same three buttons, with the same `data-qedit`,
+  `data-qnow` and `data-del` attributes and the O2 titles, to each `.scr-mine` `<p>`. The existing delegated handler
+  then works unchanged. No buttons for `merged`, `intake`, `running` or `steering` items, which can no longer be
+  edited. Layout through `design-board`.
+- **How to verify.** In Screen mode with a running ORCH and a queued message, Playwright asserts
+  `.scr-mine [data-qnow]` is visible. It clicks ✎ and checks the edited text reaches `/api/state`, clicks ✕ and
+  checks `state="deleted"`, and clicks ➤ with the O1 expectations. Run at 1440×900 and 390×844 and inspect the PNGs.
+  The live probe's `s5_screen_queue_controls` must become 3 per queued message instead of 0.
+
+#### O4 (P2): queue buttons are 20×20 px on phones
+
+- **Root cause.** `.qb{width:20px;height:20px;...}` (`static/board.css:58`) has no touch or narrow-screen override.
+  The `@media (max-width:820px)` block (`static/board.css:184`) leaves `.qb` alone. Only `.who-head .qb` gets 28 px
+  (`static/board.css:331`).
+- **Proposed fix.** Add `@media (pointer:coarse){.q-btns .qb{width:36px;height:36px;font-size:16px}.q-btns{gap:6px}}`.
+  Shorten or wrap `.q-line` so the row still fits at 390 px. The current 30-character clip is at
+  `static/board.js:894`.
+- **How to verify.** The live probe's `s6_mobile_qb_sizes` (Playwright `bounding_box()` with `is_mobile`,
+  `has_touch`) must report width and height of at least 36 for each button, and the desktop size must stay 20×20.
+  Add the same assertion to `tests/browser/test_ui_e2e.py` scale checks, and inspect the 390×844 PNG for overflow.
+
 ### 8.4 Videos (not committed, 0.6–6.5 MB each, kept in the session scratchpad)
 
 - intake on: desktop `out2/video_desktop/*.webm` (3.1 MB), mobile `out2/video_mobile/*.webm` (0.6 MB)
