@@ -510,6 +510,7 @@
     $("n-done").textContent=lazyDone?(tc.done||0):(c.done||0);
     $("n-all").textContent=lazyDone?(tc.all||0):threads.filter(t=>!isOrch(t)).length;
     syncPrimaryAction();
+    syncWaitingBar();
     document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
@@ -718,6 +719,31 @@
     btn.textContent=spec.label;
     btn.disabled=spec.disabled;
     btn.title=spec.title;
+  }
+  // Waiting tab's own controls (#962): Release Hold lifts holds on snoozed held threads still on Waiting, Run All force-starts
+  // every runnable Waiting thread after a warning. They sit beside the contextual primary action (start).
+  const waitingEligible=t=>!!t&&!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&!t.localWorktreePending&&!waitingPerms(t.id).length&&tabOf(t)==="waiting";
+  const isWaitingDep=t=>waitingEligible(t)&&!!(t.startWhen||t.waitFor);
+  const isWaitingHeld=t=>waitingEligible(t)&&!t.startWhen&&!t.waitFor&&!!(t.held||onHold(t));
+  const isWaitingRunnable=t=>{
+    if(!waitingEligible(t)) return false;
+    if(t.held||onHold(t)||t.startWhen||t.waitFor) return true;
+    if(t.waitingReview||t.waitingProbe||t.waitingWinVerify||(t.trunkQueue&&t.trunkQueue.state==="queued")) return false;
+    return true;
+  };
+  const waitingHeldThreads=()=>threads.filter(isWaitingHeld);
+  const waitingDepThreads=()=>threads.filter(isWaitingDep);
+  const waitingRunnableThreads=()=>threads.filter(isWaitingRunnable);
+  let waitingBusy=false;
+  function syncWaitingBar(){
+    const bar=$("waiting-bar"), rel=$("waiting-release-hold"), run=$("waiting-run-all");
+    if(!bar||!rel||!run) return;
+    bar.hidden=filter!=="waiting";
+    const heldN=waitingHeldThreads().length, runN=waitingRunnableThreads().length;
+    rel.textContent=heldN?`Release Hold (${heldN})`:"Release Hold";
+    rel.disabled=waitingBusy||!heldN;
+    run.textContent=runN?`Run All (${runN})`:"Run All";
+    run.disabled=waitingBusy||!runN;
   }
   async function ensureTabLoaded(tab){
     if(tab!=="done"&&tab!=="all") return;
@@ -1255,6 +1281,58 @@
   });
   document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&stopConfirmOpen){ stopConfirmOpen=false; syncPrimaryAction(); } });
 
+  { const relBtn=$("waiting-release-hold"), runBtn=$("waiting-run-all"), dlg=$("run-all-confirm"),
+          desc=$("run-all-desc"), detail=$("run-all-detail"), cancelBtn=$("run-all-cancel"),
+          closeBtn=$("run-all-x"), goBtn=$("run-all-go");
+    const fmtIds=list=>{ const ids=list.map(t=>t.id); return ids.length>8?ids.slice(0,8).join(", ")+` (+${ids.length-8} more)`:ids.join(", "); };
+    if(relBtn) relBtn.addEventListener("click",async()=>{
+      if(waitingBusy) return;
+      if(!waitingHeldThreads().length) return status("No held threads on the Waiting tab.");
+      waitingBusy=true; syncWaitingBar();
+      try{
+        const res=await post("/api/waiting/release-hold",{},SLOW_WAIT);
+        const r=res.released||[];
+        status(r.length?`Released hold on ${r.length} thread(s): ${r.join(", ")}.`:"No held threads on the Waiting tab.");
+        render();
+      }catch(err){ status(err.message,true); }
+      finally{ waitingBusy=false; renderTable(); }
+    });
+    const shutConfirm=()=>{ if(dlg&&dlg.open) dlg.close(); };
+    if(runBtn&&dlg) runBtn.addEventListener("click",()=>{
+      if(waitingBusy) return;
+      const runnable=waitingRunnableThreads(), deps=waitingDepThreads(), held=waitingHeldThreads();
+      if(!runnable.length) return status("No waiting threads to run.");
+      desc.textContent=deps.length
+        ? `Warning: continuing will also force-start ${deps.length} thread${deps.length===1?"":"s"} waiting on startWhen or upstream dependencies before their conditions are met.`
+        : "Warning: Run All force-starts every runnable thread on the Waiting tab, including any threads waiting on startWhen or upstream dependencies.";
+      const parts=[];
+      if(deps.length) parts.push(`startWhen / dependency (${deps.length}): ${fmtIds(deps)}`);
+      if(held.length) parts.push(`held (${held.length}): ${fmtIds(held)}`);
+      const other=runnable.filter(t=>!isWaitingDep(t)&&!isWaitingHeld(t));
+      if(other.length) parts.push(`other waiting (${other.length}): ${fmtIds(other)}`);
+      detail.textContent=parts.join(" · ");
+      detail.hidden=!parts.length;
+      if(goBtn) goBtn.disabled=false;
+      if(!dlg.open) dlg.showModal();
+      if(cancelBtn) cancelBtn.focus();
+    });
+    if(cancelBtn) cancelBtn.addEventListener("click",shutConfirm);
+    if(closeBtn) closeBtn.addEventListener("click",shutConfirm);
+    if(dlg) dlg.addEventListener("click",e=>{ if(e.target===dlg) shutConfirm(); });
+    if(goBtn) goBtn.addEventListener("click",async()=>{
+      if(waitingBusy) return;
+      waitingBusy=true; goBtn.disabled=true; syncWaitingBar();
+      try{
+        const res=await post("/api/waiting/run-all",{confirm:true},SLOW_WAIT);
+        shutConfirm();
+        const s=res.started||[];
+        status(s.length?`Started ${s.length} waiting thread(s): ${s.join(", ")}.`:"No waiting threads to run.");
+        render();
+      }catch(err){ status(err.message,true); }
+      finally{ waitingBusy=false; if(goBtn) goBtn.disabled=false; renderTable(); }
+    });
+  }
+
   // the orchestrator's review round (board/rounds.py): its setting and its last result, one line
   const roundsOf=()=>((S.threads||{}).ORCH||{}).rounds||{};   // sent on ORCH's thread (board/payload.py)
   const roundsCfg=()=>{ const r=roundsOf(); return {on:r.on!==false, every:r.every_min||15}; };
@@ -1408,7 +1486,7 @@
     $("setting-default_where")?.addEventListener("change",syncRunsSummary);
     $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
     $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
-    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Subscription engines have no enforced USD tracking.</p>`);
+    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Codex and Antigravity are subscriptions: their USD is an API-equivalent estimate, not a bill, and is capped only if you set cost_caps_usd for them.</p>`);
     settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
     $("settings-status").textContent=settingsData.problem||"Changes apply to the next run.";
     const heldN=resumableHeld().length;

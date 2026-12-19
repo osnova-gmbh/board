@@ -59,6 +59,8 @@ def event_of(raw: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
                     "cloud_identity_mismatch": True}
         return {"type": "board.cloud", "provider": PROVIDER, "session": sid, "url": "", "trigger": "",
                 "model": cfg.get("model") or "", "env": cfg.get("environment") or "", "tool_events": False}
+    if event.get("type") == "turn.completed" and not event.get("model"):
+        event = {**event, "model": str((event.get("usage") or {}).get("model") or cfg.get("model") or "")}
     return event
 
 
