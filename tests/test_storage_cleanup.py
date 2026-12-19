@@ -598,7 +598,7 @@ class DiskPressureAndLiveHttp(unittest.TestCase):
         saved_hosts, saved_origins = web.HOSTS, web.ORIGINS
         web.HOSTS = {f"127.0.0.1:{port}"}
         web.ORIGINS = {f"http://127.0.0.1:{port}"}
-        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
 
         def _stop_srv() -> None:

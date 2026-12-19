@@ -53,7 +53,7 @@ class TrunkWebhooksTest(unittest.TestCase):
         web.HOSTS.add(f"127.0.0.1:{cls.port}")
         web.ORIGINS.add(f"http://127.0.0.1:{cls.port}")
         import threading
-        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         cls.thread.start()
 
     @classmethod

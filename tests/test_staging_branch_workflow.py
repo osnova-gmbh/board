@@ -194,7 +194,7 @@ class SelfUpdateBranchTrackingTests(unittest.TestCase):
         port = int(srv.server_address[1])
         self.web.HOSTS = {f"127.0.0.1:{port}", f"localhost:{port}"}
         self.web.ORIGINS = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
-        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
 
