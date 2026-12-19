@@ -48,7 +48,11 @@ def enabled():
 
 
 def threshold(name, default):
-    value = config.setting(name, default)
+    return threshold_value(config.setting(name, default), default)
+
+
+def threshold_value(value, default):
+    """Only numeric JSON values activate a custom sweep threshold."""
     return value if type(value) in (float, int) and value >= 0 else default
 
 

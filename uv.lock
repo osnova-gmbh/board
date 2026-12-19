@@ -96,7 +96,10 @@ dev = [
     { name = "distlib" },
     { name = "mypy" },
     { name = "pillow" },
+<<<<<<< HEAD
     { name = "pip" },
+=======
+>>>>>>> origin/staging
     { name = "playwright" },
     { name = "pytest" },
     { name = "pytest-xdist" },
@@ -117,7 +120,10 @@ dev = [
     { name = "distlib", specifier = ">=0.3.8" },
     { name = "mypy", specifier = "==2.5.0" },
     { name = "pillow", specifier = ">=10.0" },
+<<<<<<< HEAD
     { name = "pip", specifier = ">=24.0" },
+=======
+>>>>>>> origin/staging
     { name = "playwright", specifier = ">=1.45" },
     { name = "pytest", specifier = ">=8.4" },
     { name = "pytest-xdist", specifier = ">=3.6" },
@@ -705,6 +711,7 @@ wheels = [
 ]
 
 [[package]]
+<<<<<<< HEAD
 name = "pip"
 version = "26.3.1"
 source = { registry = "https://pypi.org/simple" }
@@ -714,6 +721,8 @@ wheels = [
 ]
 
 [[package]]
+=======
+>>>>>>> origin/staging
 name = "playwright"
 version = "1.66.1"
 source = { registry = "https://pypi.org/simple" }
