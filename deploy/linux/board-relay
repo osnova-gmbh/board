@@ -1,0 +1,8 @@
+#!/bin/sh
+# The owner's relay to this server's board (scripts/relay.py, docs/relay.md), for the owner's own assistant session
+# on another machine, over SSH:
+#   echo "fix the findings, then report" | ssh board@<server> board-relay send ORCH -
+# It runs as the board's user, outside any agent run, so the board takes it as the owner's words.
+[ "$(id -un)" = board ] || exec sudo -n -u board -H "$0" "$@"
+cd /home/board/board || exit 1
+BOARD_DATA=/home/board/board-data exec .venv/bin/python -I scripts/relay.py "$@"
