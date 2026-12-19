@@ -6,6 +6,7 @@ from a caller that no agent run started, so an agent that runs this gets a refus
 
   python scripts/relay.py send <thread> "fix the findings, then report"        # a message to a thread (or ORCH)
   python scripts/relay.py send <thread> "stop" --stop-order                    # an order to stop
+  echo "the message" | python scripts/relay.py send <thread> -                 # the text from standard input
   python scripts/relay.py post /api/threads/new '{"title": "...", "first_message": "...", "cwd": "C:/work/x"}'
   python scripts/relay.py post /api/threads/hold - < body.json             # the JSON body from standard input
 
@@ -85,7 +86,11 @@ def main(argv: list[str]) -> int:
         print("the name is lowercase letters, digits and dashes (at most 32)", file=sys.stderr)
         return 2
     if a.cmd == "send":
-        path, obj = "/api/send", {"thread": a.thread, "text": a.text, "by": "you"}
+        text = read_stdin().rstrip("\r\n") if a.text == "-" else a.text     # "-": the text from standard input
+        if a.text == "-" and not text.strip():
+            print("standard input held no message", file=sys.stderr)
+            return 2
+        path, obj = "/api/send", {"thread": a.thread, "text": text, "by": "you"}
         if a.stop_order:
             obj["stop_order"] = True
             if a.why:

@@ -1,0 +1,132 @@
+# A board on a Linux server (Hetzner Cloud)
+
+*20 Dec 2026. The first step towards boards on many machines. A supervisor over several boards comes later.*
+
+## What runs where
+
+| Piece | Where | Reached how |
+|---|---|---|
+| The board (`board.service`, user `board`, no sudo) | the server, `127.0.0.1:7820` only | never from the internet |
+| Its checkout and data | `/home/board/board`, `/home/board/board-data` | over SSH |
+| Agent runs (Claude Code, Codex) | the server, as user `board`, folders under `/home/board/work` | through the board |
+| Cloud threads | Anthropic's and OpenAI's clouds, started by the board on the server | through the board |
+| The page and the app | the owner's laptop and phone | `https://<server>.<tailnet>.ts.net` over Tailscale |
+| The owner's relay (their Claude chats) | the owner's PC | `ssh board@<server> board-relay ...` |
+
+Agent runs on the server use the owner's Claude and ChatGPT subscriptions through the CLIs. They do not count towards
+the limit on Claude cloud tasks per account, but they do count towards the subscription's usage limits.
+
+## Who may reach the board
+
+The board listens on 127.0.0.1 only. There are two ways in:
+
+1. **Tailscale Serve (the page and the app).** `tailscale serve` takes `https://<server>.<tailnet>.ts.net` on the
+   tailnet (never the internet: Funnel stays off) to the board. The board takes such a request as the owner's browser
+   only when all of these hold (`board/tailnet.py`):
+   - the connection comes from the proxy's user (root, tailscaled), while the board and its agents run as `board`;
+   - it names the board's tailnet host;
+   - Serve names the tailnet user, and that user is in `BOARD_TAILNET_USERS` (Serve sets no user for a tagged
+     device or a Funnel request, and drops one a client sends);
+   - the device is a tailnet address that is not the server's own. An agent on the server that calls the
+     tailnet name comes from the server's own address and is refused.
+
+   Anything else through the proxy is refused, as it was before. An agent run can't open a socket as root, so it
+   can't pass for the proxy. The mobile credentials (`docs/mobile-auth-contract.md`) work through the same address.
+2. **SSH (the owner's relay, administration).** The Hetzner firewall lets SSH in from the admin's address only, with
+   keys only. It also lets in Tailscale's direct-connection port (UDP 41641) and ping. The relay runs
+   `scripts/relay.py` on the server as user `board`, outside any agent run, so the board takes it as the owner's
+   words. The relay key never leaves the server.
+
+Known limits, unchanged from the PC: agents run under the board's own account and could read its runtime files
+(`board/peers.py`, "Known limits"). Giving `board` sudo would let an agent become root and then pass for the proxy:
+never give it sudo.
+
+## Cost
+
+Hetzner bills by the hour, at most the monthly price. Prices exclude VAT and are the April 2026 prices for Germany
+and Finland:
+
+| Type | vCPU (dedicated) | RAM | Disk | €/month |
+|---|---|---|---|---|
+| CCX33 | 8 | 32 GB | 240 GB | 138.49 |
+| **CCX43** (the first server) | 16 | 64 GB | 360 GB | 275.99 |
+| CCX53 | 32 | 128 GB | 600 GB | 533.49 |
+
+A primary IPv4 address costs a little extra. `hcloud server change-type` resizes a server in a few minutes, keeping
+its disk.
+
+## Create a server
+
+On the owner's PC, with the Hetzner API token only in the environment:
+
+```sh
+export HCLOUD_TOKEN=...            # from the owner's secret store; never on a command line or in a file here
+python -I deploy/hetzner/create_board_server.py --name board-1 --type ccx43 --location fsn1,nbg1 \
+    --ssh-key ~/.ssh/id_board.pub --admin-ip <the PC's public IPv4>
+```
+
+This creates the SSH key in Hetzner (by fingerprint, once), the firewall `board-1-fw` and the server (Ubuntu 24.04).
+Running it again changes nothing that is already there, except the firewall's rules (a new admin address).
+
+## Set it up
+
+```sh
+scp deploy/linux/setup-server.sh root@<ip>:
+ssh root@<ip> BOARD_BRANCH=main bash setup-server.sh
+```
+
+The script installs git, gh, Node 22, Tailscale, uv, Claude Code and Codex. It creates the `board` user (no sudo)
+with the owner's SSH key, checks out the board, installs `board.service` and `board-relay`, and starts the board. It
+also turns on security updates, which reboot the server at 04:00 when one needs it. Running it again updates
+everything.
+
+## Sign-ins (the owner, over SSH)
+
+Nobody else sees these codes or tokens. Each one prints a link and a code to open on the laptop:
+
+```sh
+ssh root@<ip> tailscale up                       # signs the server in to the owner's tailnet
+ssh root@<ip> bash ~board/board/deploy/linux/enable-tailnet.sh
+ssh -t board@<ip> gh auth login --web            # GitHub: device code
+ssh -t board@<ip> claude                         # Claude Code: /login, then /exit
+ssh -t board@<ip> codex login --device-auth      # Codex: device code
+```
+
+`enable-tailnet.sh` writes `/etc/board/board.env` (the tailnet name and the owner's login: no secrets), turns on
+Serve, and restarts the board. The first time, Tailscale may print a link to switch on HTTPS certificates for the
+tailnet. Open it, then run the script again. Its last line is the page's address.
+
+## Connect
+
+- **Laptop and phone:** install Tailscale, sign in with the same account, and open `https://<server>.<tailnet>.ts.net`.
+  The first visit hands the browser its session cookie, as `127.0.0.1` does on the PC. After a restart of the board,
+  reload the page.
+- **The app:** the same address. For the mobile credentials, put `BOARD_MOBILE_SECRET` or `BOARD_MOBILE_BEARER_TOKEN`
+  in a root-only file, `/etc/board/secrets.env` (mode 0600), and add `EnvironmentFile=-/etc/board/secrets.env` to
+  the unit with `systemctl edit board`.
+- **The owner's Claude chats (relay):** from the PC, the text on standard input:
+
+  ```sh
+  echo "what is running, and what waits for me?" | ssh board@<ip> board-relay send ORCH -
+  ssh board@<ip> board-relay post /api/threads/new - < body.json
+  ```
+
+## Look after it
+
+```sh
+ssh root@<ip> systemctl status board             # running? since when?
+ssh root@<ip> journalctl -u board -n 100         # its output
+ssh root@<ip> BOARD_BRANCH=main bash ~board/board/deploy/linux/setup-server.sh   # update everything
+ssh root@<ip> reboot                             # the board comes back by itself (enabled unit, Restart=always)
+```
+
+The board restarts itself from its menu or a self-update: it starts a fresh process and names it to systemd as the
+service's main process before it ends (`board/systemd.py`, `NotifyAccess=main`). Agent runs outlive a restart of the
+board (`KillMode=process`), and the fresh board takes them up again.
+
+Delete a server with `hcloud server delete <name>`. Billing stops at the hour.
+
+## Data
+
+A new server starts with fresh data. Moving Board Main's threads to a server is a separate step and needs the owner's
+OK.

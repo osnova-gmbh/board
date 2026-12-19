@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Sets up a fresh Ubuntu 24.04 server to run a board as a systemd service (docs/vps.md). Run it as root on the server;
+# it is safe to run again (it updates what is there). Copy it over first (piped in, apt and npm would eat the script):
+#   scp deploy/linux/setup-server.sh root@<server>: && ssh root@<server> BOARD_BRANCH=main bash setup-server.sh
+# What it does: system packages (git, gh, Node 22, Tailscale, build tools), a `board` user without sudo, uv, Claude
+# Code and Codex for that user, the board's checkout in /home/board/board (BOARD_BRANCH, default main), its data in
+# /home/board/board-data, the board.service unit, and the board-relay command. It signs nothing in: the owner signs
+# in to Tailscale, GitHub, Claude and Codex afterwards (docs/vps.md, "Sign-ins").
+set -euo pipefail
+
+BOARD_REPO=${BOARD_REPO:-https://github.com/osnova-gmbh/board.git}
+BOARD_BRANCH=${BOARD_BRANCH:-main}
+U=board
+H=/home/$U
+
+[ "$(id -u)" = 0 ] || { echo "run this as root" >&2; exit 1; }
+. /etc/os-release
+[ "${VERSION_CODENAME:-}" = noble ] || echo "warning: made for Ubuntu 24.04 (noble), this is ${PRETTY_NAME:-unknown}" >&2
+
+export DEBIAN_FRONTEND=noninteractive
+step() { printf '\n== %s\n' "$*"; }
+
+step "system packages"
+apt-get update -q
+apt-get install -y -q ca-certificates curl gnupg git jq build-essential python3 python3-venv ripgrep tmux unzip \
+    unattended-upgrades fail2ban
+install -d -m 0755 /etc/apt/keyrings
+# GitHub CLI, Node.js 22 and Tailscale from their own apt repositories (signed keys, no piped install scripts)
+curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" \
+    > /etc/apt/sources.list.d/github-cli.list
+curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
+echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" \
+    > /etc/apt/sources.list.d/nodesource.list
+curl -fsSL "https://pkgs.tailscale.com/stable/ubuntu/${VERSION_CODENAME:-noble}.noarmor.gpg" -o /etc/apt/keyrings/tailscale.gpg
+echo "deb [signed-by=/etc/apt/keyrings/tailscale.gpg] https://pkgs.tailscale.com/stable/ubuntu ${VERSION_CODENAME:-noble} main" \
+    > /etc/apt/sources.list.d/tailscale.list
+apt-get update -q
+apt-get install -y -q gh nodejs tailscale
+systemctl enable --now tailscaled
+# security updates install themselves; the server reboots for them at 04:00 when one needs it (the board comes back)
+cat > /etc/apt/apt.conf.d/52board-unattended <<'EOF'
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+EOF
+
+step "SSH: keys only"
+cat > /etc/ssh/sshd_config.d/10-board.conf <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+EOF
+systemctl reload ssh || systemctl reload sshd || true
+
+step "the board's user ($U, no sudo)"
+id "$U" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$U"
+install -d -m 0700 -o "$U" -g "$U" "$H/.ssh"
+if [ -s /root/.ssh/authorized_keys ]; then          # the owner's key: for board-relay and the sign-ins
+    install -m 0600 -o "$U" -g "$U" /root/.ssh/authorized_keys "$H/.ssh/authorized_keys"
+fi
+install -d -m 0700 -o "$U" -g "$U" "$H/board-data" "$H/work"
+# the board's agents need more open files and processes than the default allows
+cat > /etc/security/limits.d/90-board.conf <<EOF
+$U soft nofile 65536
+$U hard nofile 65536
+EOF
+
+as_board() { sudo -u "$U" -H bash -lc "$1"; }
+
+step "uv, Claude Code and Codex for $U"
+as_board 'grep -q npm-global ~/.profile || printf "%s\n" "export PATH=\"\$HOME/.local/bin:\$HOME/.npm-global/bin:\$PATH\"" >> ~/.profile'
+as_board 'command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh'
+as_board 'npm config set prefix ~/.npm-global && npm install -g --no-fund --no-audit @anthropic-ai/claude-code@latest @openai/codex@latest'
+as_board 'git config --global user.name >/dev/null || git config --global user.name "Board on $(hostname)"'
+as_board 'git config --global user.email >/dev/null || git config --global user.email "board@$(hostname).invalid"'
+
+step "the board's checkout ($BOARD_BRANCH)"
+as_board "if [ -d ~/board/.git ]; then git -C ~/board fetch -q origin && git -C ~/board checkout -q $BOARD_BRANCH && git -C ~/board merge -q --ff-only origin/$BOARD_BRANCH; else git clone -q --branch $BOARD_BRANCH $BOARD_REPO ~/board; fi"
+as_board 'cd ~/board && uv sync --no-dev -q && .venv/bin/python -c "import pydantic, cryptography; print(\"python ok\")"'
+
+step "service and relay command"
+install -d -m 0755 /etc/board
+[ -f /etc/board/board.env ] || printf '# BOARD_TAILNET_HOST and BOARD_TAILNET_USERS: written by deploy/linux/enable-tailnet.sh\n' > /etc/board/board.env
+install -m 0644 "$H/board/deploy/linux/board.service" /etc/systemd/system/board.service
+install -m 0755 "$H/board/deploy/linux/board-relay" /usr/local/bin/board-relay
+systemctl daemon-reload
+systemctl enable board >/dev/null
+systemctl restart board
+
+for _ in $(seq 1 30); do
+    curl -fsS -H "Host: 127.0.0.1:7820" http://127.0.0.1:7820/api/health >/dev/null 2>&1 && break
+    sleep 1
+done
+if curl -fsS -H "Host: 127.0.0.1:7820" http://127.0.0.1:7820/api/health; then
+    echo
+    echo "board is up on 127.0.0.1:7820 (systemctl status board; journalctl -u board)"
+else
+    echo "board did not answer: journalctl -u board -n 80" >&2
+    exit 1
+fi
+cat <<EOF
+
+Next (docs/vps.md):
+  1. tailscale up                 the owner signs the server in to their tailnet (a link to open)
+  2. bash ~board/board/deploy/linux/enable-tailnet.sh     page and app at https://<server>.<tailnet>.ts.net
+  3. as $U: gh auth login, claude, codex login --device-auth   (the owner signs in; nobody else sees the codes)
+EOF
