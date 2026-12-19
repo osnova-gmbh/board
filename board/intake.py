@@ -268,7 +268,7 @@ def due(now_s: float | None = None) -> list[dict[str, Any]]:
     if o.get("hold") or o.get("stopping") or not can_intake(o):
         return []
     pend = [m for m in store.state["messages"] if eligible(m)]
-    if any(m.get("now") for m in pend):
+    if any(m.get("now") or m.get("intakeNow") for m in pend):
         return pend
     if not pend or max(store.ts(m.get("at")) for m in pend) > now_s - SETTLE:
         return []                                   # nothing, or the last one is too fresh: a correction may follow

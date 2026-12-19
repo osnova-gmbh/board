@@ -272,6 +272,8 @@ class BusyOrchImmediateRoutingTests(RealBoardHTTPBase):
             time.sleep(0.05)
         self.assertEqual(msg["state"], "answered")
         self.assertIn("answered", msg["answer"])
+        self.assertTrue(msg.get("intakeNow"), msg)
+        self.assertFalse(msg.get("now"), "the intake wake must not reorder ORCH's main queue")
         self.assertEqual(self.store.state["threads"]["ORCH"]["run"], "running")
 
     def test_busy_claude_orch_steers_when_intake_disabled(self) -> None:

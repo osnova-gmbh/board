@@ -102,7 +102,7 @@ class FinishedMessageConflict(ValueError):
 # These are updated after completion by summaries, live cleanup and retry/drop.
 # They live in a separate projection so the finished message row stays unchanged.
 MESSAGE_VIEW_FIELDS = frozenset({"title", "subtitle", "summary", "summarizing", "summaryError",
-                                 "buttons", "options", "live", "retried", "dropped", "now", "notifyOrch",
+                                 "buttons", "options", "live", "retried", "dropped", "now", "intakeNow", "notifyOrch",
                                  "ownershipChecked", "mergeAsked", "winVerifyAsked"})
 
 
