@@ -54,7 +54,7 @@
   const loadedTabs=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   const hydrating=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   let loadingTab="";
-  const LABEL={need:"needs you",working:"working",waiting:"waiting",done:"done"};
+  const LABEL={need:"needs you",working:"working",paused:"paused",waiting:"waiting",done:"done"};
   // the line above a tab's rows that says what the tab holds (no tab has one now)
   const TAB_NOTE={};
   const SNOOZE=[["1 hour",1],["1 day",24],["3 days",72],["1 week",168],["1 month",720]];
@@ -502,17 +502,17 @@
     return {acts,again}; }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
-    const c={need:0,working:0,waiting:0,done:0};
+    const c={need:0,working:0,paused:0,waiting:0,done:0};
     threads.filter(t=>!isOrch(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
     const tc=S.tabCounts;
     const lazyDone=!!(tc&&!loadedTabs.has("done")&&!loadedTabs.has("all"));
-    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-waiting").textContent=c.waiting||0;
+    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-paused").textContent=c.paused||0; $("n-waiting").textContent=c.waiting||0;
     $("n-done").textContent=lazyDone?(tc.done||0):(c.done||0);
     $("n-all").textContent=lazyDone?(tc.all||0):threads.filter(t=>!isOrch(t)).length;
-    const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`accept (${readyN})`:"accept"; accBtn.disabled=!readyN; }
+    syncPrimaryAction();
+    syncWaitingBar();
     document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
-    syncWaitingBar();
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
     if(!threads.length) return;
@@ -537,7 +537,7 @@
       const dTitle = displayTitle(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
       <td><div class="row-id">${esc(t.displayId||t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(tabOf(t))}">${esc(t.status!=="done"&&t.complete?"complete · accept":LABEL[tabOf(t)])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
+      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`:t.held&&!busy(t)?`<span class="pill paused">paused</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:t.slotWait&&!busy(t)?`<span class="pill parked">waiting for slot</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(tabOf(t))}">${esc(t.status!=="done"&&t.complete?"complete · accept":LABEL[tabOf(t)])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
@@ -581,13 +581,13 @@
   // the batch a row is grouped under ("" for none): a batch needs a known record and two threads; a probe goes with its parent
   const batchOf=t=>{ if(!t) return ""; if(t.kind==="probe") return t.spawned_by&&S.threads[t.spawned_by]?batchOf(S.threads[t.spawned_by]):"";
     return t.batch&&S.batches&&S.batches[t.batch]&&batchMembers(t.batch).length>1?t.batch:""; };
-  function batchProgress(bid){ const c={n:0,done:0,accept:0,working:0,need:0,wait:0};
-    batchMembers(bid).forEach(t=>{ c.n++; if(t.status==="done") c.done++; else if(t.complete) c.accept++; else if(waitStart(t)) c.wait++;
+  function batchProgress(bid){ const c={n:0,done:0,accept:0,working:0,paused:0,need:0,wait:0};
+    batchMembers(bid).forEach(t=>{ c.n++; if(t.status==="done") c.done++; else if(t.complete) c.accept++; else if(tabOf(t)==="paused") c.paused++; else if(waitStart(t)) c.wait++;
       else if(tabOf(t)==="working") c.working++; else if(tabOf(t)==="waiting") c.wait++; else c.need++; });
     return c; }
   function batchLine(bid){ const p=batchProgress(bid);
     return [`${p.done} of ${p.n} done`, p.accept?`${p.accept} to accept`:"", p.working?`${p.working} working`:"",
-            p.need?`${p.need} needs you`:"", p.wait?`${p.wait} waiting`:""].filter(Boolean).join(" · "); }
+            p.paused?`${p.paused} paused`:"", p.need?`${p.need} needs you`:"", p.wait?`${p.wait} waiting`:""].filter(Boolean).join(" · "); }
   const batchFold=(()=>{ try{ return JSON.parse(localStorage.getItem("batchFold")||"{}")||{}; }catch(e){ return {}; } })();
   const folded=bid=>{ if(bid in batchFold) return !!batchFold[bid]; const p=batchProgress(bid); return p.n>0&&p.done===p.n; };
   function foldBatch(bid){ batchFold[bid]=!folded(bid); try{ localStorage.setItem("batchFold",JSON.stringify(batchFold)); }catch(e){} }
@@ -622,7 +622,7 @@
   // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
   const cloudBlocked=t=>/^Cloud request (unresolved:|already collected\/retired)/.test(String((t&&t.needs)||""));
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held&&!t.slotWait&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -641,7 +641,7 @@
   const stopAsked=new Map();
   const markStopping=tid=>{ const t=S.threads[tid]||{}; stopAsked.set(tid,{at:Date.now(),runId:String(t.runId||"")}); };
   const stopping=tid=>{ const t=S.threads[tid]; if(t&&t.stopping) return true; const s=stopAsked.get(tid); if(!s) return false; if(!t||t.run!=="running"||Date.now()-s.at>=30000||(s.runId&&t.runId&&String(t.runId)!==s.runId)){ stopAsked.delete(tid); return false; } return true; };
-  // Every thread belongs to one of needs you, working, waiting or done.
+  // Every thread belongs to one of needs you, working, paused, waiting or done.
   // a thread's own icons: move to done (or reopen), snooze, pin. the table's rows and the screens both carry them
   function rowIcons(t){ if(isOrch(t)) return ""; const zz=snoozed(t);
     const snoozeBtn = (isOrch(t)||t.status==="done") ? "" : `<div class="snooze-wrap"><button class="done-ico${zz?" is-snoozed":""}" data-snooze-open="${esc(t.id)}" title="${zz?"snoozed until "+esc(untilText(t.snoozeUntil))+" · click to change":"snooze"}" aria-label="snooze ${esc(t.id)}" aria-haspopup="menu" aria-expanded="${snoozeOpen===t.id}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.8M5 4.5L3 6.5M19 4.5l2 2"/></svg></button>${snoozeOpen===t.id?`<div class="snooze-menu" role="menu"><div class="snooze-head">snooze for</div>${SNOOZE.map(([l,h])=>`<button role="menuitem" data-snooze="${h}" data-thread="${esc(t.id)}">${l}</button>`).join("")}${zz?`<button role="menuitem" data-snooze="0" data-thread="${esc(t.id)}">wake now</button>`:""}</div>`:""}</div>`;
@@ -657,9 +657,9 @@
     if(busy(t)) return "working";
     if(t.status==="done") return "done";
     if(snoozed(t)) return "waiting";
-    if(onHold(t)) return "need";
+    if(onHold(t)||t.held) return "paused";
     if(t.startWhen&&t.startWhen.blocked) return "need";
-    if(t.held||t.startWhen||t.waitFor||t.handoff||t.waitingReview||t.waitingProbe||t.waitingWinVerify||(t.trunkQueue&&t.trunkQueue.state==="queued")) return "waiting";
+    if(t.startWhen||t.waitFor||t.slotWait||t.handoff||t.waitingReview||t.waitingProbe||t.waitingWinVerify||(t.trunkQueue&&t.trunkQueue.state==="queued")) return "waiting";
     const lim=t.limit&&typeof t.limit==="object"?t.limit:null;
     if(lim&&lim.rest){
       const w=String(lim.why||"").toLowerCase();
@@ -668,7 +668,60 @@
     }
     return "need";
   };
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  let stopConfirmOpen=false;
+  const needAcceptable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="need"&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
+  const workingStoppable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="working"&&t.run==="running"&&!stopping(t.id));
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  const waitingStartable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="waiting"&&((waitStart(t)&&!t.startWhen.blocked&&!onHold(t)&&!t.held)||snoozed(t)));
+  function primaryActionSpec(tab){
+    if(tab==="need"){
+      const list=needAcceptable();
+      return {show:true,kind:"accept",targets:list,label:list.length?`accept (${list.length})`:"accept",disabled:!list.length,
+              title:list.length?`Close ${list.length} thread${list.length>1?"s":""} marked complete`:"Close threads marked complete"};
+    }
+    if(tab==="working"){
+      const list=workingStoppable();
+      return {show:true,kind:"stop",targets:list,label:list.length?`stop (${list.length})`:"stop",disabled:!list.length,
+              title:list.length?`Stop ${list.length} running agent${list.length>1?"s":""} and move to Paused`:"No running agents to stop"};
+    }
+    if(tab==="paused"){
+      const list=resumableHeld();
+      return {show:true,kind:"resume",targets:list,label:list.length?`resume (${list.length})`:"resume",disabled:!list.length,
+              title:list.length?`Lift user holds and resume ${list.length} paused thread${list.length>1?"s":""}`:"No user-held threads to resume"};
+    }
+    if(tab==="waiting"){
+      const list=waitingStartable();
+      return {show:true,kind:"start",targets:list,label:list.length?`start (${list.length})`:"start",disabled:!list.length,
+              title:list.length?`Start scheduled threads and wake snoozed (${list.length}); keeps slot and dependency waits queued`:"No scheduled or snoozed threads to start"};
+    }
+    return {show:false,kind:"",targets:[],label:"",disabled:true,title:""};
+  }
+  function syncPrimaryAction(){
+    const btn=$("accept-done"), conf=$("stop-confirm"), msg=$("stop-confirm-msg");
+    if(!btn) return;
+    const spec=primaryActionSpec(filter);
+    if(!spec.show){
+      stopConfirmOpen=false;
+      btn.hidden=true; btn.disabled=true; btn.dataset.action="";
+      if(conf) conf.hidden=true;
+      return;
+    }
+    if(spec.kind!=="stop"||!spec.targets.length) stopConfirmOpen=false;
+    if(stopConfirmOpen&&spec.kind==="stop"&&conf){
+      btn.hidden=true;
+      conf.hidden=false;
+      if(msg) msg.textContent=`stop ${spec.targets.length} running?`;
+      return;
+    }
+    if(conf) conf.hidden=true;
+    btn.hidden=false;
+    btn.dataset.action=spec.kind;
+    btn.textContent=spec.label;
+    btn.disabled=spec.disabled;
+    btn.title=spec.title;
+  }
+  // Waiting tab's own controls (#962): Release Hold lifts holds on snoozed held threads still on Waiting, Run All force-starts
+  // every runnable Waiting thread after a warning. They sit beside the contextual primary action (start).
   const waitingEligible=t=>!!t&&!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&!t.localWorktreePending&&!waitingPerms(t.id).length&&tabOf(t)==="waiting";
   const isWaitingDep=t=>waitingEligible(t)&&!!(t.startWhen||t.waitFor);
   const isWaitingHeld=t=>waitingEligible(t)&&!t.startWhen&&!t.waitFor&&!!(t.held||onHold(t));
@@ -1180,15 +1233,53 @@
   }
 
   $("accept-done").addEventListener("click",async e=>{
-    const button=e.currentTarget, ready=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
-    if(!ready.length) return status("No completed threads to accept.");
+    const button=e.currentTarget, spec=primaryActionSpec(filter);
+    if(!spec.show||!spec.targets.length){
+      return status(spec.kind==="accept"?"No completed threads to accept.":spec.kind==="resume"?"No paused threads to resume.":spec.kind==="stop"?"No running agents to stop.":"No waiting threads to start.");
+    }
+    if(spec.kind==="stop"){
+      stopConfirmOpen=true;
+      syncPrimaryAction();
+      const go=$("stop-confirm-go"); if(go) try{ go.focus(); }catch(_){}
+      return;
+    }
     button.disabled=true;
     try{
-      const result=await post("/api/accept-done",{threads:Object.fromEntries(ready.map(t=>[t.id,t.updated]))},SLOW_WAIT);
-      status(result.closed.length ? "Accepted "+result.closed.join(", ") : "No completed threads to accept.");
+      if(spec.kind==="accept"){
+        const result=await post("/api/accept-done",{threads:Object.fromEntries(spec.targets.map(t=>[t.id,t.updated]))},SLOW_WAIT);
+        status(result.closed.length ? "Accepted "+result.closed.join(", ") : "No completed threads to accept.");
+      }else if(spec.kind==="resume"){
+        const result=await post("/api/resume-held",{threads:spec.targets.map(t=>t.id)},SLOW_WAIT);
+        const r=result.resumed||[];
+        status(r.length ? "Resumed "+r.join(", ") : "No paused threads to resume.");
+      }else if(spec.kind==="start"){
+        const result=await post("/api/start-waiting",{threads:spec.targets.map(t=>t.id)},SLOW_WAIT);
+        const parts=[];
+        if((result.started||[]).length) parts.push("Started "+result.started.join(", "));
+        if((result.woken||[]).length) parts.push("Woke "+result.woken.join(", "));
+        status(parts.length ? parts.join(" · ") : "No scheduled or snoozed threads to start.");
+      }
     }catch(err){ status(err.message,true); }
     finally{ renderTable(); }
   });
+  if($("stop-confirm-no")) $("stop-confirm-no").addEventListener("click",()=>{
+    stopConfirmOpen=false; syncPrimaryAction();
+    const btn=$("accept-done"); if(btn&&!btn.hidden) try{ btn.focus(); }catch(_){}
+  });
+  if($("stop-confirm-go")) $("stop-confirm-go").addEventListener("click",async e=>{
+    const btn=e.currentTarget, targets=workingStoppable();
+    if(!targets.length){ stopConfirmOpen=false; syncPrimaryAction(); return status("No running agents to stop."); }
+    btn.disabled=true;
+    try{
+      const result=await post("/api/stop-all",{threads:targets.map(t=>t.id)},SLOW_WAIT);
+      const stopped=result.stopped||[];
+      stopped.forEach(id=>markStopping(id));
+      stopConfirmOpen=false;
+      status(stopped.length ? `Stopping ${stopped.join(", ")} (moving to Paused).` : "No running agents to stop.");
+    }catch(err){ status(err.message,true); }
+    finally{ btn.disabled=false; render(); }
+  });
+  document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&stopConfirmOpen){ stopConfirmOpen=false; syncPrimaryAction(); } });
 
   { const relBtn=$("waiting-release-hold"), runBtn=$("waiting-run-all"), dlg=$("run-all-confirm"),
           desc=$("run-all-desc"), detail=$("run-all-detail"), cancelBtn=$("run-all-cancel"),
@@ -1311,6 +1402,12 @@
   const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions"};
   const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
   function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
+  function envOverrideHtml(it){
+    const ov=it&&it.env_override;
+    if(!ov) return "";
+    const eff=ov.effective===0?"off":`${ov.effective} min`;
+    return `Overridden by <code>${esc(ov.var)}=${esc(ov.value)}</code> (effective: ${esc(eff)}). Saved value applies when unset.`;
+  }
   function settingField(it){
     const attrs=`data-setting="${esc(it.key)}" id="setting-${esc(it.key)}"`;
     let input;
@@ -1319,7 +1416,9 @@
     else if(it.type==="routes") input=`<div ${attrs}>${Object.entries(it.value).map(([f,t])=>routeRow(f,t)).join("")}<button class="button" type="button" data-add-route>Add route</button></div>`;
     else if(it.type==="mapping") input=`<textarea ${attrs} rows="3" placeholder='{"owner/repo":"trunk"}'>${esc(JSON.stringify(it.value,null,2))}</textarea>`;
     else input=`<input ${attrs} type="${["int","number"].includes(it.type)?"number":"text"}" ${it.min!==undefined?`min="${it.min}"`:""} ${it.max!==undefined?`max="${it.max}"`:""} value="${esc(it.type==="order"?it.value.join(" → "):it.value)}">`;
-    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}</div>`;
+    const envHtml=envOverrideHtml(it);
+    const hintHtml=envHtml?`<p class="who-note settings-env-hint" data-env-override="${esc(it.key)}">${envHtml}</p>`:"";
+    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}${hintHtml}</div>`;
   }
 
   function renderDecisionSettings(){
@@ -1387,7 +1486,7 @@
     $("setting-default_where")?.addEventListener("change",syncRunsSummary);
     $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
     $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
-    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Subscription engines have no enforced USD tracking.</p>`);
+    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Codex and Antigravity are subscriptions: their USD is an API-equivalent estimate, not a bill, and is capped only if you set cost_caps_usd for them.</p>`);
     settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
     $("settings-status").textContent=settingsData.problem||"Changes apply to the next run.";
     const heldN=resumableHeld().length;
@@ -1444,7 +1543,7 @@
         else if(it.type==="routes"){value={};for(const row of el.querySelectorAll(".settings-route")){const [f,t]=row.querySelectorAll("select");if(value[f.value])throw new Error("Each From engine may appear only once");value[f.value]=t.value;}}
         else if(it.type==="mapping")value=JSON.parse(value);
         else if(it.type==="order")value=value.split(/\s*(?:→|,)\s*/).filter(Boolean);
-        else if(["int","number"].includes(it.type))value=Number(value);
+        else if(["int","number"].includes(it.type))value=String(value).trim()===""?"":Number(value);
         if(JSON.stringify(value)!==JSON.stringify(it.value)){ latest=await post("/api/run-settings",{key:it.key,value}); it.value=value; }
       }
       if(latest&&latest.groups){
@@ -1455,6 +1554,10 @@
           else if(it.type==="order") el.value=Array.isArray(it.value)?it.value.join(" → "):String(it.value||"");
           else if(it.type==="mapping") el.value=JSON.stringify(it.value,null,2);
           else if(it.type!=="routes") el.value=String(it.value??"");
+          const hintEl=document.querySelector(`[data-env-override="${it.key}"]`);
+          const hintHtml=envOverrideHtml(it);
+          if(hintEl){ if(hintHtml) hintEl.innerHTML=hintHtml; else hintEl.remove(); }
+          else if(hintHtml&&el.closest(".settings-field")) el.closest(".settings-field").insertAdjacentHTML("beforeend",`<p class="who-note settings-env-hint" data-env-override="${esc(it.key)}">${hintHtml}</p>`);
         }
         renderDecisionSettings();
       }
@@ -1978,7 +2081,7 @@
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
-    const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; scrPin=null; scrFresh=true; render(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); return; }
+    const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; stopConfirmOpen=false; scrPin=null; scrFresh=true; render(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ status(""); selectThread(row.dataset.t);
       if(view==="chat"&&!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel

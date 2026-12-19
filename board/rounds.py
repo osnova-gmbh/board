@@ -387,8 +387,10 @@ def relist(entry: Any, sig: str) -> bool:
     return not isinstance(entry, dict) or entry.get("sig") != sig
 
 
-def reconcile_handoffs(now_s: float) -> bool:
-    """Retire completed round references. Three ignored rounds return a handoff to the user.
+def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = None) -> bool:
+    """Retire completed round references. Three ignored rounds move the thread to the next engine of the user's order
+    (continuity, within the thread's one pass along it), else return the handoff to the user. available_cloud: the
+    subscription cloud providers, probed by the caller outside the lock (cloud threads are only moved when given).
 
     Queued/running rounds never count. Failed/timed-out rounds count once too, so
     repeated ORCH failures cannot hide an unresolved handoff forever. Return whether
@@ -419,6 +421,9 @@ def reconcile_handoffs(now_s: float) -> bool:
         misses = int(entry.get("misses", 0)) if isinstance(entry, dict) else 0
         if m and m.get("state") != "deleted":
             misses += 1
+        if misses >= 3 and _fall_back(tid, t, messages, available_cloud):
+            del seen[tid]
+            continue
         if misses >= 3:
             item = textrules.short(t["handoff"].get("item"), 200)
             t.pop("handoff", None)
@@ -436,6 +441,30 @@ def reconcile_handoffs(now_s: float) -> bool:
             # Keep the bounded count, but remove the old signature/message suppression.
             seen[tid] = {"misses": misses, "handoff": dict(t["handoff"])}
     return seen != before
+
+
+def _fall_back(tid: str, t: dict[str, Any], messages: dict[Any, dict[str, Any]],
+               available_cloud: frozenset[str] | None) -> bool:
+    """The orchestrator left the thread's handoff unresolved: another engine of the user's order picks it up with a
+    hand-over and the handoff's message (19 Dec: 73 threads went to needs-you this way without a switch). False when
+    continuity is off, the thread is the orchestrator's own, a cloud thread has no provider probe, or no engine is left.
+    Under the lock."""
+    from . import cloud, continuity
+    msg = messages.get((t.get("handoff") or {}).get("msg"))
+    if not msg or tid == "ORCH" or t.get("kind") in ("probe", "review") or (t.get("cloud") and available_cloud is None):
+        return False
+    engine = (cloud.provider(t) if t.get("cloud") else "") or str(t.get("engine") or "claude")
+    item = textrules.short((t.get("handoff") or {}).get("item"), 200)
+    if not continuity.failover(tid, t, msg, {"engine": engine, "kind": continuity.GAVE_UP, "when": "", "until": ""},
+                               available_cloud=available_cloud):
+        return False
+    t.pop("handoff", None)
+    t.pop("parked", None)
+    t["updated"] = store.now()
+    store.log_decision({"thread": tid, "decision": "handoff-failover", "source": "rule", "item": item, "to": t.get("engine"),
+                        "reason": "the orchestrator left this handoff unresolved after three rounds: the next engine "
+                                  "of the user's order takes it over"})
+    return True
 
 
 def due(now_s: float | None = None) -> bool:
@@ -468,8 +497,10 @@ def run_round(now_s: float | None = None, force: bool = False) -> str | None:
     if held_skip:
         store.save_and_push()
         return None
+    from . import cloud
+    ready = cloud.available_providers()          # probed outside the lock (CLI checks)
     with store.lock:
-        recovered = reconcile_handoffs(now_s)
+        recovered = reconcile_handoffs(now_s, available_cloud=ready)
     if recovered:
         store.save_and_push()
     waits: list[str] = []

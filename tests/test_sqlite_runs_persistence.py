@@ -10,6 +10,8 @@ import sys
 import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))           # the in-process tests import board (python -I adds no folder)
 
 
 def _run_board(data: Path, code: str) -> None:
@@ -351,7 +353,9 @@ def test_damaged_abandoned_archives_block_retired_run_replay_and_stay_fail_close
     assert (ab_torn_only / "request.json").exists()
     assert ab_empty.exists()
     assert (col_dir / f"{_h('T_E')}-{_h('m_e')}.json").exists()
-    assert ab_link.is_symlink() or (hasattr(ab_link, "is_junction") and ab_link.is_junction())
+    # a junction (made above where symlinks need a privilege) is a reparse point; Path.is_junction is Python 3.12+ only
+    reparse = bool(getattr(os.lstat(ab_link), "st_file_attributes", 0) & 0x400)   # FILE_ATTRIBUTE_REPARSE_POINT
+    assert ab_link.is_symlink() or reparse
 
     # Copy ONLY board.db to a clean machine (no cloud-requests/ directory) and verify replay blocks survive inside board.db.
     src_con = sqlite3.connect(src_data / "board.db")

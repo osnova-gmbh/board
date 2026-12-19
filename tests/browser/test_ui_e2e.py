@@ -158,14 +158,14 @@ def check_waiting_tabs(page, screenshots, data):
     # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
     state = page.request.get("/api/state").json()
     expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
-                for key in ("need", "working", "waiting", "done")}
-    assert "T512" in expected["need"]
-    assert "T513" in expected["need"]
+                for key in ("need", "working", "paused", "waiting", "done")}
+    assert "T512" in expected["paused"]
+    assert "T513" in expected["paused"]
     assert "T514" in expected["waiting"]
     expect(page.locator("table #resume-held")).to_have_count(0)
     expect(page.locator("#waiting-actions")).to_have_count(0)
     assert expected["waiting"]
-    assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
+    assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "paused", "waiting", "done", "all"]
     for key, tids in expected.items():
         if key in ("done",):
             with page.expect_response("**/api/threads?tab=done"):
@@ -188,6 +188,7 @@ def check_waiting_tabs(page, screenshots, data):
     expect(page.locator("#n-all")).to_have_text(str(total))
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
+    expect(page.locator("#accept-done")).to_be_hidden()
     page.locator('[data-f="need"]').click()
     page.locator("#menu-btn").click()
     page.get_by_role("menuitem", name="Settings", exact=True).click()
@@ -397,9 +398,16 @@ def check_accept_layout(page):
     bounds = button.bounding_box()
     menu = page.locator(".board-menu").bounding_box()
     sibling = page.locator("#new-thread").bounding_box()
+    vw = page.viewport_size["width"]
     assert abs(bounds["height"] - sibling["height"]) < 1, (bounds, sibling)
-    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
-    assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    if vw > 820:
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
+        assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    else:
+        # Option A mobile: row 2 action bar pins the contextual button right, aligned with new thread and always visible
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= vw + 1
+        assert abs(bounds["y"] + bounds["height"] / 2 - sibling["y"] - sibling["height"] / 2) < 4
+        assert bounds["y"] >= menu["y"] + menu["height"] - 2
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
@@ -622,7 +630,7 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         stale = context.request.post(url + "/api/threads/cloud-request/abandon", data={**body, "run": "stale"},
                                      headers={"Origin": url})
         assert stale.status == 409 and db_store.has_active_cloud_guard(th)
-        page.locator('[data-f="need"]').click()
+        page.locator('[data-f="paused"]').click()
         page.locator('tr[data-t="T509"]').click(button="right")
         control = page.get_by_role("menuitem", name="abandon local cloud wait", exact=True)
         expect(control).to_be_visible()
@@ -688,6 +696,12 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Work failover order", exact=True)).to_have_value("antigravity → codex → claude → pi")
         page.get_by_label("Local concurrency cap", exact=True).fill("7")
         page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("15")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("10")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("24")
+        page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True).fill("25")
+        page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True).fill("5")
+        page.get_by_label("PR sweep stale threshold (hours)", exact=True).fill("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         page.get_by_label("Reviewer routing", exact=True).select_option("matrix")
         routes = page.locator(".settings-route")
@@ -745,6 +759,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert saved["agents"] == "antigravity"
         assert saved["continuity"]["order"]["work"][0] == "antigravity"
         assert saved["local_runs_max"] == 7
+        assert saved["trunk_reconcile_minutes"] == 25
+        assert saved["pr_unqueued_minutes"] == 5
+        assert saved["pr_stale_hours"] == 48
         assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
         assert saved["storage"]["warn_free_gb"] == 20
         assert saved["storage"]["worktree_min_age_hours"] == 36
@@ -756,6 +773,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         open_settings()
         expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
         expect(page.get_by_label("Antigravity cloud project", exact=True)).to_have_value("board-t669")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         expect(page.locator(".settings-route").nth(0).get_by_label("From engine", exact=True)).to_have_value("claude")
@@ -824,6 +844,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.goto(restarted_url)
         open_settings()
         expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         page.get_by_role("tab", name="Decisions", exact=True).click()
@@ -832,6 +855,54 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         browser.close()
 
     _update_manifest(lambda m: m.setdefault("settings_verification", {}).setdefault(str(viewport_width), {}).update(restart_persistence="pass"))
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
+    """Settings renders the BOARD_TRUNK_RECONCILE_MINUTES env-override hint cleanly and saves 0 = off."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    sweep = {"pr_unqueued_minutes": "37", "pr_stale_hours": "72"}
+    override = "0.001" if viewport_width == 390 else "5"
+    with server(tmp_path, settings=sweep, overrides={"BOARD_TRUNK_RECONCILE_MINUTES": override}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(record_video_dir=OUT / "settings-videos",
+                                      viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844})
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(url)
+        page.locator("#menu-btn").click()
+        page.get_by_role("menuitem", name="Settings", exact=True).click()
+        expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
+
+        reconcile_input = page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)
+        expect(reconcile_input).to_have_value("15")
+        hint = page.locator('[data-env-override="trunk_reconcile_minutes"]')
+        expect(hint).to_be_visible()
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
+        expect(hint).to_contain_text(f"effective: {override} min")
+
+        reconcile_input.scroll_into_view_if_needed()
+        assert page.locator(".settings-content").evaluate("el => el.scrollWidth <= el.clientWidth")
+        capture(page, screenshots, f"settings-{viewport_width}-trunk-env-override.png", "Settings: Trunk reconcile env override")
+
+        reconcile_input.fill("0")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(reconcile_input).to_have_value("0")
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
+        saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+        assert saved["trunk_reconcile_minutes"] == 0
+        assert {key: saved[key] for key in sweep} == sweep
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("10")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("24")
+        assert not errors, errors
+        video = page.video.path()
+        context.close()
+        browser.close()
+    video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots, [video_rel]))
 
 
 @pytest.mark.parametrize("viewport_width", [1440, 390])
@@ -892,11 +963,13 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                     # Compare the actual persisted condition and clocks, not its derived label.
                     return {k: v for k, v in value.items() if k != "text"} if key in ("waitFor", "startWhen") else value
 
-                surfaced_need = {"T1", "T2", "T8", "T9"}
+                paused_tabs = {"T1", "T2", "T7", "T9"}
+                surfaced_need = {"T8"}
                 for tid, (blocker, owner) in expected.items():
                     effective = state["threads"][tid]["effective"]
                     assert (effective["blocker"], effective["owner"]) == (blocker, owner)
-                    assert state["threads"][tid]["tab"] == ("need" if tid in surfaced_need else "waiting")
+                    want_tab = "paused" if tid in paused_tabs else ("need" if tid in surfaced_need else "waiting")
+                    assert state["threads"][tid]["tab"] == want_tab
                     for key in patches[tid]:
                         assert stable(state["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
                 for tid, kind, child in (("T10", "review", "T12"), ("T11", "probe", "T13")):
@@ -906,10 +979,12 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 assert all("effective" not in t for t in disk["threads"].values())
                 for tid, patch in patches.items():
                     assert all(stable(disk["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key) for key in patch)
-                # Holds and outside outages surface in Needs You; waitFor and snooze remain in Waiting.
-                page.locator('[data-f="need"]').click()
+                # Holds live in Paused; outside outages surface in Needs You; waitFor and snooze remain in Waiting.
+                page.locator('[data-f="paused"]').click()
                 expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
                 expect(page.locator('#rows [data-t="T1"]')).to_have_count(1)
+                page.locator('[data-f="need"]').click()
+                expect(page.locator('#rows [data-t="T8"]')).to_have_count(1)
                 page.locator('[data-f="waiting"]').click()
                 expect(page.locator('#rows [data-t="T4"]')).to_have_count(1)
                 expect(page.locator('#rows [data-t="T6"]')).to_have_count(1)
@@ -1322,7 +1397,7 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 if theme == "dark":
                     contrasts.extend(theme_contrast(page, selector, minimum))
 
-            for tab in ("working", "waiting", "done", "all", "need"):
+            for tab in ("working", "paused", "waiting", "done", "all", "need"):
                 page.locator(f'[data-f="{tab}"]').click()
                 expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
             page.locator(".toolbar .tabs").evaluate("el=>el.scrollLeft=0")
@@ -1891,7 +1966,7 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
         page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
         page.goto("/#T509")
         threads = page.request.get("/api/state").json()["threads"]
-        assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "need", "waiting", "done"]
+        assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "paused", "waiting", "done"]
         assert threads["T508"]["snoozeUntil"]
         assert page.locator("html").evaluate("el => el.classList.contains('dark')") == (theme == "dark")
         toggle = page.locator("#panel-view")
@@ -2160,14 +2235,21 @@ def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_p
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
         page.goto("/")
-        for tid in ("T1", "T2", "T3", "T4"):
+        for tid in ("T1", "T2", "T4"):
             row = page.locator(f'#rows tr[data-t="{tid}"]')
             expect(row).to_be_visible()
             expect(row.locator(f'[data-snooze-open="{tid}"]')).to_be_visible()
             expect(row.locator(f'[data-act-status="done"][data-thread="{tid}"]')).to_be_visible()
         expect(page.locator('#rows tr[data-t="T4"]')).to_contain_text("continue")
         expect(page.locator('#rows tr[data-t="T4"]')).to_contain_text("retry")
+        expect(page.locator('#rows tr[data-t="T3"]')).to_have_count(0)
         expect(page.locator('#rows tr[data-t="T5"]')).to_have_count(0)
+
+        page.locator('[data-f="paused"]').click()
+        t3_row = page.locator('#rows tr[data-t="T3"]')
+        expect(t3_row).to_be_visible()
+        expect(t3_row.locator('[data-snooze-open="T3"]')).to_be_visible()
+        expect(t3_row.locator('[data-act-status="done"][data-thread="T3"]')).to_be_visible()
 
         page.locator('[data-f="waiting"]').click()
         expect(page.locator('#rows tr[data-t="T5"]')).to_be_visible()
@@ -2773,9 +2855,11 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         page.locator('[data-f="waiting"]').click()
         expect(bar).to_be_visible()
         expect(rel_btn).to_be_enabled()
-        expect(rel_btn).to_have_text("Release Hold (2)")
+        # T_HELD is held without a snooze, so it lives on the Paused tab and neither control counts it.
+        expect(page.locator('#rows tr[data-t="T_HELD"]')).to_have_count(0)
+        expect(rel_btn).to_have_text("Release Hold (1)")
         expect(run_btn).to_be_enabled()
-        expect(run_btn).to_have_text("Run All (4)")
+        expect(run_btn).to_have_text("Run All (3)")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         capture(page, screenshots, "waiting-controls-desktop-light.png", "waiting")
 
@@ -2797,11 +2881,10 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         with page.expect_response(lambda r: r.url.endswith("/api/waiting/release-hold") and r.request.method == "POST") as resp:
             rel_btn.click()
         assert resp.value.status == 200
-        assert set(resp.value.json()["released"]) == {"T_HELD", "T_SNOOZE_HOLD"}
+        assert set(resp.value.json()["released"]) == {"T_SNOOZE_HOLD"}
         expect(dlg).to_be_hidden()
-        wait_for_runs({"T_HELD", "T_SNOOZE_HOLD"})
+        wait_for_runs({"T_SNOOZE_HOLD"})
 
-        expect(page.locator('#rows tr[data-t="T_HELD"]')).to_have_count(0)
         expect(page.locator('#rows tr[data-t="T_SNOOZE_HOLD"]')).to_have_count(0)
         expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(1)
         expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
@@ -2810,6 +2893,7 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         expect(run_btn).to_be_enabled()
         expect(run_btn).to_have_text("Run All (2)")
         state_after_rel = page.request.get("/api/state").json()["threads"]
+        assert state_after_rel["T_HELD"].get("held") and state_after_rel["T_HELD"]["tab"] == "paused"
         assert "startWhen" in state_after_rel["T_START_WHEN"]
         assert "waitFor" in state_after_rel["T_WAIT_FOR"]
         capture(page, screenshots, "waiting-controls-after-release-hold.png", "waiting")

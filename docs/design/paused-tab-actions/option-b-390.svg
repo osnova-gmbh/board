@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 390 844" width="390" height="844">
+
+  <defs>
+    <style>
+      .sans{font-family:"DM Sans",system-ui,sans-serif;fill:#292d27}
+      .muted{font-family:"DM Sans",system-ui,sans-serif;fill:#595c53}
+      .mono{font-family:"JetBrains Mono",ui-monospace,monospace;fill:#595c53}
+      .mono-ink{font-family:"JetBrains Mono",ui-monospace,monospace;fill:#292d27}
+      .head{font-family:"Newsreader",Georgia,serif;fill:#292d27}
+      .th{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:10px;fill:#555f49;letter-spacing:0.5px}
+      .btn-t{font-family:"DM Sans",system-ui,sans-serif;font-size:12.5px;fill:#292d27}
+      .pri-t{font-family:"DM Sans",system-ui,sans-serif;font-size:12.5px;font-weight:500;fill:#fbfaf5}
+    </style>
+  </defs>
+
+  <rect width="390" height="844" fill="#f4f2eb"/>
+
+  <!-- Collapsed chat panel header peeking above the scrolled thread list -->
+  <rect x="14" y="12" width="362" height="126" rx="9" fill="#fbfaf5" stroke="#565c4b" stroke-width="1.5"/>
+  <text x="28" y="42" class="mono-ink" font-size="19" font-weight="700">board</text>
+  <circle cx="96" cy="36" r="4" fill="#3b5948"/>
+  <rect x="234" y="22" width="28" height="28" rx="4" fill="#eceee2" stroke="#879277"/>
+  <rect x="243" y="29" width="10" height="14" rx="1.2" fill="none" stroke="#3b5948" stroke-width="1.3"/>
+  <rect x="268" y="22" width="28" height="28" rx="4" fill="#eceee2" stroke="#879277"/>
+  <path d="M277 32h10M279 32v9h6v-9" fill="none" stroke="#8f4527" stroke-width="1.3"/>
+  <rect x="302" y="22" width="28" height="28" rx="4" fill="#eceee2" stroke="#879277"/>
+  <path d="M311 35h3v-3M321 35h-3v-3M311 38h3v3M321 38h-3v3" fill="none" stroke="#595c53" stroke-width="1.3"/>
+  <rect x="336" y="22" width="28" height="28" rx="4" fill="#eceee2" stroke="#879277"/>
+  <path d="M347 31l8 5-8 5z" fill="none" stroke="#3b5948" stroke-width="1.3"/>
+
+  <text x="28" y="68" class="mono" font-size="10.5">T972 · mobile auth token refresh</text>
+  <text x="28" y="90" class="sans" font-size="11.5">Paused mid-run to inspect OAuth logs.</text>
+  <rect x="28" y="100" width="88" height="24" rx="4" fill="#eceee2" stroke="#879277"/>
+  <text x="72" y="116" class="sans" font-size="10.5" text-anchor="middle">continue here</text>
+
+  <!-- Toolbar area -->
+  
+  <text x="16" y="177" class="muted" font-size="11.5">needs 3</text>
+  <text x="68" y="177" class="muted" font-size="11.5">work 2</text>
+  <rect x="114" y="154" width="78" height="34" rx="6" fill="#3b5948"/>
+  <rect x="114" y="188" width="78" height="3" rx="1" fill="#ad5c3a"/>
+  <text x="148" y="176" font-family="DM Sans,sans-serif" font-size="13.5" font-weight="600" fill="#fbfaf5" text-anchor="middle">paused</text>
+  <text x="180" y="175" font-family="JetBrains Mono,monospace" font-size="10" fill="#fbfaf5" text-anchor="middle">3</text>
+  <text x="202" y="177" class="muted" font-size="11.5">waiting 4</text>
+  <text x="260" y="177" class="muted" font-size="11.5">done…</text>
+  <rect x="304" y="156" width="32" height="32" rx="5" fill="#eceee2" stroke="#879277"/>
+  <path d="M324 173a5.5 5.5 0 1 1-6-6 4 4 0 0 0 6 6z" fill="none" stroke="#595c53" stroke-width="1.4"/>
+  <rect x="342" y="156" width="34" height="32" rx="5" fill="#eceee2" stroke="#879277"/>
+  <text x="359" y="177" class="sans" font-size="15" text-anchor="middle">⚙</text>
+
+
+  <!-- Thread table -->
+  <rect x="14" y="242" width="362" height="372" fill="#fbfaf5" fill-opacity="0.75"/>
+  
+  
+  <rect x="14" y="198" width="362" height="44" fill="#f4f3ed"/>
+  <line x1="14" y1="198" x2="376" y2="198" stroke="#939d84" stroke-width="1.2"/>
+  <line x1="14" y1="242" x2="376" y2="242" stroke="#d9d9cd"/>
+  <text x="22" y="217" class="mono-ink" font-size="10">2 held by you</text>
+  <text x="22" y="232" class="mono" font-size="9.5">1 held by orchestrator</text>
+  <rect x="270" y="205" width="98" height="30" rx="5" fill="#ad5c3a" stroke="#8f4527"/>
+  <text x="319" y="224" class="pri-t" font-size="11.5" text-anchor="middle">resume (2)</text>
+
+
+  <line x1="14" y1="276" x2="376" y2="276" stroke="#d1d6c6"/>
+  <text x="22" y="263" class="th">id</text>
+  <text x="68" y="263" class="th">goal · status</text>
+  <text x="262" y="263" class="th">action</text>
+  <text x="368" y="263" class="th" text-anchor="end">upd</text>
+
+  
+  <rect x="14" y="276" width="362" height="70" fill="#eef0e6"/>
+  
+  <line x1="14" y1="346" x2="376" y2="346" stroke="#e0e3d6"/>
+  <text x="22" y="300" class="mono-ink" font-size="11" font-weight="500" fill="#3b5948">ORCH</text>
+  <text x="68" y="299" class="sans" font-size="11.5" font-weight="600">orchestrator</text>
+  <rect x="68" y="306" width="64" height="17" rx="4" fill="#f5e8df" stroke="#8f4527" stroke-width="0.9"/>
+  <text x="100.1" y="318" font-family="JetBrains Mono,monospace" font-size="9" fill="#8f4527" text-anchor="middle">needs you</text>
+  <text x="68" y="339" class="muted" font-size="10.5">watching 2 working · 3 paused</text>
+  <text x="270" y="304" class="mono" font-size="10.5">—</text>
+  <text x="368" y="304" class="mono" font-size="10" text-anchor="end">2m</text>
+
+  <rect x="14" y="346" width="362" height="84" fill="#e7ecdf"/>
+  <rect x="14" y="346" width="3" height="84" fill="#3b5948"/>
+  <line x1="14" y1="430" x2="376" y2="430" stroke="#e0e3d6"/>
+  <text x="22" y="370" class="mono-ink" font-size="11" font-weight="500" fill="#292d27">T972</text>
+  <text x="68" y="369" class="sans" font-size="11.5" font-weight="600">mobile auth token refresh</text>
+  <rect x="68" y="376" width="76" height="17" rx="4" fill="#f4f3ed" stroke="#87432c" stroke-width="0.9"/>
+  <text x="105.9" y="388" font-family="JetBrains Mono,monospace" font-size="9" fill="#87432c" text-anchor="middle">held by you</text>
+  <text x="68" y="409" class="muted" font-size="10.5">next: stopped to inspect logs</text>
+  <rect x="262" y="360" width="64" height="24" rx="4" fill="#eceee2" stroke="#879277"/><text x="294" y="376" class="sans" font-size="10.5" text-anchor="middle">continue</text>
+  <text x="368" y="374" class="mono" font-size="10" text-anchor="end">14m</text>
+
+  <rect x="14" y="430" width="362" height="84" fill="#fbfaf5"/>
+  
+  <line x1="14" y1="514" x2="376" y2="514" stroke="#e0e3d6"/>
+  <text x="22" y="454" class="mono-ink" font-size="11" font-weight="500" fill="#292d27">T976</text>
+  <text x="68" y="453" class="sans" font-size="11.5" font-weight="600">relay reconnect backoff</text>
+  <rect x="68" y="460" width="76" height="17" rx="4" fill="#f4f3ed" stroke="#87432c" stroke-width="0.9"/>
+  <text x="105.9" y="472" font-family="JetBrains Mono,monospace" font-size="9" fill="#87432c" text-anchor="middle">held by you</text>
+  <text x="68" y="493" class="muted" font-size="10.5">next: you stopped every agent</text>
+  <rect x="262" y="444" width="64" height="24" rx="4" fill="#eceee2" stroke="#879277"/><text x="294" y="460" class="sans" font-size="10.5" text-anchor="middle">continue</text>
+  <text x="368" y="458" class="mono" font-size="10" text-anchor="end">38m</text>
+
+  <rect x="14" y="514" width="362" height="84" fill="#fbfaf5"/>
+  
+  <line x1="14" y1="598" x2="376" y2="598" stroke="#e0e3d6"/>
+  <text x="22" y="538" class="mono-ink" font-size="11" font-weight="500" fill="#292d27">T979</text>
+  <text x="68" y="537" class="sans" font-size="11.5" font-weight="600">night benchmark sweep</text>
+  <rect x="68" y="544" width="82" height="17" rx="4" fill="#f4f3ed" stroke="#595c53" stroke-width="0.9"/>
+  <text x="108.8" y="556" font-family="JetBrains Mono,monospace" font-size="9" fill="#595c53" text-anchor="middle">held by orch</text>
+  <text x="68" y="577" class="muted" font-size="10.5">next: waiting for judge</text>
+  <rect x="262" y="528" width="64" height="24" rx="4" fill="#eceee2" stroke="#879277"/><text x="294" y="544" class="sans" font-size="10.5" text-anchor="middle">continue</text>
+  <text x="368" y="542" class="mono" font-size="10" text-anchor="end">2h</text>
+
+
+  <!-- Subtle wireframe caption above fixed composer -->
+  <text x="14" y="746" class="mono" font-size="9.5">Option B (390px): table-cap shows exact target counts</text>
+
+  <!-- Fixed bottom composer -->
+  <rect x="0" y="762" width="390" height="82" fill="#fbfaf5"/>
+  <line x1="0" y1="762" x2="390" y2="762" stroke="#d9d9cd"/>
+  <rect x="14" y="774" width="302" height="54" rx="6" fill="#f4f3ed" stroke="#3b5948" stroke-width="1.2"/>
+  <text x="26" y="805" class="muted" font-size="12">type here</text>
+  <circle cx="348" cy="801" r="24" fill="#e7ecdf" stroke="#3b5948" stroke-width="1.8"/>
+  <circle cx="348" cy="801" r="7.5" fill="#3b5948"/>
+</svg>

@@ -364,6 +364,7 @@ class AgyAdapter(Adapter):
         self.texts: dict[str | None, str] = {}       # step id -> text; None collects chunks without a usable id
         self.last = ""
         self.sid = ""
+        self.model = ""                              # the model agy's init event says it runs (the served slug)
         self.errors: list[str] = []                  # what agy wrote on stderr (an auth or quota error says it there)
 
     @staticmethod
@@ -398,6 +399,8 @@ class AgyAdapter(Adapter):
         kind = ev.get("event")
         body = value if isinstance(value := ev.get(kind), dict) else {}
         sid = body.get("conversation_id") or ev.get("conversation_id")
+        if kind == "init" and body.get("model"):
+            self.model = str(body["model"])
         if sid and sid != self.sid:
             self.sid = sid
             emit({"type": "board.session", "engine": "antigravity", "id": sid,
@@ -431,10 +434,11 @@ class AgyAdapter(Adapter):
                 self._said(body.get("response") or "".join(self.texts.values()))
             self.last = ""                           # reset per-turn dedup so a later steered turn's reply isn't dropped
             self.texts.clear()                       # no partial text leaks into the next turn
-            emit({"type": "turn.completed", "usage": {
+            emit({"type": "turn.completed", "model": self.model, "usage": {
                 "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
                 "cached_input_tokens": int(u.get("cache_read_tokens") or 0),
-                "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)}})
+                "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
+                "reasoning_output_tokens": int(u.get("thinking_tokens") or 0)}})
             with self.lock:
                 self.results += 1
                 if self.results >= self.sent:

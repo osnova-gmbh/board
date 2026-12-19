@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 
+import pytest
+
 _TMP = pathlib.Path(tempfile.mkdtemp(prefix="board-settings-sheet-test-"))
 os.environ["BOARD_DATA"] = str(_TMP)
 os.environ.setdefault("BOARD_POLICY", "strict")
@@ -319,3 +321,234 @@ def test_primary_engine_syncs_continuity_order_and_exposes_default_where(tmp_pat
     by_key = {it["key"]: it for g in desc["groups"] for it in g["items"]}
     assert by_key["continuity.order.work"]["value"] == ["antigravity", "codex", "claude", "pi"]
     assert by_key["default_where"]["value"] == "cloud"
+
+
+def test_trunk_reconcile_and_pr_sweep_polling_settings(tmp_path, monkeypatch):
+    from board import pr_sweep, trunk_webhooks
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({
+        "unrelated": {"keep": True},
+        "merge_queue": {"default": "trunk", "repos": {"osnova-gmbh/board": "trunk"}},
+    }), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    monkeypatch.delenv("BOARD_TRUNK_RECONCILE_MINUTES", raising=False)
+
+    desc = runsettings.describe()
+    runs_group = next(g for g in desc["groups"] if g["name"] == "Runs")
+    keys = [it["key"] for it in runs_group["items"]]
+    mq_repos_idx = keys.index("merge_queue.repos")
+    assert keys[mq_repos_idx + 1:mq_repos_idx + 4] == [
+        "trunk_reconcile_minutes",
+        "pr_unqueued_minutes",
+        "pr_stale_hours",
+    ]
+    by_key = {it["key"]: it for it in runs_group["items"]}
+    assert by_key["trunk_reconcile_minutes"]["value"] == 15
+    assert "env_override" not in by_key["trunk_reconcile_minutes"]
+    assert by_key["pr_unqueued_minutes"]["value"] == 10
+    assert by_key["pr_stale_hours"]["value"] == 24
+    assert trunk_webhooks.reconcile_interval_s() == 900.0
+    assert pr_sweep.threshold("pr_unqueued_minutes", 10) == 10
+    assert pr_sweep.threshold("pr_stale_hours", 24) == 24
+
+    # Round-trip save and runtime read without clobbering unrelated keys.
+    assert runsettings.save("trunk_reconcile_minutes", 30) == ""
+    assert runsettings.save("pr_unqueued_minutes", 5) == ""
+    assert runsettings.save("pr_stale_hours", 48) == ""
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["unrelated"] == {"keep": True}
+    assert saved["merge_queue"] == {"default": "trunk", "repos": {"osnova-gmbh/board": "trunk"}}
+    assert saved["trunk_reconcile_minutes"] == 30
+    assert saved["pr_unqueued_minutes"] == 5
+    assert saved["pr_stale_hours"] == 48
+    assert trunk_webhooks.reconcile_interval_s() == 1800.0
+    assert pr_sweep.threshold("pr_unqueued_minutes", 10) == 5
+    assert pr_sweep.threshold("pr_stale_hours", 24) == 48
+
+    # 0 disables periodic Trunk reconciliation cleanly.
+    assert runsettings.save("trunk_reconcile_minutes", 0) == ""
+    assert runsettings.save("pr_unqueued_minutes", 0) == ""
+    assert trunk_webhooks.reconcile_interval_s() == 0.0
+    assert pr_sweep.threshold("pr_unqueued_minutes", 10) == 0
+
+    # Validation rejects out-of-range, non-integer, boolean, and non-numeric values.
+    before = path.read_text(encoding="utf-8")
+    for key, bad in [
+        ("trunk_reconcile_minutes", -1),
+        ("trunk_reconcile_minutes", 1441),
+        ("trunk_reconcile_minutes", 1.5),
+        ("trunk_reconcile_minutes", True),
+        ("trunk_reconcile_minutes", "not-a-number"),
+        ("pr_unqueued_minutes", -1),
+        ("pr_unqueued_minutes", 1441),
+        ("pr_stale_hours", 0),
+        ("pr_stale_hours", -5),
+        ("pr_stale_hours", 8761),
+    ]:
+        assert runsettings.save(key, bad), f"expected validation error for {key}={bad!r}"
+    assert path.read_text(encoding="utf-8") == before
+
+    # Env override metadata surfaces BOARD_TRUNK_RECONCILE_MINUTES while keeping saved value editable.
+    monkeypatch.setenv("BOARD_TRUNK_RECONCILE_MINUTES", "5")
+    ov_item = next(
+        it for g in runsettings.describe()["groups"] for it in g["items"] if it["key"] == "trunk_reconcile_minutes"
+    )
+    assert ov_item["value"] == 0
+    assert ov_item["env_override"] == {"var": "BOARD_TRUNK_RECONCILE_MINUTES", "value": "5", "effective": 5}
+    assert trunk_webhooks.reconcile_interval_s() == 300.0
+
+    monkeypatch.setenv("BOARD_TRUNK_RECONCILE_MINUTES", "0.001")
+    fractional = next(
+        it for g in runsettings.describe()["groups"] for it in g["items"] if it["key"] == "trunk_reconcile_minutes"
+    )
+    assert fractional["env_override"]["effective"] == 0.001
+    assert trunk_webhooks.reconcile_interval_s() == 0.06
+
+    monkeypatch.setenv("BOARD_TRUNK_RECONCILE_MINUTES", "0")
+    ov_off = next(
+        it for g in runsettings.describe()["groups"] for it in g["items"] if it["key"] == "trunk_reconcile_minutes"
+    )
+    assert ov_off["env_override"] == {"var": "BOARD_TRUNK_RECONCILE_MINUTES", "value": "0", "effective": 0}
+    assert trunk_webhooks.reconcile_interval_s() == 0.0
+
+    # Reset restores default; legacy nested reconcile_minutes fallback is reflected when top-level is absent.
+    monkeypatch.delenv("BOARD_TRUNK_RECONCILE_MINUTES", raising=False)
+    assert runsettings.save("trunk_reconcile_minutes", reset=True) == ""
+    assert "trunk_reconcile_minutes" not in json.loads(path.read_text(encoding="utf-8"))
+    assert trunk_webhooks.reconcile_interval_s() == 900.0
+    path.write_text(json.dumps({"trunk_webhooks": {"reconcile_minutes": 25}}), encoding="utf-8")
+    nested_item = next(
+        it for g in runsettings.describe()["groups"] for it in g["items"] if it["key"] == "trunk_reconcile_minutes"
+    )
+    assert nested_item["value"] == 25
+    assert trunk_webhooks.reconcile_interval_s() == 1500.0
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ({"trunk_webhooks": {"reconcile_minutes": "2.5"}}, 2.5),
+    ({"merge_queue": {"reconcile_minutes": False}}, 0),
+    ({"trunk_webhooks": {"reconcile_minutes": -3}}, 0),
+    ({"trunk_webhooks": {"reconcile_minutes": "bad"}, "merge_queue": {"reconcile_minutes": 9}}, 15),
+    ({"trunk_reconcile_minutes": "4", "trunk_webhooks": {"reconcile_minutes": 3}}, 4),
+    ({"trunk_reconcile_minutes": "inf"}, 15),
+])
+def test_saved_reconcile_matches_runtime(tmp_path, monkeypatch, raw, expected):
+    from board import trunk_webhooks
+
+    path = tmp_path / "board-settings.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    monkeypatch.delenv("BOARD_TRUNK_RECONCILE_MINUTES", raising=False)
+    assert trunk_webhooks.reconcile_interval_s() == expected * 60
+    monkeypatch.setenv("BOARD_TRUNK_RECONCILE_MINUTES", "8")
+    item = next(it for g in runsettings.describe()["groups"] for it in g["items"]
+                if it["key"] == "trunk_reconcile_minutes")
+    assert item["value"] == expected
+    assert item["env_override"]["effective"] == 8
+
+
+@pytest.mark.parametrize("endpoint", ["/api/settings", "/api/run-settings"])
+def test_run_settings_http_persists_trunk_reconcile_and_pr_sweep(tmp_path, monkeypatch, endpoint):
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+    from board import pr_sweep, trunk_webhooks, web
+
+    path = tmp_path / "board-settings.json"
+    path.write_text(json.dumps({"unrelated": {"preserve": "yes"}}), encoding="utf-8")
+    monkeypatch.setattr(config, "SETTINGS_FILE", path)
+    monkeypatch.delenv("BOARD_TRUNK_RECONCILE_MINUTES", raising=False)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), web.H)
+    port = srv.server_port
+    monkeypatch.setattr(web, "HOSTS", {f"127.0.0.1:{port}"})
+    monkeypatch.setattr(web, "ORIGINS", {f"http://127.0.0.1:{port}"})
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        def req(method: str, url_path: str, body: dict | None = None, authed: bool = True) -> tuple[int, dict]:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            headers = {"Host": f"127.0.0.1:{port}"}
+            if authed:
+                headers["Cookie"] = f"{web.COOKIE}={config.SESSION}"
+                headers["Origin"] = f"http://127.0.0.1:{port}"
+            raw = None
+            if body is not None:
+                raw = json.dumps(body).encode("utf-8")
+                headers["Content-Type"] = "application/json"
+            try:
+                conn.request(method, url_path, body=raw, headers=headers)
+                resp = conn.getresponse()
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+            finally:
+                conn.close()
+
+        tid = "T42"
+        permissions = {"mode": "default", "allowed": ["Read"]}
+        monkeypatch.setitem(store.state["threads"], tid, permissions)
+        assert req("POST", "/api/settings", {"thread": tid, "mode": "plan"}) == (
+            200, {"ok": True, "mode": "plan", "allowed": ["Read"]})
+        mixed = {"thread": tid, "mode": "auto", "key": "trunk_reconcile_minutes", "value": 20}
+        assert req("POST", "/api/settings", mixed)[0] == 400
+        st_get, desc = req("GET", endpoint)
+        assert st_get == 200
+        runs_items = {it["key"]: it for g in desc["groups"] if g["name"] == "Runs" for it in g["items"]}
+        assert runs_items["trunk_reconcile_minutes"]["value"] == 15
+        assert runs_items["pr_unqueued_minutes"]["value"] == 10
+        assert runs_items["pr_stale_hours"]["value"] == 24
+        assert "env_override" not in runs_items["trunk_reconcile_minutes"]
+
+        # Unauthenticated POST must still be rejected.
+        st_unauth, _ = req("POST", endpoint, {"key": "trunk_reconcile_minutes", "value": 20}, authed=False)
+        assert st_unauth == 403
+
+        # Authenticated POST updates board-settings.json and runtime readers immediately.
+        st_post, updated = req("POST", endpoint, {"key": "trunk_reconcile_minutes", "value": 25})
+        assert st_post == 200
+        updated_runs = {it["key"]: it for g in updated["groups"] if g["name"] == "Runs" for it in g["items"]}
+        assert updated_runs["trunk_reconcile_minutes"]["value"] == 25
+        assert trunk_webhooks.reconcile_interval_s() == 1500.0
+
+        status, reread = req("GET", endpoint)
+        assert status == 200
+        assert next(it["value"] for g in reread["groups"] for it in g["items"]
+                    if it["key"] == "trunk_reconcile_minutes") == 25
+        assert permissions["mode"] == "plan" and permissions["allowed"] == ["Read"]
+
+        st_zero, updated_zero = req("POST", endpoint, {"key": "trunk_reconcile_minutes", "value": 0})
+        assert st_zero == 200
+        assert {it["key"]: it for g in updated_zero["groups"] for it in g["items"]}["trunk_reconcile_minutes"]["value"] == 0
+        assert trunk_webhooks.reconcile_interval_s() == 0.0
+
+        st_unq, _ = req("POST", endpoint, {"key": "pr_unqueued_minutes", "value": 5})
+        st_stale, _ = req("POST", endpoint, {"key": "pr_stale_hours", "value": 48})
+        assert st_unq == 200 and st_stale == 200
+        assert pr_sweep.threshold("pr_unqueued_minutes", 10) == 5
+        assert pr_sweep.threshold("pr_stale_hours", 24) == 48
+
+        disk = json.loads(path.read_text(encoding="utf-8"))
+        assert disk["unrelated"] == {"preserve": "yes"}
+        assert disk["trunk_reconcile_minutes"] == 0
+        assert disk["pr_unqueued_minutes"] == 5
+        assert disk["pr_stale_hours"] == 48
+
+        # Invalid values return HTTP 400 and leave disk unchanged.
+        before = path.read_text(encoding="utf-8")
+        st_bad, err = req("POST", endpoint, {"key": "trunk_reconcile_minutes", "value": -5})
+        assert st_bad == 400 and "from 0 to 1440" in err["error"]
+        st_bad_stale, err_stale = req("POST", endpoint, {"key": "pr_stale_hours", "value": 0})
+        assert st_bad_stale == 400 and "from 1 to 8760" in err_stale["error"]
+        assert path.read_text(encoding="utf-8") == before
+
+        # Env override is surfaced via GET.
+        monkeypatch.setenv("BOARD_TRUNK_RECONCILE_MINUTES", "7")
+        st_ov, desc_ov = req("GET", endpoint)
+        assert st_ov == 200
+        ov_item = next(it for g in desc_ov["groups"] for it in g["items"] if it["key"] == "trunk_reconcile_minutes")
+        assert ov_item["env_override"] == {"var": "BOARD_TRUNK_RECONCILE_MINUTES", "value": "7", "effective": 7}
+        assert trunk_webhooks.reconcile_interval_s() == 420.0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=3)

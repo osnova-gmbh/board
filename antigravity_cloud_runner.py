@@ -148,6 +148,8 @@ class ACP:
     def __init__(self, cfg: dict[str, Any], env: dict[str, str]):
         self.cfg, self.number = cfg, 0
         self.live = False
+        self.turn_usage: dict[str, Any] | None = None      # this turn's usage_update (session/load replays older ones: not live)
+        self.context: dict[str, Any] = {}
         self.answer = ""
         self.history = ""
         self.blocked = False
@@ -214,6 +216,14 @@ class ACP:
             return
         update = event.get("params", {}).get("update", {})
         kind = update.get("sessionUpdate")
+        if kind == "usage_update":
+            # the turn's usage arrives here and again as session/prompt's result: the same report, counted once (result).
+            # `used`/`size` are the context window's fill, not tokens spent
+            tu = ((update.get("_meta") or {}).get("antigravity") or {}).get("turnUsage")
+            if self.live and isinstance(tu, dict):
+                self.turn_usage = tu
+                self.context = {"used": update.get("used"), "size": update.get("size")}
+            return
         content = update.get("content") or {}
         text = content.get("text", "") if isinstance(content, dict) else ""
         if kind == "agent_message_chunk":
@@ -311,7 +321,11 @@ def turn(cfg: dict[str, Any], env: dict[str, str], marker: str) -> int:
             raise RuntimeError("Antigravity requested permission or a local client tool. It was declined; review it in Antigravity.")
         if result.get("stopReason") != "end_turn":
             raise RuntimeError("Antigravity ended without completing: " + str(result.get("stopReason")))
-        usage = result.get("usage") or {}
+        usage = result.get("usage") or acp.turn_usage or {}
+        if usage:
+            read, wrote = int(usage.get("cachedReadTokens") or 0), int(usage.get("cachedWriteTokens") or 0)
+            emit({"type": "board.usage", "model": model or "", "in": int(usage.get("inputTokens") or 0), "cw": wrote,
+                  "out": int(usage.get("outputTokens") or 0), "cr": read, "re": int(usage.get("thoughtTokens") or 0)})
         emit({"type": "result", "is_error": False, "result": acp.answer,
               "usage": {"input_tokens": usage.get("inputTokens", 0), "output_tokens": usage.get("outputTokens", 0),
                         "cache_read_input_tokens": usage.get("cachedReadTokens", 0)}})
