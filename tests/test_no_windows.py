@@ -28,3 +28,23 @@ class NoWindows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(os.name == "nt", "windows only")
+class AgentsYieldTheDesktop(unittest.TestCase):
+    def test_a_local_agent_and_its_children_run_below_normal_priority(self):
+        import tempfile
+        tmp = pathlib.Path(tempfile.mkdtemp(prefix="board-prio-"))
+        os.environ.setdefault("BOARD_DATA", str(tmp / "data"))
+        sys.path.insert(0, str(HERE))
+        from board import runs
+        fn = ("import ctypes; k = ctypes.windll.kernel32; k.GetCurrentProcess.restype = ctypes.c_void_p; "
+              "k.GetPriorityClass.argtypes = [ctypes.c_void_p]; prio = k.GetPriorityClass(k.GetCurrentProcess())")
+        probe = (fn + "; import subprocess, sys; "
+                 f"kid = subprocess.run([sys.executable, '-c', {fn + '; print(prio)'!r}], capture_output=True, "
+                 "text=True).stdout.strip(); print(prio, kid)")
+        log = tmp / "T1-prio.jsonl"
+        p = runs.spawn([sys.executable, "-I", "-c", probe], str(tmp), str(log), dict(os.environ))
+        p.wait(timeout=60)
+        last = log.read_text(encoding="utf-8").strip().splitlines()[-1]
+        self.assertEqual(last.split(), [str(runs.BELOW_NORMAL)] * 2, last)
