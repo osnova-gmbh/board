@@ -6,7 +6,7 @@ ROOT = Path(os.environ["PROBE_ROOT"]); sys.path[:0] = [str(ROOT), str(ROOT / "te
 from playwright.sync_api import expect, sync_playwright
 import test_ui_e2e as T
 from scale_state_500 import build
-FILT = "need" if (ROOT / "board" / "db.py").read_text().find("get_active_cloud_guard") > 0 else "waiting"
+FILT = "paused" if (ROOT / "board" / "db.py").read_text().find("get_active_cloud_guard") > 0 else "waiting"
 SQL = (ROOT / "board" / "db.py").read_text().find("get_active_cloud_guard") > 0
 
 def setup(tmp, variant):
