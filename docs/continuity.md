@@ -201,6 +201,34 @@ When the first account resets (its `accounts` entry expires, or a probe of the e
   kept, never cleared by the move) with a delta hand-over: "while you were out, codex did: …" from the transcript.
 - ORCH always returns (above).
 
+### Re-home when an engine resets (`rehome_due`)
+
+`failover()` picks the next engine only when a run ends at a limit. On 18 Dec every engine was out at that moment,
+so threads waited for their own engine's reset, days away, and nothing looked at them again when Claude came back.
+`continuity.rehome_due()` fills that gap.
+
+- **Trigger:** called every round of the board loop (`orch.WATCHES`, next to `return_due` and
+  `limits.resume_due`), only with continuity enabled. `runs.start_run` uses the same move (`rehome_one`) as a
+  pre-start guard: no run is spawned on an engine the board knows is out (`is_out`); the thread is re-homed, or its
+  message stays queued behind a `prestart` limit wait for that engine's reset.
+- **Which threads:** idle, not done, not held by the user, with a message waiting to run (a usage-limit wait, a
+  queued message, or a last run that ended on an account notice), whose engine is out until later than another engine
+  of the user's order is in or back. The target follows `next_engine`'s rules: `cloud_only` for cloud threads (never
+  pi, never local), read-only threads only onto read-only engines, cost caps, the model the account has. adoptedPr
+  threads stay on Codex. A reset within `wait_minutes` is waited for instead.
+- **The `limit`:** the old engine's wait is cleared (it belongs to that account). The message is queued again and
+  starts at once when the new engine is in; when the new engine is still out but back sooner, the message waits until
+  that engine's `accounts[...].until + MARGIN_SECS`. `threads.change_engine` drops a foreign-account `limit` the same
+  way, and `limits.until` uses the account's known reset when a notice's time of day has already passed.
+- **Row note:** `next run on claude at 11:01 (codex out until 22 Dec)` (`movedFrom.note`, shown by `row_note`
+  instead of the "moved from" line). The move is logged as `{"decision": "rehome", "from", "to", "resets", "back"}`.
+- **ORCH notice:** one board event per round and engine: `claude is back: N threads moved to it`, or, when that
+  engine is still out, `N threads moved to claude: their next run is at 11:01, once it is back`.
+
+Design note: ORCH, reviews and probes are not re-homed. They keep their own fallbacks (ORCH and probes fail over by
+their orders when a run ends at a limit, reviews through `reviews.engine_fallback`), so `rehome_due` only moves
+ordinary work threads.
+
 ## 7. Visibility
 
 - **Row:** `moved from claude to codex: usage limit` (`continuity.row_note`), shown under the title for as long as
