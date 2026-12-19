@@ -688,6 +688,12 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("Work failover order", exact=True)).to_have_value("antigravity → codex → claude → pi")
         page.get_by_label("Local concurrency cap", exact=True).fill("7")
         page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("15")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("10")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("24")
+        page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True).fill("25")
+        page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True).fill("5")
+        page.get_by_label("PR sweep stale threshold (hours)", exact=True).fill("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         page.get_by_label("Reviewer routing", exact=True).select_option("matrix")
         routes = page.locator(".settings-route")
@@ -745,6 +751,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         assert saved["agents"] == "antigravity"
         assert saved["continuity"]["order"]["work"][0] == "antigravity"
         assert saved["local_runs_max"] == 7
+        assert saved["trunk_reconcile_minutes"] == 25
+        assert saved["pr_unqueued_minutes"] == 5
+        assert saved["pr_stale_hours"] == 48
         assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
         assert saved["storage"]["warn_free_gb"] == 20
         assert saved["storage"]["worktree_min_age_hours"] == 36
@@ -756,6 +765,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         open_settings()
         expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
         expect(page.get_by_label("Antigravity cloud project", exact=True)).to_have_value("board-t669")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         expect(page.locator(".settings-route").nth(0).get_by_label("From engine", exact=True)).to_have_value("claude")
@@ -824,6 +836,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.goto(restarted_url)
         open_settings()
         expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         page.get_by_role("tab", name="Decisions", exact=True).click()
@@ -832,6 +847,54 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         browser.close()
 
     _update_manifest(lambda m: m.setdefault("settings_verification", {}).setdefault(str(viewport_width), {}).update(restart_persistence="pass"))
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
+    """Settings renders the BOARD_TRUNK_RECONCILE_MINUTES env-override hint cleanly and saves 0 = off."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    sweep = {"pr_unqueued_minutes": "37", "pr_stale_hours": "72"}
+    override = "0.001" if viewport_width == 390 else "5"
+    with server(tmp_path, settings=sweep, overrides={"BOARD_TRUNK_RECONCILE_MINUTES": override}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(record_video_dir=OUT / "settings-videos",
+                                      viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844})
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(url)
+        page.locator("#menu-btn").click()
+        page.get_by_role("menuitem", name="Settings", exact=True).click()
+        expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
+
+        reconcile_input = page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)
+        expect(reconcile_input).to_have_value("15")
+        hint = page.locator('[data-env-override="trunk_reconcile_minutes"]')
+        expect(hint).to_be_visible()
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
+        expect(hint).to_contain_text(f"effective: {override} min")
+
+        reconcile_input.scroll_into_view_if_needed()
+        assert page.locator(".settings-content").evaluate("el => el.scrollWidth <= el.clientWidth")
+        capture(page, screenshots, f"settings-{viewport_width}-trunk-env-override.png", "Settings: Trunk reconcile env override")
+
+        reconcile_input.fill("0")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(reconcile_input).to_have_value("0")
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
+        saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+        assert saved["trunk_reconcile_minutes"] == 0
+        assert {key: saved[key] for key in sweep} == sweep
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("10")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("24")
+        assert not errors, errors
+        video = page.video.path()
+        context.close()
+        browser.close()
+    video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots, [video_rel]))
 
 
 @pytest.mark.parametrize("viewport_width", [1440, 390])

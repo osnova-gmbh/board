@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, engines, policy, rounds, runs, selfupdate, store
+from . import agents, config, engines, policy, pr_sweep, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -83,6 +83,10 @@ def catalog() -> list[dict[str, Any]]:
         _s("state:rounds.every_min", "Runs", "Review round interval (minutes)", "int", 15, min=5, max=1440),
         _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
         _s("merge_queue.repos", "Runs", "Per-repository merge queue overrides", "mapping", {}),
+        _s("trunk_reconcile_minutes", "Runs", "Trunk reconcile interval (minutes; 0 = off)", "int",
+           trunk_webhooks.DEFAULT_RECONCILE_MINUTES, min=0, max=1440),
+        _s("pr_unqueued_minutes", "Runs", "PR sweep unqueued threshold (minutes)", "int", 10, min=0, max=1440),
+        _s("pr_stale_hours", "Runs", "PR sweep stale threshold (hours)", "int", 24, min=1, max=8760),
     ]
     for key, title, default in [
         ("models.small", "Claude · small / normal (Sonnet)", agents.CLAUDE_SONNET),
@@ -207,13 +211,26 @@ def describe() -> dict[str, Any]:
     items = []
     for s in cat:
         v, own = current(raw, s)
+        extra: dict[str, Any] = {}
         if s["key"] == "agents":
             v = primary
         elif s["key"] == "self_update.mode":
             v = selfupdate.mode()
         elif s["key"] == "continuity.order.work" and not own:
             v = [primary, *[e for e in ENGINES if e != primary]]
-        items.append({**s, "value": v, "set": own})
+        elif s["key"] in ("pr_unqueued_minutes", "pr_stale_hours"):
+            # Compare edits against the runtime value so saving another field cannot activate a numeric string.
+            v = pr_sweep.threshold_value(v, s["default"])
+        elif s["key"] == "trunk_reconcile_minutes":
+            v = trunk_webhooks.saved_reconcile_minutes(raw)
+            env_val = (os.environ.get("BOARD_TRUNK_RECONCILE_MINUTES") or "").strip()
+            if env_val:
+                extra["env_override"] = {
+                    "var": "BOARD_TRUNK_RECONCILE_MINUTES",
+                    "value": env_val,
+                    "effective": trunk_webhooks.parse_reconcile_minutes(env_val),
+                }
+        items.append({**s, "value": v, "set": own, **extra})
     groups: list[dict[str, Any]] = []
     for it in items:
         if not groups or groups[-1]["name"] != it["group"]:
