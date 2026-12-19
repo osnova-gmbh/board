@@ -463,8 +463,11 @@ def test_dual_carrier_direct_and_cogit_gateway_plus_tamper_rejection(tmp_path):
 def test_gateway_receipt_slower_than_poll_window_retries_then_acks_exactly_once(tmp_path):
     """A gateway that is still delivering when polling gives up must cause a retry, never a lost or duplicated command."""
     kid, priv, pub = generate_keypair(issuer="master")
+    _, node_priv, node_pub = generate_keypair(issuer="vps-slow")
     master_db = SqliteBoardStore(tmp_path / "master.db")
-    vps_db, vps_srv, _, vps_url = _start_vps_node(tmp_path, "vps-slow", kid, pub, gateway_auth_token="gw-vps-secret")
+    vps_db, vps_srv, _, vps_url = _start_vps_node(
+        tmp_path, "vps-slow", kid, pub, node_private_key_b64=node_priv, gateway_auth_token="gw-vps-secret",
+    )
     hold = threading.Event()
     gw_srv = _GatewayRelayServer(
         {"board:vps-slow": vps_url}, expected_token="master-gw-token", downstream_token="gw-vps-secret",
@@ -475,7 +478,7 @@ def test_gateway_receipt_slower_than_poll_window_retries_then_acks_exactly_once(
         peers = {"vps-slow": PeerTarget(
             board_id="vps-slow", carrier="cogit_gateway", gateway_url=f"http://127.0.0.1:{gw_srv.server_address[1]}",
             gateway_token="master-gw-token", tenant_id="osnova", caller_id="master-board",
-            recipient_id="board:vps-slow", key_id=kid, private_key_b64=priv,
+            recipient_id="board:vps-slow", peer_public_key_b64=node_pub, key_id=kid, private_key_b64=priv,
         )}
         transport = CompositeTransport({"cogit_gateway": CogitGatewayTransport(async_poll_attempts=2, async_poll_interval_s=0.01)})
         worker = OutboxWorker(master_db, peers, transport=transport)

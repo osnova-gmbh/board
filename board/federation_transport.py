@@ -419,8 +419,11 @@ class CogitGatewayTransport:
                     raise ValueError
             except (KeyError, IndexError, TypeError, ValueError) as exc:
                 raise TransportError("invalid gateway task result", retryable=False) from exc
-            if state not in ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING") or attempt == self._poll_attempts:
+            if state not in ("TASK_STATE_SUBMITTED", "TASK_STATE_WORKING"):
                 return 503, {"error": f"gateway task state: {state}"}
+            if attempt == self._poll_attempts:
+                # Still delivering when polling gives up: retry, the idempotency key dedupes.
+                return 503, {"error": f"gateway_delivery_pending: {state}", "message_id": idempotency_key}
             time.sleep(self._poll_interval_s)
             status, task = _http_json(
                 target.gateway_url, "GET", route + "/tasks/" + quote(idempotency_key, safe=":"), b"", headers, target,
