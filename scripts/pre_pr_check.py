@@ -1899,7 +1899,12 @@ def _pytest_command(include_playwright: bool = False, parallel: bool = False) ->
     needed = ("pytest", "pydantic", "cryptography", "playwright") if include_playwright else ("pytest", "pydantic", "cryptography")
     if _python_has_modules(*needed):
         has_xdist = parallel and _python_has_modules("xdist")
-        return [sys.executable, "-m", "pytest"], has_xdist
+        if has_xdist or not parallel or not shutil.which("uv"):
+            if parallel and not has_xdist:
+                print("[pre-pr-check] WARNING: pytest-xdist is not installed for this Python and uv is not on PATH: "
+                      "tests run one at a time (pip install pytest-xdist)", flush=True)
+            return [sys.executable, "-m", "pytest"], has_xdist
+        # this Python has pytest but not xdist: a serial run takes ~50 min where a parallel one takes minutes
     if shutil.which("uv"):
         cmd = ["uv", "run", "--no-project", "--with", "pydantic", "--with", "cryptography", "--with", "tzdata", "--with", "pytest", "--with", "pyyaml"]
         if parallel:

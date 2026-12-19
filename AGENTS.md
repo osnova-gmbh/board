@@ -10,10 +10,13 @@ Claude, Codex, Antigravity and Pi should follow these rules.
 - Enable `.githooks` and run `scripts/pre_pr_check.py` before pushing/PRs; run sibling Main (`7820`, `manual`) and Staging (`../board-staging`, `7821`, `auto`) via [scripts/board_env.py](scripts/board_env.py) (no hardcoded user paths).
 - Windows fixes in Linux cloud VMs: pass lint/mypy/Linux tests, push branch and emit `stop` so a local Staging (`../board-staging`) helper verifies Windows tests before PRs.
 
+- Run everything local through `.venv`: `uv sync`, then `uv run …`. New dependencies go in `pyproject.toml` and `uv.lock`.
+
 ```sh
+uv sync
 git config core.hooksPath .githooks
-python -I scripts/pre_pr_check.py
-pytest tests/browser/ -vs
+uv run python -I scripts/pre_pr_check.py
+uv run pytest tests/browser/ -vs
 ```
 
 ## Board Skills Marketplace
