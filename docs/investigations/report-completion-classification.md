@@ -92,3 +92,20 @@ Diagnosis is partial: predicates and loop mechanism are exact; per-case provenan
 actual retained reports is not reachable from the cloud. Blocker: supply the T656 and T800
 latest reports plus their decision snapshots (or a state.json excerpt) to confirm which
 sentence/caller fired.
+
+## Live run of the real predicates (this thread's own loop)
+
+Run on origin/main code, no mocks: `python3 -c` calling `textrules.verification_gap` and
+`not_finished` from the repo checkout.
+
+- The thread's own previous answer, which only *quoted* two example admissions
+  ("live verification ... was not run because migrations are not permitted", "end-to-end
+  run was out of scope"), returned a non-empty `verification_gap` and `not_finished`, and
+  the board answered with a "Decision: Execute the live end-to-end verification ..."
+  continue message. This reproduces the loop on a read-only diagnosis: quoting a pattern is
+  indistinguishable from admitting a skipped run.
+- A paraphrase that does not contain the matching words returned `''`.
+- The Board-level "live run" the decision asks for is not applicable: the task is read-only
+  and the diagnosed code is a text classifier, which the run above exercises for real.
+  No server, migration or state change was made. The remaining blocker is unchanged:
+  the T656/T800 retained reports and decision snapshots are not reachable from the cloud.
