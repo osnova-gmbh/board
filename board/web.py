@@ -1510,11 +1510,11 @@ class H(BaseHTTPRequestHandler):
                 cleared = continuity.clear(engine) if engine else False
             if not cleared:
                 return self._json(404, {"error": f"{engine or 'no engine'} is not marked out"})
-            who = ("supervisor:" + self._relayed) if self._relayed else "user"
-            store.log_decision({"thread": "BOARD", "decision": "engine-back", "engine": engine, "by": who,
+            said_by = ("supervisor:" + self._relayed) if self._relayed else "user"
+            store.log_decision({"thread": "BOARD", "decision": "engine-back", "engine": engine, "by": said_by,
                                 "was": was if isinstance(was, dict) else {}})
             store.save_and_push()
-            return self._json(200, {"ok": True, "engine": engine, "by": who})
+            return self._json(200, {"ok": True, "engine": engine, "by": said_by})
         if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
             # run is its current one, and the asking process descends from that run (when the system can say)
