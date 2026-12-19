@@ -71,6 +71,7 @@ import hashlib
 import json
 import math
 import os
+import random
 import re
 import subprocess
 import sys
@@ -88,8 +89,15 @@ QUIET_FAILS = 3                           # failed reads in a row before one is 
 # how long a session may show no event of its own and still be taken as working: past it the runner stops saying
 # "board.alive", so a session that went idle or hung without a result is closed by the board's watchdog as usual
 IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
-LAUNCH_GAP = 30                           # seconds between two session creations, across the board's cloud runs
+# the cloud refuses a task while the account runs too many at once ("env[error] Too many tasks at once. Try again in a
+# few minutes."): the session then sits idle with the task never begun, and nothing sends it again (19 Dec: 14 runs
+# stood like that for 1.5 h after a burst of launches). The task goes in again after a short, growing, jittered wait.
+BUSY = re.compile(r"too many tasks", re.I)
+BUSY_TRIES = 12                           # refusals in a row before the run ends (then the board's continuity goes on)
+BUSY_MAX = 600                            # longest wait before the task goes in again, seconds
+LAUNCH_GAP = 0.25                         # seconds between two session creations: burst smoothing only, never a queue
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
+RETRY_429_MAX = 120                       # one run's longest back-off after a 429 naming no wait (jittered, its own)
 CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
 WAIT_REPORT = float(os.environ.get("BOARD_CLOUD_WAIT_REPORT_S") or 60)   # a run waiting for its launch slot says so this often
@@ -294,23 +302,40 @@ class NotMade(RuntimeError):
 def remote(claude, inp, timeout=240):
     """One RemoteTrigger call, made by a short Claude Code run. Returns the API's JSON answer, or raises."""
     global spent
+    # Claude Code may defer RemoteTrigger (no schema until ToolSearch loads it): the helper may load it, never anything
+    # else. 19 Dec: after a restart, helpers that looked it up first ended with "done" and no call (ToolSearch denied)
     ask = ("Call the RemoteTrigger tool exactly once, with exactly this input (copy it unchanged, add or drop no "
-           "field):\n" + json.dumps(inp) + "\nThen reply with the single word done. Do nothing else.")
-    emit({"type": "board.call", "kind": "cloud-helper",          # the board's run ledger records this call too
-          "facts": {"engine": "claude", "model": HELPER_MODEL, "effort": "low"}})
-    p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger", "--permission-mode", "auto",
-                        "--model", HELPER_MODEL, "--effort", "low", "--output-format", "stream-json", "--verbose"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
-    calls, body, said = set(), None, ""
+           "field):\n" + json.dumps(inp) + "\nIf RemoteTrigger is not loaded yet, first load it with ToolSearch "
+           "(query \"select:RemoteTrigger\"). Then reply with the single word done. Do nothing else.")
+    call_id = uuid.uuid4().hex
+    helper_facts = {"engine": "claude", "model": HELPER_MODEL, "effort": "low"}
+    emit({"type": "board.call", "kind": "cloud-helper", "callId": call_id,  # the board's run ledger records this call too
+          "facts": helper_facts})
+    try:
+        p = subprocess.run([claude, "-p", ask, "--allowedTools", "RemoteTrigger,ToolSearch", "--permission-mode", "auto",
+                            "--model", HELPER_MODEL, "--effort", "low", "--output-format", "stream-json", "--verbose"],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except Exception as exc:
+        emit({"type": "board.call_end", "kind": "cloud-helper", "callId": call_id, "engine": "claude",
+              "outcome": "error", "reason": type(exc).__name__})
+        raise
+    calls, body, said, emitted_usage = set(), None, "", False
     for line in p.stdout.splitlines():
         try:
             ev = json.loads(line)
         except ValueError:
             continue
-        if ev.get("type") == "result" and isinstance(ev.get("total_cost_usd"), (int, float)):
-            spent += ev["total_cost_usd"]
-            if isinstance(ev.get("modelUsage"), dict):       # the helper's own tokens, for the board's run ledger
-                emit({"type": "board.usage", "kind": "cloud-helper", "modelUsage": ev["modelUsage"]})
+        if ev.get("type") == "result":
+            if isinstance(ev.get("total_cost_usd"), (int, float)):
+                spent += ev["total_cost_usd"]
+            if isinstance(ev.get("modelUsage"), dict) and ev["modelUsage"]:  # the helper's own tokens, for the run ledger
+                emit({"type": "board.usage", "kind": "cloud-helper", "callId": call_id, "engine": "claude",
+                      "modelUsage": ev["modelUsage"]})
+                emitted_usage = True
+            elif isinstance(ev.get("usage"), dict) and ev["usage"]:
+                emit({"type": "board.usage", "kind": "cloud-helper", "callId": call_id, "engine": "claude",
+                      "model": HELPER_MODEL, "usage": ev["usage"]})
+                emitted_usage = True
         if ev.get("type") == "result" and isinstance(ev.get("result"), str):
             said = ev["result"]
         msg = ev.get("message") if isinstance(ev.get("message"), dict) else {}
@@ -322,6 +347,9 @@ def remote(claude, inp, timeout=240):
             elif c.get("type") == "tool_result" and c.get("tool_use_id") in calls:
                 b = c.get("content")
                 body = "".join(x.get("text", "") for x in b if isinstance(x, dict)) if isinstance(b, list) else str(b)
+    if not emitted_usage:
+        outcome = "limit" if ACCOUNT_OUT.search(said or p.stdout[-500:] or p.stderr[-500:]) else ("error" if body is None else "empty")
+        emit({"type": "board.call_end", "kind": "cloud-helper", "callId": call_id, "engine": "claude", "outcome": outcome})
     if body is None:
         raise NotMade("the RemoteTrigger call was not made: " + (said[:300] or p.stdout[-300:] or p.stderr[-300:]).strip(),
                       said)
@@ -410,7 +438,10 @@ def _recount(state, now):
     limited = float(state.get("limited") or 0)
     if not isinstance(slots, dict):
         slots, limited = {}, max(limited, float(state.get("next") or 0))
-    slots = {str(k): float(v) for k, v in slots.items() if isinstance(v, (int, float)) and float(v) + LAUNCH_GAP >= now}
+    if limited > now + MAX_WAIT:                 # a stale far-future limit (an older board's queue): healed, not obeyed
+        limited = 0.0
+    slots = {str(k): float(v) for k, v in slots.items()
+             if isinstance(v, (int, float)) and float(v) + LAUNCH_GAP >= now and float(v) <= now + MAX_WAIT}
     nxt = max([limited] + [at + LAUNCH_GAP for at in slots.values()])
     return {**state, "slots": slots, "limited": limited, "next": nxt}
 
@@ -462,10 +493,17 @@ def create(cfg, body):
         if not answer.startswith("HTTP 429"):
             return api_json(answer)
         m = RATE_LIMIT.search(answer)
-        # the wait the cloud names, never longer than MAX_WAIT: a wrong or hostile answer can't park the run for days
-        wait = min(int(m.group(1)) + 1, MAX_WAIT) if m else min(30 * 2 ** attempt, MAX_WAIT)
-        say(f"· the cloud refused a new session for now (rate limit); trying again in {wait} s")
-        rate_limited(cfg.get("launch_file"), wait)
+        # this run's own wait: a 429 never holds the board's other runs back. The wait the cloud names is a floor (a
+        # create before it only burns one of this run's tries); otherwise a short, jittered, doubling back-off. Capped
+        # at MAX_WAIT, so a bogus figure can't park the run.
+        named = int(m.group(1)) + 1 if m else 0
+        backoff = min(10 * 2 ** attempt, RETRY_429_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
+        wait = min(max(named, backoff), MAX_WAIT)
+        say(f"· the cloud refused a new session for now (rate limit); trying again in {round(wait)} s")
+        until = clock() + wait
+        while (left := until - clock()) > 0:     # reported, so the board never closes a run waiting here as silent
+            emit({"type": "board.waiting", "for": "launch", "until": round(until, 3), "why": "rate limit"})
+            nap(min(left, WAIT_REPORT))
     raise RuntimeError(f"the cloud refused a new session {CREATE_TRIES} times (rate limit)")
 
 
@@ -863,6 +901,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     waiting: collections.deque[bool] = collections.deque()
     tool_ids: collections.deque[str] = collections.deque()
     tool_seq = 0
+    started, busy = False, 0                     # the task began (the session answered or called a tool); refusals
     checked = not sent                          # the message's own user event: how much of it the session got
     while True:
         poll = cfg.get("poll", 45)
@@ -886,6 +925,23 @@ def watch(cfg, sid, since, sent="", usage_since=""):
             if at <= since or (at, kind) in seen:
                 continue
             seen.add((at, kind))
+            if kind in ("init", "assistant", "result") or kind.startswith(("tool_use", "tool_result")):
+                started = True
+            if kind.startswith("env[error]") and BUSY.search(text) and not started:
+                busy += 1
+                if busy > BUSY_TRIES:
+                    finish(f"the cloud refused the task {BUSY_TRIES} times: " + text[:200], error=True)
+                wait = min(60 * 2 ** (busy - 1), BUSY_MAX) * random.uniform(0.5, 1.0)  # noqa: S311 -- jitter, not crypto
+                say(f"· the cloud runs too many tasks at once; the task goes in again in {round(wait)} s")
+                until = clock() + wait
+                while (left := until - clock()) > 0:     # reported, so the board never takes this wait for silence
+                    emit({"type": "board.waiting", "for": "cloud", "until": round(until, 3), "why": "too many tasks"})
+                    nap(min(left, WAIT_REPORT))
+                since = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")
+                at, sent = deliver_whole(cfg, sid, cfg["text"], with_usage_step("", since))
+                checked = False
+                say("· the message went to the cloud session again")
+                break
             if kind == "user" and not checked and same_message(text, sent):
                 checked = True
                 check_arrival(text, sent)

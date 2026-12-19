@@ -103,6 +103,9 @@ _QUEUED_EVENTS = frozenset({
 })
 
 _reconcile_busy = threading.Lock()
+# In-memory counts of rejected (401) webhook deliveries by reason, since this process started; never persisted.
+REJECTED: dict[str, int] = {}
+_rejected_lock = threading.Lock()
 _process_lock = threading.Lock()
 
 
@@ -422,7 +425,10 @@ def _extract_temp_pr(repo: str, *sources: Any) -> tuple[int | None, str]:
                         temp_url = mu.group(0)
                         temp_num = temp_num or num
                         break
-    if temp_num and not temp_url and repo and _REPO_RE.fullmatch(repo):
+    temp_num = _to_int(temp_num)
+    if not temp_num:
+        return None, ""
+    if not temp_url and repo and _REPO_RE.fullmatch(repo):
         temp_url = f"https://github.com/{repo}/pull/{temp_num}"
     return temp_num, temp_url
 
@@ -994,7 +1000,9 @@ def process_event(
     m_temp = _PR_URL_RE.search(raw_temp_url) if raw_temp_url else None
     temp_pr_url = m_temp.group(0) if m_temp else ""
     if not temp_pr and m_temp:
-        temp_pr = _to_int(m_temp.group(3))
+        temp_pr = _to_int(m_temp.group(2))
+    if temp_pr_url and not temp_pr:
+        temp_pr_url = ""  # a testing-PR link without a usable number (e.g. /pull/0) is not a testing PR
     if temp_pr == pr:
         temp_pr, temp_pr_url = None, ""
     raw_trunk_url = str(ev.get("trunk_url") or "").strip()
@@ -1178,6 +1186,12 @@ def process_event(
                 "head": head_sha,
                 "merge_commit": merge_commit,
             })
+            from . import measurements
+            with store.lock:
+                ep = str((store.state["threads"].get(owner) or {}).get("episodeId") or owner or "") if owner else ""
+            measurements.emit_merge_and_allocations(
+                repo, int(pr), thread=str(owner or ""), episode_id=ep, commit=str(merge_commit or ""),
+                merged_at=now_val, source="GitHub")
             store.save_and_push()
             # Event-driven fast path: mark matching PR conditions merged without fabricating check status.
             startwhen.apply_pr_state(f"{repo}#{pr}", "MERGED", checks=authoritative_checks, now_s=now_val)
@@ -1388,12 +1402,10 @@ def handle_http(
     """HTTP entrypoint for POST /webhooks/trunk. Returns (status_code, json_body)."""
     ok, why = verify_svix_signature(raw_body, headers, now_s=now_s)
     if not ok:
-        store.log_decision({
-            "thread": "BOARD",
-            "decision": "trunk-webhook-rejected",
-            "source": "webhook",
-            "reason": why,
-        })
+        # Fail closed with zero durable state change: anyone can reach this endpoint unauthenticated, so a rejected
+        # request must not append to the decision log (that would let unsigned traffic grow it without bound).
+        with _rejected_lock:
+            REJECTED[why] = REJECTED.get(why, 0) + 1
         return 401, {"ok": False, "error": why}
     try:
         payload = json.loads(raw_body.decode("utf-8") if raw_body else "{}")

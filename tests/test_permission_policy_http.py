@@ -162,6 +162,21 @@ class HandsOff(PermissionBoard):
         self.settled(rid, 'waiting')
         self.assertFalse(self.answer(rid)['answered'])
 
+    def test_user_yes_for_a_kind_covers_further_steps_and_runs_of_that_kind_only(self):
+        self.request('/api/send', {'thread': 'T5', 'text': 'Publish the package to npm.', 'via': 'typed'}, bearer=True)
+        for run in ('r1', 'r1', 'r2'):
+            if run != self.run_id:
+                self.agent = self.caller('T5', run=run)
+                self.run_id = run
+            for command in ('npm publish', 'npm publish --tag next'):
+                rid = self.ask(command)
+                self.assertTrue(self.settled(rid, 'allowed'))
+                self.assertTrue(self.answer(rid)['allow'], f'{command} in {run} asked again')
+        self.assertFalse(self.model_calls(), 'a covered step is not put to a model again')
+        rid = self.ask(PROD)
+        self.settled(rid, 'waiting')
+        self.assertFalse(self.answer(rid)['answered'], 'a different kind still asks the user')
+
     def test_agent_owned_external_and_test_server_commands_are_allowed(self):
         for command in (OPENAI, "ssh root@203.0.113.9 'docker compose up -d'"):
             rid = self.ask(command)

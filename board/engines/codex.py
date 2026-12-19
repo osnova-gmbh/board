@@ -171,7 +171,11 @@ class Codex:
             info["error"] = type(e).__name__
         kind = "summary" if summary_thread is not None else "decider"
         call_id = usage.record_call(kind, facts, cwd, summary_thread or "")
-        usage.record_call_use(kind, facts, spent, summary_thread or "", call_id)
+        if spent.fields().get("use"):
+            usage.record_call_use(kind, facts, spent, summary_thread or "", call_id)
+        else:
+            outcome = "limit" if info.get("usage_limit") else ("error" if info.get("error") else "empty")
+            usage.record_call_end(call_id, kind, facts, outcome=outcome, reason=str(info.get("error") or ""), thread=summary_thread or "")
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 
