@@ -848,8 +848,11 @@ def refused_again(tid: str, t: Thread, msg: Message, msgs: list[Message]) -> str
         answer, note = m.get("answer") or "", textrules.note_of(m)
         code, why = auto_accept_guard_violation(tid, t, answer, note, textrules.parse_summary(answer))
         return ("", "") if code in ("active_probe", "user_pending") else (code, why)
+    # the run answered the board's continue for this very refusal: the engine's own continues and fix rounds are not it
+    if not str(msg.get("orch_reason") or "").startswith("guarded auto-accept refused ("):
+        return ""
     code, why = refusal(msg)
-    if not code:
+    if not code or not str(msg.get("orch_reason")).startswith(f"guarded auto-accept refused ({code})"):
         return ""
     return why if refusal(before[-1])[0] == code else ""
 
