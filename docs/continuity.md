@@ -126,6 +126,14 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
 - Any other exhaustion (a refused model, a given-up handoff), or an outage past that count, goes to needs-you with one
   question ("Retry it, or move it to done?") and `chainExhausted` is set. Then nothing continues it by itself: no retry
   rest and no wait for a reset. It survives a restart. A run that answers clears it.
+- Threads an older board left in needs-you on those endings are looked at once more on start (`board/parked.py`,
+  before the board's watches; cloud threads after their probe, in the background): a given-up handoff ("The
+  orchestrator left this handoff unresolved…") and Antigravity's environment cap move to the next engine of the order;
+  a Codex "Cloud request unresolved" thread does too, only when its request guard is no longer active (a guard is never
+  retired here); "Blocked on external outage/limit", a limit, quota, sign-in or lost-session ending, or the old
+  one-pass question on one of them gets the outage wait. Held, snoozed or otherwise waiting threads are left alone; the
+  caps stay. Each handled thread is marked `parkedRecovered` and logged `parked-recovered` (source `rule`), so a
+  second start changes nothing.
 - Antigravity's cap on cloud environments running at once ("reached its running-environment limit") is kind
   `capacity`: an account notice like a limit, out for 15 minutes (environments free up as runs end), and the thread
   moves to the next engine.

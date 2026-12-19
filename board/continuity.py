@@ -328,17 +328,18 @@ def outage_back(lim: dict[str, Any], now: str | None = None) -> str:
     return next((e for e in lim.get("engines") or [] if isinstance(e, str) and not is_out(e, now)), "")
 
 
-def wait_out(tid: str, t: Thread, msg: Message, why: str, kind: str) -> None:
+def wait_out(tid: str, t: Thread, msg: Message, why: str, kind: str, floor_secs: float = RESUME_FLOOR_SECS) -> None:
     """Every engine of the order failed for this thread on an outage (a limit, a spent quota, a sign-in, a capacity cap,
     a lost session): nobody's question. The thread waits, as for a usage limit (t["limit"], what "run", "outage"), until
     the first engine of its order is in again (its reset passed, or a run marked it in), at least RESUME_FLOOR_SECS;
-    then limits.resume_due starts the same message once. Under the lock."""
+    then limits.resume_due starts the same message once. floor_secs: 0 for a thread that has waited long enough
+    already (parked.recover). Under the lock."""
     from . import status
     now_s = time.time()
     engs = outage_engines(tid, t)
     backs = [back_at(e) for e in engs]
     back = min(backs) if backs and all(backs) else ""
-    floor = _stamp(now_s + RESUME_FLOOR_SECS)
+    floor = _stamp(now_s + floor_secs)
     until = max(back, floor) if back else floor
     eng = engine_of(t)
     if kind == SESSION:

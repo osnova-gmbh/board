@@ -20,7 +20,7 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import (agents, cloud, config, continuity, decider, decisions, events, limits, ownbranches, probes, reviews, runs, stats,
+from board import (agents, cloud, cloudturns, config, continuity, decider, decisions, events, limits, ownbranches, probes, reviews, runs, stats,
                    store, summaries, threads, usage)
 from board import status as status_mod
 assert config.DATA == TMP, "tests must never touch the real data folder"
@@ -1773,6 +1773,49 @@ class OutageResume(Checked):
         self.assertEqual(self.started, [])
         self.assertEqual(self.decisions().count("outage-resume"), continuity.RESUMES_MAX)
         self.assertEqual(self.decisions().count("failover-exhausted"), 1)
+
+
+
+class ParkedOnStart(Checked):
+    """board/parked.py in this process, for what the board-start check (tests/test_parked_recovery.py) cannot run without
+    a real cloud engine: a Codex cloud thread left at "Cloud request unresolved"."""
+
+    def setUp(self):
+        super().setUp()
+        Cloud._stub_cloud_providers(self, codex="", antigravity="", claude="")
+        self.cfg["order"]["work"] = ["codex", "claude"]
+        store.state["accounts"] = {}
+        self.t.update(run="idle", status="need", engine="codex", cloud=True, cloudProvider="codex",
+                      needs=cloudturns.WAIT)
+        self.msg = self.message(state="failed", answer="the run ended")
+
+    def test_with_its_guard_retired_the_cloud_thread_moves_to_the_next_cloud_engine_once(self):
+        from board import parked
+        self.assertEqual(parked.recover(start=False), ["T1"])
+        self.assertEqual((self.t["cloudProvider"], self.t["engine"]), ("claude", "claude"))
+        self.assertEqual((self.msg["state"], self.msg.get("now")), ("queued", True))
+        self.assertEqual(self.t["parkedRecovered"]["ending"], "cloud")
+        self.assertEqual(parked.recover(start=False), [])                 # a second pass changes nothing
+
+    def test_with_its_guard_still_held_it_is_left_alone(self):
+        from board import parked
+        cloudturns.guard("T1").mkdir(parents=True)                          # a legacy guard folder: active, fail closed
+        self.addCleanup(shutil.rmtree, cloudturns.guard("T1"), ignore_errors=True)
+        self.assertEqual(parked.recover(start=False), [])
+        self.assertEqual((self.t["engine"], self.t["needs"], self.msg["state"]), ("codex", cloudturns.WAIT, "failed"))
+        self.assertTrue(cloudturns.has_guard("T1"))                         # never retired here
+        self.assertNotIn("parkedRecovered", self.t)
+
+    def test_a_chain_exhausted_on_a_refused_model_is_left_asking(self):
+        from board import parked
+        self.t.update(cloud=False, needs="Every engine in your work order failed. Retry it, or move it to done?",
+                      chainExhausted={"at": store.now(), "msg": self.msg["id"],
+                                      "why": "every engine in your work order failed within 6 h, the last with model "
+                                             "refused on codex"})
+        self.t.pop("cloudProvider")
+        self.msg["account"] = "model"
+        self.assertEqual(parked.recover(start=False), [])
+        self.assertTrue(self.t.get("chainExhausted"))
 
 
 if __name__ == "__main__":

@@ -312,6 +312,8 @@ def main() -> None:
             store.log_decision({"thread": _tid, "decision": "go-ahead-taken-back", "source": "rule", "classes": _gone,
                                 "reason": "the words of yours it stood on are no yes to this step: they put it off, rule "
                                           "it out or ask about it"})
+    from . import parked
+    parked.recover(probe=False, start=False)     # before the watches: the parked threads' old endings, today's handling
     store.save_and_push()                        # the startup clean-ups (expired snoozes, probe titles) reach state.json now
     for _tid, _m, _pid, _log in store.REATTACH:  # runs an older board started: their bridge still writes request files
         _t = store.state["threads"].get(_tid) or {}
@@ -343,6 +345,8 @@ def main() -> None:
     orch.WATCHES.append(cloudobserve.tick)
     orch.WATCHES.append(watchdog.tick)
     orch.WATCHES.append(cleanup.disk_pressure_tick)
+    # threads an older board left in needs-you after an outage get today's handling, once (cloud ones: later, their probe is slow)
+    threading.Thread(target=parked.recover, daemon=True, name="parked-recover").start()
     threading.Thread(target=selfupdate.loop, daemon=True).start()       # merged to main: fast-forward and restart, quietly
     threading.Thread(target=orch.events_loop, daemon=True).start()      # batched engine events to ORCH (pending ones survive a restart)
     start_cleanup()
