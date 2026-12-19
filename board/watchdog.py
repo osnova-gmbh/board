@@ -948,9 +948,10 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
     dirty = False
     exhausted_tids: list[str] = []
     idle_working_tids: list[str] = []
+    ready = cloud.available_providers()          # probed outside the lock (CLI checks)
     with store.lock:
         handoffs_before = {tid for tid, t in store.state["threads"].items() if isinstance(t, dict) and t.get("handoff")}
-        if rounds.reconcile_handoffs(now):
+        if rounds.reconcile_handoffs(now, available_cloud=ready):
             handoffs_after = {tid for tid, t in store.state["threads"].items() if isinstance(t, dict) and t.get("handoff")}
             report["handoffsEscalated"] = len(handoffs_before - handoffs_after)
             dirty = True

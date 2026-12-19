@@ -257,3 +257,24 @@ class Parse(unittest.TestCase):
         self.assertEqual(cloudmerge.parse(line + "\n" + line), [("osnova-gmbh/board", 12, sha)])
         self.assertEqual(cloudmerge.parse("I would end with " + line), [])
         self.assertEqual(cloudmerge.parse("MERGE REQUEST: osnova-gmbh/board#12 abcdef0"), [])
+
+    def test_a_reply_flattened_onto_one_line_keeps_its_request(self):
+        """The condensed cloud session log turns a reply's line breaks into spaces: the request then follows a
+        sentence or a GOAL REACHED value on the same line. A mention inside a sentence or in backticks stays one."""
+        from board import cloudmerge
+        sha = "abcdef01" * 5
+        req = f"MERGE REQUEST: osnova-gmbh/board#12 {sha}"
+        want = [("osnova-gmbh/board", 12, sha)]
+        for text in (f"- **Checks:** `lint` is green. {req} DONE: fixed LEFT: merging GOAL REACHED: no",
+                     f"I didn't use `--no-verify`. {req}\nDONE: fixed",
+                     f"NEEDS YOU: nothing GOAL REACHED: yes {req}",
+                     f"GOAL REACHED: no {req}",
+                     f"It only waits for the board (see #11). **{req}**",
+                     f"Is it green? {req}"):
+            self.assertEqual(cloudmerge.parse(text), want, text)
+        for text in (f"Once approved it can be merged as `{req}` from the PC.",
+                     f"Done. `{req}`",
+                     f"Done. See `the line {req}",
+                     f"I would end with {req}",
+                     f"GOAL REACHED: not yet {req}"):
+            self.assertEqual(cloudmerge.parse(text), [], text)

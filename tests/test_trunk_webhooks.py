@@ -804,5 +804,69 @@ class TrunkWebhooksTest(unittest.TestCase):
             self.assertTrue(any(e["decision"] == "trunk-ejection" and "ambiguous" in e["line"] for e in events.events_box()["pending"]))
 
 
+    # Trunk's comment on a pull request nobody has submitted yet, as it reads on osnova-gmbh/board#1000 (19 Dec 2026).
+    UNSUBMITTED = ("<!-- Trunk Merge -->\nMerging to `main` in this repository is managed by Trunk.\n\n"
+                   "<!-- Start PR Submit Checkbox -->\n- [ ] <!-- End PR Submit Checkbox -->To merge this pull request, "
+                   "check the box to the left or comment `/trunk merge` below.\n\nAfter your PR is submitted to the merge "
+                   "queue, this comment will be automatically updated with its status. If the PR fails, failure details "
+                   "will also be posted here")
+
+    def _open_pr(self, pr: int, body: str) -> dict:
+        return {"number": pr, "state": "OPEN", "headRefName": f"feat/{pr}", "headRefOid": HEAD1,
+                "comments": [{"author": {"login": "trunk-io"}, "body": body}],
+                "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS", "status": "COMPLETED"}]}
+
+    def test_trunks_unticked_box_is_not_a_queue_and_its_threads_stop_waiting_on_it(self) -> None:
+        from board import mergequeue, pr_sweep
+        self.assertEqual(trunk_webhooks.parse_pr_status(REPO, self._open_pr(1000, self.UNSUBMITTED))["status"], "unsubmitted")
+        ticked = self.UNSUBMITTED.replace("- [ ]", "- [x]") + "\n\n⏳ Waiting to start tests"
+        self.assertEqual(trunk_webhooks.parse_pr_status(REPO, self._open_pr(1000, ticked))["status"], "queued")
+        bot = {"author": {"login": "trunk-io"}, "body": self.UNSUBMITTED}
+        self.assertFalse(mergequeue._is_trunk_ack_comment(bot))
+        # the sweep queues a green PR whose box is unticked, even with a local "queued" record for its head
+        green = {**self._open_pr(1000, self.UNSUBMITTED), "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+                 "createdAt": "2026-12-18T10:00:00Z", "updatedAt": "2026-12-18T10:00:00Z"}
+        green["statusCheckRollup"][0]["completedAt"] = "2026-12-18T10:00:00Z"
+        reason, _age = pr_sweep.classify(green, store.ts("2026-12-19T10:00:00Z"), {"head": HEAD1, "state": "queued"})
+        self.assertEqual(reason, "green and unqueued")
+
+        self._add_thread("T50", pr=1000, cloud=False)
+        self._add_thread("T51", pr=1005, cloud=True)
+        trunk_webhooks.record_queued(REPO, 1000, head_sha=HEAD1, tid="T50", source="pr_sweep")
+        trunk_webhooks.record_queued(REPO, 1005, head_sha=HEAD1, tid="T51", source="pr_sweep")
+        with store.lock:
+            self.assertIn("parked", store.state["threads"]["T50"])
+        asked: list[tuple[str, str, int, str]] = []
+        refused = "pull request #1005 goes into main, not into staging: retarget this pull request to staging"
+
+        def land(tid: str, repo: str, pr: int, sha: str) -> dict:
+            asked.append((tid, repo, pr, sha))
+            return {"ok": False, "reason": refused, "commit": ""}
+
+        calls: list[int] = []
+
+        def view(repo: str, pr: int) -> dict:
+            calls.append(pr)
+            return self._open_pr(pr, self.UNSUBMITTED)
+
+        with patch.object(trunk_webhooks, "VIEW", side_effect=view), patch.object(cloudmerge, "request", side_effect=land):
+            self.assertEqual(trunk_webhooks.reconcile_once(now_s=3000.0)["checked"], 2)
+            self.assertEqual(asked, [("T51", REPO, 1005, HEAD1)])      # the cloud thread goes through the board's gate
+            with store.lock:
+                t50, t51 = store.state["threads"]["T50"], store.state["threads"]["T51"]
+                self.assertNotIn("parked", t50)
+                self.assertEqual(t50["trunkQueue"]["state"], "unsubmitted")
+                self.assertEqual(t50["status"], "need")
+                self.assertIn("nobody submitted it", t50["needs"])
+                self.assertIn("retarget this pull request to staging", t51["needs"])
+            # nothing is tracked as queued any more: the next pass asks GitHub nothing and changes nothing
+            calls.clear()
+            self.assertEqual(trunk_webhooks.reconcile_once(now_s=4000.0)["checked"], 0)
+            self.assertEqual(calls, [])
+            self.assertEqual(len(asked), 1)
+        lines = [json.loads(x) for x in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines() if x.strip()]
+        self.assertEqual(sorted(d["pr"] for d in lines if d.get("decision") == "trunk-pr-not-queued"), [1000, 1005])
+
+
 if __name__ == "__main__":
     unittest.main()
