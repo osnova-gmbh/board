@@ -1949,8 +1949,14 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
                 return c.scrollTop > 0 && Math.abs(c.scrollHeight - c.clientHeight - c.scrollTop) <= 1;
             }""")
 
-        def select(tid, screens):
-            page.locator(f'#rows [data-t="{tid}"] .row-name').click()
+        def select(tid, screens, how="click"):
+            if how == "keyboard":
+                page.locator(f'#rows [data-t="{tid}"]').focus()
+                page.keyboard.press("Enter")
+            elif how == "hash":
+                page.evaluate(f"location.hash = '{tid}'")
+            else:
+                page.locator(f'#rows [data-t="{tid}"] .row-name').click()
             expect(toggle).to_have_attribute("aria-pressed", str(screens).lower())
             assert page.evaluate("localStorage.getItem('board.view') || 'screens'") == ("screens" if screens else "chat")
             if screens:
@@ -1962,8 +1968,8 @@ def test_thread_view_and_latest_message(tmp_path, width, theme):
 
         for screens in (True, False):
             page.locator('[data-f="all"]').click()
-            for tid in ids:
-                select(tid, screens)
+            for n, tid in enumerate(ids):
+                select(tid, screens, ("click", "keyboard", "hash")[n % 3])
             if screens:
                 expect(card.locator(".scr-h")).to_have_text("Result 64")
                 expect(card.locator(".scr-sub")).to_have_text("Export checked")
