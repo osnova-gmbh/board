@@ -99,7 +99,8 @@ def server(data, reset=True, *, settings=None, overrides=None, claude=None):
     log = data / "stderr.log"
     with log.open("wb") as err, subprocess.Popen([sys.executable, "-I", "server.py"], cwd=ROOT, env=env, stderr=err) as proc:
         try:
-            deadline = time.monotonic() + 15
+            # Starting a process can take seconds on a busy or scanned machine; stop early only if the board dies.
+            deadline = time.monotonic() + 60
             while proc.poll() is None and time.monotonic() < deadline:
                 try:
                     with socket.create_connection(("127.0.0.1", port), timeout=0.2):
@@ -665,7 +666,11 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
 def test_settings_four_tabs_persist(tmp_path, viewport_width):
     OUT.mkdir(parents=True, exist_ok=True)
     screenshots = []
-    with server(tmp_path) as (url, _), sync_playwright() as pw:
+    # The storage report below inventories the temp folder of the process that serves it. Give the board its own empty
+    # one: a shared system temp folder can hold thousands of leftover test folders and turn the request into a long scan.
+    os_temp = tmp_path / "os-temp"
+    os_temp.mkdir()
+    with server(tmp_path, overrides={"TEMP": str(os_temp), "TMP": str(os_temp), "TMPDIR": str(os_temp)}) as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         context = browser.new_context(viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844},
                                       record_video_dir=OUT / "settings-videos")
@@ -1344,7 +1349,9 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
     state["threads"]["T508"]["snoozeUntil"] = "2099-01-01T00:00:00Z"
     state["messages"].append({"id": "theme-code", "thread": "T503", "state": "answered", "at": state["threads"]["T503"]["updated"],
                               "answeredAt": state["threads"]["T503"]["updated"],
-                              "text": "Inspect the export", "answer": "Export verified. See `theme-notes.md`.\n\n```python\nprint('ready for review')\n```"})
+                              "text": "Inspect the export", "answer": "Export verified. See `theme-notes.md`.\n\n```python\nprint('ready for review')\n```",
+                              # A seeded note keeps the board from asking a real model to summarize this answer at start.
+                              "title": "Export verified", "subtitle": "Ready for review", "summary": "The export was checked."})
     path.write_text(json.dumps(state), encoding="utf-8")
     screenshots, contrasts, errors = [], [], []
     with theme_permission_run(tmp_path, state), server(tmp_path) as (url, _), sync_playwright() as pw:
@@ -1436,12 +1443,23 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             page.locator("#rows [data-t=ORCH] .row-name").click()
             page.locator('[data-t="T503"] .row-name').click()
             expect(page.locator("#conv .perm").first).to_be_visible()
+            # The note shows the short summary; the file link sits in the full answer, which a reader opens first.
+            # A table refresh can swap the note while the open state is being recorded, so retry until the link shows.
+            flink = page.locator('#conv .flink[data-fpath="theme-notes.md"]')
+            for attempt in range(10):
+                if flink.is_visible():
+                    break
+                closed = page.locator('#conv details.full[data-full="theme-code"]:not([open]) > summary')
+                if closed.count():
+                    closed.click(timeout=2000)
+                page.wait_for_timeout(300)
+            expect(flink).to_be_visible()
             expect(page.locator("#conv .md-code")).to_contain_text("ready for review")
             page.locator(".panel").evaluate("el=>el.scrollIntoView({block:'start'})")
             shot("permission-chat")
             contrast(".perm,.perm code,.md-code,#msg,.full-cp .cp")
             with page.expect_response("**/api/file?*", timeout=30000) as opened_file:
-                page.locator('#conv .flink[data-fpath="theme-notes.md"]').click()
+                flink.click()
             assert opened_file.value.ok, opened_file.value.status
             opened_file.value.finished()
             expect(page.locator("#fv")).to_be_visible()
