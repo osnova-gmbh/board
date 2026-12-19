@@ -85,7 +85,8 @@ def change_engine(tid: str, engine: str, model: str, source: str = "user") -> st
                 t["localWhy"] = why
         else:
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
-    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source})
+    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source,
+                        **({"by": source} if source.startswith("supervisor:") else {})})
     return ""
 
 
@@ -107,7 +108,7 @@ def _drop_foreign_limit(tid: str, t: Thread, old_engine: str) -> None:
     msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg") and m.get("thread") == tid), None)
     if msg and msg.get("state") in ("failed", "queued"):
         store.preserve_finished(msg, carry_authority=True)
-        for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff"):
+        for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
             msg.pop(key, None)
         msg.update(state="queued", now=True)
         back = continuity.back_at(new)
