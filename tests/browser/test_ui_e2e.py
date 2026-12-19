@@ -1355,7 +1355,8 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                               "text": "Inspect the export", "answer": "Export verified. See `theme-notes.md`.\n\n```python\nprint('ready for review')\n```"})
     path.write_text(json.dumps(state), encoding="utf-8")
     screenshots, contrasts, errors = [], [], []
-    with theme_permission_run(tmp_path, state), server(tmp_path) as (url, _), sync_playwright() as pw:
+    # claude absent: the answer must not be summarized (and folded) by whatever agent CLI is on this machine's PATH
+    with theme_permission_run(tmp_path, state), server(tmp_path, claude=tmp_path / "absent") as (url, _), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         context = browser.new_context(base_url=url, viewport={"width": width, "height": height},
                                       record_video_dir=OUT / "theme-videos")
