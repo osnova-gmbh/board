@@ -30,7 +30,7 @@ sys.path.insert(0, str(HERE / "tests" / "fixtures" / "continuity"))
 import stand_in
 
 LAUNCHES = config.DATA / "cloud-launches.json"
-GAP = 30                             # cloud_runner.LAUNCH_GAP
+GAP = 0.25                             # cloud_runner.LAUNCH_GAP
 # a run that hangs after saying it waits for a slot (a runner stuck, or one whose slot passed with no session)
 HUNG = ("import json,sys,time\n"
         "print(json.dumps({'type':'board.run','engine':'claude'}),flush=True)\n"

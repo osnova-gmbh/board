@@ -14,6 +14,8 @@ from a caller that no agent run started, so an agent that runs this gets a refus
 
 Options: --via NAME (who relays, as the log and the page show it; default claude-desktop), --port N (default env
 BOARD_PORT or 7820), --data FOLDER (default env BOARD_DATA or the board's data folder next to this script).
+The path may be given as /api/x or api/x. Git Bash rewrites a leading-slash argument into a Windows path; that form
+is recognised too, or set MSYS_NO_PATHCONV=1. A body read from standard input is read as UTF-8.
 Prints the board's answer; the exit code is 0 for a 2xx answer."""
 import argparse
 import hashlib
@@ -39,6 +41,24 @@ def sign(secret: str, via: str, method: str, path: str, body: bytes) -> str:
 def driver_key(master: str, via: str) -> str:
     """The same as board/relay.py driver_key(): a driver's own key, derived from the board's."""
     return hmac.new(master.encode(), b"relay-driver:" + via.encode(), hashlib.sha256).hexdigest()
+
+
+def api_path(path: str) -> str:
+    """The board path to post to, or "" when it names none. Takes "/api/x", "api/x", and the form Git Bash makes of
+    "/api/x" when it rewrites a leading-slash argument into a Windows path ("C:/Program Files/Git/api/x"); setting
+    MSYS_NO_PATHCONV=1 in Git Bash keeps the argument as typed."""
+    path = path.replace("\\", "/")
+    if path.startswith("/api/"):
+        return path
+    if path.startswith("api/"):
+        return "/" + path
+    m = re.fullmatch(r"[A-Za-z]:/(?:[^/]+/)*?(api/\S+)", path)
+    return "/" + m.group(1) if m else ""
+
+
+def read_stdin() -> str:
+    """Standard input as UTF-8, whatever the console's code page: a body with umlauts arrives unchanged."""
+    return sys.stdin.buffer.read().decode("utf-8-sig")
 
 
 def main(argv: list[str]) -> int:
@@ -71,12 +91,12 @@ def main(argv: list[str]) -> int:
             if a.why:
                 obj["why"] = a.why
     elif a.cmd == "post":
-        path = a.path
-        if not path.startswith("/api/"):
+        path = api_path(a.path)
+        if not path:
             print("path starts with /api/", file=sys.stderr)
             return 2
         try:
-            obj = json.loads(sys.stdin.read() if a.json == "-" else a.json)
+            obj = json.loads(read_stdin() if a.json == "-" else a.json)
         except ValueError as e:
             print(f"the body is not JSON: {e}", file=sys.stderr)
             return 2
