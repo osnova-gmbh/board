@@ -15,6 +15,8 @@ def empty_option(s: str | None) -> bool:
 
 
 LABEL_MAX = 32
+DEFAULT_BUTTONS = 3
+MAX_BUTTONS = 6
 
 
 def button_label(raw: str) -> str:
@@ -60,21 +62,131 @@ BOLD_LABEL = re.compile(r"(?i)\*\*(DONE|LEFT|NEEDS YOU|GOAL REACHED|CHECKPOINT|O
 BARE_GOAL = re.compile(r"[ \t]+\**GOAL REACHED\**[.!]?\s*$")
 
 
+_FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
+_UNTRUSTED_OPEN = re.compile(r"^[ \t]*<<UNTRUSTED\s+([A-Za-z0-9_-]+)>>[ \t]*$")
+_INLINE_QUOTE = re.compile(
+    r'"[^"\n]*"|“[^”\n]*”|„[^“”\n]*[“”]|«[^»\n]*»|`[^`\n]*`|‘[^’\n]*’|(?<!\w)\'[^\'\n]*\'(?!\w)'
+)
+_INDENTED_CODE = re.compile(r"^(?: {4,}|\t)")
+
+
+def _quoted_line_flags(lines: list[str]) -> list[bool]:
+    """True for each line inside a Markdown code fence, untrusted spotlight fence, or Markdown blockquote."""
+    flags: list[bool] = []
+    fence_char = ""
+    fence_len = 0
+    untrusted = ""
+    for line in lines:
+        if untrusted:
+            flags.append(True)
+            if line.strip() == f"<<END {untrusted}>>":
+                untrusted = ""
+            continue
+        if fence_char:
+            flags.append(True)
+            if re.match(rf"^[ ]{{0,3}}{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", line):
+                fence_char, fence_len = "", 0
+            continue
+        u = _UNTRUSTED_OPEN.match(line)
+        if u:
+            untrusted = u.group(1)
+            flags.append(True)
+            continue
+        f = _FENCE_OPEN.match(line)
+        if f:
+            fence_char, fence_len = f.group(1)[0], len(f.group(1))
+            flags.append(True)
+            continue
+        flags.append(bool(re.match(r"^[ \t]*>", line)))
+    return flags
+
+
+def _strip_quoted_blocks(text: str | None) -> str:
+    """Blank out fenced code blocks, untrusted fences, and blockquote lines while keeping line boundaries."""
+    lines = (text or "").splitlines()
+    flags = _quoted_line_flags(lines)
+    return "\n".join("" if quoted else line for line, quoted in zip(lines, flags, strict=True))
+
+
+def _unquoted_text(text: str | None) -> str:
+    """Text with quoted blocks, indented code lines, and inline quoted spans blanked out."""
+    out: list[str] = []
+    for line in _strip_quoted_blocks(text).splitlines():
+        if _INDENTED_CODE.match(line):
+            out.append("")
+        else:
+            out.append(_INLINE_QUOTE.sub(" ", line))
+    return "\n".join(out)
+
+
+def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
+def _sub_outside_quotes(pattern: re.Pattern[str], repl: Any, line: str) -> str:
+    spans = [(m.start(), m.end()) for m in _INLINE_QUOTE.finditer(line)]
+    if not spans:
+        return pattern.sub(repl, line)
+    return pattern.sub(lambda m: m.group(0) if _in_spans(m.start(), spans) else (repl(m) if callable(repl) else repl), line)
+
+
+def _split_closing_line(line: str, *, allow_bare_goal: bool = False) -> str:
+    line = _sub_outside_quotes(BOLD_LABEL, lambda m: m.group(1).upper() + ":", line)
+    if allow_bare_goal:
+        line = _sub_outside_quotes(BARE_GOAL, " GOAL REACHED: yes", line)
+    spans = [(m.start(), m.end()) for m in _INLINE_QUOTE.finditer(line)]
+    matches = [m for m in CLOSING_INLINE.finditer(line) if not _in_spans(m.start(), spans)]
+    if len(matches) < 2:
+        return line
+    parts: list[str] = []
+    pos = 0
+    for m in matches:
+        parts.append(line[pos:m.start()])
+        parts.append("\n")
+        pos = m.end()
+    parts.append(line[pos:])
+    return "".join(parts)
+
+
 def split_closing(text: str | None) -> str:
     """The text with each closing line (DONE, LEFT, NEEDS YOU, GOAL REACHED, CHECKPOINT, OPTION) on a line of its own,
     when they run together: only when at least two of them stand inside a line, so a plain mention stays as it is.
-    A bold label ("**Goal reached:** yes") counts as the plain one ("GOAL REACHED: yes")."""
-    text = BOLD_LABEL.sub(lambda m: m.group(1).upper() + ":", text or "")
-    text = BARE_GOAL.sub(" GOAL REACHED: yes", text)
-    if len(CLOSING_INLINE.findall(text)) < 2:
-        return text
-    return CLOSING_INLINE.sub("\n", text)
+    A bold label ("**Goal reached:** yes") counts as the plain one ("GOAL REACHED: yes").
+    Quoted blocks, blockquotes, and inline quoted examples stay untouched."""
+    raw = text or ""
+    if not raw:
+        return ""
+    lines = raw.splitlines(keepends=True)
+    bare = [ln.rstrip("\r\n") for ln in lines]
+    flags = _quoted_line_flags(bare)
+    last_non_empty = max((i for i, ln in enumerate(bare) if ln.strip()), default=-1)
+    out: list[str] = []
+    for idx, (full, line, quoted) in enumerate(zip(lines, bare, flags, strict=True)):
+        if quoted or _INDENTED_CODE.match(line):
+            out.append(full)
+        else:
+            ending = full[len(line):]
+            out.append(_split_closing_line(line, allow_bare_goal=(idx == last_non_empty)) + ending)
+    return "".join(out)
 
 
 def parse_summary(text):
     out: dict[str, Any] = {"options": []}
+    seen_labels: set[str] = set()
+    # A paired claim feeds the same verification gates as the usual closing
+    # lines. Ignore quoted/fenced/indented examples and preserve explicit
+    # contradictions, requests and outstanding work.
+    unquoted_blocks = _strip_quoted_blocks(text)
+    unquoted_lines = _unquoted_text(text)
+    markers = re.sub(
+        r"(?im)^([ ]{0,3}(?:[*-][ \t]+)?\*{0,2}STATUS\*{0,2}[ \t]*:[ \t]*\*{0,2}COMPLETE\*{0,2})[ \t]+(?:/[ \t]+)?(?=\*{0,2}REMAINING ORIGINAL WORK\*{0,2}[ \t]*:)",
+        r"\1\n",
+        unquoted_lines,
+    )
+    claims = re.findall(r"(?im)^[ ]{0,3}(?:[*-][ \t]+)?\*{0,2}STATUS\*{0,2}[ \t]*:[ \t]*([^\n]+)$", markers)
+    remaining = re.findall(r"(?im)^[ ]{0,3}(?:[*-][ \t]+)?\*{0,2}REMAINING ORIGINAL WORK\*{0,2}[ \t]*:[ \t]*([^\n]+)$", markers)
     listing = ""        # a LEFT or NEEDS YOU line with nothing after it: the bullet lines under it are its value
-    for line in split_closing(text).splitlines():
+    for line in split_closing(unquoted_blocks).splitlines():
         s = line.strip().lstrip("*-").strip()
         u = s.upper()
         if listing:
@@ -83,6 +195,8 @@ def parse_summary(text):
                 out[listing] = "; ".join(x for x in (out[listing], bullet.group(1).strip(" *")) if x)
                 continue
             listing = ""
+        if _INDENTED_CODE.match(line):
+            continue
         if u.startswith("OPTION:"):
             body = s[7:].strip(" *")
             parts = body.split("|", 1)
@@ -104,6 +218,10 @@ def parse_summary(text):
                 continue
             if empty_option(label) or empty_option(msg):
                 continue
+            key = " ".join(label.split()).lower()
+            if key in seen_labels:
+                continue
+            seen_labels.add(key)
             out["options"].append({"label": label, "text": msg, "rec": not out["options"]})
             continue
         if re.fullmatch(r"GOAL REACHED\W*", u):
@@ -116,6 +234,11 @@ def parse_summary(text):
                 out[field] = s[len(key):].strip(" *")
                 # "LEFT:" and then "- tests not run" / "- PR not merged" lists what is left (13 Dec review finding)
                 listing = field if field in ("left", "needs") and not out[field] else ""
+    if (len(claims) == len(remaining) == 1 and claims[0].strip(" *.\r").upper() == "COMPLETE"
+            and remaining[0].strip(" *.\r").upper() == "NONE" and is_none(out.get("needs"))
+            and is_none(out.get("left"))):
+        out.setdefault("goal_reached", "yes")
+        out.setdefault("left", "nothing")
     return out
 
 
@@ -414,6 +537,68 @@ def lines_say_open(answer: str) -> str:
         return ""                     # "LEFT:" written with nothing after it says nothing is left (13 Dec)
     if not NOTHING_LEFT.match(left):
         return f"left: {short(left, 200)}" if left else "it has no LEFT line"
+    return ""
+
+
+# Non-standard status labels that explicitly report unfinished/blocked/failed work (never a formatting-only issue).
+NON_COMPLETE_STATUS = re.compile(
+    r"(?im)^[ \t>*_#-]*(?:(?:final|overall|task|thread|current|work)\s+)?(?:status|state|outcome|result|completion|verdict)"
+    r"\s*\*{0,2}\s*:\s*\*{0,2}\s*(?:in\s*progress|incomplete|partial|pending|blocked|failed|error|open|"
+    r"not\s+(?:done|complete|finished|ready)|waiting|paused|stopped)\b"
+)
+# Non-standard completion labels agents substitute for literal DONE / LEFT / GOAL REACHED (e.g. T608: "STATUS: COMPLETE").
+PARAPHRASED_COMPLETE = re.compile(
+    r"(?im)^[ \t>*_#-]*(?:"
+    r"(?:(?:final|overall|task|thread|work|delivery|pr)\s+)?(?:status|state|outcome|result|completion|verdict)"
+    r"\s*\*{0,2}\s*:\s*\*{0,2}\s*(?:complete(?:d)?|done|finished|resolved|ready|passed|pass|green|success(?:ful)?|all\s+done|goal\s+reached)\b"
+    r"|(?:remaining(?:\s+original)?(?:\s+work|\s+items?|\s+tasks?)?|open\s+(?:items?|work|tasks?)|blockers?|follow-?ups?)"
+    r"\s*\*{0,2}\s*:\s*\*{0,2}\s*(?:none|nothing|n/?a|-|0)\W*$"
+    r")"
+)
+# Complete-looking prose without literal closing lines (strict enough not to match short progress/lookup lines).
+COMPLETE_LOOKING = re.compile(
+    r"(?i)\b(?:"
+    r"all\s+(?:requested\s+|required\s+)?(?:changes|tasks|work|items|steps|fixes|tests|checks)\s+(?:are|have\s+been)\s+(?:now\s+)?(?:complete(?:d)?|done|finished|implemented|verified|passing|passed|green)"
+    r"|(?:implementation|fix|feature|change|update|migration|refactor|patch|pr)\s+is\s+(?:now\s+)?(?:complete(?:d)?|done|finished|verified|ready)"
+    r"|everything\s+is\s+(?:now\s+)?(?:complete(?:d)?|done|finished|implemented|verified|passing|green)"
+    r"|work\s+is\s+(?:now\s+)?(?:complete(?:d)?|done|finished)"
+    r"|task\s+complete(?:d)?|all\s+done|fully\s+(?:complete(?:d)?|implemented|verified)"
+    r")\b"
+)
+
+
+def closing_format_issue(answer: str, summary: str = "") -> str:
+    """Why an otherwise complete-looking answer needs a crisp 1-turn literal closing-line reminder; '' when it is
+    already accepted as finished, or when it actually has open work, a wait, a verification gap, or a user question."""
+    text = (answer or "").strip()
+    if not text or not not_finished(text, summary):
+        return ""
+    if verification_gap(text, summary) or ended_to_wait(text) or WAITS_ON_RUN.search(text[-400:]):
+        return ""
+    lines_err = lines_say_open(text)
+    if lines_err not in ("it doesn't say the goal is reached", "it has no LEFT line"):
+        return ""
+    if NON_COMPLETE_STATUS.search(text):
+        return ""
+    if (says_open(text, asks=False) or self_scoped(text) or asks_in_prose(blocking_part(text))
+            or NOT_YET_DONE.search(blocking_part(text)) or YOURS.search(blocking_part(text))
+            or note_says_open(text, summary)):
+        return ""
+    for line in text.splitlines():
+        if SUMMARY_LINE.match(line):
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            if labelled(sentence) in ("proof", "work", "ask"):
+                return ""
+    summ = parse_summary(text)
+    goal = (summ.get("goal_reached") or "").strip().lower()
+    unquoted = _unquoted_text(text)
+    if PARAPHRASED_COMPLETE.search(unquoted):
+        return "uses a non-standard completion label without literal DONE:/LEFT:/GOAL REACHED: closing lines"
+    if goal.startswith("yes"):
+        return "has GOAL REACHED: yes without a literal LEFT: line"
+    if COMPLETE_LOOKING.search(unquoted):
+        return "looks complete but omits literal DONE:/LEFT:/GOAL REACHED: closing lines"
     return ""
 
 

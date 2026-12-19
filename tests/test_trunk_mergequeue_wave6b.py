@@ -27,13 +27,17 @@ HEAD = "a" * 40
 
 
 def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str = "",
-                          ref_branch: str = "", ui_changed: bool = False) -> dict:
+                          ref_branch: str = "", base_ref: str = "main", ui_changed: bool = False, windows_changed: bool = False) -> dict:
     """Evaluate checks.yml trigger matching, concurrency cancellation, and job/status names."""
     triggers: dict[str, Any] = workflow_doc["on"] if "on" in workflow_doc else workflow_doc[True]
     triggered = False
     if event_name == "push":
         branches = (triggers.get("push") or {}).get("branches") or []
         triggered = any(fnmatch.fnmatch(ref_branch, pat) for pat in branches)
+    elif event_name == "pull_request" and "pull_request" in triggers:
+        pr_cfg = triggers.get("pull_request")
+        branches = (pr_cfg.get("branches") or []) if isinstance(pr_cfg, dict) else []
+        triggered = True if not branches else any(fnmatch.fnmatch(base_ref, pat) for pat in branches)
     elif event_name in triggers:
         triggered = True
     if not triggered:
@@ -77,6 +81,8 @@ def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str 
             return head_ref.startswith("trunk-merge/")
         if e == "needs.lint.outputs.ui == 'true'":
             return ui_changed
+        if e == "needs.lint.outputs.windows == 'true'":
+            return windows_changed
         raise AssertionError(f"Unsupported expression token in checks.yml: {e!r}")
 
     cancel_expr = str(workflow_doc["concurrency"]["cancel-in-progress"])
@@ -145,10 +151,12 @@ class Queue(unittest.TestCase):
         doc = yaml.safe_load(workflow)
         self.assertIsInstance(doc, dict)
         triggers = doc.get("on") if "on" in doc else doc[True]
-        push_branches = (triggers.get("push") or {}).get("branches") or []
-        self.assertEqual(push_branches, ["main"])
+        self.assertIn("push", triggers)
+        self.assertEqual(set((triggers["push"] or {}).get("branches") or []), {"main", "staging"})
         self.assertIn("pull_request", triggers)
+        self.assertEqual(set((triggers["pull_request"] or {}).get("branches") or []), {"main", "staging"})
         self.assertIn("merge_group", triggers)
+        self.assertIn("workflow_dispatch", triggers)
 
         shard_job = doc["jobs"]["tests-ubuntu-shard"]
         self.assertEqual(shard_job.get("name"), "tests-ubuntu-shard (${{ matrix.shard }}/3)")
@@ -173,13 +181,13 @@ class Queue(unittest.TestCase):
         self.assertEqual(ubuntu_step.get("if"), "needs.tests-ubuntu-shard.result != 'success'")
         self.assertEqual(ubuntu_step.get("run"), "exit 1")
 
-        # Trunk/main/merge_group keep the named `tests (windows-latest)` blocking status via a fast
-        # Windows-critical smoke suite (~1m), while full Windows coverage runs in nightly-windows.yml.
+        # Trunk/merge_group/workflow_dispatch keep the named `tests (windows-latest)` blocking status via a
+        # path-filtered Windows-critical smoke suite (~1m), while full Windows coverage runs in nightly-windows.yml.
         self.assertNotIn("tests-windows-shard", doc["jobs"])
         win_smoke_job = doc["jobs"]["tests-windows"]
         self.assertEqual(win_smoke_job.get("name"), "tests (windows-latest)")
         self.assertEqual(win_smoke_job["runs-on"], "windows-latest")
-        self.assertNotIn("needs", win_smoke_job)
+        self.assertEqual(win_smoke_job.get("needs"), "lint")
         win_smoke_cmd = "\n".join(str(step.get("run", "")) for step in win_smoke_job["steps"])
         self.assertIn("scripts/test_shard.py", win_smoke_cmd)
         self.assertIn("--windows-smoke", win_smoke_cmd)
@@ -252,36 +260,49 @@ class Queue(unittest.TestCase):
         required_statuses = trunk_cfg["merge"]["required_statuses"]
         self.assertEqual(required_statuses, ["lint", "ui-gate", "tests (ubuntu-latest)", "tests (windows-latest)"])
 
-        # Trunk creates temporary draft PRs on trunk-merge/pr-*; push must NOT trigger a duplicate run.
+        # Trunk creates temporary draft PRs on trunk-merge/pr-*; push to trunk-merge/** must NOT trigger,
+        # while push to both staging and main runs all required statuses without cancelling in progress.
         trunk_branch = "trunk-merge/pr-580/11111111-2222-3333-4444-555555555555"
         push_trunk = _eval_checks_workflow(doc, event_name="push", ref_branch=trunk_branch)
         self.assertFalse(push_trunk["triggered"])
+        for push_branch in ("main", "staging"):
+            push_res = _eval_checks_workflow(doc, event_name="push", ref_branch=push_branch)
+            self.assertTrue(push_res["triggered"], push_branch)
+            self.assertFalse(push_res["cancel_in_progress"], push_branch)
+            self.assertEqual(set(push_res["statuses"]), set(required_statuses), push_branch)
 
-        # Trunk temporary PR triggers ONCE via pull_request and reports all 4 required statuses even without UI edits.
-        pr_trunk = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=False)
+        # Trunk temporary PR runs path filtering so docs/backend PRs skip UI/Windows jobs without cancelling.
+        pr_trunk = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, base_ref="main", ui_changed=False, windows_changed=False)
         self.assertTrue(pr_trunk["triggered"])
         self.assertFalse(pr_trunk["cancel_in_progress"])
-        self.assertEqual(set(pr_trunk["statuses"]), set(required_statuses))
+        self.assertEqual(pr_trunk["statuses"], ["lint", "tests (ubuntu-latest)"])
 
-        # Regular PR keeps Linux-only parallel tests + UI path filtering and cancels superseded runs.
-        pr_docs = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/docs-only", ui_changed=False)
-        self.assertTrue(pr_docs["triggered"])
-        self.assertTrue(pr_docs["cancel_in_progress"])
-        self.assertEqual(pr_docs["statuses"], ["lint", "tests (ubuntu-latest)"])
+        pr_trunk_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, base_ref="main", ui_changed=True, windows_changed=False)
+        self.assertEqual(pr_trunk_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
 
-        pr_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/ui", ui_changed=True)
-        self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
+        pr_trunk_win = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, base_ref="main", ui_changed=False, windows_changed=True)
+        self.assertEqual(pr_trunk_win["statuses"], ["lint", "tests (ubuntu-latest)", "tests (windows-latest)"])
 
-        # Push to main, merge_group, and workflow_dispatch run all 4 required statuses without cancelling in progress.
-        for ev, ref_branch in (("push", "main"), ("merge_group", ""), ("workflow_dispatch", "")):
-            res = _eval_checks_workflow(doc, event_name=ev, ref_branch=ref_branch)
+        # Regular PRs targeting staging and main keep path filtering and cancel superseded runs.
+        for base_ref in ("staging", "main"):
+            pr_docs = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/docs-only", base_ref=base_ref, ui_changed=False)
+            self.assertTrue(pr_docs["triggered"], base_ref)
+            self.assertTrue(pr_docs["cancel_in_progress"], base_ref)
+            self.assertEqual(pr_docs["statuses"], ["lint", "tests (ubuntu-latest)"], base_ref)
+
+            pr_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/ui", base_ref=base_ref, ui_changed=True)
+            self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"], base_ref)
+
+        # merge_group and workflow_dispatch run all 4 required statuses without cancelling in progress.
+        for ev in ("merge_group", "workflow_dispatch"):
+            res = _eval_checks_workflow(doc, event_name=ev)
             self.assertTrue(res["triggered"])
             self.assertFalse(res["cancel_in_progress"])
             self.assertEqual(set(res["statuses"]), set(required_statuses))
 
-        # lint path detection is skipped on trunk-merge/** so ui-gate never depends on changed paths there.
+        # lint path detection runs on all pull_request events including trunk-merge/**.
         paths_step = next(step for step in doc["jobs"]["lint"]["steps"] if step.get("id") == "paths")
-        self.assertEqual(paths_step["if"], "github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')")
+        self.assertEqual(paths_step["if"], "github.event_name == 'pull_request'")
 
         # docs/merge-queue.md stays aligned with .trunk/trunk.yaml required statuses.
         merge_queue_doc = (ROOT / "docs/merge-queue.md").read_text(encoding="utf-8")
@@ -298,11 +319,28 @@ class Queue(unittest.TestCase):
         win_job = nightly["jobs"]["tests"]
         self.assertEqual(win_job["runs-on"], "windows-latest")
         win_cmd = "\n".join(str(step.get("run", "")) for step in win_job["steps"])
+        self.assertIn("--with pydantic", win_cmd)
+        self.assertIn("--with tzdata", win_cmd)
         self.assertIn("pytest-xdist", win_cmd)
         self.assertIn("-n auto", win_cmd)
         self.assertIn("--dist loadfile", win_cmd)
         self.assertIn("--no-loadscope-reorder", win_cmd)
         self.assertIn("--ignore=tests/browser", win_cmd)
+
+        # Keep pytest collection scheduling in tests/conftest.py aligned with scripts/test_shard.py WEIGHTS.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("test_shard_mod", ROOT / "scripts/test_shard.py")
+        assert spec and spec.loader
+        shard_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(shard_mod)
+        expected_rank = {
+            pathlib.Path(path).name: idx
+            for idx, path in enumerate(sorted(shard_mod.WEIGHTS, key=lambda p: (-shard_mod.WEIGHTS[p], p)))
+        }
+        conftest_mod = sys.modules.get("tests.conftest") or sys.modules.get("conftest")
+        if conftest_mod is None:
+            import tests.conftest as conftest_mod
+        self.assertEqual(conftest_mod._SLOW_FILE_RANK, expected_rank)
 
     def test_configuration(self) -> None:
         self.assertEqual(mergequeue.mode_for(REPO), "direct")
@@ -780,3 +818,227 @@ class Queue(unittest.TestCase):
             server.shutdown()
             worker.join()
             server.server_close()
+
+    def test_ejection_invalidates_receipt_and_allows_requeue(self) -> None:
+        first = self.land("trunk-direct", sha=HEAD)
+        self.assertTrue(first["ok"] and first["queued"] and not first.get("already"))
+        self.assertTrue(self.land("trunk-direct", sha=HEAD)["already"])
+        # Trunk ejects the PR after the receipt comment -> receipt no longer suppresses re-queueing.
+        self.info["comments"].append({
+            "id": "IC_eject",
+            "author": {"login": "trunk-io"},
+            "body": "❌ This pull request was removed from the merge queue because it failed tests.",
+        })
+        second = self.land("trunk-direct", sha=HEAD)
+        self.assertTrue(second["ok"] and second["queued"] and not second.get("already"))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_pr_sweep_queue_uses_extended_gh_memo_budget(self) -> None:
+        import time as _time
+        from board import ghcalls, pr_sweep, reviewgate
+        observed = []
+        pr = {
+            "number": 12, "state": "OPEN", "headRefOid": HEAD, "headRefName": "feat/mine",
+            "baseRefName": "main", "isCrossRepository": False, "isDraft": False,
+            "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "",
+            "autoMergeRequest": None, "comments": [],
+            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
+        }
+
+        def fake_json(caller, args, **kw):
+            memo = policy._GH_MEMO.get()
+            if args[:2] == ["pr", "view"] and "-R" in args:
+                observed.append((memo is not None, (memo["deadline"] - _time.monotonic()) if memo else 0.0))
+                return None
+            return pr
+
+        with (
+            patch.object(reviewgate, "setting_on", return_value=False),
+            patch.object(ghcalls, "json_call", side_effect=fake_json),
+        ):
+            self.assertFalse(pr_sweep.queue(REPO, str(DATA), pr, ""))
+        self.assertTrue(observed and observed[0][0])
+        self.assertGreater(observed[0][1], 20.0)
+
+    def test_trunk_check_name_variants_and_active_statuses(self) -> None:
+        # Live GitHub Trunk checks use "Trunk Merge Queue (main)" and app.trunk.io URLs;
+        # commit statuses may also be lowercase or WAITING/REQUESTED.
+        variants = [
+            {"name": "Trunk Merge Queue (main)", "status": "IN_PROGRESS"},
+            {"name": "Merge Queue", "detailsUrl": "https://app.trunk.io/osnova/merge-queue/id/842", "status": "WAITING"},
+            {"context": "trunk-merge", "state": "pending"},
+            {"name": "Trunk Merge Queue (main)", "status": "REQUESTED"},
+        ]
+        for check in variants:
+            with self.subTest(check=check):
+                pr_info = {"headRefOid": HEAD, "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}, check]}
+                self.assertTrue(mergequeue.already_queued_trunk([check], HEAD))
+                self.assertTrue(mergequeue.trunk_running(pr_info, HEAD))
+                self.assertEqual(mergequeue.mode_for(REPO, {"merge_queue": "auto"}, pr_info=pr_info), "trunk")
+
+        # mergequeue.land() sees an active "Trunk Merge Queue (main)" check as already queued (zero duplicate comments).
+        self.info["statusCheckRollup"].append({"name": "Trunk Merge Queue (main)", "status": "IN_PROGRESS"})
+        res = self.land("trunk-direct", sha=HEAD)
+        self.assertTrue(res["ok"] and res["queued"] and res.get("already"), res)
+        self.assertEqual(self.calls, [])
+
+        # cloudmerge.landing_gate() accepts a pending Trunk Merge Queue check on a green PR.
+        info = {
+            "state": "OPEN",
+            "headRefOid": HEAD,
+            "headRefName": "feat/mine",
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "BLOCKED",
+            "statusCheckRollup": [
+                {"name": "lint", "conclusion": "SUCCESS"},
+                {"name": "Trunk Merge Queue (main)", "status": "IN_PROGRESS"},
+            ],
+        }
+        pr_out: dict[str, Any] = {}
+
+        def view_stub(args: list[str], _cwd: str) -> dict[str, Any]:
+            if args[:1] == ["api"] and "/branches/" in args[1]:
+                return {"protected": True}
+            if args[:1] == ["api"] and "/compare/" in args[1]:
+                return {"behind_by": 0}
+            if args[:1] == ["api"] and "/commits/main/check-runs" in args[1]:
+                return {"total_count": 1, "check_runs": [{"name": "lint", "head_sha": HEAD, "conclusion": "success"}]}
+            return info
+
+        with (
+            patch.object(cloudmerge, "VIEW", view_stub),
+            patch.object(policy, "_gh_json", view_stub),
+            patch.object(policy, "_merge_main_ci", return_value={"state": "green", "failing_jobs": [], "head_sha": HEAD}),
+        ):
+            why, mode = cloudmerge.landing_gate(
+                REPO, 12, HEAD, str(DATA), "main", [{"repo": REPO, "allow": ["admin-merge"]}], info, "trunk-direct", pr_out
+            )
+        self.assertEqual((why, mode), ("", "trunk-direct"))
+
+    def test_cloudmerge_parse_markdown_variants(self) -> None:
+        answer = "\n".join([
+            f"**MERGE REQUEST:** {REPO}#850 {HEAD}",
+            f"- **MERGE REQUEST**: [{REPO}#851](https://github.com/{REPO}/pull/851) `{HEAD}`",
+            f"> `MERGE REQUEST:` `{REPO}#852` `{HEAD}`",
+            f"MERGE REQUEST: [{REPO}#853](https://github.com/{REPO}/pull/853\nextra) {HEAD}",
+        ])
+        parsed = cloudmerge.parse(answer)
+        self.assertEqual(parsed, [(REPO, 850, HEAD), (REPO, 851, HEAD), (REPO, 852, HEAD)])
+
+    def test_cloudmerge_request_reuses_pr_data_without_duplicate_pr_view(self) -> None:
+        import subprocess
+        repo_dir = DATA / "reused-pr-data-repo"
+        subprocess.run(["git", *config.GIT_SAFE, "init", str(repo_dir)], check=True, capture_output=True)
+        subprocess.run(["git", *config.GIT_SAFE, "-C", str(repo_dir), "remote", "add", "origin", f"https://github.com/{REPO}.git"],
+                       check=True, capture_output=True)
+        ownbranches.record("T680", "git checkout -b feat/mine")
+        self.settings.write_text(json.dumps({"merge_queue": {"repos": {REPO: "trunk-direct"}}}))
+        policy_file = DATA / "reuse-policy.json"
+        policy_file.write_text(json.dumps({"repo_rules": [{"repo": REPO, "allow": ["admin-merge"]}]}), encoding="utf-8")
+        self.enterContext(patch.dict(os.environ, BOARD_POLICY=""))
+        self.enterContext(patch.object(policy, "POLICY_FILE", policy_file))
+        self.enterContext(patch.object(policy, "FORCED", None))
+        self.enterContext(patch.object(policy, "_cache", {}))
+        self.enterContext(patch.object(policy, "PR_STATE", None))
+        self.enterContext(patch.object(policy, "PR_GREEN", None))
+        self.enterContext(patch.object(policy, "_merge_main_ci", return_value={"state": "green", "failing_jobs": [], "head_sha": HEAD}))
+
+        store.state["threads"]["T680"] = {
+            "id": "T680",
+            "cloud": True,
+            "cwd": str(repo_dir),
+            "created": "2026-01-01T00:00:00Z",
+        }
+        pr_state = {
+            "state": "OPEN",
+            "headRefName": "feat/mine",
+            "headRefOid": HEAD,
+            "isCrossRepository": False,
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "BLOCKED",
+            "createdAt": "2026-01-02T00:00:00Z",
+            "author": {"login": "owner"},
+            "commits": [{"oid": HEAD, "committedDate": "2026-01-02T00:00:00Z"}],
+            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
+            "comments": [],
+        }
+        pr_view_calls: list[list[str]] = []
+
+        def fake_view(args: list[str], _cwd: str) -> dict[str, Any]:
+            if args[:2] == ["pr", "view"]:
+                pr_view_calls.append(args)
+                return dict(pr_state)
+            if args[:1] == ["api"] and "/branches/" in args[1]:
+                return {"protected": True}
+            if args[:1] == ["api"] and "/compare/" in args[1]:
+                return {"behind_by": 0}
+            return {"default_branch": "main"}
+
+        def fake_run(args: list[str], _cwd: str) -> tuple[int, str]:
+            pr_state["comments"].append({"id": "IC_reused", "body": args[-1]})
+            return 0, json.dumps({"id": "IC_reused", "url": f"https://github.com/{REPO}/pull/12#issuecomment-1"})
+
+        with (
+            patch.object(cloudmerge, "VIEW", fake_view),
+            patch.object(policy, "_gh_json", fake_view),
+            patch.object(cloudmerge, "RUN", fake_run),
+        ):
+            res = cloudmerge.request("T680", REPO, 12, HEAD)
+            self.assertTrue(res["ok"] and res["queued"], res)
+            # refusal() fetches pr view once (with mergeable,mergeStateStatus) and passes pr_data to policy.pr_check(),
+            # so landing_gate() does NOT issue a second pr view call. Only land() fetches comments before commenting.
+            refusal_views = [a for a in pr_view_calls if "isCrossRepository" in a[-1]]
+            check_views = [a for a in pr_view_calls if a[-1] == "statusCheckRollup,state,headRefOid,mergeStateStatus,mergeable,baseRefName"]
+            self.assertEqual(len(refusal_views), 1, pr_view_calls)
+            self.assertEqual(check_views, [], pr_view_calls)
+
+            # Direct call to policy.pr_check(..., pr_data=...) outside gh_memo() also forwards pr_data without calling pr view.
+            before = len(pr_view_calls)
+            state, base = policy.pr_check("12", REPO, str(repo_dir), HEAD, pr_data=pr_state)
+            self.assertEqual((state, base), ("green", "main"))
+            self.assertEqual(len(pr_view_calls), before)
+
+    def test_cloudobserve_apply_history_isolates_unrelated_finished_message_conflict(self) -> None:
+        from board import cloudobserve, cloudturns
+        now_iso = store.now()
+        other_t = {"id": "T_OTHER", "run": "idle", "status": "need"}
+        other_msg = {"id": "m_other", "thread": "T_OTHER", "state": "answered", "answeredAt": now_iso, "answer": "Original answer"}
+        target_t = {"id": "T_OBS", "runId": "r_obs", "cloud": True, "cloudProvider": "codex", "run": "idle", "status": "need", "cutOff": "m_obs"}
+        target_msg = {"id": "m_obs", "thread": "T_OBS", "state": "stopped", "answeredAt": now_iso, "answer": store.CUT_OFF_ANSWER}
+        store.state.update(threads={"T_OTHER": other_t, "T_OBS": target_t}, messages=[other_msg, target_msg])
+        store.flush()
+        # Mutate the unrelated finished message in memory so a non-isolated flush would raise FinishedMessageConflict.
+        other_msg["answer"] = "Corrupted mutation"
+
+        guard = cloudturns.guard("T_OBS")
+        cloudturns.claim({"thread": "T_OBS", "message": "m_obs", "run": "r_obs", "session": "s_obs", "request_guard": str(guard)})
+        cloudturns.receipt(guard, watcher_pid=1073741831, turn="turn_1")
+        record = cloudturns.get_guard("T_OBS")
+        info = cloudturns.request_info("T_OBS")
+        final_answer = f"Done.\nMERGE REQUEST: {REPO}#12 {HEAD}"
+        history = {
+            "session": "s_obs",
+            "history": [{
+                "turn": {"id": "turn_1", "status": "completed"},
+                "items": [{
+                    "turnId": "turn_1",
+                    "item": {"type": "agentMessage", "phase": "final_answer", "text": final_answer},
+                }],
+            }],
+        }
+        handled: list[tuple[str, str]] = []
+        with (
+            patch.object(store, "background", True),
+            patch.object(cloudmerge, "handle", side_effect=lambda tid, msg: handled.append((tid, msg["answer"]))),
+        ):
+            cloudobserve._apply_history("T_OBS", info, record, history)
+        self.assertFalse(cloudturns.has_guard("T_OBS"))
+        self.assertEqual(handled, [("T_OBS", final_answer)])
+        persisted = store.load()
+        obs_msgs = [m for m in persisted["messages"] if m.get("thread") == "T_OBS"]
+        other_msgs = [m for m in persisted["messages"] if m.get("thread") == "T_OTHER"]
+        self.assertTrue(any(m.get("state") == "answered" and m.get("answer") == final_answer for m in obs_msgs), obs_msgs)
+        self.assertEqual([m.get("answer") for m in other_msgs], ["Original answer"])
+

@@ -1,0 +1,23 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_______________ Rename.test_invalid_thread_and_title_boundaries ________________
+
+self = <test_thread_rename.Rename testMethod=test_invalid_thread_and_title_boundaries>
+
+    def test_invalid_thread_and_title_boundaries(self):
+        for tid in ("T999", "", "ORCH"):
+            self.rename("x", tid=tid, expected=400)
+        for title in ("", "   \n\t ", None, "x" * 121):
+>           self.rename(title, expected=400)
+
+tests/test_thread_rename.py:40: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_thread_rename.py:9: in rename
+    return self.request("/api/threads/rename", {"thread": tid, "title": title}, expected=expected, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/http_board.py:226: in request
+    self.assertEqual(response.status, expected, raw)
+E   AssertionError: 200 != 400 : b'{"ok":true}'
+=========================== short test summary info ============================
+FAILED tests/test_thread_rename.py::Rename::test_invalid_thread_and_title_boundaries
+1 failed in 2.39s

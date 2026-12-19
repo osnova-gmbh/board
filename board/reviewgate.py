@@ -404,11 +404,13 @@ def pr_diff(cwd: str, number: str) -> dict[str, Any]:
     by = added_by_file(raw)
     repo = "/".join(str(j.get("url") or "").split("/")[3:5])
     head = str(j.get("headRefOid") or "")
+    from . import policy
     return {"files": len(per), "lines": int(j.get("additions") or 0) + int(j.get("deletions") or 0), "paths": list(per),
             "per_file": per, "added": "\n".join(by.values()), "added_by": by, "sig": "pr:" + head,
             "diffHash": hashlib.sha256(raw.encode()).hexdigest() if raw else "", "head": head,
             "branch": str(j.get("headRefName") or ""), "pr": str(number), "repo": repo, "where": f"PR #{number}",
-            "ci": ci_of(j.get("statusCheckRollup")), "src": [{"kind": "pr", "pr": str(number), "repo": repo, "head": head}]}
+            "ci": ci_of(policy.latest_checks(j.get("statusCheckRollup"))),
+            "src": [{"kind": "pr", "pr": str(number), "repo": repo, "head": head}]}
 
 
 def ci_of(rollup: Any) -> str:
@@ -585,7 +587,16 @@ def work_of(tid: str, t: dict[str, Any]) -> dict[str, Any]:
         d = diff_of(wt[0])
         if d and d.get("files"):
             parts.append({**d, "where": wt[0], "src": [{"kind": "wt", "where": wt[0], "head": d.get("head", "")}]})
-    for n in latest_prs(answers):
+    pr_nums = list(latest_prs(answers))
+    if not pr_nums:
+        bound_pr = t.get("pr")
+        if isinstance(bound_pr, dict) and bound_pr.get("verified") is True:
+            from . import policy as _policy
+            bnum = bound_pr.get("number") or bound_pr.get("pr")
+            brepo = str(bound_pr.get("repo") or "").strip().lower()
+            if isinstance(bnum, int) and bnum > 0 and (not brepo or brepo == _policy.repo_identity(cwd)):
+                pr_nums.append(str(bnum))
+    for n in pr_nums:
         d = pr_diff(cwd, n)
         if d.get("files"):
             parts.append(d)
@@ -866,7 +877,7 @@ def gate(tid: str, t: dict[str, Any]) -> dict[str, Any]:
     """What stands before "accept as done": {"review": kind, "level": "deep", "why": ..., "recheck": {...}?} for the
     next review due, {"checks_required": instruction} when check evidence is missing, {"stop": why} when MAX_REVIEWS gated reviews already started, or {} when nothing does. Always
     with the assessment. Quality comes first; security only once quality passed or was not needed."""
-    if tid == "ORCH" or t.get("kind") in ("review", "probe") or not setting_on():
+    if tid == "ORCH" or t.get("kind") in ("review", "probe") or not setting_on() or engines.caps(engines.engine_of(t)).synthetic:
         return {}
     a = assess(tid, t)
     for kind in KINDS:
@@ -904,6 +915,32 @@ def refund(t: dict[str, Any], most: int = 5) -> None:
         return
     t["reviewsBroken"] = n + 1
     t["gateStarts"] = starts(t) - 1
+
+
+EMPTY_MAX = 3               # reviews of one kind for one head that may end without a verdict: the first and two retries
+
+
+def empty_key(kind: str, seen: dict[str, Any] | None) -> str:
+    """What the reviews of one thread are counted under when they end without a verdict: the kind and the commit (or
+    snapshot) they looked at, so new work gets a fresh count."""
+    seen = seen or {}
+    return f"{kind}:{seen.get('recoveryHead') or seen.get('head') or seen.get('snapshot_digest') or seen.get('sig') or ''}"
+
+
+def empty_count(t: dict[str, Any], key: str) -> int:
+    return int((t.get("reviewEmpty") or {}).get(key) or 0)
+
+
+def empty_exhausted(t: dict[str, Any], kind: str, head: str) -> bool:
+    """The reviews of this kind for this commit already ended EMPTY_MAX times without a verdict: no more are started."""
+    return empty_count(t, f"{kind}:{head}") >= EMPTY_MAX
+
+
+def empty_verdict(t: dict[str, Any], key: str) -> int:
+    """A review ended without a verdict: counted for its kind and commit. Returns the count. Under the lock."""
+    box = t.setdefault("reviewEmpty", {})
+    box[key] = int(box.get(key) or 0) + 1
+    return box[key]
 
 
 def passed(t: dict[str, Any], kind: str, work: str, sig: str = "") -> bool:
@@ -1072,6 +1109,9 @@ def decide_limit(tid: str, t: dict[str, Any], choice: str, text: str, why: str, 
         return 'a "change" decision needs the new task in "text"', ""
     if choice in ("fix", "change") and (tid in store.procs or t.get("run") == "running"):
         return f"{tid} is running: send the decision when its run has ended", ""
+    from . import delivery
+    if choice == "accept" and delivery.pending(tid):
+        return "user message pending", ""
     t.pop("handoff", None)
     t.pop("parked", None)
     t["needs"] = ""

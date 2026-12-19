@@ -48,7 +48,7 @@
   }
  },
  "agents": "claude",
- "_agents": "Which CLI the board's own runs use (decider, reviews, new threads): \"claude\" or \"codex\". \"pi\" or \"antigravity\": new threads run on Pi or Antigravity, the board's own runs on Claude.",
+ "_agents": "Which CLI the board's own runs use (orchestrator, decider, reviews, probes, new threads): \"claude\", \"codex\" or \"antigravity\". \"pi\": new threads run on Pi, the board's own runs on Claude (or continuity.order).",
  "pi_model": "openrouter/deepseek/deepseek-v4.1-flash",
  "_pi_model": "The model Pi threads use, as provider/id. Empty: DeepSeek V4.1 Flash through OpenRouter.",
  "codex_model": "gpt-6-luna",
@@ -92,5 +92,33 @@
  "_protected_setup": "Optional: machine setup agents must never change, in plain words (e.g. \"the Ubuntu setup\").",
  "trunk_reconcile_minutes": 15,
  "_trunk_reconcile_minutes": "How often (minutes) the offline safety-net reconciler queries GitHub for tracked open Trunk-queued PRs (0 disables periodic reconciliation). Also configurable via BOARD_TRUNK_RECONCILE_MINUTES.",
- "_trunk_webhook_secret": "Optional Svix signing secret (whsec_...) for POST /webhooks/trunk. Prefer env BOARD_TRUNK_WEBHOOK_SECRET; fails closed with 401 when unset."
+ "_trunk_webhook_secret": "Optional Svix signing secret (whsec_...) for POST /webhooks/trunk. Prefer env BOARD_TRUNK_WEBHOOK_SECRET; fails closed with 401 when unset.",
+ "pr_unqueued_minutes": 10,
+ "_pr_unqueued_minutes": "Minutes a green, mergeable own-org PR may sit unqueued before standing PR recovery queues it.",
+ "pr_stale_hours": 24,
+ "_pr_stale_hours": "Hours of inactivity after which an open own-org PR is classified as stale by standing PR recovery.",
+ "windows_staging_verify": {
+  "enabled": false,
+  "staging_dir": "",
+  "auto_trigger": true,
+  "require_pass_for_merge": true,
+  "timeout_s": 300,
+  "max_tests": 12
+ },
+ "_windows_staging_verify": "Optional bounded local Windows staging verification helper for Linux cloud branches touching Windows-specific paths/code. Set staging_dir (or env BOARD_STAGING_DIR) to an isolated staging checkout (never Main); Board fetches the branch into a clean detached worktree, runs targeted/smoke pytest, removes the worktree, and hands back a structured PASS/FAIL receipt.",
+ "storage": {
+  "enabled": true,
+  "warn_free_gb": 15,
+  "critical_free_gb": 5,
+  "warn_free_pct": 15,
+  "critical_free_pct": 5,
+  "temp_min_age_hours": 24,
+  "worktree_min_age_hours": 24,
+  "artifacts_min_age_hours": 72,
+  "cache_min_age_hours": 168,
+  "pressure_min_age_hours": 2,
+  "max_items_per_run": 50,
+  "max_delete_gb": 5
+ },
+ "_storage": "Bounded storage telemetry and safe cleanup for merged/clean .worktrees, stale board-* temp dirs, old uat-artifacts/scratch runs, and aged tool caches (uv, pnpm, .pytest_cache, ruff, mypy). Optional repo_roots, scratch_dirs, and cache_paths extend discovered paths; never prunes active, dirty, or unmerged worktrees."
 }

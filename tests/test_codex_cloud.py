@@ -86,7 +86,7 @@ class CloudIdentity(unittest.TestCase):
                 cfg = {"codex": prefix[0], "standalone": standalone, "model": "gpt-6.1-sol",
                        "environment": "saved_one", "effort": effort, "session": session}
                 target = ["resume", SID] if session else ["--model", cfg["model"], "--env", "saved_one"]
-                self.assertEqual(relay.arguments(cfg), [*prefix, "--cloud", "--json", *target, "-"])
+                self.assertEqual(relay.arguments(cfg), [*prefix, "--cloud", "--json", "--skip-git-repo-check", *target, "-"])
                 facts = runs.launch_facts(["codex_cloud_runner.py", "run.json"], cfg)
                 self.assertEqual(facts["effort"], usage.CLOUD_EFFORT)
         t = self.thread(cloud=True, effort="low")
@@ -94,7 +94,7 @@ class CloudIdentity(unittest.TestCase):
         self.assertEqual(usage.effort_of({**t, "cloud": False}), "low")
 
     def planned(self, thread, task):
-        msg = {"id": "m1", "thread": "T1", "text": task}
+        msg = {"principal": "user", "id": "m1", "thread": "T1", "text": task}
         store.state["messages"].append(msg)
         ctx = RunContext("T1", thread, msg, "title", runs.opening("T1", msg))
         with mock.patch.object(codex_cloud, "missing", return_value=""):
@@ -146,8 +146,10 @@ class CloudIdentity(unittest.TestCase):
 
     def test_pc_only_folders_are_never_defaulted_to_cloud(self):
         with mock.patch.object(codex_cloud, "missing", side_effect=AssertionError("must not probe a local-only task")):
-            self.assertIn("board's live folder", cloud.needs_this_pc(str(config.HERE), "codex"))
             self.assertIn("board's data", cloud.needs_this_pc(str(config.DATA), "codex"))
+        with mock.patch.object(codex_cloud, "missing", return_value=""), \
+                mock.patch.object(cloud, "_git", return_value="https://github.com/osnova-gmbh/board"):
+            self.assertEqual(cloud.needs_this_pc(str(config.HERE), "codex"), "")
 
     def test_native_cloud_quota_and_model_errors_cannot_trigger_a_local_or_paid_fallback(self) -> None:
         for provider in ("codex", "antigravity"):
@@ -165,7 +167,7 @@ class CloudIdentity(unittest.TestCase):
 class NativeProtocol(unittest.TestCase):
     def test_a_separate_native_cloud_client_does_not_change_the_local_executable(self):
         cfg = {"codex": "codex-exec.exe", "standalone": True, "session": SID, "model": "gpt-6.1-sol", "environment": "saved_one"}
-        self.assertEqual(relay.arguments(cfg), ["codex-exec.exe", "--cloud", "--json", "resume", SID, "-"])
+        self.assertEqual(relay.arguments(cfg), ["codex-exec.exe", "--cloud", "--json", "--skip-git-repo-check", "resume", SID, "-"])
         with mock.patch.dict(os.environ, {"BOARD_CODEX_CLOUD": "separate/codex-exec.exe"}), \
                 mock.patch.object(codex_cloud.agents, "find_codex", return_value="installed/local/codex.exe"):
             self.assertEqual(codex_cloud.executable(), "separate/codex-exec.exe")
@@ -173,7 +175,7 @@ class NativeProtocol(unittest.TestCase):
 
     def test_new_and_resumed_commands_always_select_cloud_and_no_local_permission_flags(self):
         cfg = {"codex": "codex", "model": "gpt-6.1-sol", "environment": "saved_one"}
-        self.assertEqual(relay.arguments(cfg), ["codex", "exec", "--cloud", "--json", "--model", "gpt-6.1-sol", "--env", "saved_one", "-"])
+        self.assertEqual(relay.arguments(cfg), ["codex", "exec", "--cloud", "--json", "--skip-git-repo-check", "--model", "gpt-6.1-sol", "--env", "saved_one", "-"])
         cfg["session"] = SID
         args = relay.arguments(cfg)
         self.assertEqual(args[-3:], ["resume", SID, "-"])
@@ -230,6 +232,20 @@ print(json.dumps({{'type':'turn.completed','usage':{{'input_tokens':2,'output_to
         self.assertFalse(any(e["type"] == "thread.started" for e in events))
         self.assertTrue(any(e.get("item", {}).get("text") == "finished" for e in events))
 
+    def test_cloud_turn_completed_usage_reaches_the_ledger_with_model_cache_and_reasoning(self):
+        args = self.fake("cloud-usage.py", f"""sys.stdin.read()
+print(json.dumps({{'type':'thread.started','thread_id':{SID!r}}}), flush=True)
+print(json.dumps({{'type':'turn.completed','usage':{{'input_tokens':1000,'cached_input_tokens':400,'output_tokens':50,'reasoning_output_tokens':20}}}}), flush=True)
+""")
+        result, events = self.run_relay(args, "task")
+        self.assertEqual(result, 0)
+        log = TMP / "cloud-usage.jsonl"
+        log.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+        got = usage.log_tokens(log)
+        use = got["use"]["gpt-6.1-sol"]
+        self.assertEqual((use["in"], use["cr"], use["out"], use["re"]), (600, 400, 50, 20),
+                         "new input, cached input, output and reasoning, under the model the run asked for")
+
     def test_failed_cloud_start_is_an_error_and_is_not_retried_locally(self):
         args = self.fake("cloud-fail.py", "sys.stdin.read()\nprint('cloud login required', file=sys.stderr)\nraise SystemExit(3)\n")
         with mock.patch.object(relay.subprocess, "Popen", wraps=relay.subprocess.Popen) as start:
@@ -256,10 +272,10 @@ class CloudForm(unittest.TestCase):
         result = subprocess.run([shutil.which("node"), "-"], input=script, capture_output=True, text=True,
                                 encoding="utf-8", check=True, timeout=15)
         generic, claude, local, default = json.loads(result.stdout)
-        self.assertEqual(generic, {"first_message": "task", "cloud": True, "repos": []})
+        self.assertEqual(generic, {"via": "typed", "first_message": "task", "cloud": True, "repos": []})
         self.assertEqual((claude["engine"], claude["cloud_model"]), ("claude", "sonnet"))
         self.assertFalse(local["cloud"])
-        self.assertEqual(default, {"first_message": "task"})
+        self.assertEqual(default, {"via": "typed", "first_message": "task"})
 
 
 if __name__ == "__main__":

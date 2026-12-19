@@ -31,6 +31,9 @@ def stamp(ago_s=0):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, cookie=True, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
@@ -63,6 +66,10 @@ def orch_call(path, body):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # These tests disable snapshots. Give each fresh in-memory board its own durable inbox too.
+        data = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.addCleanup(setattr, config, "STATE_FILE", config.STATE_FILE)
+        config.STATE_FILE = data / "state.json"
         store.state.clear()
         store.state.update({"threads": {}, "messages": [], "permissions": []})
         store.procs.clear()
@@ -223,17 +230,17 @@ class Fires(Base):
         tid, _ = self.new([{"user_message": "ORCH", "contains": "phase 2 ok"}])
         store.state["messages"].append({"id": "o1", "thread": "ORCH", "text": "phase 2 ok", "at": stamp(-1),
                                         "state": "answered", "by_orch": True})   # not the user's
-        store.state["messages"].append({"id": "u0", "thread": "ORCH", "text": "something else", "at": stamp(-1),
+        store.state["messages"].append({"principal": "user", "id": "u0", "thread": "ORCH", "text": "something else", "at": stamp(-1),
                                         "state": "answered"})
         startwhen.due()
         self.assertEqual(self.started, [])
-        store.state["messages"].append({"id": "u1", "thread": "ORCH", "text": "Yes, Phase 2 OK, go", "at": stamp(-2),
+        store.state["messages"].append({"principal": "user", "id": "u1", "thread": "ORCH", "text": "Yes, Phase 2 OK, go", "at": stamp(-2),
                                         "state": "answered"})
         startwhen.due()
         self.assert_fires_once(tid)
 
     def test_user_message_before_condition_does_not_count(self):
-        store.state["messages"].append({"id": "u1", "thread": "T03", "text": "earlier", "at": stamp(600),
+        store.state["messages"].append({"principal": "user", "id": "u1", "thread": "T03", "text": "earlier", "at": stamp(600),
                                         "state": "answered"})
         self.new([{"user_message": "T03"}])
         startwhen.due()

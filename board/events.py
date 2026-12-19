@@ -11,8 +11,10 @@ EVENT_WORDS = {"ask-user": "asks you", "pause": "paused", "complete": "complete"
                "waits": "waits on something outside the board (a board event, not for the user)",
                "blocked": "can't start", "batch": "batch finished",
                "followups": "research finished: its recommended actions wait to become threads",
+               "review-no-verdict": "had independent reviews end without a verdict; the board stopped retrying (a board event, nothing for the user)",
                "pr-recovery": "PR repair needs judgement or exhausted its retries",
-               "trunk-ejection": "PR ejected from Trunk Merge Queue (needs rebase/fix or a fresh thread)"}
+               "trunk-ejection": "PR ejected from Trunk Merge Queue (needs rebase/fix or a fresh thread)",
+               "disk-pressure": "low disk space on board storage"}
 
 
 def event_settings() -> dict[str, Any]:

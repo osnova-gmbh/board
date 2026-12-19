@@ -116,12 +116,20 @@ EXPECTED_MANIFESTS: dict[Path, dict[str, Any]] = {
 }
 
 
-def test_no_root_agent_or_claude_skills() -> None:
-    assert not (ROOT / ".agents" / "skills").exists()
-    assert not (ROOT / ".claude" / "skills").exists()
-    gitignore = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
-    assert "/.agents/skills/" in gitignore
-    assert "/.claude/skills/" in gitignore
+def test_no_tracked_root_agent_or_claude_skills(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(ROOT))
+    from board import config
+
+    tracked = subprocess.run(
+        ["git", *config.GIT_SAFE, "ls-files", "--", ".agents/skills", ".claude/skills"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    assert not tracked.stdout.strip(), tracked.stdout
+    ignored = subprocess.run(
+        ["git", *config.GIT_SAFE, "check-ignore", "--no-index", ".agents/skills/example/SKILL.md", ".claude/skills/example/SKILL.md"],
+        cwd=ROOT, capture_output=True, text=True, check=True,
+    )
+    assert len(ignored.stdout.splitlines()) == 2
 
 
 def test_foundation_tooling_checks_pass() -> None:
@@ -176,6 +184,35 @@ def test_foundation_tooling_rejects_invalid_behavioral_cases(
     )
     assert result.returncode != 0, f"Expected failure for {expected_error}, got stdout:\n{result.stdout}"
     assert expected_error in result.stderr
+
+
+@pytest.mark.parametrize("value", ["null", "~", "42", "1.5", "true", "false", "null # comment", "42 # comment", "false # comment"])
+@pytest.mark.parametrize("field", ["id", "prompt", "expected"])
+@pytest.mark.parametrize("quoted", [False, True])
+def test_fallback_case_string_values(tmp_path: Path, value: str, field: str, quoted: bool) -> None:
+    """Run the actual validator without site packages, including PyYAML."""
+    pkg = tmp_path / "board-skills"
+    shutil.copytree(MARKETPLACE, pkg)
+    scalar = json.dumps(value) if quoted else value
+    fields = {"id": "first", "prompt": "do the audit", "expected": "report evidence"}
+    fields[field] = scalar
+    fixture = (
+        "triggers:\n  - audit board\n  - inspect board\n  - check board\n"
+        "distractors:\n  - make tea\n  - read book\n"
+        f"cases:\n  - id: {fields['id']}\n    prompt: {fields['prompt']}\n"
+        f"    expected:\n      - {fields['expected']}\n"
+        "  - id: second\n    prompt: inspect settings\n    expected:\n      - report settings\n"
+    )
+    (pkg / "plugins/board/skills/audit-board/evals.yaml").write_text(fixture, encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(pkg / "tooling/validate_package.py"), str(pkg)],
+        capture_output=True, text=True, check=False,
+    )
+    if quoted:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode == 1, result.stdout
+        assert "expected a string scalar" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -241,7 +278,7 @@ def test_skill_metadata_and_links(document: Path) -> None:
         if "://" not in target:
             resolved = (document.parent / target.split("#")[0]).resolve()
             assert resolved.is_file(), target
-            assert resolved.is_relative_to(SKILLS.resolve()), target
+            assert resolved.is_relative_to(MARKETPLACE.resolve()), target
     agents = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     assert f"]({document.relative_to(ROOT).as_posix()})" in agents
 
@@ -304,6 +341,75 @@ def _extract_dispatch_helper_snippet() -> str:
     blocks = re.findall(r"```python\n(.*?)```", doc, re.DOTALL)
     assert blocks, "dispatch-from-board/SKILL.md must include a stdlib-only Python snippet"
     return blocks[0]
+
+
+def test_dispatch_from_board_documentation_contract() -> None:
+    """Verify dispatch-from-board SKILL.md and evals.yaml document ORCH bypass, cloud default, live verification, MERGE REQUEST, global install link, and core API contracts."""
+    skill_path = SKILLS / "dispatch-from-board" / "SKILL.md"
+    doc = skill_path.read_text(encoding="utf-8")
+    sections = doc.split("---\n", 2)
+    assert sections[0] == "" and len(sections) == 3
+    metadata = yaml.safe_load(sections[1])
+    assert isinstance(metadata, dict)
+    assert metadata["name"] == "dispatch-from-board"
+    desc = str(metadata["description"])
+    for trigger in ('"dispatch"', '"dispatch from board"', '"dispatch through board"', '"send to board"'):
+        assert trigger in desc
+
+    body = sections[2]
+    normalized = " ".join(body.split())
+    assert "bypasses slow synchronous ORCH" in normalized
+    assert "Default to **`cloud: true`**" in normalized
+    assert "unless the task explicitly requires local PC access" in normalized
+    assert "self-contained task prompt" in normalized
+    assert "live verification" in normalized
+    assert "MERGE REQUEST: <owner>/<repo>#<pr> <40-char-sha>" in body
+
+    readme_links = re.findall(r"\[board-skills/README\.md\]\(([^)]+)\)", body)
+    assert readme_links, "dispatch-from-board/SKILL.md must link to board-skills/README.md for global installation"
+    assert (skill_path.parent / readme_links[0].split("#")[0]).resolve() == (MARKETPLACE / "README.md").resolve()
+    assert "Global availability" in body
+
+    for required_ref in (
+        "BOARD_URL",
+        "BOARD_REMOTE_CONFIG",
+        "BOARD_TOKEN",
+        "data/runtime/port",
+        "7820",
+        "/api/update",
+        "/api/engines",
+        "board_session_<port>",
+        "http.cookiejar.CookieJar",
+        "Origin: <base_url>",
+        "Content-Type: application/json",
+        "/api/threads/new",
+        "`first_message`",
+        "`title`",
+        "`goal`",
+        "`cwd`",
+        "`cloud`",
+        "`engine`",
+        "`model`",
+        "`cloud_model`",
+        "`size`",
+        "`research`",
+        "`start_when`",
+        "`repos`",
+        "/api/state",
+        "/api/send",
+    ):
+        assert required_ref in body, f"Missing required reference in dispatch-from-board/SKILL.md: {required_ref}"
+
+    eval_data = yaml.safe_load((SKILLS / "dispatch-from-board" / "evals.yaml").read_text(encoding="utf-8"))
+    eval_expected = " ".join(
+        item
+        for case in eval_data["cases"]
+        for item in case["expected"]
+    )
+    assert "bypassing synchronous ORCH" in eval_expected
+    assert "cloud: true" in eval_expected
+    assert "live verification" in eval_expected
+    assert "MERGE REQUEST: <owner>/<repo>#<pr> <40-char-sha>" in eval_expected
 
 
 def test_dispatch_from_board_python_snippet_end_to_end(tmp_path: Path) -> None:
@@ -378,13 +484,12 @@ def test_dispatch_from_board_python_snippet_end_to_end(tmp_path: Path) -> None:
         def do_POST(self) -> None:
             assert isinstance(self.server, http.server.HTTPServer)
             port = self.server.server_port
-            cookie_name = f"board_session_{port}"
             expected_origin = f"http://127.0.0.1:{port}"
             if self.headers.get("Origin") != expected_origin:
                 self._send_json(403, {"error": "bad origin"})
                 return
-            if f"{cookie_name}=test-session" not in self.headers.get("Cookie", ""):
-                self._send_json(401, {"error": "missing cookie"})
+            if self.headers.get("Cookie") or not self.headers.get("X-Board-Relay", "").startswith("v1.dispatch."):
+                self._send_json(401, {"error": "missing supervisor signature or unexpected cookie"})
                 return
             size = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(size).decode("utf-8"))
@@ -421,6 +526,9 @@ def test_dispatch_from_board_python_snippet_end_to_end(tmp_path: Path) -> None:
                     "remote_cfg = pathlib.Path(sys.argv[3])",
                     "os.environ['BOARD_URL'] = 'https://env.example.test/'",
                     "assert mod.discover_board_url(repo) == ('https://env.example.test', {})",
+                    "os.environ['BOARD_TOKEN'] = 'env-tok'",
+                    "assert mod.discover_board_url(repo) == ('https://env.example.test', {'Authorization': 'Bearer env-tok'})",
+                    "os.environ.pop('BOARD_TOKEN')",
                     "os.environ.pop('BOARD_URL')",
                     "os.environ['BOARD_REMOTE_CONFIG'] = str(remote_cfg)",
                     "assert mod.discover_board_url(repo) == ('https://remote.example.test', {'Authorization': 'Bearer tok'})",
@@ -428,6 +536,7 @@ def test_dispatch_from_board_python_snippet_end_to_end(tmp_path: Path) -> None:
                     "base_url, extra = mod.discover_board_url(repo)",
                     "opener, cookie = mod.open_board_session(base_url, extra)",
                     "assert cookie == 'test-session'",
+                    "os.environ.update(BOARD_RELAY_DRIVER_KEY='test-driver', BOARD_RELAY_VIA='dispatch')",
                     "upd = mod.api_get(opener, base_url, '/api/update', extra)",
                     "eng = mod.api_get(opener, base_url, '/api/engines', extra)",
                     "assert upd['running'] == 'abc1234' and eng['default'] == 'pi'",
@@ -439,7 +548,8 @@ def test_dispatch_from_board_python_snippet_end_to_end(tmp_path: Path) -> None:
                     "    raise AssertionError('Expected RuntimeError when no cloud engine is available')",
                     "except RuntimeError:",
                     "    pass",
-                    "created = mod.api_post(opener, base_url, '/api/threads/new', {'first_message': 'Ship fix', 'cloud': True, 'engine': picked, 'size': 'small'}, extra)",
+                    "payload = {'title': 'Ship fix', 'goal': 'Fix bug and land PR', 'cwd': str(repo), 'first_message': 'Ship fix and end with MERGE REQUEST: osnova-gmbh/board#1 ' + 'a' * 40, 'cloud': True, 'engine': picked, 'model': 'claude-opus-4-6', 'cloud_model': 'claude-opus-4-6', 'size': 'small', 'research': False, 'start_when': [{'pr': 'osnova-gmbh/board#1', 'is': 'merged'}], 'repos': ['osnova-gmbh/board']}",
+                    "created = mod.api_post(opener, base_url, '/api/threads/new', payload, extra)",
                     "assert created['thread'] == 'T99'",
                     "state = mod.api_get(opener, base_url, '/api/state', extra)",
                     "assert state['threads']['T99']['cloud'] is True",
@@ -458,8 +568,14 @@ def test_dispatch_from_board_python_snippet_end_to_end(tmp_path: Path) -> None:
             check=False,
         )
         assert result.returncode == 0, f"stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
-        assert recorded["/api/threads/new"]["cloud"] is True
-        assert recorded["/api/threads/new"]["engine"] == "claude"
+        new_body = recorded["/api/threads/new"]
+        assert new_body["cloud"] is True
+        assert new_body["engine"] == "claude"
+        assert new_body["title"] == "Ship fix"
+        assert new_body["goal"] == "Fix bug and land PR"
+        assert new_body["cloud_model"] == "claude-opus-4-6"
+        assert new_body["start_when"] == [{"pr": "osnova-gmbh/board#1", "is": "merged"}]
+        assert new_body["repos"] == ["osnova-gmbh/board"]
         assert recorded["/api/send"] == {"thread": "T99", "text": "Follow up"}
     finally:
         server.shutdown()
@@ -544,6 +660,8 @@ def test_dispatch_from_board_real_board_pi_default_regression(tmp_path: Path) ->
                     "base_url, extra = mod.discover_board_url()",
                     "opener, cookie = mod.open_board_session(base_url, extra)",
                     "assert cookie, 'expected real board_session_<port> cookie'",
+                    "update = mod.api_get(opener, base_url, '/api/update', extra)",
+                    "assert isinstance(update, dict), f'expected /api/update payload, got {update!r}'",
                     "engines = mod.api_get(opener, base_url, '/api/engines', extra)",
                     "assert engines['default'] == 'pi', f'expected default=pi, got {engines}'",
                     "# Raw Pi default must be rejected for cloud=True by real Board:",
@@ -566,7 +684,9 @@ def test_dispatch_from_board_real_board_pi_default_regression(tmp_path: Path) ->
             ),
             encoding="utf-8",
         )
-        client_env = {**base_env, "BOARD_PORT": str(port)}
+        key = subprocess.check_output([sys.executable, "-I", str(ROOT / "scripts" / "relay.py"),
+                                       "driver-key", "dispatch"], env=server_env, text=True).strip()
+        client_env = {**base_env, "BOARD_PORT": str(port), "BOARD_RELAY_DRIVER_KEY": key, "BOARD_RELAY_VIA": "dispatch"}
         result = subprocess.run(
             [sys.executable, "-I", str(runner), str(helper_path), str(work_repo)],
             capture_output=True,

@@ -17,23 +17,36 @@ the configured merge or queue request here with this PC's gh login:
 It refuses with the reason otherwise. Either way the thread gets a message with the outcome: the merge commit and how
 to watch main's run for it through REST (the cloud can read GitHub through REST), or the reason and what to do."""
 from urllib.parse import quote
+import os
 import re
+import shutil
 import subprocess
 import threading
 from collections.abc import Callable
 from typing import Any
 
-from . import mergequeue, ownbranches, policy, store
+from . import mergequeue, ownbranches, policy, status, store
 
-REQUEST = re.compile(r"(?im)^[\s>*_`-]*MERGE REQUEST:\s*([\w.-]+/[\w.-]+)\s*#\s*(\d{1,7})\s+([0-9a-f]{40})\b")
+REQUEST = re.compile(
+    r"(?i)MERGE REQUEST[*_`]*[ \t]*:[ \t*_`]*\[?([\w.-]+/[\w.-]+)[ \t]*#[ \t]*(\d{1,7})(?:\]\([^)\s]+\))?[*_`]*[ \t]+[*_`]*([0-9a-f]{40})\b"
+)
+# What may stand before a request on its line. Its own line, as asked: only markup. The condensed session log that
+# cloud_runner.py reads gives each message on one line, its line breaks turned into spaces (19 Dec: every cloud
+# answer came that way and no request was found), so a request also counts after the end of a sentence or after a
+# GOAL REACHED value. A request inside a sentence ("I would end with MERGE REQUEST: ...") or quoted inline
+# (`MERGE REQUEST: ...`) stays a mention.
+LINE_START = re.compile(r"[ \t>*_`-]*")
+AFTER_SENTENCE = re.compile(r"(?i)(?:[.!?)]|\bGOAL REACHED[*_]*[ \t]*:[*_]*[ \t]*(?:yes|no)[*_]*)[ \t]+[*_]*\Z")
 PROTECTED = re.compile(r"^(?:main|master|staging|production|prod|release.*)$", re.I)
 PR_REFERENCE = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d{1,7})\b", re.I)
 MAX_REQUESTS = 3                  # requests taken from one answer
 
 
 def _gh(args: list[str], cwd: str) -> tuple[int, str]:
+    found = shutil.which("gh") if os.name == "nt" else None
+    gh_bin = os.path.abspath(found) if found else "gh"
     try:
-        p = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=90,
+        p = subprocess.run([gh_bin, *args], cwd=cwd or None, capture_output=True, text=True, timeout=90,
                            encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return -1, "gh did not run"
@@ -48,11 +61,20 @@ VIEW: Callable[[list[str], str], Any] = policy._gh_json
 def parse(answer: str) -> list[tuple[str, int, str]]:
     """The merge requests an answer holds: (repository, pull request number, head sha), each once, first ones."""
     out: list[tuple[str, int, str]] = []
-    for m in REQUEST.finditer(answer or ""):
+    text = answer or ""
+    for m in REQUEST.finditer(text):
+        before = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+        if not LINE_START.fullmatch(before) and not _ends_sentence(before):
+            continue
         item = (m.group(1), int(m.group(2)), m.group(3).lower())
         if item not in out:
             out.append(item)
     return out[:MAX_REQUESTS]
+
+
+def _ends_sentence(before: str) -> bool:
+    """The text before a request on its line ends a sentence (or a GOAL REACHED value) and quotes nothing open."""
+    return before.count("`") % 2 == 0 and AFTER_SENTENCE.search(before) is not None
 
 
 def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = None) -> tuple[str, str]:
@@ -70,18 +92,24 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
         return (f"{repo} has no admin-merge rule for this thread's folder: the user adds it under \"who decides\", "
                 "repository rules, and until then the pull request is merged by the user or the orchestrator"), ""
     info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
-                 "state,headRefName,headRefOid,isCrossRepository,baseRefName,statusCheckRollup,createdAt,author,commits"], cwd)
+                 "state,headRefName,headRefOid,isCrossRepository,baseRefName,mergeable,mergeStateStatus,statusCheckRollup,createdAt,author,commits"], cwd)
     if not isinstance(info, dict):
         return f"the board could not read pull request #{pr} of {repo} from GitHub; ask again in a minute", ""
-    # only into the repository's default branch: a green pull request into staging or a release branch is the user's
-    # to merge (the rule is for merging to main), and a repository whose default branch can't be read is not guessed
+    # Merge only into the repository's configured integration/target branch (staging by default for
+    # osnova-gmbh/board when origin/staging exists, otherwise the repository's default branch).
     meta = VIEW(["api", f"repos/{repo}"], cwd)
     default = str(meta.get("default_branch") or "") if isinstance(meta, dict) else ""
     if not default:
         return f"the board could not read the default branch of {repo} from GitHub; ask again in a minute", ""
-    if str(info.get("baseRefName") or "") != default:
-        return (f"pull request #{pr} goes into {info.get('baseRefName') or '(unknown)'}, not into {default}: the board "
-                f"merges only into {default}; the user or the orchestrator merges this one"), ""
+    target = mergequeue.target_branch_for(repo, default_branch=default, cwd=cwd)
+    base = str(info.get("baseRefName") or "")
+    if base != target:
+        if target != default:
+            return (f"pull request #{pr} goes into {base or '(unknown)'}, not into {target}: the board "
+                    f"merges feature/fix pull requests into {target} (promotions into {default} stay explicit); "
+                    f"retarget this pull request to {target}"), ""
+        return (f"pull request #{pr} goes into {base or '(unknown)'}, not into {target}: the board "
+                f"merges only into {target}; the user or the orchestrator merges this one"), ""
     if info.get("state") != "OPEN":
         return f"pull request #{pr} is not open (it is {str(info.get('state') or 'unknown').lower()})", ""
     if str(info.get("headRefOid") or "").lower() != sha:
@@ -90,23 +118,41 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     branch = str(info.get("headRefName") or "")
     from . import cloud
     native = cloud.provider(t) in ("codex", "antigravity")
-    owned = branch in ownbranches.of(tid)
-    if (native or not owned) and not info.get("isCrossRepository") and not PROTECTED.match(branch):
-        user = VIEW(["api", "user"], cwd)
-        login = str(user.get("login") or "") if isinstance(user, dict) else ""
-        owned = ownbranches.verify_cloud(tid, t, repo, pr, info, login)
+    if native:
+        owned = ownbranches.verify_cloud(tid, t, repo, pr, info, "")
+    else:
+        owned = branch in ownbranches.of(tid)
+    if native and not owned and info.get("isCrossRepository") is False and not PROTECTED.match(branch):
+        return (f"pull request #{pr} is not this thread's own: no matching saved successful origin-push evidence for "
+                f"{branch or '(unknown)'} in this thread's repository runs. PR authorship, dates and names do not prove "
+                "ownership. Use this same thread's command-reporting runner to create and push a fresh feature branch "
+                "carrying the task commits (local execution requires the user's choice); do not replay commands or "
+                "edit ownership records. If saved commands exist, check the thread/run/repository launch binding "
+                "and matching command completion."), ""
     if info.get("isCrossRepository") is not False or PROTECTED.match(branch) or not owned or ownbranches.claimed_elsewhere(tid, branch):
         return (f"pull request #{pr} is not this thread's own: its branch {branch or '(unknown)'} is not one this "
                 "thread made and pushed"), ""
-    from . import pr_recovery
-    pr_recovery.track(repo, pr, tid, branch, default)
+    from . import pr_recovery, winverify
+    pr_recovery.track(repo, pr, tid, branch, target)
+    with store.lock:
+        live_t = store.state["threads"].get(tid)
+        if isinstance(live_t, dict):
+            status.bind_pr(live_t, repo, pr, branch=branch, head=sha, state="OPEN", verified=True)
     if pr_recovery.review_required(repo, pr, tid, sha):
         return "the repaired head needs an independent quality review before landing", ""
+    win_why = winverify.merge_gate_reason(tid, repo, pr, sha, info)
+    if win_why:
+        return win_why, ""
+    mode = mergequeue.mode_for(repo, pr_info=info, base_branch=target, default_branch=default)
+    return landing_gate(repo, pr, sha, cwd, target, rules, info, mode, pr_info)
+
+
+def landing_gate(repo, pr, sha, cwd, default, rules, info, mode, pr_info):
+    """Shared protection, base freshness and CI gates after the caller verifies authority."""
     # GitHub's protected flag covers classic protection and applicable rulesets.
     protection = VIEW(["api", f"repos/{repo}/branches/{quote(default, safe='')}"], cwd)
     ordinary = isinstance(protection, dict) and protection.get("protected") is False
-    state, base = policy.pr_check(str(pr), repo, cwd, sha)
-    mode = mergequeue.mode_for(repo, pr_info=info)
+    state, base = policy.pr_check(str(pr), repo, cwd, sha, pr_data=info if isinstance(info, dict) else None)
     if mode == "direct" and rules and not ordinary and (not isinstance(protection, dict) or protection.get("protected") is not True):
         return "the board could not verify branch protection", ""
     if not rules and (not ordinary or mode == "trunk-direct"):
@@ -125,20 +171,40 @@ def refusal(tid: str, repo: str, pr: int, sha: str, *, pr_info: dict | None = No
     return "", mode
 
 
-def request(tid: str, repo: str, pr: int, sha: str) -> dict[str, Any]:
+def request(tid: str, repo: str, pr: int, sha: str, *, _info_out: dict[str, Any] | None = None) -> dict[str, Any]:
     """Check one request and land or enqueue its verified head."""
     sha = sha.lower()
     info: dict[str, Any] = {}
-    why, mode = refusal(tid, repo, pr, sha, pr_info=info)
-    if why:
-        return {"ok": False, "reason": why, "commit": ""}
-    with store.lock:
-        cwd = str((store.state["threads"].get(tid) or {}).get("cwd") or "")
-    res = mergequeue.land(repo, pr, sha, cwd, run=RUN, view=VIEW, mode=mode, pr_info=info)
+    with policy.gh_memo(timeout_s=30.0):
+        why, mode = refusal(tid, repo, pr, sha, pr_info=info)
+        if _info_out is not None:
+            _info_out.update(info)
+        if why:
+            return {"ok": False, "reason": why, "commit": ""}
+        with store.lock:
+            cwd = str((store.state["threads"].get(tid) or {}).get("cwd") or "")
+        return land_verified(tid, repo, pr, sha, cwd, mode, info)
+
+
+def land_verified(tid, repo, pr, sha, cwd, mode, info):
+    with policy.gh_memo(timeout_s=30.0):
+        res = mergequeue.land(repo, pr, sha, cwd, run=RUN, view=VIEW, mode=mode, pr_info=info)
     if res["ok"]:
-        store.log_decision({"thread": tid, "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
+        store.log_decision({"thread": tid or "BOARD", "decision": "cloud-merge-queued" if res["queued"] else "cloud-merge",
                             "queue": res["queue"], "source": "rule", "repo": repo, "pr": pr,
                             "head": sha, "commit": res["commit"]})
+        if tid and tid != "ORCH":
+            with store.lock:
+                live_t = store.state["threads"].get(tid)
+                if isinstance(live_t, dict):
+                    status.bind_pr(
+                        live_t, repo, pr,
+                        branch=str(info.get("headRefName") or ""),
+                        head=sha,
+                        state="OPEN" if res["queued"] else "MERGED",
+                        merge_commit=str(res.get("commit") or ""),
+                        verified=True,
+                    )
         if res["queued"] and mergequeue.is_trunk_mode(res["queue"]):
             from . import trunk_webhooks
             trunk_webhooks.record_queued(
@@ -155,31 +221,33 @@ def request(tid: str, repo: str, pr: int, sha: str) -> dict[str, Any]:
     return res
 
 
-def watch_text(repo: str, commit: str) -> str:
-    """How the thread follows the run of main that holds its merge, with REST only."""
-    return ("Watch main's run for it in the foreground, through REST: "
-            f"`gh api \"repos/{repo}/actions/runs?branch=main&event=push&per_page=20\" --jq "
+def watch_text(repo: str, commit: str, branch: str = "main") -> str:
+    """How the thread follows the push run of the target branch that holds its merge, with REST only."""
+    target = branch.strip() or "main"
+    return (f"Watch {target}'s run for it in the foreground, through REST: "
+            f"`gh api \"repos/{repo}/actions/runs?branch={quote(target, safe='')}&event=push&per_page=20\" --jq "
             f"'.workflow_runs[] | select(.head_sha==\"{commit}\") | [.id,.status,.conclusion]'` "
             "(not there yet: look again in a minute), then repeat `gh api repos/" + repo + "/actions/runs/<id> --jq "
             "'[.status,.conclusion]'` every 30 seconds in one Bash call of up to 10 minutes until it is completed. "
-            "If that run was cancelled because a newer merge superseded it, watch the next run of main whose head_sha "
+            f"If that run was cancelled because a newer merge superseded it, watch the next run of {target} whose head_sha "
             "contains your merge commit. Report green, or red with the failing job and its first error lines; a red "
-            "main after your merge is the first thing to fix.")
+            f"{target} after your merge is the first thing to fix.")
 
 
-def reply_text(repo: str, pr: int, sha: str, res: dict[str, Any]) -> str:
+def reply_text(repo: str, pr: int, sha: str, res: dict[str, Any], branch: str = "main") -> str:
+    target = branch.strip() or "main"
     if res["ok"]:
         if res.get("queued"):
             queue = "Trunk" if mergequeue.is_trunk_mode(res["queue"]) else "GitHub"
             verb = "is already" if res.get("already") else "was"
             return (f"Pull request #{pr} of {repo} (head {sha[:10]}) {verb} enqueued in the {queue} Merge Queue. "
-                    "Watch for the PR to merge, then verify that main's run stays green.")
+                    f"Watch for the PR to merge, then verify that {target}'s run stays green.")
         c = res["commit"]
         return (f"The board merged pull request #{pr} of {repo} (head {sha[:10]}) from the PC"
-                + (f"; the merge commit is {c}. " + watch_text(repo, c) if c else
+                + (f"; the merge commit is {c}. " + watch_text(repo, c, target) if c else
                    ". Its merge commit was not readable yet: get it with `gh pr view " + str(pr) + " -R " + repo +
-                   " --json mergeCommit`. " + "Then watch main's run as above through REST (gh api repos/" + repo +
-                   "/actions/runs?branch=main)."))
+                   f" --json mergeCommit`. Then watch {target}'s run as above through REST (gh api repos/" + repo +
+                   f"/actions/runs?branch={quote(target, safe='')})."))
     return (f"The board did not merge pull request #{pr} of {repo}: {res['reason']} "
             "Fix that, then end your reply with a new MERGE REQUEST line (the head's current sha). "
             "Do not merge it any other way.")
@@ -209,11 +277,13 @@ def _work(tid: str, reqs: list[tuple[str, int, str]]) -> None:
     from . import threads                       # (threads imports runs, which imports this module)
     parts = []
     for repo, pr, sha in reqs:
+        info_out: dict[str, Any] = {}
         try:
-            res = request(tid, repo, pr, sha)
+            res = request(tid, repo, pr, sha, _info_out=info_out)
         except Exception as e:                  # a failed look is an answer too: the thread must hear something
             res = {"ok": False, "reason": f"the board hit an error ({type(e).__name__}); ask again", "commit": ""}
-        parts.append(reply_text(repo, pr, sha, res))
+        branch = str(info_out.get("baseRefName") or "main")
+        parts.append(reply_text(repo, pr, sha, res, branch=branch))
     threads.enqueue(tid, "\n\n".join(parts), auto=True, by_orch=True)
 
 
@@ -230,21 +300,68 @@ def _attribute_references(tid: str, refs: list[tuple[str, int]]) -> None:
             if policy.repo_identity(cwd) != repo.lower():
                 continue
             info = VIEW(["pr", "view", str(pr), "-R", repo, "--json",
-                         "state,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,author,commits"], cwd)
+                         "state,headRefName,headRefOid,isCrossRepository,baseRefName,createdAt,author,commits,mergeCommit,mergedAt,url"], cwd)
             meta = VIEW(["api", f"repos/{repo}"], cwd)
             user = VIEW(["api", "user"], cwd)
+            pr_state = str(info.get("state") or "").upper() if isinstance(info, dict) else ""
+            default = str(meta.get("default_branch") or "") if isinstance(meta, dict) else ""
+            target = mergequeue.target_branch_for(repo, default_branch=default, cwd=cwd) if default else ""
+            allowed_bases = {b for b in (target, default) if b}
             if (isinstance(info, dict) and isinstance(meta, dict) and isinstance(user, dict)
-                    and info.get("state") == "OPEN" and meta.get("default_branch")
-                    and info.get("baseRefName") == meta["default_branch"]):
+                    and pr_state in ("OPEN", "MERGED") and target
+                    and info.get("baseRefName") in allowed_bases):
                 from . import pr_recovery
                 branch = str(info.get("headRefName") or "")
+                head = str(info.get("headRefOid") or "")
+                mc = info.get("mergeCommit")
+                merge_commit = str(mc.get("oid") or "").strip().lower() if isinstance(mc, dict) else ""
+                merged_at = str(info.get("mergedAt") or "").strip()
+                pr_url = str(info.get("url") or "").strip()
                 if cloud.provider(thread) in ("codex", "antigravity"):
                     owned = ownbranches.verify_cloud(tid, thread, repo, pr, info, str(user.get("login") or ""))
                 else:
                     owned = (info.get("isCrossRepository") is False and not PROTECTED.match(branch)
                              and branch in ownbranches.of(tid) and not ownbranches.claimed_elsewhere(tid, branch))
                 if owned:
-                    pr_recovery.track(repo, pr, tid, branch, meta["default_branch"])
+                    with store.lock:
+                        live_t = store.state["threads"].get(tid)
+                        if isinstance(live_t, dict):
+                            status.bind_pr(
+                                live_t, repo, pr,
+                                branch=branch, head=head, state=pr_state,
+                                merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=True,
+                            )
+                    if pr_state == "OPEN":
+                        pr_recovery.track(repo, pr, tid, branch, str(info.get("baseRefName") or target))
+                    elif pr_state == "MERGED":
+                        from . import decisions
+                        decisions.mark_complete_if_ready(
+                            tid,
+                            reason=f"PR {repo}#{pr} merged",
+                            source="cloudmerge",
+                            pr_merged=True,
+                            pr_ref=f"{repo}#{pr}",
+                            pr_verified=True,
+                        )
+                elif info.get("isCrossRepository") is False:
+                    with store.lock:
+                        live_t = store.state["threads"].get(tid)
+                        if isinstance(live_t, dict):
+                            status.bind_pr(
+                                live_t, repo, pr,
+                                head=head, state=pr_state,
+                                merge_commit=merge_commit, merged_at=merged_at, url=pr_url, verified=False,
+                            )
+                    if pr_state == "MERGED":
+                        from . import decisions
+                        decisions.mark_complete_if_ready(
+                            tid,
+                            reason=f"PR {repo}#{pr} merged",
+                            source="cloudmerge",
+                            pr_merged=True,
+                            pr_ref=f"{repo}#{pr}",
+                            pr_verified=False,
+                        )
         except Exception as exc:
             store.log_decision({"thread": tid, "decision": "cloud-branch-attribution-refused", "source": "rule",
                                 "repo": repo, "pr": pr, "reason": type(exc).__name__})

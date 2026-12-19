@@ -41,7 +41,7 @@ def msg(i, tid, state="answered", answer=None, text=None, **kw):
 
 def sample():
     msgs = [msg(i, "T1", answer=f"answer {i}") for i in range(1, 6)]            # five answered: only the last is sent
-    msgs += [msg(6, "T1", "queued"), msg(7, "T2", answer="a"), msg(8, "T2", "deleted"), msg(9, "T2", "running", live="x")]
+    msgs += [msg(6, "T1", "queued", principal="user"), msg(7, "T2", answer="a"), msg(8, "T2", "deleted"), msg(9, "T2", "running", live="x")]
     msgs += [msg(10 + i, "ORCH", answer="ok") for i in range(25)]                # the orchestrator: its last 20
     msgs += [msg(40, "T3", answer="old", live="old live"), msg(41, "T3", "answered", answer="new", summary="s",
                                                                live="kept 3 minutes")]
@@ -104,6 +104,54 @@ class PageState(unittest.TestCase):
         # thread_view still returns full history when opened
         view = payload.thread_view(st, "T_DONE")
         self.assertEqual([m["id"] for m in view["messages"]], ["m50", "m51"])
+
+    def test_lazy_mode_omits_done_stubs_waiting_and_caps_active_messages(self):
+        st = sample()
+        st["threads"]["T_DONE"] = {"id": "T_DONE", "title": "closed", "status": "done", "driver": "board", "updated": "2026-12-11T09:00:00Z"}
+        st["threads"]["T_WAIT"] = {"id": "T_WAIT", "title": "waiting", "status": "need", "driver": "board",
+                                   "waitFor": {"text": "PR #1"}, "goal": "long goal " * 50, "updated": "2026-12-11T09:05:00Z"}
+        st["messages"] += [msg(50, "T_DONE", answer="done-a"), msg(51, "T_WAIT", answer="wait-a"),
+                           msg(60, "T1", answer="a60"), msg(61, "T1", answer="a61"), msg(62, "T1", answer="a62")]
+        lazy = payload.page_state(st, lazy=True)
+        self.assertNotIn("T_DONE", lazy["threads"])
+        self.assertEqual(lazy["tabCounts"]["done"], 1)
+        self.assertEqual(lazy["tabCounts"]["waiting"], 1)
+        self.assertTrue(lazy["threads"]["T_WAIT"].get("lazyStub"))
+        self.assertNotIn("goal", lazy["threads"]["T_WAIT"])
+        self.assertEqual([m for m in lazy["messages"] if m["thread"] == "T_WAIT"], [])
+        self.assertEqual(lazy["threads"]["T_WAIT"]["olderCount"], 1)
+        t1_ids = [m["id"] for m in lazy["messages"] if m["thread"] == "T1"]
+        self.assertEqual(t1_ids, ["m6", "m61", "m62"])
+        self.assertEqual(lazy["threads"]["T1"]["olderCount"], 6)
+
+    def test_sqlite_read_recent_messages_and_history_archive_filter(self):
+        import tempfile
+        from board import threads as bthreads
+        from board.db import SqliteBoardStore
+        with tempfile.TemporaryDirectory(prefix="board-lazy-db-") as td:
+            root = pathlib.Path(td)
+            repo = SqliteBoardStore(root / "board.db")
+            st = sample()
+            repo.write_state(st)
+            by_tid, counts = repo.read_recent_messages({"T1": 2, "ORCH": 5}, active_states=payload.ACTIVE)
+            self.assertEqual(counts["T1"], 6)
+            self.assertEqual([m["id"] for m in by_tid["T1"]], ["m5", "m6"])
+            arch = root / "archive-messages"
+            arch.mkdir(parents=True)
+            (arch / "T99.1.json").write_text("{not valid json", encoding="utf-8")
+            (arch / "T1.1.json").write_text(json.dumps([msg(99, "T1", answer="archived")]), encoding="utf-8")
+            old_data, old_sf = config.DATA, config.STATE_FILE
+            config.DATA, config.STATE_FILE = root, root / "state.json"
+            try:
+                old_threads = store.state
+                with store.lock:
+                    store.state = st
+                got = bthreads.history_page({"id": "T1", "title": "t1"})
+                self.assertTrue(any(m["id"] == "m99" for m in got["messages"]))
+            finally:
+                with store.lock:
+                    store.state = old_threads
+                config.DATA, config.STATE_FILE = old_data, old_sf
 
 
 class Repeats(unittest.TestCase):
@@ -249,6 +297,29 @@ class Server(unittest.TestCase):
             self.assertTrue(runs.stop_held(store.state["threads"]["T1"]))
         finally:
             runs.stop_run = saved
+
+    def test_lazy_api_threads_and_resume_held(self):
+        saved_run = runs.start_run
+        started = []
+        runs.start_run = lambda tid, m: started.append((tid, m["text"]))
+        try:
+            with store.lock:
+                store.state["threads"]["T_DONE"] = {"id": "T_DONE", "title": "done", "status": "done", "driver": "board"}
+                store.state["threads"]["T1"]["hold"] = {"by": "user", "why": "stopped", "stop": True}
+            st, done_page = self.req("GET", "/api/threads?tab=done")
+            self.assertEqual(st, 200)
+            self.assertIn("T_DONE", done_page["threads"])
+            self.assertNotIn("T1", done_page["threads"])
+            st, one = self.req("GET", "/api/threads?thread=T1")
+            self.assertEqual(st, 200)
+            self.assertIn("T1", one["threads"])
+            self.assertFalse(one["threads"]["T1"].get("lazyStub"))
+            st, res = self.req("POST", "/api/resume-held", {})
+            self.assertEqual(st, 200)
+            self.assertIn("T1", res["resumed"])
+            self.assertTrue(any(tid == "T1" for tid, _ in started))
+        finally:
+            runs.start_run = saved_run
 
 
 class PanelLine(unittest.TestCase):

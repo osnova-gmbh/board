@@ -4,7 +4,6 @@ import json
 import re
 import time
 import subprocess
-import os
 import pathlib
 import shutil
 import sys
@@ -85,9 +84,7 @@ class Claude:
                     "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
         kind = "summary" if summary_thread is not None else "decider"
         call_id = usage.record_call(kind, usage.facts_of(args), cwd, summary_thread or "")
-        env = dict(os.environ)
-        for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"):
-            env.pop(k, None)
+        env = config.clean_env(strip_session=True)
         final, info, t0 = "", {}, time.time()
         try:
             if config.refused_exe(args[0]):

@@ -182,6 +182,8 @@ def impossible(c: dict[str, Any]) -> str:
                 c.get("prState") == "CLOSED" and c.get("checks") == "green" else ""
         if c.get("prState") == "CLOSED":
             return f"PR {c['pr']} was closed without a merge"
+        if c.get("is") == "green" and c.get("prState") == "MERGED":
+            return f"PR {c['pr']} was merged without confirmed green checks"
         if c.get("is") == "green" and c.get("checks") == "failed":
             return f"PR {c['pr']} has failing checks"
         return ""
@@ -196,6 +198,8 @@ def impossible(c: dict[str, Any]) -> str:
         return f"{ref} no longer exists"
     if o.get("discarded"):
         return f"{ref} was discarded"
+    if c.get("thread") and c.get("is") == "answered" and _thread_done(o):
+        return f"{ref} is already done without a new answer since the wait began"
     if c.get("thread") and c.get("outcome") and _thread_done(o) and not _outcome_matches(c):
         return f"{ref} finished with a different outcome"
     up = waiting(o)
@@ -457,6 +461,12 @@ def mark(key: str, now_s: float) -> bool:
             if not sw:
                 continue
             for c in sw.get("conds") or []:
+                if (c.get("prState") == "MERGED" and c.get("pr")
+                        and pr_holds(c, {"state": "MERGED", "checks": c.get("checks") or "pending"})):
+                    if not c.get("met"):
+                        c["met"] = store.now()
+                        changed = True
+                    continue
                 if c.get("met") and unmet(c, sw.get("set") or "", now_s):
                     c.pop("met", None)
                     changed = True
@@ -599,18 +609,21 @@ def apply_pr_state(pr: str, state: str, *, checks: str | None = None, now_s: flo
         for t in store.state["threads"].values():
             if not isinstance(t, dict):
                 continue
-            for key in ("startWhen", "waitFor"):
+            for key in ("startWhen", "waitFor", "parked"):
                 box = t.get(key)
                 if not isinstance(box, dict):
                     continue
                 for c in box.get("conds") or []:
                     if not isinstance(c, dict) or str(c.get("pr") or "").strip().lower() != target:
                         continue
-                    chk = str(checks if checks is not None else (c.get("checks") or ("green" if st == "MERGED" else "pending")))
+                    chk = str(checks if checks is not None else (c.get("checks") or "pending"))
                     if (c.get("prState"), c.get("checks")) != (st, chk):
                         c["prState"], c["checks"] = st, chk
                         changed = True
-                    c["checked"] = ts_val
+                    if checks is not None or c.get("is") not in ("green", "failed"):
+                        c["checked"] = ts_val
+                    else:
+                        c.pop("checked", None)
                     info = {"state": st, "checks": chk}
                     if pr_holds(c, info):
                         if not c.get("met"):

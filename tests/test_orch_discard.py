@@ -66,7 +66,7 @@ class Discard(unittest.TestCase):
 
     def say(self, text, tid="ORCH", **flags):
         with store.lock:
-            store.state["messages"].append({"id": f"u{len(store.state['messages'])}", "thread": tid, "text": text,
+            store.state["messages"].append({"principal": "user", "id": f"u{len(store.state['messages'])}", "thread": tid, "text": text,
                                             "at": store.now(), "state": "answered", **flags})
 
     def st(self, tid):

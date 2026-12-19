@@ -13,7 +13,7 @@ import tempfile
 import threading
 from typing import Any
 
-from . import agents, config, engines, policy, rounds, runs, selfupdate, store
+from . import agents, config, engines, policy, pr_sweep, rounds, runs, selfupdate, store, trunk_webhooks
 
 ENGINES = [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI]
 _save_lock = threading.Lock()
@@ -74,11 +74,19 @@ def catalog() -> list[dict[str, Any]]:
         _s("agents", "Runs", "Primary engine", "choice", engines.CODEX, options=ENGINES),
         _s("default_where", "Runs", "Work threads location", "choice", "cloud", options=["cloud", "local"]),
         _s("orch_where", "Runs", "Orchestrator (ORCH) location", "choice", "local", options=["local", "cloud"]),
+        _s("continuity.order.work", "Runs", "Work failover order", "order",
+           [engines.CODEX, engines.CLAUDE, engines.ANTIGRAVITY, engines.PI], options=ENGINES),
         _s("local_runs_max", "Runs", "Local concurrency cap", "int", config.LOCAL_RUNS_MAX, min=0, max=256),
         _s("antigravity_cloud_project", "Runs", "Antigravity cloud project", "text", ""),
         _s("self_update.mode", "Runs", "Board self-update", "choice", selfupdate.mode(), options=["off", "manual", "auto"]),
+        _s("state:rounds.on", "Runs", "Orchestrator review round", "bool", True),
+        _s("state:rounds.every_min", "Runs", "Review round interval (minutes)", "int", 15, min=5, max=1440),
         _s("merge_queue.default", "Runs", "Merge queue", "choice", "direct", options=["direct", "trunk", "auto"]),
         _s("merge_queue.repos", "Runs", "Per-repository merge queue overrides", "mapping", {}),
+        _s("trunk_reconcile_minutes", "Runs", "Trunk reconcile interval (minutes; 0 = off)", "int",
+           trunk_webhooks.DEFAULT_RECONCILE_MINUTES, min=0, max=1440),
+        _s("pr_unqueued_minutes", "Runs", "PR sweep unqueued threshold (minutes)", "int", 10, min=0, max=1440),
+        _s("pr_stale_hours", "Runs", "PR sweep stale threshold (hours)", "int", 24, min=1, max=8760),
     ]
     for key, title, default in [
         ("models.small", "Claude · small / normal (Sonnet)", agents.CLAUDE_SONNET),
@@ -98,6 +106,15 @@ def catalog() -> list[dict[str, Any]]:
         _s("vision_order", "Reviews", "Vision critic priority", "order", [engines.ANTIGRAVITY, engines.CLAUDE, engines.CODEX], options=ENGINES[:-1]),
         _s("continuity.cost_caps_usd.pi.per_thread", "Limits & Safety", "Pi per-thread cap (USD)", "number", 5, min=0),
         _s("continuity.cost_caps_usd.pi.per_day", "Limits & Safety", "Pi per-day cap (USD)", "number", 20, min=0),
+        _s("continuity.cost_caps_usd.codex.per_thread", "Limits & Safety", "Codex per-thread cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
+        _s("continuity.cost_caps_usd.codex.per_day", "Limits & Safety", "Codex per-day cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
+        _s("continuity.cost_caps_usd.antigravity.per_thread", "Limits & Safety", "Antigravity per-thread cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
+        _s("continuity.cost_caps_usd.antigravity.per_day", "Limits & Safety", "Antigravity per-day cap (USD, API-equivalent; 0 = none)", "number", 0, min=0),
+        _s("storage.warn_free_gb", "Limits & Safety", "Low-disk warning threshold (GB)", "number", 15, min=0, max=10000),
+        _s("storage.critical_free_gb", "Limits & Safety", "Low-disk critical threshold (GB)", "number", 5, min=0, max=10000),
+        _s("storage.worktree_min_age_hours", "Limits & Safety", "Merged worktree cleanup age (hours)", "int", 24, min=1, max=8760),
+        _s("storage.artifacts_min_age_hours", "Limits & Safety", "Artifacts & scratch cleanup age (hours)", "int", 72, min=1, max=8760),
+        _s("storage.cache_min_age_hours", "Limits & Safety", "Tool cache cleanup age (hours)", "int", 168, min=1, max=8760),
         _s("auto_accept_complete", "Decisions", "Guarded auto-accept completed threads", "bool", False),
         _s("auto_accept_complete_after_minutes", "Decisions", "Auto-accept completed threads after (minutes; 0 = off, or immediate when enabled)", "int", 0, min=0, max=10080),
     ]
@@ -135,8 +152,7 @@ def _get(d: Any, path: list[str]) -> Any:
 
 
 def _state_value(key: str) -> Any:
-    with store.lock:
-        v = rounds.page_view()
+    v = rounds.fast_view()
     return v["on"] if key == "state:rounds.on" else v["every_min"]
 
 
@@ -195,21 +211,36 @@ def _active_decision_preset(raw: dict[str, Any]) -> str:
 def describe() -> dict[str, Any]:
     raw, why = _read()
     cat = catalog()
+    primary = agents.agents_setting()
     items = []
     for s in cat:
         v, own = current(raw, s)
+        extra: dict[str, Any] = {}
         if s["key"] == "agents":
-            v = agents.agents_setting()
+            v = primary
         elif s["key"] == "self_update.mode":
             v = selfupdate.mode()
-        items.append({**s, "value": v, "set": own})
+        elif s["key"] == "continuity.order.work" and not own:
+            v = [primary, *[e for e in ENGINES if e != primary]]
+        elif s["key"] in ("pr_unqueued_minutes", "pr_stale_hours"):
+            # Compare edits against the runtime value so saving another field cannot activate a numeric string.
+            v = pr_sweep.threshold_value(v, s["default"])
+        elif s["key"] == "trunk_reconcile_minutes":
+            v = trunk_webhooks.saved_reconcile_minutes(raw)
+            env_val = (os.environ.get("BOARD_TRUNK_RECONCILE_MINUTES") or "").strip()
+            if env_val:
+                extra["env_override"] = {
+                    "var": "BOARD_TRUNK_RECONCILE_MINUTES",
+                    "value": env_val,
+                    "effective": trunk_webhooks.parse_reconcile_minutes(env_val),
+                }
+        items.append({**s, "value": v, "set": own, **extra})
     groups: list[dict[str, Any]] = []
     for it in items:
         if not groups or groups[-1]["name"] != it["group"]:
             groups.append({"name": it["group"], "items": []})
         groups[-1]["items"].append(it)
-    with store.lock:
-        active = runs.local_running()
+    active = runs.local_running_fast()
     presets = [{"id": p["id"], "title": p["title"], "about": p["about"], "settings": dict(p["settings"]),
                 "policy": {"preset": p["policy"]["preset"], "classes": dict(p["policy"]["classes"])}}
                for p in DECISION_PRESETS]
@@ -321,6 +352,32 @@ def _apply_key(raw: dict[str, Any], s: dict[str, Any], value: Any, reset: bool =
         d[path[-1]] = value
 
 
+def _sync_continuity_order(raw: dict[str, Any], primary: str) -> None:
+    """Keep continuity.order aligned with Primary engine so failover never routes away from it."""
+    if primary not in ENGINES:
+        return
+    cont = raw.get("continuity")
+    if not isinstance(cont, dict):
+        cont = {}
+        raw["continuity"] = cont
+    order = cont.get("order")
+    if not isinstance(order, dict):
+        order = {}
+        cont["order"] = order
+    raw_work = order.get("work")
+    cur_work = raw_work if isinstance(raw_work, list) else ENGINES
+    base_work = [e for e in cur_work if isinstance(e, str) and e in ENGINES and e != primary]
+    if not base_work:
+        base_work = [e for e in ENGINES if e != primary]
+    order["work"] = [primary, *base_work]
+    if engines.caps(primary).own_runs:
+        for kind in ("orch", "decider", "review", "probe"):
+            cur = order.get(kind)
+            if isinstance(cur, list):
+                rest = [e for e in cur if isinstance(e, str) and e in ENGINES and e != primary]
+                order[kind] = [primary, *rest]
+
+
 def save(key: Any, value: Any = None, reset: bool = False) -> str:
     """Change one setting (reset: back to its default). '' or why not."""
     s = by_key(str(key or ""))
@@ -349,6 +406,16 @@ def save(key: Any, value: Any = None, reset: bool = False) -> str:
         if why:
             return why
         _apply_key(raw, s, value, reset=reset)
+        if s["key"] in ("storage.warn_free_gb", "storage.critical_free_gb"):
+            warn_item = by_key("storage.warn_free_gb")
+            crit_item = by_key("storage.critical_free_gb")
+            if warn_item and crit_item:
+                w_val, _ = current(raw, warn_item)
+                c_val, _ = current(raw, crit_item)
+                if float(c_val) > float(w_val):
+                    return "Low-disk critical threshold (GB) must be less than or equal to warning threshold"
+        if s["key"] == "agents":
+            _sync_continuity_order(raw, str(s["default"] if reset else value))
         _write(raw)
     return ""
 

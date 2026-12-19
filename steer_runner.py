@@ -364,6 +364,7 @@ class AgyAdapter(Adapter):
         self.texts: dict[str | None, str] = {}       # step id -> text; None collects chunks without a usable id
         self.last = ""
         self.sid = ""
+        self.model = ""                              # the model agy's init event says it runs (the served slug)
         self.errors: list[str] = []                  # what agy wrote on stderr (an auth or quota error says it there)
 
     @staticmethod
@@ -398,6 +399,8 @@ class AgyAdapter(Adapter):
         kind = ev.get("event")
         body = value if isinstance(value := ev.get(kind), dict) else {}
         sid = body.get("conversation_id") or ev.get("conversation_id")
+        if kind == "init" and body.get("model"):
+            self.model = str(body["model"])
         if sid and sid != self.sid:
             self.sid = sid
             emit({"type": "board.session", "engine": "antigravity", "id": sid,
@@ -429,11 +432,13 @@ class AgyAdapter(Adapter):
                 self._said("the run ended with an error: " + str(err or body.get("response") or status)[:500])
             else:
                 self._said(body.get("response") or "".join(self.texts.values()))
+            self.last = ""                           # reset per-turn dedup so a later steered turn's reply isn't dropped
             self.texts.clear()                       # no partial text leaks into the next turn
-            emit({"type": "turn.completed", "usage": {
+            emit({"type": "turn.completed", "model": self.model, "usage": {
                 "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
                 "cached_input_tokens": int(u.get("cache_read_tokens") or 0),
-                "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)}})
+                "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0),
+                "reasoning_output_tokens": int(u.get("thinking_tokens") or 0)}})
             with self.lock:
                 self.results += 1
                 if self.results >= self.sent:
@@ -460,20 +465,101 @@ class AgyAdapter(Adapter):
             pass
 
 
-ADAPTERS: dict[str, type[ClaudeAdapter] | type[PiAdapter] | type[AgyAdapter]] = {"claude": ClaudeAdapter, "pi": PiAdapter, "antigravity": AgyAdapter}
+class FixtureAdapter(AgyAdapter):
+    """Standalone fixture_agent.py replay CLI: same stream-JSON wire format as AgyAdapter, with live commentary
+    updates during chunk streaming, raw pass-through on malformed JSONL (exercising runs.py resilience), and
+    unmasked mid-turn exits so chaos crashes register cleanly as brokeOff failures."""
+
+    def on_line(self, line):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            # Forward malformed/partial JSONL lines so runs.py also exercises malformed-log tolerance.
+            emit_line(line)
+            return
+        if not isinstance(ev, dict):
+            return
+        kind = ev.get("event")
+        body = value if isinstance(value := ev.get(kind), dict) else {}
+        sid = body.get("conversation_id") or ev.get("conversation_id")
+        if sid and sid != self.sid:
+            self.sid = sid
+            emit({"type": "board.session", "engine": "fixture-agent", "id": sid,
+                  "model": (body.get("model") if kind == "init" else "") or ""})
+        if kind == "step_update":
+            step, state, ty = body.get("step_index"), body.get("state"), body.get("step_type")
+            if ty == "agent_response":
+                step_key = str(step) if isinstance(step, (int, str)) else None
+                delta = str(body.get("text_delta") or "")
+                self.texts[step_key] = self.texts.get(step_key, "") + delta
+                if delta.strip():
+                    emit({"type": "item.completed", "item": {"type": "agent_message", "phase": "commentary",
+                                                             "text": delta.strip()[:400]}})
+            elif ty == "tool" and state == "ACTIVE":
+                info = body.get("tool_info") or {}
+                t_args = info.get("parameters") or {}
+                name = str(body.get("tool_name") or info.get("name") or "tool")
+                cmd = t_args.get("CommandLine") if name in self.SHELL else ""
+                emit({"type": "item.started", "item": {"type": "command_execution", "id": str(step or name),
+                                                       "command": cmd or name}})
+            elif ty == "tool" and state == "DONE":
+                emit({"type": "item.completed", "item": {"type": "command_execution", "id": str(step or "tool")}})
+                if any(w in str(body.get("tool_name") or "") for w in ("write", "edit")):
+                    emit({"type": "item.completed", "item": {"type": "file_change"}})
+        elif kind == "result":
+            u = body.get("usage") or {}
+            status = str(body.get("status") or "")
+            if status and status != "SUCCESS":
+                err = body.get("error")
+                err = err.get("message") if isinstance(err, dict) else err
+                self._said("the run ended with an error: " + str(err or body.get("response") or status)[:500])
+            else:
+                self._said(body.get("response") or "".join(self.texts.values()))
+            self.last = ""
+            self.texts.clear()
+            emit({"type": "turn.completed", "total_cost_usd": 0.0, "usage": {
+                "input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_read_tokens") or 0),
+                "cached_input_tokens": int(u.get("cache_read_tokens") or 0),
+                "output_tokens": int(u.get("output_tokens") or 0) + int(u.get("thinking_tokens") or 0)}})
+            with self.lock:
+                self.results += 1
+                if self.results >= self.sent:
+                    self.finish()
+
+    def ended(self):
+        """Mid-turn crash/disconnect: leave final unset so Board records brokeOff=True instead of faking an answer."""
+        if self.results < self.sent and self.errors:
+            emit({"type": "board.note", "text": "fixture stderr: " + " ".join(self.errors)[-300:]})
 
 
-def take_steers(steer_dir, adapter):
+ADAPTERS: dict[str, type[ClaudeAdapter] | type[PiAdapter] | type[AgyAdapter] | type[FixtureAdapter]] = {
+    "claude": ClaudeAdapter,
+    "pi": PiAdapter,
+    "antigravity": AgyAdapter,
+    "fixture-agent": FixtureAdapter,
+}
+
+
+def take_steers(steer_dir, adapter, stop_file=None):
+    stopping = bool(stop_file and stop_file.exists())
     for f in sorted(steer_dir.glob("*.json")):
         try:
             req = json.loads(f.read_text(encoding="utf-8"))
-            f.rename(f.with_suffix(".taken"))
+            inflight = f.with_suffix(".inflight")
+            f.rename(inflight)
         except (OSError, ValueError):
             continue
         try:
+            if stopping or (stop_file and stop_file.exists()):
+                raise TooLate("the run is stopping")
             adapter.steer(req.get("id"), req["text"])
+            inflight.rename(inflight.with_suffix(".taken"))
             emit({"type": "board.steered", "id": req.get("id"), "ok": True})
         except (TooLate, OSError, KeyError) as e:
+            try:
+                inflight.rename(inflight.with_suffix(".rejected"))
+            except OSError:
+                pass
             emit({"type": "board.steered", "id": req.get("id"), "ok": False, "error": str(e)[:200]})
 
 
@@ -549,7 +635,10 @@ def run(cfg):
         emit({"type": "turn.failed", "error": f"the runner can't compact a {engine} conversation"})
         return 1
     env = dict(os.environ)
-    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION"):
+    for k in ("CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "BOARD_SESSION", "BOARD_SESSION_FILE",
+              "CODEX_WINDOWS_REGISTERED_CORE", "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY", "CODEX_SANDBOX",
+              "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
+              "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_WORK_DESKTOP"):
         env.pop(k, None)
     guard = None
     if engine == "antigravity":
@@ -634,14 +723,16 @@ def run(cfg):
     try:
         ad.start(cfg.get("text") or "")
         while not ad.finished.is_set():
-            take_steers(steer_dir, ad)
             if stop_file.exists() and not stopped:
                 stopped = True
+                take_steers(steer_dir, ad, stop_file=stop_file)
                 try:
                     ad.stop()
                     ad.finished.wait(2)
                 finally:
                     kill_child_tree(proc)
+                break
+            take_steers(steer_dir, ad, stop_file=stop_file)
             ad.finished.wait(0.4)
     except KeyboardInterrupt:
         stopped = True
@@ -659,12 +750,12 @@ def run(cfg):
     emit({"type": "board.finished", "stopped": stopped})
     deadline = time.monotonic() + EXIT_WAIT        # Claude may finish background work first, briefly
     while proc.poll() is None and time.monotonic() < deadline:
-        take_steers(steer_dir, ad)                 # what arrives too late is queued again by the board, at once
+        take_steers(steer_dir, ad, stop_file=stop_file)   # what arrives too late is queued again by the board, at once
         time.sleep(0.4)
     if proc.poll() is None:
         emit({"type": "board.note", "text": f"the agent had not exited {int(EXIT_WAIT)} s after its last answer: ended"})
         kill_child_tree(proc)
-    take_steers(steer_dir, ad)
+    take_steers(steer_dir, ad, stop_file=stop_file)
     rd.join(10)
     if guard is not None:
         guard.close()

@@ -1,0 +1,59 @@
+#!/usr/bin/env sh
+# Git pre-push hook enforcing scripts/pre_pr_check.py before any non-delete push.
+set -eu
+
+ZERO40="0000000000000000000000000000000000000000"
+ZERO64="0000000000000000000000000000000000000000000000000000000000000000"
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || true)
+
+has_non_delete=0
+while IFS=' ' read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_sha:-}" ]; do
+    [ -z "${local_sha:-}" ] && continue
+    if [ "$local_sha" != "$ZERO40" ] && [ "$local_sha" != "$ZERO64" ]; then
+        has_non_delete=1
+        local_commit=$(git rev-parse --verify "${local_sha}^{commit}" 2>/dev/null || echo "$local_sha")
+        if [ -z "$HEAD_SHA" ] || [ "$local_commit" != "$HEAD_SHA" ]; then
+            echo "[pre-push] Blocked push: ref ${local_ref:-<unknown>} (${local_sha}) does not match checked-out HEAD (${HEAD_SHA:-none})." >&2
+            echo "[pre-push] Check out the branch you are pushing and run: python -I scripts/pre_pr_check.py" >&2
+            exit 1
+        fi
+    fi
+done
+
+# Ignore empty remote deletes (e.g., `git push origin :branch` or `--delete`).
+if [ "$has_non_delete" -eq 0 ]; then
+    exit 0
+fi
+
+CHECK_SCRIPT="$ROOT/scripts/pre_pr_check.py"
+if [ ! -f "$CHECK_SCRIPT" ]; then
+    exit 0
+fi
+
+# Never allow an untrusted caller environment to bypass the hook via recursion-guard variables.
+unset BOARD_PRE_PR_ROOT BOARD_PRE_PR_TOKEN || true
+
+# The board's own environment (.venv from pyproject.toml/uv.lock, with pytest-xdist) runs the checks, never whichever
+# Python comes first on PATH: one without pytest-xdist ran every test one at a time.
+if [ -f "$ROOT/uv.lock" ] && command -v uv >/dev/null 2>&1; then
+    (cd "$ROOT" && uv sync --locked --quiet) || { echo "[pre-push] Blocked push: uv sync --locked failed in $ROOT" >&2; exit 1; }
+fi
+VENV_PY="$ROOT/.venv/Scripts/python.exe"
+[ -x "$VENV_PY" ] || VENV_PY="$ROOT/.venv/bin/python"
+if [ -x "$VENV_PY" ]; then
+    PY="$VENV_PY"
+elif command -v python3 >/dev/null 2>&1 && python3 -c "" >/dev/null 2>&1; then
+    PY=python3
+elif command -v python >/dev/null 2>&1 && python -c "" >/dev/null 2>&1; then
+    PY=python
+else
+    echo "[pre-push] Blocked push: neither python3 nor python was found on PATH to run scripts/pre_pr_check.py." >&2
+    exit 1
+fi
+
+if ! "$PY" "$CHECK_SCRIPT" --from-hook; then
+    echo "[pre-push] Blocked push: pre-PR checks failed. Fix the failures above and re-run: uv run python -I scripts/pre_pr_check.py" >&2
+    exit 1
+fi

@@ -51,7 +51,7 @@ def repo(tmp_path, monkeypatch):
     settings.write_text('{"local_worktree": true}')
     monkeypatch.setattr(config, "SETTINGS_FILE", settings)
     t = {"cwd": str(local), "run": "idle", "status": "working"}
-    msg = {"id": "m1", "thread": "T648", "text": "Implement the task", "state": "pending"}
+    msg = {"id": "m1", "thread": "T648", "text": "Implement the task", "state": "pending", "principal": "user"}
     monkeypatch.setattr(store, "state", {"threads": {"T648": t}, "messages": [msg]})
     monkeypatch.setattr(store, "save_and_push", lambda: None)
     return t, msg, local, source
@@ -243,6 +243,9 @@ def test_removed_worktree_state_survives_reload(repo, tmp_path, monkeypatch, cal
     assert store.load()["threads"]["T648"]["cwd"] == str(path)
     if caller == "status":
         handler = SimpleNamespace(_json=lambda code, body: (code, body))
+        assert web.H._set_status(handler, "T648", "done", "test") == (409, {"error": "user message pending"})
+        assert path.exists()
+        msg.update(state="answered", answer="Implemented")
         assert web.H._set_status(handler, "T648", "done", "test") == (200, {"ok": True})
     else:
         t["status"] = "done"

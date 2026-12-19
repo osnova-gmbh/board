@@ -179,6 +179,7 @@ class SecondBoard(unittest.TestCase):
         if self.proc and self.proc.poll() is None:
             raise RuntimeError("crash the previous fixture server before restarting")
         env = dict(os.environ, BOARD_PORT=str(self.port), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0",
+                   BOARD_SETTINGS=str(self.data / "board-settings.json"), BOARD_AUTHORITY=str(self.data / "authority.md"),
                    BOARD_CLAUDE=str(self.data / "no-such-agent.exe"), BOARD_SESSION="x")
         env.update(env_overrides)
         with open(self.data / "out.log", "ab") as out:     # the board holds its own copy: this one closes now

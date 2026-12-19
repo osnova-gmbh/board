@@ -136,7 +136,7 @@ def test_replay_preserves_consumers_and_disk(monkeypatch):
     ({"needAfterSummary": "m1"}, [], [], "activity", "need"),
     ({}, [{"id": "m1", "thread": "T2", "state": "queued"}], [], "activity", "working"),
     ({}, [{"id": "m1", "thread": "T2", "state": "running"}], [], "activity", "working"),
-    ({"held": True}, [{"id": "m1", "thread": "T2", "state": "held"}], [], "start", "waiting"),
+    ({"held": True}, [{"id": "m1", "thread": "T2", "state": "held"}], [], "start", "paused"),
     ({"run": "running"}, [], [{"id": "p1", "thread": "T2", "state": "waiting"}], "permission", "need"),
     ({}, [], [{"id": "p1", "thread": "OTHER", "state": "waiting"}], "idle", "need"),
     ({}, [], [{"id": "p1", "thread": "T2", "state": "allowed"}], "idle", "need"),
@@ -246,7 +246,7 @@ def test_real_child_setters_project_wait_before_stale_parent_fields(tmp_path, mo
     with store.lock:
         store.save_and_push()
     before = copy.deepcopy(store.state)
-    disk = (config.DATA / "state.json").read_bytes()
+    assert not (config.DATA / "state.json").exists()
 
     def saved_database():
         database = sqlite3.connect((config.DATA / "board.db").as_uri() + "?mode=ro", uri=True)
@@ -260,7 +260,7 @@ def test_real_child_setters_project_wait_before_stale_parent_fields(tmp_path, mo
     assert (value["blocker"], value["kind"], value["owner"]) == ("wait", child_kind, "board")
     assert child in value["why"]
     assert store.state == before
-    assert (config.DATA / "state.json").read_bytes() == disk
+    assert not (config.DATA / "state.json").exists()
     assert saved_database() == saved
 
 

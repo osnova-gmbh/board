@@ -1,0 +1,23 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+_ SendCapacity.test_actual_global_capacity_refuses_without_mutating_thread_or_messages _
+
+self = <test_send_capacity_http.SendCapacity testMethod=test_actual_global_capacity_refuses_without_mutating_thread_or_messages>
+
+    def test_actual_global_capacity_refuses_without_mutating_thread_or_messages(self):
+        before = self.snapshot()
+        seqs = self.fill(global_capacity=True)
+        try:
+>           headers, result = self.send('not admitted', 'global', expected=503)
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.scratch/t673/capacity-mutation/tests/test_send_capacity_http.py:70: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.scratch/t673/capacity-mutation/tests/test_send_capacity_http.py:40: in send
+    headers, raw = self.request('/api/send', {'thread': 'T5', 'text': text, 'by': 'you',
+.scratch/t673/capacity-mutation/tests/http_board.py:288: in request
+    self.assertEqual(response.status, expected, raw)
+E   AssertionError: 200 != 503 : b'{"ok":true,"queued":true,"id":"c22a5c67aa"}'
+=========================== short test summary info ============================
+FAILED .scratch/t673/capacity-mutation/tests/test_send_capacity_http.py::SendCapacity::test_actual_global_capacity_refuses_without_mutating_thread_or_messages
+1 failed in 6.19s

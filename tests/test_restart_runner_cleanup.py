@@ -19,6 +19,10 @@ import stand_in
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows only: native process jobs and log file sharing")
 
+# A freshly started second Board can take longer than a few seconds to answer its first send on a
+# loaded Windows runner; the request is real, so wait for it instead of failing on a short socket timeout.
+SEND_TIMEOUT_S = 90
+
 
 @contextlib.contextmanager
 def second_board():
@@ -39,7 +43,7 @@ def second_board():
 
 
 def send(case, text):
-    with contextlib.closing(HTTPConnection("127.0.0.1", case.port, timeout=5)) as client:
+    with contextlib.closing(HTTPConnection("127.0.0.1", case.port, timeout=SEND_TIMEOUT_S)) as client:
         client.request("POST", "/api/send", json.dumps({"thread": "C1", "text": text}),
                        {"Content-Type": "application/json", "Origin": f"http://127.0.0.1:{case.port}",
                         "Cookie": f"board_session_{case.port}=x"})

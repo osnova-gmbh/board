@@ -11,15 +11,19 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 import urllib.request
 import zipfile
+from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 COMMIT = "50c90d2e9294930c2a5ee77eb106498f1e2a096e"
 SHA256 = "70a5c8cafb195a6d124a9400cf222f1e423ae127d0ef86df21ad08eb834aee5d"
 TOOLCHAIN = "1.99.1"
+CLIENT_NAME = "codex-exec.exe" if os.name == "nt" else "codex-exec"
+PATCHES = ("codex-cloud-updater-policy.patch", "codex-cloud-observe.patch")
 
 
 def normalize_workspace_versions(project: pathlib.Path) -> None:
@@ -42,8 +46,7 @@ def normalize_workspace_versions(project: pathlib.Path) -> None:
 
 def source(folder: pathlib.Path) -> pathlib.Path:
     archive = folder / "source.zip"
-    url = f"https://codeload.github.com/openai/codex/zip/{COMMIT}"
-    urllib.request.urlretrieve(url, archive)  # fixed HTTPS origin and pinned archive digest
+    urllib.request.urlretrieve(f"https://codeload.github.com/openai/codex/zip/{COMMIT}", archive)  # pinned archive digest
     if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
         raise ValueError("OpenAI source checksum differs; refusing to build")
     with zipfile.ZipFile(archive) as bundle:
@@ -58,7 +61,7 @@ def source(folder: pathlib.Path) -> pathlib.Path:
                 target.write_bytes(bundle.read(item))
     project = folder / ("codex-" + COMMIT)
     env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(folder.resolve())}
-    for name in ("codex-cloud-updater-policy.patch", "codex-cloud-observe.patch"):
+    for name in PATCHES:
         patch = ROOT / "patches" / name
         subprocess.run(["git", "apply", "--check", str(patch)], cwd=project, env=env, check=True)
         subprocess.run(["git", "apply", str(patch)], cwd=project, env=env, check=True)
@@ -78,27 +81,118 @@ def build(project: pathlib.Path, target: pathlib.Path) -> pathlib.Path:
     return target / "debug" / ("codex-exec.exe" if os.name == "nt" else "codex-exec")
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--work", type=pathlib.Path, help="New build directory; defaults to a fresh folder under .scratch")
-    args = parser.parse_args()
-    scratch = ROOT / ".scratch"
-    scratch.mkdir(exist_ok=True)
-    if args.work:
-        folder = args.work.resolve()
+def rust_missing_reason() -> str:
+    """Return a clear message when Rust build tools are unavailable, else ''."""
+    missing = [tool for tool in ("rustup", "cargo") if not shutil.which(tool)]
+    if not missing:
+        return ""
+    return (
+        f"Rust toolchain ({', '.join(missing)}) was not found on PATH; install Rust (rustup) and run "
+        "'python tools/build_codex_cloud_client.py --if-missing', or set BOARD_CODEX_CLOUD / codex_cloud_executable."
+    )
+
+
+def expected_stamp() -> str:
+    """Pin stamp across upstream commit, archive digest, and local compatibility patches."""
+    h = hashlib.sha256()
+    h.update(f"{COMMIT}:{SHA256}:{TOOLCHAIN}".encode())
+    for name in PATCHES:
+        patch = ROOT / "patches" / name
+        h.update(name.encode("utf-8"))
+        if patch.is_file():
+            h.update(patch.read_bytes())
+    return h.hexdigest()
+
+
+def is_installed(root: pathlib.Path = ROOT) -> bool:
+    """True when the standalone codex-exec binary is installed and matches any recorded build stamp."""
+    destination = root.resolve() / ".cloud-clients" / CLIENT_NAME
+    if destination.is_symlink() or not destination.is_file():
+        return False
+    stamp = destination.with_suffix(".stamp")
+    if stamp.is_file():
+        return stamp.read_text(encoding="utf-8", errors="replace").strip() == expected_stamp()
+    return True
+
+
+def ensure_installed(
+    root: pathlib.Path = ROOT,
+    *,
+    work: pathlib.Path | None = None,
+    if_missing: bool = True,
+    allow_missing_rust: bool = True,
+) -> dict[str, Any]:
+    """Install .cloud-clients/codex-exec into `root`, skipping or returning cleanly when already present or Rust is absent."""
+    target_root = root.resolve()
+    destination = target_root / ".cloud-clients" / CLIENT_NAME
+    if destination.is_symlink():
+        raise ValueError("refusing a linked cloud-client destination")
+    if if_missing and is_installed(target_root):
+        return {"ok": True, "status": "already-installed", "path": str(destination)}
+    why = rust_missing_reason()
+    if why:
+        if allow_missing_rust:
+            return {"ok": False, "status": "rust-missing", "reason": why, "path": str(destination)}
+        raise RuntimeError(why)
+    scratch = target_root / ".scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    cleanup_work = work is None
+    if work is not None:
+        folder = work.resolve()
         folder.mkdir(parents=True, exist_ok=False)
     else:
         folder = pathlib.Path(tempfile.mkdtemp(prefix="codex-cloud-build-", dir=scratch))
-    project = source(folder)
-    binary = build(project, folder / "target")
-    destination = ROOT / ".cloud-clients" / binary.name
-    destination.parent.mkdir(exist_ok=True)
-    if destination.is_symlink():
-        raise ValueError("refusing a linked cloud-client destination")
-    temporary = destination.with_suffix(".installing")
-    shutil.copy2(binary, temporary)
-    temporary.replace(destination)
-    print(f"Installed cloud-only client: {destination}")
+    try:
+        project = source(folder)
+        binary = build(project, folder / "target")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temporary = destination.with_suffix(".installing")
+        shutil.copy2(binary, temporary)
+        temporary.replace(destination)
+        destination.with_suffix(".stamp").write_text(expected_stamp() + "\n", encoding="utf-8")
+        return {"ok": True, "status": "installed", "path": str(destination)}
+    finally:
+        if cleanup_work:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--work", type=pathlib.Path, help="New build directory; defaults to a fresh folder under .scratch")
+    parser.add_argument("--dest-root", type=pathlib.Path, default=ROOT, help="Target Board root holding .cloud-clients")
+    parser.add_argument("--if-missing", action="store_true", help="Skip building when a current codex-exec is already installed")
+    parser.add_argument("--allow-missing-rust", action="store_true", help="Exit 0 with a notice when rustup/cargo is absent")
+    parser.add_argument("--check", action="store_true", help="Report installation/toolchain readiness without building")
+    args = parser.parse_args()
+    if args.check:
+        if is_installed(args.dest_root):
+            print(f"Cloud-only client already installed: {args.dest_root.resolve() / '.cloud-clients' / CLIENT_NAME}")
+            return
+        why = rust_missing_reason()
+        if why:
+            print(why)
+            if not args.allow_missing_rust:
+                raise SystemExit(2)
+            return
+        print(f"Ready to build cloud-only client into: {args.dest_root.resolve() / '.cloud-clients' / CLIENT_NAME}")
+        return
+    try:
+        res = ensure_installed(
+            args.dest_root,
+            work=args.work,
+            if_missing=args.if_missing,
+            allow_missing_rust=args.allow_missing_rust,
+        )
+    except Exception as exc:
+        print(f"Failed to build cloud-only client: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    if res["status"] == "already-installed":
+        print(f"Cloud-only client already installed: {res['path']}")
+        return
+    if res["status"] == "rust-missing":
+        print(res["reason"])
+        return
+    print(f"Installed cloud-only client: {res['path']}")
     print("The local Codex executable and machine requirements file were not changed.")
 
 

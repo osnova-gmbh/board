@@ -183,9 +183,11 @@ def test_live_markdown(tmp_path, width):
             card = page.locator('#scr-feed section[data-key]').filter(has=page.locator('[data-scr-open="T509"]'))
             # The selected thread may follow the orchestrator in the feed.
             card.scroll_into_view_if_needed()
-            # The preview is intentionally bounded; inspect its complete DOM separately.
+            # Longer markdown cards render unclipped inside a scrollable viewport without overflowing horizontally.
             expect(card.locator('.scr-body .md-h1')).to_have_text('Compact heading')
-            assert card.locator('.scr-body').evaluate('(el)=>el.clientHeight <= parseFloat(getComputedStyle(el).fontSize)*17+1')
+            assert card.locator('.scr-scroll').evaluate(
+                '(sc)=>{ const b=sc.querySelector(".scr-body"); return !!b && getComputedStyle(b).maxHeight === "none" && sc.scrollHeight >= sc.clientHeight && b.scrollWidth <= sc.clientWidth + 1; }'
+            )
             if card.locator('.scr-full').get_attribute('open') is None:
                 card.locator('.scr-full > summary').click()
             expect(card.locator('.scr-fulltext')).to_be_visible()
@@ -198,7 +200,7 @@ def test_live_markdown(tmp_path, width):
             capture(page, [], f'markdown-table-{width}-{dark}.png', 'Markdown code and table')
             assert page.evaluate('window.markdownXss') is None
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            card.locator('[data-scr-open="T509"]').click()
+            page.locator('#panel-view').click()
         assert not errors
         context.close()
         browser.close()

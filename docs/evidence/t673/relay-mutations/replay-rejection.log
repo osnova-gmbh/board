@@ -1,0 +1,23 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+______ RelayHTTP.test_refused_agent_does_not_consume_the_users_signature _______
+
+self = <test_relay_http.RelayHTTP testMethod=test_refused_agent_does_not_consume_the_users_signature>
+
+    def test_refused_agent_does_not_consume_the_users_signature(self):
+        path, body = '/api/threads/rename', {'thread': 'T5', 'title': 'after refusal'}
+        header = self.sign(path, body)
+        self.relayed(path, body, agent=self.caller('T5'), header=header, expected=403)
+        self.assertEqual(self.snapshot()['threads']['T5']['title'], 'the work')
+        self.relayed(path, body, header=header)
+        self.assertEqual(self.snapshot()['threads']['T5']['title'], 'after refusal')
+>       self.relayed(path, body, header=header, expected=403)
+
+.scratch/t673/relay-mutation/tests/test_relay_http.py:54: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+.scratch/t673/relay-mutation/tests/test_relay_http.py:42: in relayed
+    self.assertEqual(response.status, expected, result)
+E   AssertionError: 200 != 403 : {'ok': True}
+=========================== short test summary info ============================
+FAILED .scratch/t673/relay-mutation/tests/test_relay_http.py::RelayHTTP::test_refused_agent_does_not_consume_the_users_signature
+1 failed in 4.74s

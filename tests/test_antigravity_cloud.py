@@ -6,6 +6,7 @@ import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -14,10 +15,12 @@ TMP = pathlib.Path(TEMP.name)
 os.environ["BOARD_DATA"] = str(TMP / "data")
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / "tests"))
+from fixtures.continuity.stand_in import make_python_cli
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]
-from board import cloud, config, runs, store
-from board.engines import antigravity_cloud
+from board import agents, cloud, config, continuity, decisions, ownbranches, runs, store, summaries
+from board.engines import antigravity_cloud, codex_cloud
 from board.engines.base import RunContext
 import antigravity_cloud_runner as relay
 
@@ -28,14 +31,24 @@ ALIAS = "019f0000-0000-7000-8000-000000000004"
 
 class CliSupport(unittest.TestCase):
     def probe(self, version=("1.5.30", ""), help_=("", "--remote-agent"), acp=("", "--stdio"), returncode=0):
-        results = [subprocess.CompletedProcess(["agy"], returncode, stdout, stderr)
-                   for stdout, stderr in (version, help_, acp)]
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
+        receipt = folder / "calls.jsonl"
+        script = folder / "cli.py"
+        outputs = {"--version": version, "--help": help_, "acp --help": acp}
+        script.write_text(f"""import json,sys
+with open({str(receipt)!r}, "a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+out, err = {outputs!r}[" ".join(sys.argv[1:])]
+print(out)
+print(err, file=sys.stderr)
+raise SystemExit({returncode})
+""", encoding="utf-8")
+        executable = make_python_cli(folder / "bin", script, name="agy")
         antigravity_cloud._supports.cache_clear()
         self.addCleanup(antigravity_cloud._supports.cache_clear)
-        with mock.patch.object(antigravity_cloud.subprocess, "run", side_effect=results) as run:
-            supported = antigravity_cloud._supports("agy", 0.0)
-        self.assertEqual([call.args[0] for call in run.call_args_list],
-                         [["agy", "--version"], ["agy", "--help"], ["agy", "acp", "--help"]])
+        supported = antigravity_cloud._supports(executable, 0.0)
+        self.assertEqual([json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()],
+                         [["--version"], ["--help"], ["acp", "--help"]])
         return supported
 
     def test_windows_help_on_stderr_with_version_on_stdout(self):
@@ -115,7 +128,7 @@ class Placement(unittest.TestCase):
 
 class NativeBootstrap(unittest.TestCase):
     def setUp(self):
-        self.folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
         self.cfg = {"agy": "agy", "cwd": str(self.folder), "text": "actual task must never reach the terminal",
                     "stop_file": str(self.folder / "stop")}
 
@@ -179,22 +192,32 @@ class NativeBootstrap(unittest.TestCase):
 
 class StructuredTurns(unittest.TestCase):
     def setUp(self):
-        self.folder = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(dir=TMP)))
         self.cfg = {"agy": "agy", "cwd": str(self.folder), "session": SID, "environment": "", "effort": "low",
                     "model": "gemini-4-neon-low", "text": "Unicode 雲\n" * 4000, "read_only": True,
                     "stop_file": str(self.folder / "stop")}
         self.events = []
 
-    def fake(self, mode: str = "ok", chunks: list[str] | None = None) -> tuple[pathlib.Path, pathlib.Path]:
+    def fake(
+        self,
+        mode: str = "ok",
+        chunks: list[str] | None = None,
+        tool_updates: list[dict[str, object]] | None = None,
+    ) -> tuple[pathlib.Path, pathlib.Path]:
         script = self.folder / "acp.py"
         receipt = self.folder / "requests.jsonl"
         out_chunks = ["NEW ", "ANSWER 雲"] if chunks is None else list(chunks)
+        out_tools = [] if tool_updates is None else list(tool_updates)
         script.write_text(f'''import json,os,sys
+with open({str(self.folder / 'launches.jsonl')!r}, "a", encoding="utf-8") as launches:
+    launches.write(json.dumps(sys.argv[1:]) + "\\n")
+assert sys.argv[1:3] == ["acp", "--stdio"], sys.argv
 sys.stdout.reconfigure(encoding="utf-8")
 sys.stdin.reconfigure(encoding="utf-8",newline="")
 receipt={str(receipt)!r}
 mode={mode!r}
 out_chunks={out_chunks!r}
+out_tools={out_tools!r}
 def send(value):
     print(json.dumps({{"jsonrpc":"2.0",**value}},ensure_ascii=False),flush=True)
 def update(kind,text):
@@ -221,6 +244,8 @@ for line in sys.stdin:
         elif mode=="stop":
             update("agent_message_chunk",out_chunks[0])
         else:
+            for tool_ev in out_tools:
+                send({{"method":"session/update","params":{{"sessionId":{SID!r},"update":tool_ev}}}})
             for chunk in out_chunks:
                 update("agent_message_chunk",chunk)
             send({{"id":pending,"result":{{"stopReason":"end_turn","usage":{{"inputTokens":7,"outputTokens":3}}}}}})
@@ -236,27 +261,43 @@ for line in sys.stdin:
         mode: str = "ok",
         on_emit: object = None,
         chunks: list[str] | None = None,
+        tool_updates: list[dict[str, object]] | None = None,
     ) -> tuple[int, list[dict[str, object]]]:
-        script, receipt = self.fake(mode, chunks=chunks)
-        start = subprocess.Popen
-
-        def launch(args, **kw):
-            self.assertEqual(args[1:3], ["acp", "--stdio"])
-            return start([sys.executable, "-I", str(script)], **kw)
-
-        def emit(event):
-            self.events.append(event)
-            if callable(on_emit):
-                on_emit(event)
-
-        with mock.patch.object(relay.subprocess, "Popen", side_effect=launch) as launched, \
-                mock.patch.object(relay, "emit", side_effect=emit), mock.patch.object(relay, "bootstrap") as bootstrap:
+        script, receipt = self.fake(mode, chunks=chunks, tool_updates=tool_updates)
+        launches = self.folder / "launches.jsonl"
+        before = len(launches.read_text(encoding="utf-8").splitlines()) if launches.exists() else 0
+        self.cfg["agy"] = make_python_cli(self.folder / "bin", script, name="agy")
+        config_path = self.folder / "runner.json"
+        config_path.write_text(json.dumps(self.cfg), encoding="utf-8")
+        lines = queue.Queue()
+        with (self.folder / "runner-errors.log").open("w", encoding="utf-8") as errors, subprocess.Popen(
+                [sys.executable, "-I", str(HERE / "antigravity_cloud_runner.py"), str(config_path)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errors, text=True, encoding="utf-8") as proc:
+            def read():
+                for line in proc.stdout:
+                    lines.put(line)
+                lines.put(None)
+            reader = threading.Thread(target=read)
+            reader.start()
             try:
-                result = relay.run(self.cfg)
+                while True:
+                    line = lines.get(timeout=60)
+                    if line is None:
+                        break
+                    event = json.loads(line)
+                    self.events.append(event)
+                    if callable(on_emit):
+                        on_emit(event)
+                result = proc.wait(timeout=10)
             finally:
-                bootstrap.assert_not_called()
-                self.assertEqual(launched.call_count, 1)
-        requests = [json.loads(s) for s in receipt.read_text(encoding="utf-8").splitlines()]
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                reader.join(timeout=5)
+                self.assertFalse(reader.is_alive(), "runner output reader leaked")
+                proc.stdout.close()
+        self.assertEqual(len(launches.read_text(encoding="utf-8").splitlines()), before + 1)
+        requests = [json.loads(line) for line in receipt.read_text(encoding="utf-8").splitlines()]
         return result, requests
 
     def test_exact_input_and_subscription_auth_with_history_excluded_from_the_final_answer(self):
@@ -283,20 +324,20 @@ for line in sys.stdin:
         self.assertFalse(any(e.get("type") == "result" for e in self.events))
 
     def test_permission_requests_are_declined_instead_of_autoapproved(self):
-        with self.assertRaisesRegex(RuntimeError, "requested permission"):
-            self.run_fake("deny")
+        result, _ = self.run_fake("deny")
+        self.assertEqual(result, 1)
+        self.assertIn("requested permission", self.events[-1]["result"])
         receipt = [json.loads(s) for s in (self.folder / "requests.jsonl").read_text().splitlines()]
         reply = next(r for r in receipt if r.get("id") == 1000)
         self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "no"})
 
     def test_a_submission_error_never_retries_or_changes_to_local_execution(self):
-        with self.assertRaisesRegex(RuntimeError, "cloud unavailable"):
-            self.run_fake("fail")
+        result, requests = self.run_fake("fail")
+        self.assertEqual(result, 1)
+        self.assertIn("cloud unavailable", self.events[-1]["result"])
+        self.assertEqual(sum(r.get("method") == "session/prompt" for r in requests), 1)
 
     def test_acp_individual_quota_chunks_trigger_cloud_failover_with_is_error_false(self) -> None:
-        from board import agents, continuity, decisions, ownbranches, summaries
-        from board.engines import codex_cloud
-
         fixtures_dir = HERE / "tests" / "fixtures" / "continuity"
         standalone = json.loads((fixtures_dir / "antigravity-limit-individual.json").read_text(encoding="utf-8"))["text"]
         trailing = json.loads((fixtures_dir / "antigravity-limit-individual-trailing.json").read_text(encoding="utf-8"))["text"]
@@ -336,7 +377,8 @@ for line in sys.stdin:
                 started: list[tuple[str, str]] = []
                 cont_cfg = {"enabled": True, "order": {"work": ["antigravity", "codex", "claude", "pi"]},
                             "wait_minutes": 0, "return": "stay"}
-                with mock.patch.object(config, "setting", side_effect=lambda k, d=None, _c=cont_cfg: _c if k == "continuity" else d), \
+                with mock.patch.object(config, "SETTINGS_FILE", self.folder / "no-board-settings.json"), \
+                        mock.patch.object(config, "setting", side_effect=lambda k, d=None, _c=cont_cfg: _c if k == "continuity" else d), \
                         mock.patch.object(codex_cloud, "missing", return_value=""), \
                         mock.patch.object(antigravity_cloud, "missing", return_value=""), \
                         mock.patch.object(agents, "engine_missing", return_value=""), \
@@ -375,7 +417,8 @@ for line in sys.stdin:
         store.procs["TH"] = object()
         started_hold: list[tuple[str, str]] = []
         pi_only = {"enabled": True, "order": {"work": ["antigravity", "pi"]}, "wait_minutes": 0, "return": "stay"}
-        with mock.patch.object(config, "setting", side_effect=lambda k, d=None, _c=pi_only: _c if k == "continuity" else d), \
+        with mock.patch.object(config, "SETTINGS_FILE", self.folder / "no-board-settings.json"), \
+                mock.patch.object(config, "setting", side_effect=lambda k, d=None, _c=pi_only: _c if k == "continuity" else d), \
                 mock.patch.object(antigravity_cloud, "missing", return_value=""), \
                 mock.patch.object(agents, "engine_missing", return_value=""), \
                 mock.patch.object(decisions, "decide_next"), \
@@ -388,6 +431,86 @@ for line in sys.stdin:
         self.assertIn("limit", t_hold)
         self.assertTrue(continuity.is_out("antigravity"))
         self.assertEqual(started_hold, [])
+
+    def test_tool_result_is_error_semantics_and_strict_push_ownership(self) -> None:
+        repo_dir = self.folder / "repo"
+        repo_dir.mkdir()
+        subprocess.run(["git", *config.GIT_SAFE, "init", str(repo_dir)], check=True, capture_output=True)
+        subprocess.run(
+            ["git", *config.GIT_SAFE, "-C", str(repo_dir), "remote", "add", "origin", "https://github.com/osnova-gmbh/board.git"],
+            check=True, capture_output=True,
+        )
+        self.cfg["cwd"] = str(repo_dir)
+        tool_updates: list[dict[str, object]] = [
+            {"sessionUpdate": "tool_call", "toolCallId": "call-ok", "status": "in_progress",
+             "rawInput": {"CommandLine": "git push -u origin feat-agy-ok"}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "call-ok", "status": "completed"},
+            {"sessionUpdate": "tool_call", "toolCallId": "call-fail", "status": "in_progress",
+             "rawInput": {"CommandLine": "git push -u origin feat-agy-fail"}},
+            {"sessionUpdate": "tool_call_update", "toolCallId": "call-fail", "status": "failed"},
+        ]
+        rc, _ = self.run_fake(tool_updates=tool_updates)
+        self.assertEqual(rc, 0)
+
+        # Verify emitted tool_result events carry explicit boolean is_error values.
+        results: dict[str, dict[str, object]] = {}
+        for ev in self.events:
+            if ev.get("type") != "user":
+                continue
+            msg = ev.get("message")
+            blocks = msg.get("content") if isinstance(msg, dict) else []
+            for block in blocks if isinstance(blocks, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    results[str(block.get("tool_use_id") or "")] = block
+        self.assertIn("call-ok", results)
+        self.assertIn("call-fail", results)
+        self.assertIs(results["call-ok"].get("is_error"), False)
+        self.assertIs(results["call-fail"].get("is_error"), True)
+
+        # Persist the exact runner log and launch binding, then run ownbranches.py unmodified.
+        tid, run_id = "T_OWN_AGY", "r_own_agy"
+        own_cfg = ownbranches.config
+        own_cfg.LOGS.mkdir(parents=True, exist_ok=True)
+        own_cfg.DATA.mkdir(parents=True, exist_ok=True)
+        log = own_cfg.LOGS / f"{tid}-{run_id}.jsonl"
+        log.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in self.events) + "\n", encoding="utf-8")
+        usage = own_cfg.DATA / "usage.jsonl"
+        with usage.open("a", encoding="utf-8") as out:
+            out.write(json.dumps({"ev": "start", "thread": tid, "run": run_id,
+                                  "repo": "osnova-gmbh/board", "cwd": str(repo_dir)}) + "\n")
+
+        proof_ok = ownbranches.saved_push_evidence(tid, "osnova-gmbh/board", "feat-agy-ok")
+        self.assertEqual(proof_ok.get("basis"), "successful-origin-push")
+        self.assertEqual(proof_ok.get("tool_id"), "call-ok")
+        self.assertEqual(ownbranches.saved_push_evidence(tid, "osnova-gmbh/board", "feat-agy-fail"), {})
+
+        thread = {"cloud": True, "cloudProvider": "antigravity", "cwd": str(repo_dir)}
+        self.assertTrue(ownbranches.verify_cloud(
+            tid, thread, "osnova-gmbh/board", 888,
+            {"headRefName": "feat-agy-ok", "headRefOid": "a" * 40, "isCrossRepository": False}, "",
+        ))
+        self.assertFalse(ownbranches.verify_cloud(
+            tid, thread, "osnova-gmbh/board", 888,
+            {"headRefName": "feat-agy-fail", "headRefOid": "b" * 40, "isCrossRepository": False}, "",
+        ))
+
+        # Preserve strictness in ownbranches.py: a tool_result omitting is_error must STILL be rejected.
+        tid_strict, run_strict = "T_OWN_STRICT", "r_own_strict"
+        strict_log = own_cfg.LOGS / f"{tid_strict}-{run_strict}.jsonl"
+        strict_events = [
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "call-missing", "name": "Bash",
+                 "input": {"command": "git push -u origin feat-missing-flag"}}
+            ]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "call-missing"}
+            ]}},
+        ]
+        strict_log.write_text("\n".join(json.dumps(e) for e in strict_events) + "\n", encoding="utf-8")
+        with usage.open("a", encoding="utf-8") as out:
+            out.write(json.dumps({"ev": "start", "thread": tid_strict, "run": run_strict,
+                                  "repo": "osnova-gmbh/board", "cwd": str(repo_dir)}) + "\n")
+        self.assertEqual(ownbranches.saved_push_evidence(tid_strict, "osnova-gmbh/board", "feat-missing-flag"), {})
 
 
 if __name__ == "__main__":

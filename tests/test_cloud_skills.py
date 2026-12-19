@@ -2,6 +2,7 @@
 its task goes in, and session creations spaced out under the cloud's rate limit. No model and no cloud are called.
 Run:  python -I tests\\test_cloud_skills.py
 """
+import datetime
 import io
 import json
 import os
@@ -34,6 +35,9 @@ def thread(tid="T5", **kw):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
@@ -230,7 +234,7 @@ class TheRunner(unittest.TestCase):
         class Done(Exception):
             pass
 
-        def fake_finish(text, error=False):
+        def fake_finish(text, error=False, incomplete=None):
             out.append({"type": "result", "result": text, "is_error": error})
             raise Done()
         with mock.patch.object(cloud_runner, "remote", lambda claude, inp, timeout=240: answers[inp["action"]](inp)), \
@@ -361,6 +365,21 @@ class TheLaunches(unittest.TestCase):
         cloud_runner.rate_limited(self.file, 100)
         cloud_runner.launch_slot(self.file)
         self.assertGreaterEqual(self.clock[0] - before, 100)
+
+    def test_run_once_at_is_ahead_when_a_long_slot_wait_ends(self):
+        wall = lambda: datetime.datetime.fromtimestamp(self.clock[0], datetime.UTC)
+        sent = []
+
+        def remote(claude, inp, timeout=240):
+            sent.append((inp["body"]["run_once_at"], wall()))
+            return 'HTTP 200\n{"trigger":{"id":"t"}}'
+        body = {"run_once_at": (wall() + datetime.timedelta(seconds=90)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        cloud_runner.rate_limited(self.file, 200)                 # the slot makes this launch wait 200 s
+        with mock.patch.object(cloud_runner, "remote", remote), mock.patch.object(cloud_runner, "now_utc", wall):
+            cloud_runner.create({"claude": "c", "launch_file": self.file}, body)
+        self.assertGreaterEqual(sum(self.slept), 200)
+        at = datetime.datetime.strptime(sent[0][0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.UTC)
+        self.assertGreater(at, sent[0][1])
 
     def test_a_named_wait_is_capped(self):
         answers = iter(["HTTP 429\nTrigger creation rate limit reached. Try again in 999999s",

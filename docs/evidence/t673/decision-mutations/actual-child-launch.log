@@ -1,0 +1,20 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+________ BudgetAllows.test_at_cap_the_real_decision_launches_one_child _________
+
+self = <test_decision_admission_real.BudgetAllows testMethod=test_at_cap_the_real_decision_launches_one_child>
+
+    def test_at_cap_the_real_decision_launches_one_child(self):
+>       self.check_admission('continue')
+
+tests/test_decision_admission_real.py:96: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_decision_admission_real.py:67: in check_admission
+    calls = self.until(lambda: self.records(self.calls), lambda rows: any(row['kind'] == 'run' for row in rows))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tests/test_decision_admission_real.py:53: in until
+    self.fail(f'decision admission did not reach expected state: {value}')
+E   AssertionError: decision admission did not reach expected state: []
+=========================== short test summary info ============================
+FAILED tests/test_decision_admission_real.py::BudgetAllows::test_at_cap_the_real_decision_launches_one_child
+1 failed in 41.65s

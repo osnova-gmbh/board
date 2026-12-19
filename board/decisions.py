@@ -45,6 +45,10 @@ def board_check_lines(open_now: str) -> list[str]:
             "or with your go-ahead: give it that work, and never tell it what its closing lines should say), ask-user (the",
             "policy keeps it for the user, and they have not been asked or have not answered yet) or park (nothing can or",
             "should happen now)."]
+    if open_now in ("it doesn't say the goal is reached", "it has no LEFT line"):
+        return [*head, "If the work itself is already done and only the literal closing lines are missing, send one crisp "
+                "continue asking the agent to reply with the exact literal DONE:, LEFT:, NEEDS YOU:, and GOAL REACHED: "
+                "lines without redoing work or launching extra reviews."]
     if useronly.legacy():
         return [*head, "Park it too when you find nothing really left and only the agent's wording keeps it open: say so in WAITS",
                 "FOR, and the user closes the thread when they agree."]
@@ -77,8 +81,10 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     approvals = t.get("approvals") or []
     # only what is current: the threads still open (a closed thread is nobody to notify; on 13 Dec they were 37% of the
     # prompt), and the decisions about the course of this thread from the last day (not renames, settings or steps)
+    with store.lock:                     # a snapshot: another thread adding one mid-iteration raised RuntimeError (19 Dec)
+        threads = list(store.state["threads"].items())
     others = "; ".join(f"{k}: {textrules.short(v.get('title', ''), 60)} ({v.get('status', '')})"
-                       for k, v in store.state["threads"].items() if k not in (tid, "ORCH") and v.get("status") != "done")
+                       for k, v in threads if k not in (tid, "ORCH") and v.get("status") != "done")
     cut = time.time() - PAST_HOURS * 3600
     past = "\n".join(f"- {d.get('at')}: {d.get('decision')}: {textrules.short(d.get('message') or d.get('ask_user') or '', 160)} "
                      f"(why: {textrules.short(d.get('reason'), 120)})"
@@ -92,7 +98,7 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     streak = len(brakes.streak_decisions(tid, msgs, decs))
     must = (summ.get("must_fix") or "").strip()
     said = "\n".join(f"- {m.get('at')}: {textrules.short(m.get('text'), 300)}" for m in
-                     [m for m in msgs if m["thread"] == tid and not m.get("by_orch") and not m.get("auto")
+                     [m for m in msgs if m["thread"] == tid and m.get("principal") == "user" and not m.get("auto")
                       and not m.get("from_agent") and not m.get("review") and m.get("state") != "deleted"][-8:])
     # what holds for the run the engine's instruction would start, and what the user's yes no longer covers
     have = "; ".join(f"{g['class']} (by {'the user' if g['by'] == 'user' else 'the orchestrator'}"
@@ -112,8 +118,9 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
         "  and send the agent on. Keep the user's own limits in it, and add none of your own.",
         "- review: an independent review is due (security | quality | architecture | approach); say why.",
         "- ask-user: ONLY for a step or a choice in a class the policy keeps for the user (name it in CLASS) that the",
-        "  user has not said yes to yet. One short question in plain words and 2-3 OPTION lines: one per real choice;",
-        "  never mention a choice without its button. The agent's NEEDS YOU is a request, not a verdict: most of what",
+        "  user has not said yes to yet. One short question in plain words and usually 3 OPTION lines (up to 6 when",
+        "  distinct choices genuinely help), primary recommended action first: one per real choice; never mention a choice",
+        "  without its button. The agent's NEEDS YOU is a request, not a verdict: most of what",
         "  agents ask is yours or theirs to decide under the policy (an optional extra, a small default, cleaning up",
         "  its own leftovers, rerunning its own check, a read-only fact, a routine merge or push). An ask that names no",
         "  class of the user's is not sent to them: the board gives it back to you. Nor is an ask that is only the next",
@@ -232,9 +239,11 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
             "something outside it: another person or company, a date, a job that runs for hours, another thread's "
             "result. Waiting for the user is never outside. Leave the line out only when their no on a permission card "
             "is the ground>"]),
-        "OPTION: <label> | <message>   (for ask-user and pause: 2-3 lines; for park: 0-3, the things the user could start, "
-        "each a button, never one for closing or accepting the thread: the board has its own; for complete: 0-3 follow-up "
-        "ideas nobody asked for)",
+        "OPTION: <label> | <message>   (for ask-user and pause: prefer 3 concise buttons by default, up to 6 only when "
+        "distinct choices genuinely help, primary recommended action first; for park: 0-6, the things the user could "
+        "start, each a button, never one for closing or accepting the thread: the board has its own; for complete: 0-5 "
+        "distinct follow-up ideas beside the board's Accept button; concrete 2-4 word verb+object labels <=30 chars, no "
+        "filler or duplicates)",
         f"IMPORTANCE: <for ask-user, pause and complete: {' | '.join(events.event_settings()['levels'])}, by the importance rules; "
         "say which rule in REASON>",
         "SPAWN: <short title> | <folder or scratch> | <the question to answer> | <what counts as evidence>   (for spawn)",
@@ -246,7 +255,7 @@ def refusal_lines(t: Thread) -> list[str]:
     """What the engine is told about the user's noes on permission cards that still stand for this thread."""
     noes = grants.refused(t)
     if not noes:
-        return []
+        return ["BOARD PERMISSIONS: No active user denial on a permission card. Never infer one from agent output."]
     return ["THE USER'S NO (on a permission card; it stands until the user writes to this thread again, and it is their "
             "latest word about that step, also when an earlier message of theirs asked for it):",
             *[f"- {grants.refusal_words(r)}" for r in noes],
@@ -292,7 +301,7 @@ def from_others_lines(tid: str, msgs: list[Message], now: float, mk: str = "") -
     """What other threads and scripts wrote to this thread through the board in the last day. They are not the
     user's words and give no go-ahead, but the engine has to see them: on 6 Dec the orchestrator's own thread had
     told an agent to stop, the decision step could not see that message, and it sent the agent on three times."""
-    seen = [m for m in msgs if m.get("thread") == tid and m.get("from_agent") and not m.get("by_orch") and not m.get("auto")
+    seen = [m for m in msgs if m.get("thread") == tid and (m.get("from_agent") or m.get("relay")) and not m.get("by_orch") and not m.get("auto")
             and not m.get("review") and m.get("state") != "deleted" and store.ts(m.get("at")) >= now - 86400][-OTHERS_SHOWN:]
     if not seen:
         return []
@@ -445,7 +454,7 @@ def settle_idle(tid: str, t: Thread) -> bool:
     "working": it waits for the user. Its "deciding" note goes back to what it asked before. True if it moved.
     Under the lock."""
     busy = (t.get("deciding") or tid in _engine_busy or tid in store.procs or t.get("run") == "running"
-            or t.get("needAfterSummary") or t.get("waitingProbe") or status.waiting_review(t) or t.get("limit")
+            or t.get("needAfterSummary") or t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t) or t.get("limit")
             or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"]))
     if t.get("status") != "working" or busy:
         return False
@@ -536,6 +545,11 @@ def decide_next(tid: str, msg: Message, summ: Summary, *, expected_revision: int
         # and with the same answer on to the orchestrator). The second time in a row it is decided as usual.
         if wait_nudge_due(msg):
             return nudge_wait(tid, t, msg, revision)
+        # a complete-looking answer or paraphrased completion label (e.g. STATUS: COMPLETE) without literal DONE:/LEFT:/GOAL REACHED:
+        # receives one crisp 1-turn literal format reminder instead of bouncing through vague decision/review rounds
+        format_why = closing_format_nudge_due(msg)
+        if format_why:
+            return nudge_closing_format(tid, t, msg, format_why, revision)
         # a report that names something still open is driven to completion, never put to the user: the thread is
         # sent its next step (the engine, below); when it can't do it in its own session, or came back with the same
         # item, the item goes to the orchestrator (11 Dec, T114: "there is no Docker in this session")
@@ -762,6 +776,28 @@ def nudge_wait(tid: str, t: Thread, msg: Message, revision: int) -> str:
     sent = threads.enqueue(tid, WAIT_NUDGE, by_orch=True, auto=True, orch_kind="wait-nudge",
                            eligible=lambda: current_turn(tid, t, msg, revision), on_admit=admitted)
     return "wait-nudge" if sent else "superseded"
+
+
+def closing_format_nudge_due(msg: Message) -> str:
+    """The answer looks complete or uses paraphrased completion labels without literal DONE:/LEFT:/GOAL REACHED:,
+    and the message that started this run was not already this 1-turn reminder."""
+    if msg.get("review") or msg.get("reviewThread") or msg.get("orch_kind") == "closing-format-nudge":
+        return ""
+    return textrules.closing_format_issue(msg.get("answer") or "", textrules.note_of(msg))
+
+
+def nudge_closing_format(tid: str, t: Thread, msg: Message, why: str, revision: int) -> str:
+    """Send one crisp literal closing-line format reminder without calling the decision engine or bouncing reviews."""
+    def admitted() -> None:
+        t.pop("deciding", None)
+        store.log_decision({"thread": tid, "decision": "closing-format-nudge", "source": "rule",
+                            "reason": "missing literal closing lines: " + textrules.short(why, 160),
+                            "inputs": {"run": msg.get("id")}})
+
+    sent = threads.enqueue(tid, prompts.CLOSING_FORMAT_REMINDER, by_orch=True, auto=True,
+                           orch_kind="closing-format-nudge",
+                           eligible=lambda: current_turn(tid, t, msg, revision), on_admit=admitted)
+    return "closing-format-nudge" if sent else "superseded"
 
 
 def open_item_for_orch(tid: str, msg: Message, msgs: list[Message]) -> tuple[str, str]:
@@ -1021,10 +1057,11 @@ BUTTON_BLANK = re.compile(r"(?i)<[^<>\n]{0,60}>|\[\s*(your|fill|insert|enter|add
 
 def clean_options(opts: list[Option]) -> tuple[list[Option], list[str]]:
     """The engine's buttons, as they may be shown: none with a blank or a <placeholder> the user would have to fill
-    in, no sentence that puts a limit into the user's mouth, labels of at most 30 characters. Returns (the buttons,
-    what was changed)."""
+    in, no sentence that puts a limit into the user's mouth, no duplicate labels, labels of at most 30 characters.
+    Returns (the buttons, what was changed)."""
     out: list[Option] = []
     notes: list[str] = []
+    seen: set[str] = set()
     for o in opts:
         label, text = " ".join(str(o.get("label") or "").split()), str(o.get("text") or "").strip()
         if not label or not text:
@@ -1039,6 +1076,11 @@ def clean_options(opts: list[Option]) -> tuple[list[Option], list[str]]:
             text = " ".join(kept)
         if len(label) > 30:
             label = label[:30].rsplit(" ", 1)[0] or label[:30]
+        key = label.lower()
+        if key in seen:
+            notes.append(f"dropped duplicate '{textrules.short(label, 30)}'")
+            continue
+        seen.add(key)
         out.append(cast(Option, dict(o, label=label, text=text)))
     return out, notes
 
@@ -1296,15 +1338,68 @@ def _pr_refs_in_text(text: str, repo: str = "") -> tuple[list[str], list[str]]:
     return resolved, unresolved
 
 
-def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tuple[str, str]:
+_PR_MERGE_ONLY_LEFT = re.compile(
+    r"(?i)^(?:only\s+|just\s+)?"
+    r"(?:wait(?:ing)?\s+(?:for|on)\s+)?"
+    r"(?:(?:the\s+)?(?:pr|pull\s+request)\s*(?:[\w.-]+/[\w.-]+)?#?\d*\s*(?:to\s+)?)?"
+    r"(?:merge[ds]?|merging|land(?:ing|ed)?|trunk(?:\s+merge(?:\s+queue)?)?|ci(?:\s+and\s+merge)?|merge\s+queue|auto-?merge)"
+    r"(?:\s+(?:of|for|on|in|into)\s+(?:[\w.-]+/[\w.-]+)?#?\d+|\s+(?:to|into)\s+main|\s+on\s+github|\s+via\s+trunk|\s+checks?)?"
+    r"[.\s!]*$"
+)
+
+
+def _left_only_pr_merge(text: str, pr_ref: str = "") -> bool:
+    """True when text is empty or only names waiting for/merging the PR that has now merged."""
+    cleaned = " ".join(str(text or "").split()).strip(" .;")
+    cleaned = re.sub(r"(?i)^(?:left|still\s+open|remaining(?:\s+original)?\s+work)\s*:\s*", "", cleaned).strip(" .;")
+    if not cleaned or EMPTY_LEFT_PLACEHOLDER.fullmatch(cleaned) or textrules.NOTHING_LEFT.match(cleaned):
+        return True
+    if not pr_ref:
+        return False
+    # Never collapse multi-clause LEFT lines that include real follow-up work.
+    if re.search(r"[;\n]|\b(?:then|also|plus|and\s+(?:fix|implement|add|update|write|run|test|deploy|refactor|verify))\b", cleaned, re.I):
+        return False
+    norm = re.sub(r"https?://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)\b", r"\1#\2", cleaned, flags=re.I)
+    if _PR_MERGE_ONLY_LEFT.fullmatch(norm):
+        return True
+    # Also allow "merge <owner/repo#N>" / "wait for <owner/repo#N> to merge" / "PR #N merge"
+    repo_part, _, num_part = pr_ref.lower().partition("#")
+    if num_part:
+        stripped = re.sub(rf"(?i)\b(?:{re.escape(repo_part)}#)?#?{re.escape(num_part)}\b", "", norm)
+        stripped = " ".join(stripped.split()).strip(" .:-")
+        if stripped and _PR_MERGE_ONLY_LEFT.fullmatch(stripped):
+            return True
+    return False
+
+
+def _verified_merged_pr_ref(t: Thread | dict[str, Any] | None) -> str:
+    """Return canonical 'owner/repo#num' when t['pr'] is a verified MERGED PR binding, else ''."""
+    pr = (t or {}).get("pr")
+    if isinstance(pr, dict) and pr.get("verified") is True and str(pr.get("state") or "").upper() == "MERGED":
+        ref = str(pr.get("ref") or "").strip().lower()
+        if ref:
+            return ref
+        repo = str(pr.get("repo") or "").strip().lower()
+        num = pr.get("number") or pr.get("pr")
+        if repo and isinstance(num, int) and num > 0:
+            return f"{repo}#{num}"
+    return ""
+
+
+def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "", *, pr_merged_ref: str = "") -> tuple[str, str]:
     """Hard guard 2b: detect an unmerged, red, or unverifiable PR for tid. Never hold store.lock while calling this."""
+    merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
         ci_open = (store.state.get("ciWatch") or {}).get("open")
-        ci_entries = list(ci_open.values()) if isinstance(ci_open, dict) else []
+        ci_entries = list(ci_open.items()) if isinstance(ci_open, dict) else []
         cwd = str(t.get("cwd") or "")
-    for entry in ci_entries:
-        if isinstance(entry, dict) and entry.get("thread") == tid:
-            label = str(entry.get("pr") or entry.get("repo") or tid)
+    for key, entry in ci_entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("thread") == tid or entry.get("owner") == tid:
+            if merged_ref and str(key).strip().lower() == merged_ref:
+                continue
+            label = str(entry.get("pr") or entry.get("repo") or key or tid)
             return "pr_red", f"CI watch reports red/failing checks on {label}"
     repo = policy.repo_identity(cwd) if cwd else ""
     combined = f"{answer or ''}\n{note or ''}"
@@ -1312,6 +1407,8 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tupl
     for ref in refs:
         pr_now = startwhen.pr_info(ref, caller="auto-accept")
         if not pr_now:
+            if merged_ref and ref.strip().lower() == merged_ref:
+                continue
             return "pr_unknown", f"could not verify PR {ref} state and checks via GitHub"
         if pr_now.get("checks") == "failed":
             return "pr_red", f"PR {ref} has failing/red checks"
@@ -1323,26 +1420,33 @@ def unmerged_or_red_pr(tid: str, t: Thread, answer: str, note: str = "") -> tupl
         if state != "MERGED":
             return "pr_unknown", f"PR {ref} has unexpected state {state or 'unknown'}"
     if unresolved:
-        return "pr_unknown", f"PR {unresolved[0]} repository could not be resolved to verify merge/check status"
+        if not (merged_ref and all(u.lstrip("#") == merged_ref.rsplit("#", 1)[-1] for u in unresolved)):
+            return "pr_unknown", f"PR {unresolved[0]} repository could not be resolved to verify merge/check status"
     for sentence in re.split(r"(?<=[.!?])\s+|\n", combined):
         s = sentence.strip()
         if not s or UNMERGED_PR_NEGATED.search(s):
             continue
         if UNMERGED_OR_RED_PR.search(s):
             code = "pr_red" if re.search(r"(?i)\b(?:red|failing|failed|broken)\b", s) else "pr_unmerged"
+            if code == "pr_unmerged" and merged_ref:
+                continue
             return code, textrules.short(s, 200)
     return "", ""
 
 
 def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = "",
-                                summ: Summary | None = None) -> tuple[str, str]:
+                                summ: Summary | None = None, *, pr_merged_ref: str = "") -> tuple[str, str]:
     """Check all non-negotiable hard guards before guarded auto-accept. Returns ('', '') when safe to accept."""
+    merged_ref = (pr_merged_ref or _verified_merged_pr_ref(t)).strip().lower()
     with store.lock:
+        from . import delivery
+        if delivery.pending(tid):
+            return "user_pending", "user message pending"
         open_p = active_probes_of(tid, t)
     if open_p:
         return "active_probe", f"active probe(s) still open: {', '.join(open_p)}"
     left = has_non_empty_left(t, answer, summ)
-    if left:
+    if left and not (merged_ref and _left_only_pr_merge(left, merged_ref)):
         return "left", f"LEFT is non-empty: {textrules.short(left, 200)}"
     gap = textrules.verification_gap(answer, note)
     if gap:
@@ -1351,9 +1455,9 @@ def auto_accept_guard_violation(tid: str, t: Thread, answer: str, note: str = ""
     if unrun:
         return "unverified", f"unrun check: {unrun}"
     unfinished = textrules.not_finished(answer, note)
-    if unfinished:
+    if unfinished and not (merged_ref and _left_only_pr_merge(unfinished, merged_ref)):
         return "unfinished", f"report still names open work: {textrules.short(unfinished, 200)}"
-    pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note)
+    pr_code, pr_why = unmerged_or_red_pr(tid, t, answer, note, pr_merged_ref=merged_ref)
     if pr_code:
         return pr_code, pr_why
     if not has_live_verification_proof(answer, note):
@@ -1391,7 +1495,13 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                             "proposed": brakes.norm_kind(d.get("decision")), "source": source, **brakes.cost_fields(info)})
         return "superseded"
 
+    from . import delivery
     with store.lock:
+        if brakes.norm_kind(d.get("decision")) == "complete" and delivery.pending(tid):
+            t.update(complete=False, claimsDone=False)
+            store.log_decision({"thread": tid, "decision": "park", "reason": "user message pending", "brake": True})
+            store.save_and_push()
+            return "park"
         if not fresh():
             return superseded()
     kind = brakes.norm_kind(d.get("decision"))
@@ -1570,7 +1680,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         # Guarded auto-accept hard guards: immediately classify and bounce unverified / unmerged-PR / non-empty-LEFT
         # completions back to continue BEFORE ORCH wastes time on them. Active probes defer auto-accept without bouncing.
         guard_code, guard_why = auto_accept_guard_violation(tid, t, answer, note, summ)
-        if guard_code and guard_code != "active_probe":
+        if guard_code and guard_code not in ("active_probe", "user_pending"):
             kind = "continue"
             reason = f"guarded auto-accept refused ({guard_code}): {guard_why}"
             message = auto_accept_bounce_message(guard_why, stamp)
@@ -1740,6 +1850,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         t["lastDecision"] = {"kind": kind, "words": WORDS[kind], "short": textrules.short(headline, 70), "reason": reason,
                              "at": store.now(), "source": source, "run": msg.get("id")}
         t.pop("escalated", None)
+        t.pop("reopenedAt", None)
         thread_waits.end(tid, t, "a new decision was made for it", "rule")   # a park with WAIT ON below sets it again
 
     if kind in ("continue", "review"):
@@ -1775,8 +1886,10 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
         with store.lock:
             if not fresh():
                 return superseded()
+            if kind == "complete" and delivery.pending(tid):
+                return superseded()
             commit()
-            opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:3] if o.get("label") and o.get("text")]
+            opts: list[dict[str, Any]] = [dict(o, rec=False) for o in d.get("options", [])[:buttons.MAX_BUTTONS] if o.get("label") and o.get("text")]
             if kind == "pause":
                 t["needs"] = "paused: " + (ask or reason)
                 # the buttons of its ground (the rule that paused it gives them), else a plain go-on; the agent's own
@@ -1823,7 +1936,7 @@ def apply_decision(tid: str, t: Thread, msg: Message, summ: Summary, d: Decision
                 opts = [dict(o) for o in status.fallback_options(t, stamp)] + opts
             if opts and kind != "park":
                 opts[0]["rec"] = True
-            t["options"] = opts if kind == "complete" else opts[:4]
+            t["options"] = opts if kind == "complete" else opts[:buttons.MAX_BUTTONS]
             auto_accepted = False
             if (kind == "complete" and auto_delay == 0 and t.get("kind") not in ("probe", "review")
                     and not active_probes_of(tid, t) and not status.waiting_review(t)):
@@ -1879,11 +1992,11 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
                     review_msg_id: str | None = None) -> list[tuple[str, Message]]:
     """The threads a new decision could move: they wait on a question or are parked, nothing runs or is queued in
     them, and their last turn is a finished run of their own (the user has not written since). Under the lock."""
-    out: list[tuple[str, Message]] = []
-    for tid, t in store.state["threads"].items():
-        if only is not None and tid not in only:
-            continue
-        if status.asks_user(tid, t):
+    only_set = set(only) if only is not None else None
+    threads = store.state["threads"]
+    cands: list[tuple[str, Thread]] = []
+    for tid, t in threads.items():
+        if only_set is not None and tid not in only_set:
             continue
         if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")
                 or t.get("startWhen") or t.get("waitFor")
@@ -1893,13 +2006,32 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
             continue
         if tid in _again and not picked:
             continue                                 # already picked to be decided again, its turn still to come
-        if t.get("waitingProbe") or status.waiting_review(t) or (t.get("kind") in ("probe", "review") and not
+        if t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t) or (t.get("kind") in ("probe", "review") and not
                                                                (t.get("probeDone") or t.get("reviewDone"))):
             continue
-        if any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding") for p in store.state["permissions"]):
+        cands.append((tid, t))
+    if not cands:
+        return []
+    cand_tids = {tid for tid, _ in cands}
+    open_cards = {p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding")}
+    last_any: dict[str, Message] = {}
+    last_non_review: dict[str, Message] = {}
+    for m in store.state["messages"]:
+        if not isinstance(m, dict) or m.get("state") == "deleted":
+            continue
+        mtid = m.get("thread")
+        if mtid not in cand_tids:
+            continue
+        last_any[mtid] = m
+        if not m.get("review") and not m.get("reviewThread"):
+            last_non_review[mtid] = m
+    out: list[tuple[str, Message]] = []
+    for tid, t in cands:
+        if status.asks_user(tid, t, last_msg=last_non_review.get(tid)):
+            continue
+        if tid in open_cards:
             continue                                 # a card is open: that is the question now
-        mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
-        last = mine[-1] if mine else None
+        last = last_any.get(tid)
         if not last or last.get("state") != "answered" or not last.get("answer"):
             continue
         if review_msg_id is not None:
@@ -1968,12 +2100,16 @@ def stale_deciding() -> list[str]:
     user: its last answer is decided again. One that can't be picked up again loses the note and waits as it stood.
     Returns the threads picked."""
     with store.lock:
+        active_tids: set[str] | None = None
         stale = []
         for tid, t in store.state["threads"].items():
             if (tid == "ORCH" or t.get("needs") != DECIDING_NOTE or t.get("deciding") or tid in _engine_busy or tid in _again
                     or tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("needAfterSummary")
-                    or t.get("waitingProbe") or status.waiting_review(t)
-                    or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"])):
+                    or t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t)):
+                continue
+            if active_tids is None:
+                active_tids = {m["thread"] for m in store.state["messages"] if m["state"] in ("queued", "running", "steering")}
+            if tid in active_tids:
                 continue
             if t.get("status") == "working":
                 t["status"] = "need"                 # nothing is going: it waits to be decided again (waiting_threads)
@@ -1999,7 +2135,10 @@ NOT_SETTLING = frozenset({
     "step", "engine-retry", "engine-fallback", "reason-returned", "ask-returned", "park-returned", "step-returned",
     "hold-returned", "notify", "notify-blocked", "agent-refused", "start-skipped", "queue-unstuck", "redecide",
     "stale-deciding", "undecided", "go-ahead-taken-back", "order-held", "decision-held", "decision-rejected",
-    "restart-note-dropped", "policy"})
+    "restart-note-dropped", "policy",
+    "watchdog-pr-recovery", "watchdog-cloud-observe", "watchdog-cloud-guard-released",
+    "watchdog-delivery-recovered", "watchdog-remote-wait-cleared", "watchdog-orphan-run-recovered",
+    "watchdog-idle-working-surfaced", "watchdog-nightly-ci-dispatch", "watchdog-error"})
 UNDECIDED_GRACE = 180.0          # an answer this old (seconds) with no decision carried out on it is picked up again
 UNDECIDED_GAP = 600.0            # between two tries on the same answer
 UNDECIDED_TRIES = 3              # tries on one answer: after that it waits as it stands
@@ -2111,24 +2250,34 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
     now = time.time() if now_s is None else float(now_s)
     candidates: list[tuple[str, Thread, Message | None, str]] = []
     with store.lock:
-        busy = {m["thread"] for m in store.state["messages"]
-                if m.get("state") in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing")}
+        busy: set[Any] = set()
+        last_non_review: dict[str, Message] = {}
+        last_answered: dict[str, Message] = {}
+        for m in store.state["messages"]:
+            mtid = m.get("thread")
+            mst = m.get("state")
+            if mst in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing"):
+                busy.add(mtid)
+            if mst != "deleted" and not m.get("review"):
+                if not m.get("reviewThread"):
+                    last_non_review[mtid] = m
+                if mst == "answered" and m.get("answer"):
+                    last_answered[mtid] = m
         busy.update(p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding"))
         for tid, t in store.state["threads"].items():
             if (tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
                     or not t.get("complete") or tid in busy or tid in store.procs or t.get("run") == "running"
                     or status.deciding(t) or tid in _engine_busy or tid in _again
                     or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
-                    or status.waiting_review(t) or active_probes_of(tid, t) or status.asks_user(tid, t)):
+                    or status.waiting_review(t) or active_probes_of(tid, t)
+                    or status.asks_user(tid, t, last_msg=last_non_review.get(tid))):
                 continue
             completed_at = (store.ts(t.get("completedAt"))
                             or store.ts((t.get("lastDecision") or {}).get("at"))
                             or store.ts(t.get("updated")))
             if not completed_at or now - completed_at < delay:
                 continue
-            last_msg = next((m for m in reversed(store.state["messages"])
-                             if m.get("thread") == tid and m.get("state") == "answered"
-                             and m.get("answer") and not m.get("review")), None)
+            last_msg = last_answered.get(tid)
             candidates.append((tid, cast(Thread, dict(t)), last_msg, str(t.get("updated") or "")))
     if not candidates:
         return []
@@ -2140,7 +2289,10 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
         note = textrules.note_of(last_msg) if last_msg else ""
         summ = textrules.parse_summary(answer)
         guard_code, guard_why = auto_accept_guard_violation(tid, t_snap, answer, note, summ)
-        if guard_code == "active_probe":
+        if guard_code in ("active_probe", "user_pending"):
+            continue
+        if guard_code == "unverified" and _verified_merged_pr_ref(t_snap) and not textrules.verification_gap(answer, note) and not textrules.unrun_check(answer, note):
+            # Never bounce an already-merged PR thread back into a pointless continue loop; leave orange Accept for the user.
             continue
         if guard_code:
             with store.lock:
@@ -2169,6 +2321,9 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                     or tid in store.procs or cur.get("run") == "running"
                     or status.waiting_review(cur) or active_probes_of(tid, cur)):
                 continue
+            from . import delivery
+            if delivery.pending(tid):
+                continue
             closed_at = store.now()
             cur.update(status="done", complete=False, needs="", updated=closed_at)
             cur["autoAccepted"] = {"at": closed_at, "after_minutes": delay // 60}
@@ -2191,3 +2346,262 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
                         by_orch=True, orch_kind="continue",
                         orch_reason=f"guarded auto-accept refused ({guard_code}): {guard_why}")
     return accepted
+
+
+def mark_complete_if_ready(
+    tid: str,
+    *,
+    reason: str = "",
+    source: str = "rule",
+    pr_merged: bool = False,
+    pr_ref: str = "",
+    pr_verified: bool = True,
+    save: bool = True,
+) -> dict[str, Any]:
+    """Set complete=True (clearing stale Continue options) or immediately auto-accept when eligible.
+
+    Safe to call without store.lock: acquires and releases store.lock around state mutations,
+    and runs any guarded auto-accept GitHub/file verification outside store.lock.
+    """
+    if not tid or tid == "ORCH":
+        return {"changed": False, "complete": False, "auto_accepted": False}
+
+    merged_ref = pr_ref.strip().lower()
+    now_iso = store.now()
+    t_snap: Thread | None = None
+    last_msg: Message | None = None
+    expected_updated = ""
+
+    with store.lock:
+        t = store.state["threads"].get(tid)
+        if not isinstance(t, dict) or t.get("status") == "done" or t.get("kind") in ("review", "probe"):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+        if (tid in store.procs or t.get("run") == "running" or status.deciding(t)
+                or tid in _engine_busy or tid in _again
+                or holds.hold_of(t) or t.get("held") or startwhen.waiting(t)
+                or status.waiting_review(t) or active_probes_of(tid, t)
+                or t.get("waitingWinVerify") or status.asks_user(tid, t)):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+        from . import delivery
+        if delivery.pending(tid):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+        if any(
+            isinstance(m, dict) and m.get("thread") == tid and (
+                m.get("state") in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing")
+            )
+            for m in store.state["messages"]
+        ):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+        if any(isinstance(p, dict) and p.get("thread") == tid and p.get("state") in ("waiting", "deciding")
+               for p in store.state["permissions"]):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+
+        # Check explicit waitFor (allow through only if no active wait remains).
+        if t.get("waitFor"):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+
+        pr_obj = t.get("pr") if isinstance(t.get("pr"), dict) else None
+        tq = t.get("trunkQueue") if isinstance(t.get("trunkQueue"), dict) else None
+        if not merged_ref:
+            if pr_obj and str(pr_obj.get("state") or "").upper() == "MERGED":
+                merged_ref = str(pr_obj.get("ref") or "").strip().lower()
+                pr_merged = True
+                pr_verified = bool(pr_obj.get("verified"))
+            elif tq and str(tq.get("state") or "").lower() == "merged":
+                merged_ref = str(tq.get("ref") or "").strip().lower()
+                pr_merged = True
+                pr_verified = True
+
+        # Active Trunk queue or open PR blocks restoring complete=True when not a merge transition.
+        if not pr_merged:
+            if tq and str(tq.get("state") or "").lower() in ("queued", "removed", "failed"):
+                return {"changed": False, "complete": False, "auto_accepted": False}
+            if pr_obj and str(pr_obj.get("state") or "").upper() == "OPEN":
+                return {"changed": False, "complete": False, "auto_accepted": False}
+
+        raw_ld = t.get("lastDecision")
+        ld: dict[str, Any] = raw_ld if isinstance(raw_ld, dict) else {}
+        ld_complete = ld.get("kind") == "complete"
+        if not pr_merged and not ld_complete:
+            return {"changed": False, "complete": False, "auto_accepted": False}
+
+        # Respect explicit user reopen of a previously closed thread.
+        reopened_at = store.ts(t.get("reopenedAt"))
+        if reopened_at and (not pr_merged or reopened_at >= store.ts((pr_obj or {}).get("mergedAt") or (tq or {}).get("mergedAt"))):
+            if not ld_complete or reopened_at >= store.ts(ld.get("at")):
+                return {"changed": False, "complete": False, "auto_accepted": False}
+
+        last_msg = next(
+            (m for m in reversed(store.state["messages"])
+             if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"
+             and not m.get("review") and not m.get("compact")),
+            None,
+        )
+        if not pr_merged and ld_complete:
+            ld_at = store.ts(ld.get("at"))
+            if last_msg is not None:
+                if ld.get("run") and last_msg.get("id") and ld["run"] != last_msg["id"]:
+                    return {"changed": False, "complete": False, "auto_accepted": False}
+                msg_at = store.ts(last_msg.get("answeredAt") or last_msg.get("at"))
+                if ld_at and msg_at > ld_at:
+                    return {"changed": False, "complete": False, "auto_accepted": False}
+                if last_msg.get("state") in ("stopped", "failed"):
+                    return {"changed": False, "complete": False, "auto_accepted": False}
+
+        answer = str((last_msg or {}).get("answer") or "")
+        note = textrules.note_of(last_msg) if last_msg else ""
+        summ = textrules.parse_summary(answer) if answer else {}
+        left = has_non_empty_left(t, answer, summ)
+        if left and not (pr_merged and _left_only_pr_merge(left, merged_ref)):
+            return {"changed": False, "complete": False, "auto_accepted": False}
+
+        if pr_merged and not pr_verified and not ld_complete:
+            unfinished = textrules.not_finished(answer, note) if answer else ""
+            if not t.get("claimsDone") or (unfinished and not _left_only_pr_merge(unfinished, merged_ref)):
+                return {"changed": False, "complete": False, "auto_accepted": False}
+        elif not pr_merged and answer:
+            unfinished = textrules.not_finished(answer, note)
+            if unfinished:
+                return {"changed": False, "complete": False, "auto_accepted": False}
+
+        cleaned_opts = status.strip_stale_complete_options(t.get("options"))
+        already_complete = bool(t.get("complete"))
+        old_opts = t.get("options") or []
+        changed = False
+
+        if not already_complete:
+            t["complete"] = True
+            changed = True
+        if t.get("status") != "need":
+            t["status"] = "need"
+            changed = True
+        if not t.get("completedAt"):
+            t["completedAt"] = str((pr_obj or {}).get("mergedAt") or (tq or {}).get("mergedAt") or ld.get("at") or now_iso)
+            changed = True
+        if t.pop("parked", None) is not None:
+            changed = True
+        if cleaned_opts != old_opts:
+            t["options"] = cleaned_opts
+            changed = True
+        if pr_merged and left and _left_only_pr_merge(left, merged_ref) and _non_empty_left_value(t.get("left")):
+            t["left"] = "nothing"
+            changed = True
+
+        headline = reason or (f"PR {merged_ref} merged" if pr_merged and merged_ref else "goal reached")
+        needs_text = (
+            (f"PR {merged_ref} merged: accept as done" if pr_merged and merged_ref else "the goal looks reached: accept as done")
+            + (", or pick an extra below" if cleaned_opts else "")
+        )
+        if not already_complete or textrules.is_none(t.get("needs")) or str(t.get("needs") or "").startswith(("Not finished:", "Waiting for")):
+            if t.get("needs") != needs_text:
+                t["needs"] = needs_text
+                changed = True
+        if not ld_complete:
+            t["lastDecision"] = {
+                "kind": "complete",
+                "words": WORDS["complete"],
+                "short": textrules.short(headline, 70),
+                "reason": reason or headline,
+                "at": now_iso,
+                "source": source,
+                **({"run": last_msg["id"]} if last_msg and last_msg.get("id") else {}),
+            }
+            changed = True
+        if changed:
+            t["updated"] = now_iso
+
+        t_snap = cast(Thread, dict(t))
+        expected_updated = str(t.get("updated") or "")
+
+    if changed:
+        store.log_decision({
+            "thread": tid,
+            "decision": "complete-reconciled",
+            "source": source,
+            "pr": merged_ref,
+            "reason": reason or ("PR merged" if pr_merged else "lastDecision complete"),
+        })
+
+    auto_accepted = False
+    delay = auto_accept_delay_seconds()
+    if delay == 0 and t_snap is not None:
+        answer = str((last_msg or {}).get("answer") or "")
+        note = textrules.note_of(last_msg) if last_msg else ""
+        summ = textrules.parse_summary(answer) if answer else {}
+        guard_code, _guard_why = auto_accept_guard_violation(
+            tid, t_snap, answer, note, summ, pr_merged_ref=merged_ref if (pr_merged and pr_verified) else ""
+        )
+        if not guard_code:
+            with store.lock:
+                cur = store.state["threads"].get(tid)
+                if (isinstance(cur, dict) and cur.get("status") == "need" and cur.get("complete")
+                        and str(cur.get("updated") or "") == expected_updated
+                        and tid not in store.procs and cur.get("run") != "running"
+                        and not status.waiting_review(cur) and not active_probes_of(tid, cur)):
+                    from . import delivery
+                    if not delivery.pending(tid):
+                        closed_at = store.now()
+                        cur.update(status="done", complete=False, needs="", updated=closed_at)
+                        cur["autoAccepted"] = {"at": closed_at, "after_minutes": 0}
+                        cur.pop("snoozeUntil", None)
+                        cur.pop("parked", None)
+                        cur.pop("completedAt", None)
+                        grants.closed(cur)
+                        auto_accepted = True
+                        changed = True
+            if auto_accepted:
+                store.log_decision({
+                    "thread": tid,
+                    "decision": "auto-accept",
+                    "source": source,
+                    "after_minutes": 0,
+                    "pr": merged_ref,
+                    "reason": "guarded auto-accept: verified complete with empty LEFT",
+                    "inputs": {"run": (last_msg or {}).get("id")},
+                })
+
+    if changed and save:
+        store.save_and_push()
+    if auto_accepted:
+        from . import orch
+        orch.user_answered(tid, "auto-accepted as done")
+    return {"changed": changed, "complete": not auto_accepted, "auto_accepted": auto_accepted}
+
+
+def reconcile_complete_threads(now_s: float | None = None, *, limit: int = 64) -> list[str]:
+    """Repair idle non-done threads that have complete=False despite merged PR or lastDecision.kind=='complete'."""
+    del now_s
+    budget = max(1, int(limit))
+    candidates: list[tuple[str, bool, str, bool]] = []
+    with store.lock:
+        for tid, t in store.state["threads"].items():
+            if len(candidates) >= budget:
+                break
+            if (tid == "ORCH" or not isinstance(t, dict) or t.get("status") == "done"
+                    or t.get("kind") in ("review", "probe") or t.get("complete")):
+                continue
+            pr_obj = t.get("pr") if isinstance(t.get("pr"), dict) else None
+            tq = t.get("trunkQueue") if isinstance(t.get("trunkQueue"), dict) else None
+            raw_ld = t.get("lastDecision")
+            ld: dict[str, Any] = raw_ld if isinstance(raw_ld, dict) else {}
+            if pr_obj and str(pr_obj.get("state") or "").upper() == "MERGED":
+                candidates.append((tid, True, str(pr_obj.get("ref") or ""), bool(pr_obj.get("verified"))))
+            elif tq and str(tq.get("state") or "").lower() == "merged":
+                candidates.append((tid, True, str(tq.get("ref") or ""), True))
+            elif ld.get("kind") == "complete":
+                candidates.append((tid, False, "", False))
+    repaired: list[str] = []
+    for tid, pr_merged, pr_ref, pr_verified in candidates:
+        res = mark_complete_if_ready(
+            tid,
+            reason=(f"PR {pr_ref} merged" if pr_merged and pr_ref else "restored complete from lastDecision"),
+            source="reconciler",
+            pr_merged=pr_merged,
+            pr_ref=pr_ref,
+            pr_verified=pr_verified,
+            save=True,
+        )
+        if res.get("changed"):
+            repaired.append(tid)
+    return repaired
+

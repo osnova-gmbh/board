@@ -7,10 +7,12 @@ the session itself (stop only stops watching it; the next message goes into the 
 Codex uses its native non-interactive cloud client, with a separate cloud ID and no API-key billing path.
 Antigravity uses a native remote handshake and ACP; its current remote protocol omits individual tool events.
 """
+import json
 import os
 import pathlib
 import re
 import subprocess
+import time
 from typing import Any
 
 from . import config, fence, ownbranches, status, store
@@ -21,8 +23,12 @@ ENV_SHAPE = re.compile(r"env_[A-Za-z0-9]{8,64}")  # a cloud environment id; a th
 # Skill plugins a cloud thread may ask for ("skills": ["core"]). Claude Code loads plugins only when a session starts,
 # so they must come with the cloud environment: a plugin installed inside the session stays an "Unknown skill"
 # (Dec 2026: every run of the skills experiment). A thread that asks for one is checked before its task is sent.
-SKILLS = ("core",)
+SKILLS = ("core", "board")
 SKILL_CHECK = "core:review-work"
+SKILL_PLUGINS: dict[str, dict[str, str]] = {
+    "core": {"marketplace": "core-skillplane", "check": SKILL_CHECK, "env": "BOARD_CORE_PLUGIN"},
+    "board": {"marketplace": "board-skills", "check": "board:audit-board", "env": "BOARD_BOARD_PLUGIN"},
+}
 # the session settings of a cloud thread: all go when it comes back to this PC (set_cloud off, continuity.failover)
 KEYS = ("cloud", "cloudProvider", "cloudSid", "cloudUrl", "cloudTrigger", "cloudModel", "cloudPick", "cloudEnv", "cloudSkills",
         "cloudSessionEnv", "cloudToolEvents", "cloudSessionSkills", "cloudEffort")
@@ -56,6 +62,41 @@ def _git(cwd: str, *args: str) -> str:
     return ""
 
 
+def ensure_hooks(cwd: str) -> bool:
+    """Configure local `core.hooksPath = .githooks` when `cwd` is in a git repo with `.githooks/` and no existing hooks config. Non-fatal."""
+    if not cwd:
+        return False
+    root = _git(cwd, "rev-parse", "--show-toplevel")
+    if not root or not (pathlib.Path(root) / ".githooks").is_dir():
+        return False
+    for scope in ("--worktree", "--local"):
+        existing = _git(root, "config", scope, "--get", "core.hooksPath")
+        if existing:
+            return existing == ".githooks"
+    git_common = _git(root, "rev-parse", "--git-common-dir")
+    if git_common:
+        common_dir = pathlib.Path(git_common)
+        if not common_dir.is_absolute():
+            common_dir = pathlib.Path(root) / common_dir
+        hooks_dir = common_dir / "hooks"
+        try:
+            if hooks_dir.is_dir() and any(
+                entry.is_file() and not entry.name.endswith(".sample") for entry in hooks_dir.iterdir()
+            ):
+                return False
+        except OSError:
+            return False
+    try:
+        p = subprocess.run(
+            ["git", *config.GIT_SAFE, "-C", root, "config", "--local", "core.hooksPath", ".githooks"],
+            capture_output=True, text=True, timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return p.returncode == 0
+
+
 def repos(t: dict[str, Any]) -> list[str]:
     """Every repository the thread's cloud session gets: its folder's own first, then the user's extra ones."""
     own = github_url(_git(str(t.get("cwd") or ""), "remote", "get-url", "origin")) if t.get("cwd") else ""
@@ -66,6 +107,8 @@ def repos(t: dict[str, Any]) -> list[str]:
 def handover(tid: str, t: dict[str, Any]) -> str:
     """The first cloud run's start: what the thread is and where it stands (the PC's files are out of its reach)."""
     cwd = str(t.get("cwd") or "")
+    if cwd:
+        ensure_hooks(cwd)
     # the folder's checked-out branch only when the thread made it: a thread working in a worktree of that folder
     # leaves the folder on some other branch, which must never be named as its own (11 Dec: T118 was told one)
     current = _git(cwd, "branch", "--show-current") if cwd else ""
@@ -119,15 +162,13 @@ def _inside(path: str, base: pathlib.Path) -> bool:
 
 def needs_this_pc(cwd: str, engine: str) -> str:
     """Why a new thread must stay on this PC, or '' when its native subscription cloud can do it: an unsupported
-    remote interface, the board's own live folder or its data, or a folder with no GitHub remote the
+    remote interface, the board's own data, or a folder with no GitHub remote the
     cloud can clone (the cloud session gets only that repository, never the PC's files)."""
     actual = engine_of({"engine": engine})
     if actual not in (CLAUDE, CODEX, ANTIGRAVITY):
         return f"the board has no subscription cloud runner for {engine}"
     if _inside(cwd, config.DATA):
         return "its folder is the board's data on this PC"
-    if _inside(cwd, config.HERE):
-        return "its folder is the board's live folder on this PC"
     if not github_url(_git(cwd, "remote", "get-url", "origin")):
         return (f"its folder {pathlib.Path(cwd).name or cwd} is no git repository with a GitHub remote the cloud can "
                 "clone")
@@ -206,6 +247,9 @@ def set_cloud(tid: str, on: bool, extra: list[str] | None = None, pick: str | No
     if t.get("kind") == "probe":
         return "a probe cannot run in the cloud"
     running = tid in store.procs or t.get("run") == "running"
+    if any(m["thread"] == tid and m.get("remoteWait") and not m.get("dropped") and not store.message_finished(m)
+           for m in store.state["messages"]):
+        return "waiting for remote turn"
     already = on and bool(t.get("cloud"))          # in the cloud already: a new model or repository counts from its next run
     if running and not already and not (while_running and on):
         return "it's working; change where it runs when this run has finished"
@@ -354,23 +398,38 @@ def session(t: dict[str, Any]) -> str:
     return str(t.get("cloudSid") or "") if same else ""
 
 
+def plugin_env(name: str = "core") -> str:
+    """Environment variable that pins the local copy of skill plugin `name`."""
+    return (SKILL_PLUGINS.get(name) or SKILL_PLUGINS["core"])["env"]
+
+
 def plugin_dirs(name: str = "core") -> list[pathlib.Path]:
-    """Local copies of the skill plugin a cloud environment has preinstalled, the one to trust first: BOARD_CORE_PLUGIN
-    alone when set (the plugin's own folder, holding skills/: pin it to the environment's version), else every version
-    Claude Code installed on this PC from the core-skillplane marketplace, newest first. The environment may hold an
-    older or newer version than this PC's newest, so the check accepts the sentence of any of them."""
-    own = os.environ.get("BOARD_CORE_PLUGIN", "").strip()
+    """Local copies of the skill plugin a cloud environment has preinstalled, the one to trust first: its env override
+    (BOARD_CORE_PLUGIN / BOARD_BOARD_PLUGIN) alone when set, else every version Claude Code installed on this PC from
+    the plugin's marketplace (core-skillplane / board-skills), newest first (plus the bundled repo plugin for board).
+    The environment may hold an older or newer version than this PC's newest, so the check accepts the sentence of any."""
+    meta = SKILL_PLUGINS.get(name)
+    if not meta:
+        return []
+    own = os.environ.get(meta["env"], "").strip()
     if own:
         return [pathlib.Path(own).expanduser()]
-    base = pathlib.Path(os.getenv("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude") / "plugins" / "cache" / "core-skillplane" / name
+    base = (pathlib.Path(os.getenv("CLAUDE_CONFIG_DIR") or pathlib.Path.home() / ".claude")
+            / "plugins" / "cache" / meta["marketplace"] / name)
     try:
         versions = [p for p in base.iterdir() if (p / "skills").is_dir()]
     except OSError:
-        return []
+        versions = []
 
     def order(p: pathlib.Path) -> tuple[int, ...]:
         return tuple(int(x) if x.isdigit() else -1 for x in re.split(r"[.-]", p.name))
-    return sorted(versions, key=order, reverse=True)
+
+    out = sorted(versions, key=order, reverse=True)
+    if name == "board":
+        bundled = config.HERE / "board-skills" / "plugins" / "board"
+        if (bundled / "skills").is_dir() and bundled not in out:
+            out.append(bundled)
+    return out
 
 
 def first_sentence(skill_md: str) -> str:
@@ -387,17 +446,21 @@ def skill_check(t: dict[str, Any]) -> dict[str, Any] | None:
     must hold ("expect", from the copy trusted first; "also": the other sentences the local versions have, any of which
     passes). None for a thread that asks for no skills; an empty "expect" when the plugin isn't found here (the runner
     then fails at once: an unchecked session would only follow the SKILL.md files by hand)."""
-    if not t.get("cloudSkills"):
+    requested = [s for s in (t.get("cloudSkills") or []) if s in SKILL_PLUGINS]
+    if not requested:
         return None
+    plugin = requested[0]
+    check_skill = SKILL_PLUGINS[plugin]["check"]
+    skill_dir = check_skill.split(":", 1)[1]
     sentences: list[str] = []
-    for folder in plugin_dirs():
+    for folder in plugin_dirs(plugin):
         try:
-            s = first_sentence((folder / "skills" / SKILL_CHECK.split(":", 1)[1] / "SKILL.md").read_text(encoding="utf-8"))
+            s = first_sentence((folder / "skills" / skill_dir / "SKILL.md").read_text(encoding="utf-8"))
         except (OSError, UnicodeError):
             continue
         if s and s not in sentences:
             sentences.append(s)
-    return {"skill": SKILL_CHECK, "expect": sentences[0] if sentences else "", "also": sentences[1:]}
+    return {"skill": check_skill, "expect": sentences[0] if sentences else "", "also": sentences[1:]}
 
 
 # A cloud turn that ends on a background wait (Monitor, a background command) reads to the board as a finished
@@ -416,6 +479,15 @@ PUSH_RULE = ("(board: at every report, and before any long wait, commit your wor
              "branch. Never push to main.)")
 
 
+def _target_branch_note(thread: dict[str, Any]) -> str:
+    from . import prompts
+    cwd = str(thread.get("cwd") or "")
+    rule = prompts.pr_target_rule(cwd)
+    if rule:
+        return f"(board: {rule})"
+    return ""
+
+
 def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, read_only: bool) -> str:
     """The shared native-provider payload: handover, repository access and all cloud turn and commit rules."""
     if not session_id:
@@ -426,30 +498,116 @@ def native_text(tid: str, thread: dict[str, Any], text: str, session_id: str, re
     if read_only:
         text += "\n\nThis request is read-only: inspect and report only. Do not edit files, commit, push or publish."
     else:
-        text += "\n\n" + PUSH_RULE + "\n\n" + MERGE_RULE
+        target_note = _target_branch_note(thread)
+        text += "\n\n" + PUSH_RULE + "\n\n" + WIN_VERIFY_RULE + "\n\n" + MERGE_RULE + (f"\n\n{target_note}" if target_note else "")
     return text
 
 # A cloud session can't merge (13 Dec: nine pull requests of eight threads were merged by hand from the PC):
 # `gh pr merge --admin` needs GraphQL, which the cloud blocks (403), and the REST merge is refused with 405 because the
 # ruleset requires an approving review. The board merges from the PC when asked (board/cloudmerge.py).
 MERGE_RULE = ("(board: merging. Never merge with `gh pr merge`, the GraphQL API or `PUT /pulls/<n>/merge`: from the cloud "
-              "they fail (403, 405). When your pull request is green and a merge is yours to do (the repository's "
-              "unprotected default branch, admin-merge rule or a go-ahead), write the one line `MERGE REQUEST: <owner/repo>#<n> "
-              "<full head sha>` in your reply, on a line of its own above your closing lines, which stay last "
-              "(the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
-              "The board merges it from the PC when the pull request is your own and goes into the default branch, every check of that head is green and "
-              "the head contains main or touches no file main changed since, and tells you the merge commit in its next "
-              "message, or why it refused. Then watch main's run for that commit through REST, as that message says, and "
-              "report its result.)")
+              "they fail (403, 405). Open feature and fix pull requests against the repository's configured target branch "
+              "(`staging` when configured, otherwise the default branch). When your pull request is green and a merge is "
+              "yours to do (the repository's unprotected target branch, admin-merge rule or a go-ahead), write the one line "
+              "`MERGE REQUEST: <owner/repo>#<n> <full head sha>` in your reply, on a line of its own above your closing "
+              "lines, which stay last (the sha from `gh pr view <n> --json headRefOid`, the head the checks went green on). "
+              "The board merges it from the PC when the pull request is your own and goes into the repository's target branch, "
+              "every check of that head is green and the head contains the current target branch or touches no file it changed "
+              "since, and tells you the merge commit in its next message, or why it refused. Then watch that target branch's "
+              "run for the merge commit through REST, as that message says, and report its result.)")
+
+# A Linux cloud session cannot run Windows-only checks (win32/nt, ACLs, restart scripts, board_env, cmd/ps1).
+# The board runs a bounded verification helper in a clean detached staging worktree when requested (board/winverify.py).
+WIN_VERIFY_RULE = (
+    "(board: Windows staging verification. When your branch touches Windows-specific paths or code "
+    "(win32/nt, Windows ACLs, restart scripts, scripts/board_env.py, *.cmd/*.ps1, board/local_worktree.py, "
+    "board/engines/, *_runner.py) or needs Windows verification before opening/merging a PR, commit and push "
+    "your feature branch and write the one line `WINDOWS VERIFY REQUEST: <owner/repo>@<branch> <full head sha>` "
+    "(optionally adding `tests=<path1>,<path2>` or `mode=smoke`) above your closing lines. The board runs "
+    "targeted Windows tests in a clean detached staging worktree without mutating Main, cleans up the worktree, "
+    "and sends back a structured WINDOWS VERIFY RECEIPT (PASS/FAIL).)"
+)
 
 
 def run_config(tid: str, t: dict[str, Any], text: str) -> dict[str, Any]:
     """What cloud_runner.py gets for one run."""
     from . import agents, continuity            # (continuity imports this module)
+    target_note = _target_branch_note(t)
     rules = ("This request is read-only: inspect and report only. Do not edit files, commit, push or publish."
-             if agents.read_only(t) else f"{PUSH_RULE}\n\n{MERGE_RULE}")
+             if agents.read_only(t) else f"{PUSH_RULE}\n\n{WIN_VERIFY_RULE}\n\n{MERGE_RULE}" + (f"\n\n{target_note}" if target_note else ""))
     return {"claude": config.CLAUDE, "name": f"board {tid}: {t.get('title', '')}", "repos": repos(t),
             "model": model(t), "effort": agents.claude_effort(t.get("effort")), "env_id": env_id(t), "text": f"{text}\n\n{WAIT_RULE}\n\n{rules}", "session": session(t),
             "poll": 45, "skills_check": skill_check(t), "launch_file": str(config.DATA / "cloud-launches.json"),
             # a session the account's limit makes unreadable ends the run, so continuity can move the thread on
             "end_on_limit": continuity.enabled()}
+
+
+# The launch file cloud_runner.py spaces session creations with (run_config's launch_file): {"slots": {token: epoch},
+# "limited": epoch, "next": epoch}. A run waiting for its slot says so ("board.waiting"); when the board closes such a
+# run before its slot came, its slot is freed here, so a retry never queues behind its own dead claim (19 Dec: runs
+# closed while waiting for a slot left their slots taken and every retry claimed one more, ~53 min of queue). The same
+# lock as the runner's: <file>.lock made exclusively, taken over when older than LAUNCH_STALE_LOCK.
+LAUNCH_GAP = 30                  # cloud_runner.LAUNCH_GAP
+LAUNCH_STALE_LOCK = 180          # cloud_runner.STALE_LOCK
+
+
+def launch_file() -> pathlib.Path:
+    return config.DATA / "cloud-launches.json"
+
+
+def launch_queue_until(path: str | os.PathLike[str] | None = None) -> float:
+    """When the next cloud session may be created (epoch seconds; 0 when nothing is queued or the file is unreadable).
+    Read without the lock: a glance, never a claim."""
+    try:
+        state = json.loads(pathlib.Path(path or launch_file()).read_text(encoding="utf-8"))
+        return float(state.get("next") or 0) if isinstance(state, dict) else 0.0
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def release_launch(path: str | os.PathLike[str] | None, token: str) -> bool:
+    """Free a closed run's claimed launch slot (call without store.lock: it may wait for the file's lock). True when
+    the slot was there."""
+    if not path or not token:
+        return False
+    target = pathlib.Path(path)
+    if target.resolve().parent != launch_file().resolve().parent:
+        return False                                   # only the board's own launch file, whatever a log says
+    lock = str(target) + ".lock"
+    waited, held = 0.0, False
+    while waited <= LAUNCH_STALE_LOCK:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            held = True
+            break
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(lock) > LAUNCH_STALE_LOCK:
+                    os.remove(lock)
+                    continue
+            except OSError:
+                pass
+            time.sleep(0.2)
+            waited += 0.2
+        except OSError:
+            break
+    if not held:
+        return False
+    try:
+        try:
+            state = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        slots = state.get("slots") if isinstance(state, dict) else None
+        if not isinstance(slots, dict) or token not in slots:
+            return False
+        slots.pop(token)
+        limited = float(state.get("limited") or 0)
+        state["next"] = max([limited] + [float(at) + LAUNCH_GAP for at in slots.values() if isinstance(at, (int, float))])
+        target.write_text(json.dumps(state), encoding="utf-8")
+        return True
+    finally:
+        try:
+            os.remove(lock)
+        except OSError:
+            pass

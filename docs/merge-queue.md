@@ -8,21 +8,24 @@ authorization. Queue failures never trigger a bypass.
 ## Connect Trunk
 
 1. Sign in at [Trunk](https://app.trunk.io/) with GitHub, select **osnova-gmbh**, and authorize the GitHub App for the repositories you want to queue. Public and private repositories use the same setup. The free tier covers up to five active human committers, excluding bots.
-2. Trunk's default draft-PR mode tests queued commits by opening temporary `trunk-merge/pr-*` draft pull requests, which trigger `on.pull_request`. Keep `on.push.branches` limited to `[main]` so queued commits run CI once instead of triggering both `push` and `pull_request` runs simultaneously. In workflows that filter PR jobs by changed paths, treat `startsWith(github.head_ref, 'trunk-merge/')` as a full queue run so every required status in `.trunk/trunk.yaml` (`lint`, `ui-gate`, `tests (ubuntu-latest)`, `tests (windows-latest)`) reports cleanly on every queue commit. (Only branch-only Trunk configurations that disable draft PRs need `'trunk-merge/**'` under `on.push.branches`.)
+2. Trunk's default draft-PR mode tests queued commits by opening temporary `trunk-merge/pr-*` draft pull requests, which trigger `on.pull_request`. `checks.yml` runs required CI checks on `pull_request` and `push` for both `staging` and `main` (never `on.push` for `trunk-merge/**`) so feature/fix PRs into `staging` get post-merge push verification for `board-staging` auto-updates, while `main` stays gated for explicit `staging -> main` promotion PRs through Trunk. Path filters in `lint` run on all `pull_request` events (including `trunk-merge/*`) so `ui-gate` runs only when UI paths change and `tests (windows-latest)` smoke runs only when Windows-critical files change (or on `push`, `merge_group`, or `workflow_dispatch`), while `.trunk/trunk.yaml` keeps `lint`, `ui-gate`, `tests (ubuntu-latest)`, and `tests (windows-latest)` as required statuses.
 3. Enable Merge Queue for the repository's default branch in Trunk. Select its required checks and verify they run once on a queue branch. Board also runs CI on GitHub's `merge_group` event. Only non-Trunk PR runs cancel earlier runs in progress.
 
 ## Select how Board lands cloud requests
 
-Add this setting to `board-settings.json` to opt in one repository.
+Add this setting to `board-settings.json` to opt in one repository (and optionally configure its integration/target branch):
 
 ```json
 {
   "merge_queue": {
     "default": "direct",
-    "repos": {"osnova-gmbh/board": "trunk-direct"}
+    "repos": {"osnova-gmbh/board": "trunk-direct"},
+    "target_branches": {"osnova-gmbh/board": "staging"}
   }
 }
 ```
+
+For `osnova-gmbh/board`, when `origin/staging` exists (or when `target_branches` / `target_branch` is configured in `board-settings.json`, or `BOARD_TARGET_BRANCH` is set), feature and fix PRs default to targeting `staging` and land directly into unprotected `staging` without hitting `main`'s Trunk/admin bottlenecks. Explicit `staging -> main` promotion PRs stay gated through Trunk on `main`.
 
 When a repository keeps strict branch protection (`required_approving_review_count: 1`) with Trunk Sudo installed as an `exempt` bypass actor, use `trunk-direct` (or `trunk_direct`) so admin-authorized Board merges post `/trunk merge --direct` instead of `/trunk merge`. Trunk enqueues the verified green PR straight into its speculative CI queue without weakening branch protection.
 
@@ -87,6 +90,11 @@ Board supports a hybrid event-driven + reconciler loop (`board/trunk_webhooks.py
   - `pull_request.removed` / `pull_request.failed`: Extracts failure details and any temporary testing PR link/number, fences untrusted text with `board/fence.py`, and wakes the owning thread automatically (or escalates to `ORCH` if the thread is already done or over `trunk_max_thread_turns`).
   - `pull_request.merged`: Marks the PR merged on the owning thread and immediately triggers `startwhen` / `waits` checks so dependent deferred threads unlock without waiting for a poll cycle.
 - **Offline safety net**: On Board startup and every `trunk_reconcile_minutes` (default `15`, configurable via `board-settings.json` or `BOARD_TRUNK_RECONCILE_MINUTES`, `0` to disable), Board queries canonical PR/check/comment status via `gh pr view` ONLY when tracked open queued PRs exist, self-healing any webhooks missed while offline.
+- **An unticked box is not a queue**: Trunk's first comment on every pull request reads "After your PR is submitted
+  to the merge queue, this comment will be automatically updated". While its submit box is unticked the pull request
+  is not queued, whatever the text says. The sweep then submits it (`/trunk merge`) like any green, unqueued pull
+  request. A pull request already recorded as queued leaves the tracked list: a cloud thread's goes through the
+  board's own landing gate, and otherwise, or when the gate refuses, the thread asks the user once, with the reason.
 
 
 
@@ -113,3 +121,11 @@ Set `cloud_runs_max` in board-settings.json to a map such as
 `{"codex": 4, "antigravity": 2, "claude": 4}`. Positive integers cap simultaneous Board launches for each
 subscription provider, including reservations in progress. Omitted providers have no cap. Account cooldowns
 and subscription failover continue to use Board's continuity settings.
+
+## Standing PR recovery
+
+With `ci_watch` enabled, Board checks osnova-gmbh/board and the folder and cloud repositories of open or recently finished work threads, subject to policy `own_orgs` and client exclusions. A finished thread counts for seven days after its last update (configure `pr_recent_days`). A default folder alone does not select a repository. For a cloud-only repository, Board creates an empty Git repository under `BOARD_DATA/pr-remotes` with that origin so review and landing checks use the right repository. No code is fetched there. An ORCH hold pauses the sweep. Individual holds keep the PR visible without starting work. The watch rotates repositories and processes up to 16 actionable PRs per repository per turn.
+
+Set `pr_unqueued_minutes` (default 10) and `pr_stale_hours` (default 24) in board-settings.json. Configure client exclusions with `excluded_client_repos` (a list of names or owner/name values) or the comma-separated environment variable `EXCLUDED_CLIENT_REPOS`. Opera is always excluded.
+
+The sweep skips drafts, exp/ and Trunk test branches, forks, protected source names and non-default targets. It reuses one Codex Cloud thread for an unowned repair. Conflict reports list exact paths when both commits are available locally and GitHub's changed paths as candidates otherwise. Green PRs pass through review and base checks. The sweep uses Trunk direct for osnova-gmbh/board with its admin-merge rule, and head-pinned direct landing elsewhere. A rejected queue operation stays visible in the review round.

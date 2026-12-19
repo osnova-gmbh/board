@@ -33,6 +33,8 @@ class LiveText(unittest.TestCase):
             {"id": "b", "thread": "T1", "state": "answered", "answeredAt": stamp(60), "live": "x"},
             {"id": "c", "thread": "T1", "state": "answered", "answeredAt": stamp(3600), "live": "x"},
             {"id": "d", "thread": "T1", "state": "failed", "at": stamp(3600), "live": "x"}]
+        for message in store.state["messages"]:
+            message["principal"] = "unknown"
         q = mock.Mock()
         store.listeners.append(q)
         try:
@@ -47,7 +49,7 @@ class LiveText(unittest.TestCase):
         from board import payload
         self.assertEqual(payload._msg(store.state["messages"][1]).get("live"), "x")   # b, should the page get it
         self.assertEqual(store.load(), store.state)
-        self.assertNotIn("messages", json.loads(config.STATE_FILE.read_text(encoding="utf-8")))
+        self.assertFalse(config.STATE_FILE.exists())
 
 
 if __name__ == "__main__":

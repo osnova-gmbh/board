@@ -1,10 +1,11 @@
-"""The shared state: state.json loaded once at import (with its start-up clean-ups), the lock around it, saving it
+"""The shared state: SQLite loaded once at import (with its start-up clean-ups), the lock around it, saving it
 and pushing it to the page (server-sent events), and the decisions log. Every module changes store.state in place."""
 import atexit
 import copy
 import calendar
 import collections
 from contextvars import ContextVar
+import datetime
 import json
 import os
 import pathlib
@@ -15,8 +16,9 @@ import threading
 import time
 import uuid
 from typing import Any
-from . import config, orders, payload as page_payload, peers, quiet
-from .db import BoardStore, SqliteBoardStore, message_finished, verify_parity
+from . import config, orders, payload as page_payload, peers, quiet, senders
+from .db import (BoardStore, FinishedMessageConflict, MESSAGE_VIEW_FIELDS, SnapshotRows, SqliteBoardStore,
+                 canonical, message_content, message_finished, verify_parity)
 
 lock = threading.RLock()
 listeners: list[queue.Queue[str]] = page_payload.feed.listeners   # the open pages' queues (board/payload.py)
@@ -37,33 +39,28 @@ def _journal():
 
 
 _checkpoint_threads: set[str] = set()
-_last_entry = 0
 
 
-def record_send(msg, before, thread):
-    """One durable file per admission. Keep just the thread changes needed to replay it."""
-    global _last_entry
-    folder = _journal()
-    folder.mkdir(exist_ok=True)
-    _last_entry = max(time.time_ns(), _last_entry + 1)
-    path = folder / f"{_last_entry:020}-{msg['id']}.json"
-    tmp = path.with_suffix(".tmp")
+def allocated_codes() -> set[str]:
+    """Avoid reusing codes still present in the last durable snapshot."""
+    return state["threads"].keys() | _checkpoint_threads
+
+
+def record_send(repository: BoardStore, seq: int, msg, before, thread, receipt):
+    """Commit the admission receipt and restart patch in one transaction."""
     data = {"message": msg, "set": {k: v for k, v in thread.items() if k not in before or v != before[k]},
             "remove": list(before.keys() - thread.keys())}
     if msg["thread"] not in _checkpoint_threads:
         # A newly created thread may itself still be waiting for its first snapshot.
         data["newThread"] = thread
-    with tmp.open("w", encoding="utf-8") as f:
-        json.dump(data, f)
-        f.flush()
-        os.fsync(f.fileno())
-    tmp.replace(path)
+    repository.enqueue(seq, data, receipt)
 
 
 def _recover(got):
     seen = {m.get("id") for m in got["messages"] if isinstance(m, dict)}
-    for path in sorted(_journal().glob("*.json")):
-        entry = json.loads(path.read_text(encoding="utf-8"))
+    # Phase 1 journals precede every inbox admission.
+    entries = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(_journal().glob("*.json"))]
+    for entry in entries + board_store().recover_queue():
         msg = entry["message"]
         if msg["id"] in seen:
             continue
@@ -77,12 +74,102 @@ def _recover(got):
             thread.pop(key, None)
         got["messages"].append(msg)
         seen.add(msg["id"])
+    for message in got["messages"]:
+        if not message.get("principal"):
+            message["principal"] = senders.legacy(message)
     return got
+
+
+_board_store_lock = threading.Lock()
+# database path -> (signature, store or None, pin). On POSIX the pin is a read-only descriptor held open on
+# that file: while it is open the kernel keeps the inode allocated (even after the file is deleted), so a
+# new file at the same path never gets the same (dev, ino) and can't be mistaken for the cached one.
+_board_stores: dict[str, tuple[tuple[str, int, int, int], SqliteBoardStore | None, int | None]] = {}
+_stray_pins: list[int] = []
+
+
+def _db_file_sig(path: pathlib.Path) -> tuple[str, int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if st.st_size <= 0:
+        return None
+    # Windows: st_ctime_ns is the creation time, so a replaced file differs even at a reused file id.
+    # POSIX: st_ctime_ns changes on every write, so it can't be part of the key; the pin above rules out
+    # a reused inode number instead.
+    created_ns = int(st.st_ctime_ns) if os.name == "nt" else 0
+    return (str(path.resolve()), int(st.st_dev), int(st.st_ino), created_ns)
+
+
+def _same_file(a: tuple[str, int, int, int], b: tuple[str, int, int, int]) -> bool:
+    return a == b if os.name == "nt" else a[:3] == b[:3]
+
+
+def _still_there(sig: tuple[str, int, int, int]) -> bool:
+    try:
+        st = os.stat(sig[0])
+    except OSError:
+        return False
+    return (int(st.st_dev), int(st.st_ino)) == sig[1:3]
+
+
+def _unpin(fd: int | None) -> None:
+    # Only ever called for an inode that is no longer at its path: closing a descriptor drops this
+    # process's POSIX (SQLite) locks on that inode, which must never happen to the live board.db.
+    if fd is not None:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _remember_store(path: pathlib.Path, sig: tuple[str, int, int, int], repo: SqliteBoardStore) -> None:
+    """Cache `repo` for the file `sig` describes (caller holds _board_store_lock)."""
+    key = sig[0]
+    entry = _board_stores.get(key)
+    if entry is not None and _same_file(entry[0], sig):
+        if entry[1] is None or entry[0] != sig:
+            _board_stores[key] = (sig, repo, entry[2])  # same file, already pinned
+        return
+    pin: int | None = None
+    if os.name != "nt":  # an open handle on Windows would block replacing or deleting board.db
+        try:
+            pin = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+            st = os.fstat(pin)
+        except OSError:
+            if pin is not None:
+                _stray_pins.append(pin)  # can't tell which file it is, so it is never closed
+            return
+        pinned = (key, int(st.st_dev), int(st.st_ino), 0)
+        if not _same_file(pinned, sig):
+            # The file changed again since `repo` was opened: pin the newer one without a store (the next
+            # call opens one for it). Closing this descriptor could drop locks on the live file.
+            sig, repo = pinned, None  # type: ignore[assignment]
+    if entry is not None and not (pin is not None and entry[0][1:3] == sig[1:3]):
+        _unpin(entry[2])  # its inode is gone from this path
+    _board_stores[key] = (sig, repo, pin)
+    for other, (osig, _, ofd) in list(_board_stores.items()):
+        if other != key and not _still_there(osig):
+            _unpin(ofd)  # a deleted or replaced database elsewhere (e.g. a finished test's folder)
+            del _board_stores[other]
 
 
 def board_store() -> BoardStore:
     """Select the persistence backend once; callers depend only on BoardStore."""
-    return SqliteBoardStore(config.STATE_FILE.with_name("board.db"))
+    db_path = config.STATE_FILE.with_name("board.db")
+    sig = _db_file_sig(db_path)
+    if sig is not None:
+        with _board_store_lock:
+            cached = _board_stores.get(sig[0])
+            if cached is not None and cached[0] == sig and cached[1] is not None:
+                return cached[1]
+    repo = SqliteBoardStore(db_path)
+    new_sig = _db_file_sig(db_path)
+    if new_sig is not None:
+        with _board_store_lock:
+            _remember_store(db_path, new_sig, repo)
+    return repo
 
 
 def preserve_finished(msg, *, carry_authority=False):
@@ -100,6 +187,7 @@ def preserve_finished(msg, *, carry_authority=False):
         previous = copy.deepcopy(msg)
         msg["id"] = uuid.uuid4().hex
         msg["supersedes"] = previous["id"]
+        msg["principal"] = "board"
         msg["auto"] = True  # a continuation is not another message or approval from the user
         if carry_authority:
             previous["retried"] = msg["id"]  # old failures must not offer a second automatic retry
@@ -109,12 +197,55 @@ def preserve_finished(msg, *, carry_authority=False):
             grants.continue_message(state["threads"][msg["thread"]], previous["id"], msg["id"])
 
 
+_committed_finished_ids: set[str] = set()
+
+
+def _record_committed_finished(data: dict[str, Any], prior_messages: Any = None) -> None:
+    msgs = data.get("messages") or ()
+    if prior_messages is not None and msgs is prior_messages:
+        return
+    if (isinstance(msgs, SnapshotRows) and prior_messages is not None
+            and msgs.base is not None and msgs.base is getattr(prior_messages, "token", None)
+            and msgs.dirty is not None and len(msgs) >= len(prior_messages)):
+        can_update = True
+        for i in msgs.dirty:
+            if i < len(prior_messages):
+                old_m = prior_messages[i]
+                new_m = msgs[i]
+                if isinstance(old_m, dict) and message_finished(old_m):
+                    if not (isinstance(new_m, dict) and message_finished(new_m) and new_m.get("id") == old_m.get("id")):
+                        can_update = False
+                        break
+        if can_update:
+            for i in msgs.dirty:
+                m = msgs[i]
+                if isinstance(m, dict) and m.get("id") is not None and message_finished(m):
+                    _committed_finished_ids.add(str(m["id"]))
+            return
+    _committed_finished_ids.clear()
+    for m in msgs:
+        if isinstance(m, dict) and m.get("id") is not None and message_finished(m):
+            _committed_finished_ids.add(str(m["id"]))
+
+
+def is_committed_finished(msg: dict[str, Any]) -> bool:
+    """True when msg's current identity is already committed as a finished row in board.db."""
+    if not message_finished(msg):
+        return False
+    mid = msg.get("id")
+    return mid is not None and str(mid) in _committed_finished_ids
+
+
 def load() -> dict[str, Any]:
-    """The newest complete copy of the state: state.json, or the copy a save left beside it while state.json was held
-    open by another program (13 Dec: a grep held state.json for 50 minutes, every save since lived only in memory).
-    A copy that doesn't parse (cut off mid-write) is passed over."""
-    saved = board_store().read_state()
+    """Load persisted state from board.db, falling back to legacy state.json/state.pending.json only before migration."""
+    repository = board_store()
+    if isinstance(repository, SqliteBoardStore):
+        from . import cloudturns
+        cloudturns.migrate_legacy(repository.path.parent)
+        repository.backfill_principals()
+    saved = repository.read_state()
     if saved is not None:
+        _record_committed_finished(saved)
         return _recover(saved)
     found = []
     for f in (config.STATE_FILE, pending_file(), config.STATE_FILE.with_suffix(".tmp")):
@@ -140,6 +271,21 @@ def load() -> dict[str, Any]:
 
 CANARY = os.environ.get("BOARD_CANARY") == "1"
 state = {"threads": {}, "messages": [], "permissions": []} if CANARY else load()
+
+
+def _attach_identities() -> None:
+    """Enrich the running Board once. Keep load() lossless for raw snapshots and exports."""
+    from . import thread_ids
+    repo = board_store()
+    ids = repo.thread_ids() if isinstance(repo, SqliteBoardStore) else {}
+    for code, t in state["threads"].items():
+        t["displayId"] = code
+        t["uuid"] = ids.get(code) or thread_ids.identity(t.get("uuid"))
+
+
+if not CANARY:
+    _attach_identities()
+
 
 
 def check_settings(t: dict) -> None:
@@ -243,7 +389,7 @@ REATTACH = []
 _known = {t["pid"] for t in state["threads"].values() if isinstance(t.get("pid"), int) and t.get("run") == "running"}
 for tid, t in state["threads"].items():   # re-attach to agents still running from before a restart
     if t.get("run") == "running":
-        m = next((m for m in state["messages"] if m["thread"] == tid and m["state"] == "running"), None)
+        m = next((m for m in reversed(state["messages"]) if m["thread"] == tid and m["state"] == "running"), None)
         if m and not t.get("pid"):
             # its start was under way when the board stopped: its process id was never saved. A process of it that
             # runs is found by its mark (board/adopt.py) and re-attached; never continued beside it as cut off
@@ -252,8 +398,11 @@ for tid, t in state["threads"].items():   # re-attach to agents still running fr
                 t["pid"], t["log"], t["runId"] = got
                 t["pidStarted"] = peers.started(got[0])
                 _known.add(got[0])
-        if m and t.get("pid") and t.get("log") and not gone(t):
-            REATTACH.append((tid, m, t["pid"], t["log"]))
+        _pid = t.get("pid")
+        _log_dead = (isinstance(_pid, int) and bool(t.get("log"))
+                     and not pathlib.Path(str(t["log"])).is_file() and _alive(_pid) is False)
+        if m and _pid and t.get("log") and not gone(t) and not _log_dead:
+            REATTACH.append((tid, m, _pid, t["log"]))
         else:
             t["run"] = "idle"
             if m:                                # its process ended while no board was there to read it: the board
@@ -336,12 +485,17 @@ def keep_orch_buttons():
 
 
 LIVE_KEEP_S = 300      # a finished run's live text is shown only while its summary is written (the page: 4 min)
+_last_drop_live_s = 0.0
 
 
-def drop_old_live() -> None:
+def drop_old_live(*, min_interval_s: float = 0.0) -> None:
     """A run's live text (up to 4000 characters) only matters while it runs and while its summary is written; kept on
     every message it made up 4 MB of the state the page receives on every change (11 Dec). Called under the lock."""
+    global _last_drop_live_s
     now = time.time()
+    if min_interval_s > 0.0 and now - _last_drop_live_s < min_interval_s:
+        return
+    _last_drop_live_s = now
     for m in state["messages"]:
         if m.get("live") and m.get("state") not in ("running", "steering", "queued", "intake") \
                 and now - ts(m.get("answeredAt") or m.get("at")) > LIVE_KEEP_S:
@@ -350,26 +504,33 @@ def drop_old_live() -> None:
 
 _save_generation = 0
 _live_only = ContextVar("live_only", default=False)
+_live_tids: ContextVar[frozenset[str] | None] = ContextVar("live_tids", default=None)
 
 
-@quiet.doing("save", "state.json")
+@quiet.doing("save", "board.db")
 def save_and_push():
     if CANARY:
         return
     with lock:
         expired = clear_expired_snoozes()
-        if not _live_only.get() or expired:
+        live_only = _live_only.get() and not expired
+        live_tids = _live_tids.get() if live_only else None
+        if not live_only:
             from . import cycle
             cycle.transition(state)
-        keep_orch_buttons()
-        drop_old_live()
+        if not live_only or live_tids is None or "ORCH" in live_tids:
+            keep_orch_buttons()
+        drop_old_live(min_interval_s=30.0 if live_only else 0.0)
         # Retire unsafe global grants inherited from an older board on the next save.
         allowed = state.get("alwaysAllowed")
         if isinstance(allowed, dict) and isinstance(allowed.get("classes"), dict):
             from . import grants
             for name in grants.NO_ALWAYS:
                 allowed["classes"].pop(name, None)
-        page_payload.feed.publish(state, live_only=_live_only.get() and not expired)
+        if live_only and live_tids is not None and page_payload.feed.ready:
+            page_payload.feed.publish_threads(state, live_tids, live_only=True)
+        else:
+            page_payload.feed.publish(state, live_only=live_only)
     persist()
 
 
@@ -383,69 +544,543 @@ def persist():
     if background:
         _dirty.set()
     else:
-        flush()
+        flush(cache=False)
 
 
-def flush():
+def dirty_pending() -> bool:
+    return bool(background and _dirty.is_set())
+
+
+def db_synced(repository: Any) -> bool:
+    return bool(isinstance(repository, SqliteBoardStore) and _database == repository.path and not dirty_pending())
+
+
+CACHE_INTERVAL = 60.0
+_cache_at = 0.0
+_writer_id = uuid.uuid4().hex
+_committed: dict[str, Any] = {}
+_database: pathlib.Path | None = None
+
+
+_MISSING = object()
+
+
+def _same(value, old):
+    # JSON distinguishes true, 1 and 1.0, unlike Python container equality.
+    if value is old:
+        return True
+    if type(value) is not type(old):
+        return False
+    if isinstance(value, dict):
+        if len(value) != len(old):
+            return False
+        for k, v in value.items():
+            ov = old.get(k, _MISSING)
+            if ov is _MISSING:
+                return False
+            if v is ov:
+                continue
+            if type(v) is not type(ov):
+                return False
+            if isinstance(v, (dict, list)):
+                if not _same(v, ov):
+                    return False
+            elif v != ov:
+                return False
+        return True
+    if isinstance(value, list):
+        if len(value) != len(old):
+            return False
+        for a, b in zip(value, old, strict=True):
+            if a is b:
+                continue
+            if type(a) is not type(b):
+                return False
+            if isinstance(a, (dict, list)):
+                if not _same(a, b):
+                    return False
+            elif a != b:
+                return False
+        return True
+    return value == old
+
+
+_snapshot_specs: dict[int, dict[str, Any]] = {}
+
+
+def _num_paths(obj: Any, prefix: tuple[Any, ...] = ()) -> list[tuple[tuple[Any, ...], type]] | None:
+    t = type(obj)
+    if t is bool or t is int or t is float:
+        return [(prefix, t)]
+    if t is dict:
+        out: list[tuple[tuple[Any, ...], type]] = []
+        for k, v in obj.items():
+            if type(k) is not str:
+                return None
+            sub = _num_paths(v, (*prefix, k))
+            if sub is None:
+                return None
+            out.extend(sub)
+        return out
+    if t is list:
+        out = []
+        for idx, x in enumerate(obj):
+            sub = _num_paths(x, (*prefix, idx))
+            if sub is None:
+                return None
+            out.extend(sub)
+        return out
+    if t is str or obj is None:
+        return []
+    return None
+
+
+def _compile_spec(obj: Any) -> Any:
+    """Precompute numeric/bool leaf type assertions for an immutable snapshot dict.
+    Returns None (no numeric/bool leaves), tuple of (path, type), or False (fallback to _same)."""
+    if type(obj) is not dict:
+        return False
+    paths = _num_paths(obj)
+    if paths is None:
+        return False
+    return tuple(paths) if paths else None
+
+
+def _same_with_spec(value: Any, old: Any, spec: Any) -> bool:
+    if value is old:
+        return True
+    if spec is False:
+        return _same(value, old)
+    if type(value) is not dict or value != old:
+        return False
+    if spec is None:
+        return True
+    for path, kt in spec:
+        cur = value
+        for step in path:
+            cur = cur[step]
+        if type(cur) is not kt:
+            return False
+    return True
+
+
+def _snapshot(current, previous):
+    """Callers mutate plain nested dicts through retained aliases. Compare in
+    memory under lock, copying only dirty rows. Published snapshots are immutable."""
+    def freeze(row, old):
+        return old if _same(row, old) else copy.deepcopy(row)
+
+    prev_meta = _snapshot_specs.get(id(previous)) if previous else None
+    new_meta: dict[str, Any] = {}
+    snap: dict[str, Any] = {}
+    for key, value in current.items():
+        if key == "threads":
+            prior = previous.get(key, {})
+            prev_t_specs = prev_meta.get("threads") if prev_meta else None
+            new_t_specs: dict[str, Any] = {}
+            out_threads: dict[str, Any] = {}
+            for tid, t in value.items():
+                old_t = prior.get(tid)
+                if old_t is not None and prev_t_specs is not None and tid in prev_t_specs:
+                    spec = prev_t_specs[tid]
+                    if _same_with_spec(t, old_t, spec):
+                        out_threads[tid] = old_t
+                        new_t_specs[tid] = spec
+                        continue
+                elif old_t is not None and _same(t, old_t):
+                    out_threads[tid] = old_t
+                    new_t_specs[tid] = _compile_spec(old_t)
+                    continue
+                cloned = copy.deepcopy(t)
+                out_threads[tid] = cloned
+                new_t_specs[tid] = _compile_spec(cloned)
+            snap[key] = out_threads
+            new_meta["threads"] = new_t_specs
+        elif key in ("messages", "permissions"):
+            rows = previous.get(key, [])
+            prev_r_specs = prev_meta.get(key) if prev_meta else None
+            nrows = len(rows)
+            if prev_r_specs is not None and len(prev_r_specs) == nrows:
+                dirty = [
+                    i for i, m in enumerate(value)
+                    if i >= nrows or not _same_with_spec(m, rows[i], prev_r_specs[i])
+                ]
+            else:
+                dirty = [i for i, m in enumerate(value) if i >= nrows or not _same(m, rows[i])]
+            if not dirty and nrows == len(value) and isinstance(rows, SnapshotRows):
+                snap[key] = rows
+                new_meta[key] = prev_r_specs if (prev_r_specs is not None and len(prev_r_specs) == nrows) else [_compile_spec(r) for r in rows]
+            else:
+                updated = SnapshotRows(rows[:len(value)], rows, dirty)
+                if prev_r_specs is not None and len(prev_r_specs) == nrows:
+                    new_r_specs = list(prev_r_specs[:len(value)])
+                    if len(new_r_specs) < len(value):
+                        new_r_specs.extend([False] * (len(value) - len(new_r_specs)))
+                else:
+                    new_r_specs = [_compile_spec(r) for r in updated]
+                    if len(new_r_specs) < len(value):
+                        new_r_specs.extend([False] * (len(value) - len(new_r_specs)))
+                for i in dirty:
+                    # Only startup migration may infer authorship from historical text.
+                    if key == "messages" and not value[i].get("principal"):
+                        value[i]["principal"] = "unknown"
+                    cloned = copy.deepcopy(value[i])
+                    updated[i:i + 1] = [cloned]
+                    new_r_specs[i] = _compile_spec(cloned)
+                snap[key] = updated
+                new_meta[key] = new_r_specs
+        else:
+            snap[key] = freeze(value, previous.get(key))
+    if len(_snapshot_specs) > 2:
+        keep = _snapshot_specs.get(id(_committed))
+        _snapshot_specs.clear()
+        if keep is not None:
+            _snapshot_specs[id(_committed)] = keep
+    _snapshot_specs[id(snap)] = new_meta
+    return snap
+
+
+WRITER_BACKOFF_BASE = 1.0
+WRITER_BACKOFF_MAX = 30.0
+MAX_CONFLICT_ISOLATIONS = 64
+save_fault: dict[str, Any] = {}         # visible board.db writer/conflict fault status (under lock)
+_fault_lock = threading.Lock()          # lightweight lock for lock-free /api/health fault reads (never nests store.lock)
+_isolated_conflicts: dict[str, dict[str, Any]] = {}   # row_id -> isolated committed content & metadata (under _disk)
+_writer_stop = threading.Event()
+
+
+def _message_row_ids(rows: list[Any]) -> list[str]:
+    counts: dict[str, int] = {}
+    out: list[str] = []
+    for item in rows:
+        identity = SnapshotRows.identity(item)
+        occ = counts.get(identity, 0)
+        counts[identity] = occ + 1
+        out.append(str(uuid.uuid5(uuid.NAMESPACE_URL, canonical(["messages", identity, occ]))))
+    return out
+
+
+def _isolated_snapshot() -> list[dict[str, Any]]:
+    """Snapshot isolated conflict metadata (callers holding _disk pass this to _sync_save_fault outside _disk)."""
+    return [
+        {k: entry[k] for k in ("rowKey", "messageId", "thread", "fields", "error", "since", "at", "count")}
+        for entry in _isolated_conflicts.values()
+    ]
+
+
+def _sync_save_fault(*, transient: dict[str, Any] | None = None, clear_transient: bool = False,
+                     isolated: list[dict[str, Any]] | None = None) -> None:
+    """Mirror isolated conflict metadata and/or transient writer errors into save_fault under lock."""
+    if isolated is None:
+        isolated = _isolated_snapshot()
+    cleared_summary = ""
+    with lock:
+        with _fault_lock:
+            prev_had = bool(save_fault)
+            if transient is not None:
+                since = str(save_fault.get("since") or transient["at"])
+                count = int(save_fault.get("count") or 0) + 1
+                save_fault.clear()
+                save_fault.update(
+                    kind=transient["kind"],
+                    since=since,
+                    at=transient["at"],
+                    count=count,
+                    error=transient["error"],
+                    backoffSec=transient["backoffSec"],
+                    isolated=isolated,
+                )
+                return
+            if not clear_transient and save_fault and save_fault.get("kind") != "finished_message_conflict":
+                save_fault["isolated"] = isolated
+                return
+            if isolated:
+                latest = isolated[-1]
+                since = min(str(e["since"]) for e in isolated)
+                total = sum(int(e["count"]) for e in isolated)
+                save_fault.clear()
+                save_fault.update(
+                    kind="finished_message_conflict",
+                    since=since,
+                    at=latest["at"],
+                    count=total,
+                    error=latest["error"],
+                    messageId=latest["messageId"],
+                    thread=latest["thread"],
+                    fields=list(latest["fields"]),
+                    isolated=isolated,
+                )
+            elif prev_had:
+                cleared_summary = str(save_fault.get("error") or save_fault.get("kind") or "save fault")
+                save_fault.clear()
+    if cleared_summary:
+        print(f"board.db save fault cleared ({cleared_summary})", flush=True)
+        log_decision({"thread": "ORCH", "decision": "save-fault-cleared", "source": "rule",
+                      "reason": f"board.db save fault cleared: {cleared_summary}"})
+
+
+def _record_writer_fault(exc: Exception, backoff: float) -> None:
+    _sync_save_fault(transient={
+        "kind": type(exc).__name__,
+        "at": now(),
+        "error": str(exc)[:400],
+        "backoffSec": round(backoff, 2),
+    })
+
+
+def _apply_isolated_conflicts(snap: dict[str, Any], prior_rows: list[Any]) -> None:
+    """Substitute committed content for previously isolated finished-message conflicts so healthy writes succeed."""
+    if not _isolated_conflicts:
+        return
+    rows = snap.get("messages")
+    if not isinstance(rows, list):
+        return
+    rids = _message_row_ids(rows)
+    by_rid = {rid: idx for idx, rid in enumerate(rids)}
+    changed = False
+    healed: list[str] = []
+    updated_rows = list(rows)
+    for rid, entry in list(_isolated_conflicts.items()):
+        idx = by_rid.get(rid)
+        if idx is None:
+            healed.append(rid)
+            continue
+        item = updated_rows[idx]
+        if not isinstance(item, dict):
+            healed.append(rid)
+            continue
+        current_fp = canonical(message_content(item))
+        if current_fp == entry["committedFingerprint"]:
+            healed.append(rid)
+            continue
+        if current_fp != entry["fingerprint"]:
+            # A different mutation occurred on this row; let the DB check validate/re-isolate it cleanly.
+            healed.append(rid)
+            continue
+        sanitized = {**entry["content"], **{k: v for k, v in item.items() if k in MESSAGE_VIEW_FIELDS}}
+        if idx < len(prior_rows) and _same(sanitized, prior_rows[idx]):
+            updated_rows[idx] = prior_rows[idx]
+        else:
+            updated_rows[idx] = sanitized
+        changed = True
+    for rid in healed:
+        _isolated_conflicts.pop(rid, None)
+    if changed:
+        snap["messages"] = SnapshotRows(updated_rows)
+
+
+def _isolate_conflict(repository: SqliteBoardStore, snap: dict[str, Any], exc: FinishedMessageConflict) -> bool:
+    """Replace one illegally mutated finished message in snap with its committed DB content and record save_fault."""
+    rows = snap.get("messages")
+    if not exc.row_id or not isinstance(rows, list):
+        return False
+    rids = _message_row_ids(rows)
+    idx = next((i for i, rid in enumerate(rids) if rid == exc.row_id), None)
+    if idx is None:
+        return False
+    prior_item = repository.read_message_row(exc.row_id)
+    if not isinstance(prior_item, dict):
+        return False
+    dirty_item = rows[idx]
+    if not isinstance(dirty_item, dict):
+        return False
+    prior_content = message_content(prior_item)
+    fingerprint = canonical(message_content(dirty_item))
+    committed_fp = canonical(prior_content)
+    stamp = now()
+    existing = _isolated_conflicts.get(exc.row_id)
+    is_new = existing is None or existing.get("fingerprint") != fingerprint
+    _isolated_conflicts[exc.row_id] = {
+        "rowKey": exc.row_id,
+        "messageId": exc.message_id or str(dirty_item.get("id") or exc.row_id),
+        "thread": exc.thread_id or str(dirty_item.get("thread") or prior_item.get("thread") or ""),
+        "fields": list(exc.fields),
+        "error": str(exc)[:400],
+        "since": existing["since"] if existing else stamp,
+        "at": stamp,
+        "count": (int(existing["count"]) + 1) if existing else 1,
+        "fingerprint": fingerprint,
+        "committedFingerprint": committed_fp,
+        "content": prior_content,
+    }
+    sanitized = {**prior_content, **{k: v for k, v in dirty_item.items() if k in MESSAGE_VIEW_FIELDS}}
+    new_rows = list(rows)
+    new_rows[idx] = sanitized
+    snap["messages"] = SnapshotRows(new_rows)
+    if is_new:
+        entry = _isolated_conflicts[exc.row_id]
+        print(f"snapshot conflict isolated ({entry['thread'] or '?'} / {entry['messageId']}): {exc}", flush=True)
+        log_decision({
+            "thread": entry["thread"] or "ORCH",
+            "decision": "save-fault",
+            "source": "rule",
+            "kind": "finished_message_conflict",
+            "messageId": entry["messageId"],
+            "fields": entry["fields"],
+            "reason": str(exc),
+        })
+    return True
+
+
+def save_fault_view() -> dict[str, Any]:
+    """Snapshot of any active board.db writer/conflict fault for status endpoints, or {}."""
+    with lock:
+        return copy.deepcopy(save_fault) if save_fault else {}
+
+
+_flush_repository: ContextVar[BoardStore | None] = ContextVar("flush_repository", default=None)
+
+
+def flush(*, cache=True, isolate_conflicts=False):
     global _save_generation, _checkpoint_threads
     with lock:
         _dirty.clear()
-        snap = copy.deepcopy(state)
-        entries = list(_journal().glob("*.json"))
+        snap = _snapshot(state, _committed)
+        jdir = _journal()
+        entries = [p for p in jdir.iterdir() if p.suffix == ".json"] if jdir.is_dir() else []
         _save_generation += 1
         generation = _save_generation
-    with _disk:
-        if generation < _save_generation:
-            return
-        placed = _write_snapshot(snap)
-        if placed:
-            _checkpoint_threads = set(snap["threads"])
-            for path in entries:
-                path.unlink(missing_ok=True)
+    sync_fault = False
+    clear_transient = False
+    isolated_snap: list[dict[str, Any]] = []
+    placed = False
+    try:
+        with _disk:
+            if generation < _save_generation:
+                return
+            repository = board_store()
+            path = repository.path if isinstance(repository, SqliteBoardStore) else None
+            if path != _database:
+                _isolated_conflicts.clear()
+            if isolate_conflicts:
+                prior_rows = _committed.get("messages", []) if path == _database else []
+                _apply_isolated_conflicts(snap, prior_rows if isinstance(prior_rows, list) else [])
+            token = _flush_repository.set(repository)
+            try:
+                for _attempt in range(MAX_CONFLICT_ISOLATIONS + 1):
+                    try:
+                        placed = _write_snapshot(snap) if cache else _write_snapshot(snap, cache=False)
+                        clear_transient = True
+                        break
+                    except FinishedMessageConflict as exc:
+                        if (isolate_conflicts and _attempt < MAX_CONFLICT_ISOLATIONS
+                                and isinstance(repository, SqliteBoardStore)
+                                and _isolate_conflict(repository, snap, exc)):
+                            continue
+                        raise
+            finally:
+                _flush_repository.reset(token)
+                sync_fault = True
+                isolated_snap = _isolated_snapshot()
+            if placed:
+                _checkpoint_threads = set(snap["threads"])
+                for entry_path in entries:
+                    entry_path.unlink(missing_ok=True)
+    finally:
+        if sync_fault:
+            _sync_save_fault(clear_transient=clear_transient, isolated=isolated_snap)
     _after_place(placed, generation)
 
 
-def _write_snapshot(snap):
-    repository = board_store()
-    backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
-    if not backup.exists() and repository.read_state() is None:
-        # Preserve the complete recovered state before the first DB transaction.
-        backup_tmp = backup.with_suffix(".tmp")
-        with backup_tmp.open("w", encoding="utf-8") as f:
-            json.dump(snap, f)
-            f.flush()
-            os.fsync(f.fileno())
-        backup_tmp.replace(backup)
-    repository.write_state(snap)
+def _write_snapshot(snap, cache=True, repository=None):
+    global _committed, _database
+    del cache  # board.db owns persistence; state.json is legacy migration input / explicit export only.
+    repository = repository or _flush_repository.get() or board_store()
+    path = repository.path if isinstance(repository, SqliteBoardStore) else None
+    if path != _database:
+        backup = config.STATE_FILE.with_name("state.pre-sqlite.json")
+        if not backup.exists():
+            has_snapshot = (
+                repository.has_snapshot()
+                if isinstance(repository, SqliteBoardStore)
+                else (repository.read_state() is not None)
+            )
+            if not has_snapshot:
+                # Preserve the complete recovered state before the first DB transaction.
+                backup_tmp = backup.with_suffix(".tmp")
+                with backup_tmp.open("w", encoding="utf-8") as f:
+                    json.dump(snap, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                backup_tmp.replace(backup)
+    # Compare against the actual commit under _disk, even when another
+    # generation finished while this snapshot was being taken.
+    prior_snap = _committed if path == _database else None
+    prior_messages = prior_snap.get("messages") if prior_snap is not None else None
+    if isinstance(repository, SqliteBoardStore):
+        repository.write_changes(snap, prior_snap, _writer_id)
+    else:
+        repository.write_state(snap)
+    _committed, _database = snap, path
+    _record_committed_finished(snap, prior_messages)
+    if _commit_hooks and isinstance(repository, SqliteBoardStore):
+        for hook in tuple(_commit_hooks):
+            hook(repository, snap, prior_snap)
     if os.environ.get("BOARD_STORE_SHADOW") == "1":
         verify_parity(repository, snap)
-    # The database commits first and is authoritative on restart, including when
-    # replacing the compatibility cache fails or the process dies before placement.
-    snap = {k: v for k, v in snap.items() if k != "messages"}
-    snap["boardStore"] = "sqlite-v1"
-    tmp = config.STATE_FILE.with_suffix(".tmp")
-    with tmp.open("w", encoding="utf-8") as f:
-        f.write(json.dumps(snap))
-        f.flush()
-        os.fsync(f.fileno())
-    return _place(tmp)
+    return True
+
+
+_commit_hooks: list[Any] = []
+
+
+def register_commit_hook(hook: Any) -> None:
+    if hook not in _commit_hooks:
+        _commit_hooks.append(hook)
+
+
+def unregister_commit_hook(hook: Any) -> None:
+    try:
+        _commit_hooks.remove(hook)
+    except ValueError:
+        pass
 
 
 def _writer():
-    while _dirty.wait():
+    backoff = 0.0
+    while not _writer_stop.is_set() and _dirty.wait():
+        if _writer_stop.is_set():
+            break
         try:
-            flush()
+            flush(cache=False, isolate_conflicts=True)
+            backoff = 0.0
         except Exception as exc:
-            print("snapshot failed:", exc, flush=True)
+            backoff = WRITER_BACKOFF_BASE if backoff <= 0 else min(WRITER_BACKOFF_MAX, backoff * 2)
+            _record_writer_fault(exc, backoff)
+            print(f"snapshot failed (retry in {backoff:.1f}s):", exc, flush=True)
             _dirty.set()
-            time.sleep(1)
+            _writer_stop.wait(backoff)
+
+
+def _shutdown_flush():
+    flush(cache=True, isolate_conflicts=True)
 
 
 def start_writer():
     global background
     background = True
+    _writer_stop.clear()
     threading.Thread(target=_writer, daemon=True, name="state-writer").start()
-    atexit.register(flush)
+    atexit.register(_shutdown_flush)
+
+
+def stop_writer() -> None:
+    """Stop deferred timers and flush the final SQLite + compatibility cache before exit/restart."""
+    global background
+    with _soon_lock:
+        soon = _soon[0]
+        _soon[0] = None
+    if soon is not None:
+        soon.cancel()
+    with lock:
+        retry = _retry[0]
+        _retry[0] = None
+    if retry is not None:
+        retry.cancel()
+    _writer_stop.set()
+    _dirty.set()
+    flush(cache=True, isolate_conflicts=True)
+    background = False
 
 
 # Windows: replacing state.json fails while another program has it open without sharing delete (a virus scanner or
@@ -510,15 +1145,31 @@ def holders(path: pathlib.Path) -> str:
         return ""
 
 
+def has_save_problem() -> bool:
+    """Fast check for GET /api/health without acquiring store.lock."""
+    with _fault_lock:
+        return bool((save_trouble and save_trouble.get("told")) or save_fault)
+
+
 def save_problem() -> str:
     """The line the page's header and the orchestrator's notes show while saves fail, or ''."""
-    with lock:
+    with _fault_lock:
         tr = save_trouble.copy()
-    if not tr or not tr.get("told"):
-        return ""
-    held = f" {tr['holder']} holds it open." if tr.get("holder") else " Another program holds it open."
-    return (f"state.json not saved since {tr['since']}:{held} The board keeps everything in memory and in "
-            f"{pending_file().name}, and keeps trying; stop that program to end it.")
+        fault = copy.deepcopy(save_fault) if save_fault else {}
+    parts: list[str] = []
+    if tr and tr.get("told"):
+        held = f" {tr['holder']} holds it open." if tr.get("holder") else " Another program holds it open."
+        parts.append(f"state.json not saved since {tr['since']}:{held} The board keeps everything in memory and in "
+                     f"{pending_file().name}, and keeps trying; stop that program to end it.")
+    if fault:
+        if fault.get("kind") == "finished_message_conflict":
+            n = len(fault.get("isolated") or []) or 1
+            parts.append(f"board.db isolated {n} conflicting finished message(s) since {fault['since']} "
+                         f"({fault.get('thread') or '?'} / {fault.get('messageId') or '?'}): {fault.get('error')}. "
+                         "Healthy threads continue saving.")
+        else:
+            parts.append(f"board.db save failed since {fault['since']} ({fault.get('kind')}): {fault.get('error')}")
+    return " ".join(parts)
 
 
 def _after_place(placed: bool, generation: int) -> None:
@@ -528,25 +1179,30 @@ def _after_place(placed: bool, generation: int) -> None:
             return
         if placed:
             if save_trouble:
-                was = dict(save_trouble)
-                save_trouble.clear()
+                with _fault_lock:
+                    was = dict(save_trouble)
+                    save_trouble.clear()
                 pending_file().unlink(missing_ok=True)
                 print(f"state.json saved again (not since {was['since']}, {was['fails']} saves)", flush=True)
                 log_decision({"thread": "ORCH", "decision": "state-saved-again", "source": "rule",
                               "reason": f"state.json could be replaced again after {was['fails']} failed saves since {was['since']}"})
             return
-        first = not save_trouble
-        if first:
-            save_trouble.update(since=now(), since_s=time.time(), fails=0, holder="", told=False)
-        save_trouble["fails"] += 1
+        with _fault_lock:
+            first = not save_trouble
+            if first:
+                save_trouble.update(since=now(), since_s=time.time(), fails=0, holder="", told=False)
+            save_trouble["fails"] += 1
         if first:
             print("state.json is held by another program: this save went to state.pending.json; trying again", flush=True)
         if not save_trouble["told"] and time.time() - save_trouble["since_s"] >= SAVE_WARN_S:
-            save_trouble["holder"] = holders(config.STATE_FILE)
-            save_trouble["told"] = True
-            print(save_problem(), flush=True)
-            log_decision({"thread": "ORCH", "decision": "state-not-saved", "source": "rule", "holder": save_trouble["holder"],
-                          "reason": save_problem()})
+            holder = holders(config.STATE_FILE)
+            with _fault_lock:
+                save_trouble["holder"] = holder
+                save_trouble["told"] = True
+            prob = save_problem()
+            print(prob, flush=True)
+            log_decision({"thread": "ORCH", "decision": "state-not-saved", "source": "rule", "holder": holder,
+                          "reason": prob})
         if _retry[0] is None:                    # keep trying even when nothing else changes
             timer = threading.Timer(SAVE_RETRY_S, _retry_save)
             timer.daemon = True
@@ -569,23 +1225,33 @@ def _retry_save() -> None:
 SAVE_SOON_S = 1.0
 _soon_lock = threading.Lock()
 _soon: list[threading.Timer | None] = [None]
+_soon_tids: list[set[str] | None] = [set()]
 
 
 def _save_soon_now() -> None:
     with _soon_lock:
         _soon[0] = None
+        raw_tids = _soon_tids[0]
+        _soon_tids[0] = set()
+    tids = frozenset(raw_tids) if raw_tids else None
     # The timer coalesces display-only changes. Concurrent ordinary saves still invalidate stats.
     token = _live_only.set(True)
+    tids_token = _live_tids.set(tids)
     try:
         save_and_push()
     finally:
+        _live_tids.reset(tids_token)
         _live_only.reset(token)
 
 
-def save_soon() -> None:
+def save_soon(tid: str | None = None) -> None:
     """Save and push within SAVE_SOON_S: every call meanwhile shares the one save. For changes only the page shows
     (a run's live text); anything a restart must keep goes through save_and_push."""
     with _soon_lock:
+        if tid is None:
+            _soon_tids[0] = None
+        elif _soon_tids[0] is not None:
+            _soon_tids[0].add(tid)
         if _soon[0] is None:
             timer = threading.Timer(SAVE_SOON_S, _save_soon_now)
             timer.daemon = True
@@ -606,10 +1272,25 @@ _month: list[str] = [""]
 _size: list[int] = [0]       # the size the file had after the board's own last write or read: a different one means it was changed
 
 
+_UTC = datetime.UTC
+
+
 def ts(s: str | None) -> int:
     """Seconds since the epoch for the board's UTC stamps (0 if unreadable)."""
+    if not isinstance(s, str) or not s:
+        return 0
+    if (len(s) == 20 and s[4] == "-" and s[7] == "-" and s[10] == "T"
+            and s[13] == ":" and s[16] == ":" and s[19] == "Z"):
+        try:
+            return int(datetime.datetime(
+                int(s[0:4]), int(s[5:7]), int(s[8:10]),
+                int(s[11:13]), int(s[14:16]), int(s[17:19]),
+                tzinfo=_UTC,
+            ).timestamp())
+        except ValueError:
+            return 0
     try:
-        return calendar.timegm(time.strptime(s or "", "%Y-%m-%dT%H:%M:%SZ"))
+        return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
     except (TypeError, ValueError):
         return 0
 
@@ -707,7 +1388,7 @@ def invalidate_decision(t: dict[str, Any]) -> None:
 def last_user_message(tid: str | None, msgs: list[dict[str, Any]]) -> dict[str, Any]:
     """When timestamps tie, the last appended user message begins the current turn."""
     return max((m for m in reversed(msgs) if m.get("thread") == tid and m.get("state") != "deleted"
-                and not (m.get("by_orch") or m.get("auto") or m.get("from_agent"))),
+                and m.get("principal") == "user"),
                key=lambda m: m.get("at") or "", default={})
 
 

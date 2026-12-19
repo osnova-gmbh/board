@@ -21,6 +21,7 @@
 <div class="frame">
   <aside class="panel marked" aria-label="conversation with the selected thread">
     <div class="brand"><strong>board</strong><span class="conn"><span class="live" id="live" title="board connection"><i></i></span><span id="data-t"></span><span id="relay-t"></span></span><button class="key" id="panel-view" data-view="screens" aria-pressed="false" aria-label="screens" title="screens"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="17" rx="1.6"/><path d="M8.5 7.2h7"/><circle class="key-dot" cx="12" cy="16.8" r="1.4"/></svg></button><button class="key" id="cleankey" aria-label="clean this thread's history" title="clean history: archive this thread's messages and start a fresh conversation" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg></button><button class="key" id="compactkey" aria-label="compact the conversation" title="compact: shorten the agent's conversation so it uses less memory and fewer tokens (hard for the orchestrator, gentle for threads). While it works, the compact waits in the queue; you can also send /compact (with your own instructions after it) as a message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg></button><button class="key" id="runkey" data-mode="play" aria-label="run" title="run" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path id="runkey-icon" d="M7 5l12 7-12 7z"/></svg></button></div>
+    <div class="panel-meta" id="panel-meta" hidden><span class="panel-thread" id="panel-thread"></span><button type="button" class="act panel-engine" id="enginekey" aria-haspopup="menu" aria-expanded="false" title="switch agent engine" disabled></button></div>
     <p class="panel-sub" id="p-sub">click a row in the list. your messages go to that thread's agent word for word.</p>
     <div class="conversation" id="conv" role="log" tabindex="0"></div>
     <!-- screens: the panel as small cards, one at a time, in place of the chat (static/board.js, "screens") -->
@@ -47,12 +48,16 @@
       <div class="tabs" role="tablist" aria-label="filter threads">
         <button class="tab" role="tab" data-f="need" aria-selected="true">needs you<span class="n" id="n-need">0</span></button>
         <button class="tab" role="tab" data-f="working" aria-selected="false">working<span class="n" id="n-working">0</span></button>
+        <button class="tab" role="tab" data-f="paused" aria-selected="false">paused<span class="n" id="n-paused">0</span></button>
         <button class="tab" role="tab" data-f="waiting" aria-selected="false">waiting<span class="n" id="n-waiting">0</span></button>
         <button class="tab" role="tab" data-f="done" aria-selected="false">done<span class="n" id="n-done">0</span></button>
         <button class="tab" role="tab" data-f="all" aria-selected="false">all<span class="n" id="n-all">0</span></button>
-        <button class="view-switch dash-open" id="dash-open" aria-pressed="false" title="stats: threads per day, their size, and the decisions that reached you">stats</button>
-        <button class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
-        <button class="accept-button" id="accept-done" title="Close threads marked complete" disabled>accept</button>
+      </div>
+      <div class="toolbar-actions" id="toolbar-actions">
+        <span class="confirm-inline" id="stop-confirm" hidden><span id="stop-confirm-msg"></span><button type="button" class="confirm-stop" id="stop-confirm-go">confirm stop</button><button type="button" class="confirm-cancel" id="stop-confirm-no">cancel</button></span>
+        <button type="button" class="accept-button" id="accept-done" title="Close threads marked complete" disabled>accept</button>
+        <button type="button" class="view-switch dash-open" id="dash-open" aria-pressed="false" title="stats: threads per day, their size, and the decisions that reached you">stats</button>
+        <button type="button" class="new-thread" id="new-thread" aria-haspopup="dialog" title="start a thread yourself: write what it should do">new thread</button>
       </div>
       <div class="board-menu">
         <span class="upd-note" id="upd-note" hidden></span>
@@ -63,21 +68,23 @@
         <button id="menu-btn" aria-haspopup="menu" aria-expanded="false" title="board settings" aria-label="board settings">⚙</button>
         <div role="menu" id="board-menu" hidden>
           <button role="menuitem" data-menu="settings" aria-haspopup="dialog">Settings</button>
-          <button role="menuitem" data-menu="rounds" title="the orchestrator looks over the threads that need attention and acts on them">review round: every 15 min</button>
-          <button role="menuitem" data-menu="restart">restart board</button>
-          <button role="menuitem" data-menu="update" id="menu-update" hidden>update now</button>
+          <button role="menuitem" data-menu="restart" title="Restart the local Board server process on the current code without pulling">restart board (same code)</button>
+          <button role="menuitem" data-menu="update" id="menu-update" hidden title="Fetch origin/main, run canary health check, fast-forward, and restart if needed">update &amp; restart (pull main)</button>
           <button role="menuitem" data-menu="stop-all">stop all agents</button>
           <div class="menu-note" id="menu-note" hidden></div>
-          <div class="menu-ver" id="menu-ver"></div>
+          <div class="menu-ver" id="menu-ver" hidden></div>
         </div>
       </div>
     </div>
     <p class="tab-note" id="tab-note" hidden></p>
+    <div class="waiting-bar" id="waiting-bar" role="toolbar" aria-label="waiting tab actions" hidden>
+      <button type="button" class="waiting-btn" id="waiting-release-hold" title="Release all held threads on the Waiting tab without touching startWhen or dependency-waiting threads" disabled>Release Hold</button>
+      <button type="button" class="waiting-btn waiting-btn-warn" id="waiting-run-all" title="Start all waiting threads, including threads waiting on startWhen or upstream dependencies" disabled>Run All</button>
+    </div>
     <!-- stats: threads per day, their size, the decisions that reached the user, in place of the table (static/board.js, "stats") -->
     <section class="dash" id="dash" hidden aria-label="stats"><div class="dash-body" id="dash-body" aria-live="polite"></div></section>
     <div class="table-container">
       <table>
-        <caption id="waiting-actions" hidden><button class="qb" id="resume-held" type="button">resume held</button></caption>
         <thead><tr><th>thread</th><th><span class="goal-heading">goal · where it stands<button id="group-batches" type="button" aria-pressed="false" aria-label="Group multi-thread batches" title="Group multi-thread batches"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2"/><path d="M6 7h8M6 10h8M6 13h8"/></svg></button></span></th><th>next</th><th>action</th><th>updated</th></tr></thead>
         <tbody id="rows"><tr><td colspan="5"><div class="empty"><strong>loading the threads</strong><p>the orchestrator keeps this list current. it appears here as soon as the store answers.</p></div></td></tr></tbody>
       </table>
@@ -89,11 +96,11 @@
 
 <dialog class="who marked" id="who" aria-labelledby="who-h">
   <div class="who-head"><strong id="who-h">Settings</strong><button class="qb" id="who-x" aria-label="close" title="close">✕</button></div>
-  <div class="settings-tabs" role="tablist" aria-label="Settings">
-    <button role="tab" id="tab-runs" aria-controls="settings-runs" aria-selected="true" data-settings-tab="Runs">Runs</button>
-    <button role="tab" id="tab-reviews" aria-controls="settings-reviews" aria-selected="false" data-settings-tab="Reviews">Reviews</button>
-    <button role="tab" id="tab-limits" aria-controls="settings-limits" aria-selected="false" data-settings-tab="Limits &amp; Safety">Limits &amp; Safety</button>
-    <button role="tab" id="tab-decisions" aria-controls="settings-decisions" aria-selected="false" data-settings-tab="Decisions">Decisions</button>
+  <div class="tabs settings-tabs" role="tablist" aria-label="Settings">
+    <button class="tab" role="tab" id="tab-runs" aria-controls="settings-runs" aria-selected="true" data-settings-tab="Runs">Runs</button>
+    <button class="tab" role="tab" id="tab-reviews" aria-controls="settings-reviews" aria-selected="false" data-settings-tab="Reviews">Reviews</button>
+    <button class="tab" role="tab" id="tab-limits" aria-controls="settings-limits" aria-selected="false" data-settings-tab="Limits &amp; Safety">Limits &amp; Safety</button>
+    <button class="tab" role="tab" id="tab-decisions" aria-controls="settings-decisions" aria-selected="false" data-settings-tab="Decisions">Decisions</button>
   </div>
   <div class="settings-content">
     <section id="settings-runs" role="tabpanel" aria-labelledby="tab-runs"></section>
@@ -122,6 +129,18 @@
     <label>other repositories in the cloud (owner/name, comma-separated)<input name="repos" id="nt-repos" autocomplete="off" spellcheck="false" placeholder="optional"></label>
     <div class="nt-foot"><span id="nt-foot" role="status"></span><button type="submit" class="view-switch" id="nt-go">start</button></div>
   </form>
+</dialog>
+
+<dialog class="who marked confirm-dlg" id="run-all-confirm" aria-labelledby="run-all-h" aria-describedby="run-all-desc">
+  <div class="who-head"><strong id="run-all-h">run all waiting threads?</strong><button type="button" class="qb" id="run-all-x" aria-label="close" title="close">✕</button></div>
+  <div class="confirm-body">
+    <p class="confirm-warn" id="run-all-desc"></p>
+    <p class="confirm-detail" id="run-all-detail" hidden></p>
+  </div>
+  <div class="confirm-foot">
+    <button type="button" class="button" id="run-all-cancel">cancel</button>
+    <button type="button" class="button confirm-go" id="run-all-go">run all anyway</button>
+  </div>
 </dialog>
 
 <script src="/static/board.js"></script>

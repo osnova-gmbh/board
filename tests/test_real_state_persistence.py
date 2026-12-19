@@ -201,7 +201,7 @@ class Persistence(BoardCase):
         from test_followups_http import request, running, wait_for
         seed = {"threads": {"T05": {"id": "T05", "title": "isolated persistence trial", "driver": "board",
                                      "status": "done", "run": "idle", "cwd": str(self.data), "ccid": "old"}},
-                "messages": [{"id": "finished", "thread": "T05", "state": "answered", "text": "request",
+                "messages": [{"principal": "unknown", "id": "finished", "thread": "T05", "state": "answered", "text": "request",
                               "answer": "retained report é🙂", "subtitle": "Existing finished summary"}], "permissions": []}
         self.path.write_text(json.dumps(seed), encoding="utf-8")
         (self.data / "settings.json").write_text(json.dumps({"ci_watch": False}), encoding="utf-8")
@@ -236,23 +236,29 @@ class Persistence(BoardCase):
             archive, = (self.data / "archive").glob("T05-*.json")
             self.assertEqual(json.loads(archive.read_text(encoding="utf-8"))["messages"], seed["messages"])
 
-    def test_message_history_is_absent_from_compact_cache(self):
+    def test_flush_and_save_write_zero_bytes_to_state_json(self):
         from test_board_db import fixture_state
         self.store.state = fixture_state()
-        full = json.dumps(self.store.state)
+        for message in self.store.state["messages"]:
+            message["principal"] = "unknown"
+        self.path.unlink(missing_ok=True)
         self.store.flush()
-        cache = self.path.read_text(encoding="utf-8")
-        self.assertNotIn("messages", json.loads(cache))
-        self.assertLess(len(cache), len(full) * .2)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(self.store.pending_file().exists())
         self.assertEqual(self.store.load(), self.store.state)
+        # Pre-existing legacy state.json stays byte-for-byte untouched on normal saves.
+        sentinel = b'{"legacy": true}'
+        self.path.write_bytes(sentinel)
+        self.store.state["threads"]["T0"]["status"] = "need"
+        self.store.save_and_push()
+        self.assertEqual(self.path.read_bytes(), sentinel)
+        self.assertEqual(self.store.load()["threads"]["T0"]["status"], "need")
 
-    def test_database_commit_survives_death_before_cache_write(self):
+    def test_pre_sqlite_backup_and_database_durability(self):
         self.store.save_and_push()
         before = self.disk_state()
-        self.store.state["messages"].append(dict(id="new", thread="T", state="queued", text="durable"))
-        with patch.object(self.store, "_place", side_effect=RuntimeError("power loss")):
-            with self.assertRaises(RuntimeError):
-                self.store.flush()
+        self.store.state["messages"].append(dict(principal="user", id="new", thread="T", state="queued", text="durable"))
+        self.store.flush()
         self.assertEqual(self.store.load(), self.store.state)
         self.assertNotEqual(self.store.load(), before)
         self.assertEqual(json.loads((self.data / "state.pre-sqlite.json").read_text(encoding="utf-8")), before)
@@ -260,6 +266,7 @@ class Persistence(BoardCase):
     def test_compact_cache_without_database_fails_closed(self):
         self.store.save_and_push()
         (self.data / "board.db").unlink()
+        self.path.write_text(json.dumps({"threads": {}, "boardStore": "sqlite-v1"}), encoding="utf-8")
         with self.assertRaisesRegex(RuntimeError, "requires board.db"):
             self.store.load()
 

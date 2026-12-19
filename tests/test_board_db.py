@@ -14,7 +14,7 @@ import sys
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from board.db import FinishedMessageConflict, IdempotencyConflict, RevisionConflict, SqliteBoardStore, export_json, import_json, verify_parity
+from board.db import CapacityError, FinishedMessageConflict, IdempotencyConflict, RevisionConflict, SqliteBoardStore, export_json, import_json, verify_parity
 
 
 def fixture_state():
@@ -111,7 +111,8 @@ def test_finished_projection_reorder_archive_and_export_are_lossless(tmp_path):
     completed = state["messages"][1]
     completed.pop("live")
     completed.pop("summarizing")
-    completed.update(summary="late summary", title="title", buttons=[{"label": "next"}])
+    completed.update(summary="late summary", title="title", buttons=[{"label": "next"}],
+                     options=[{"label": "T01: go", "text": "Send T01: go"}])
     store.write_state(state)
     with sqlite3.connect(path) as con:
         assert con.execute("SELECT id, seq, body_json FROM messages ORDER BY id").fetchall() == rows
@@ -203,8 +204,8 @@ import os, sys
 from pathlib import Path
 from board.db import SqliteBoardStore
 class Interrupted(SqliteBoardStore):
-    def _put_thread(self, con, tid, body):
-        super()._put_thread(con, tid, body)
+    def _put_thread(self, con, tid, body, ids):
+        super()._put_thread(con, tid, body, ids)
         os._exit(73)
 Interrupted(Path(sys.argv[1])).write_state({"threads": {"T": {"title": "after"}}, "messages": []})
 '''
@@ -305,11 +306,11 @@ def test_newer_schema_is_rejected_without_changing_records(tmp_path):
     store = SqliteBoardStore(path)
     store.write_state({"threads": {}, "messages": []})
     with sqlite3.connect(path) as con:
-        con.execute("PRAGMA user_version=2")
-    with pytest.raises(ValueError, match="Unsupported Board database schema 2"):
+        con.execute("PRAGMA user_version=4")
+    with pytest.raises(ValueError, match="Unsupported Board database schema 4"):
         SqliteBoardStore(path)
     with sqlite3.connect(path) as con:
-        assert con.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 4
         assert con.execute("SELECT COUNT(*) FROM kv").fetchone()[0] > 0
 
 
@@ -334,11 +335,18 @@ def test_core_schema_and_connection_configuration(tmp_path):
         assert con.execute("PRAGMA synchronous").fetchone()[0] == 1
         assert con.execute("PRAGMA busy_timeout").fetchone()[0] == 5000
         assert con.execute("PRAGMA foreign_keys").fetchone()[0] == 1
-        assert con.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 3
         tables = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         assert tables == {"threads", "messages", "permissions", "kv", "principals", "capability_grants",
-                          "inbox", "outbox", "changes", "remote_threads", "audit_events"}
-        assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 0
+                          "inbox", "outbox", "changes", "remote_threads", "audit_events", "runs"}
+        runs_columns = {row[1]: row[2] for row in con.execute("PRAGMA table_info(runs)")}
+        assert runs_columns["id"] == "TEXT" and runs_columns["payload_json"] == "TEXT"
+        assert runs_columns["thread_hash"] == "TEXT" and runs_columns["rev"] == "INTEGER"
+        assert runs_columns["compacted"] == "INTEGER"
+        indexes = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='runs'")}
+        assert {"runs_active_thread", "runs_thread_kind_state", "runs_thread_hash_kind",
+                "runs_thread_run", "runs_thread_message", "runs_compact_due"} <= indexes
+        assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger'").fetchone()[0] == 9
         for table in ("threads", "messages", "permissions"):
             columns = {row[1]: row[2] for row in con.execute(f"PRAGMA table_info({table})")}
             assert columns["id"] == "TEXT" and columns["body_json"] == "TEXT"
@@ -388,3 +396,81 @@ def test_export_write_failure_preserves_previous_file_and_cleans_temporary(tmp_p
         export_json(repository, target)
     assert target.read_bytes() == original
     assert list(tmp_path.glob("export.json.*.tmp")) == []
+
+
+def test_inbox_recovery_limits_and_immutable_settlement(tmp_path):
+    store = SqliteBoardStore(tmp_path / "board.db")
+    msg = {"id": "m", "thread": "T", "state": "queued"}
+    request = ("T", "peer:A", "send", "k", {"text": "test"}, 1, 1)
+    seq = store.reserve(*request)
+    assert isinstance(seq, int)
+    store.enqueue(seq, {"message": msg}, {"id": "m"})
+    store = SqliteBoardStore(store.path)
+    store.recover_reservations()
+    store.write_state({"threads": {}, "messages": []})  # older snapshot
+    assert store.recover_queue() == [{"message": msg}]
+    assert store.reserve(*request) == {"id": "m"}
+    for sender, status in (("peer:A", 429), ("peer:B", 503)):
+        with pytest.raises(CapacityError) as exc:
+            store.reserve("ORCH", sender, "send", "new", {}, 1, 1)
+        assert exc.value.status == status
+    store.write_state({"threads": {"T": {}}, "messages": [msg]})
+    assert store.recover_queue() == []
+    msg.update(state="answered")
+    store.write_state({"threads": {"T": {}}, "messages": [msg]})
+    assert isinstance(store.reserve("T", "peer:A", "send", "new", {}, 1, 1), int)
+    with sqlite3.connect(store.path) as con:
+        for sql in ("UPDATE inbox SET state='pending' WHERE seq=?", "DELETE FROM inbox WHERE seq=?"):
+            with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+                con.execute(sql, (seq,))
+
+
+def test_audit_hash_and_guards(tmp_path):
+    import hashlib
+    from board.db import canonical
+
+    store = SqliteBoardStore(tmp_path / "board.db")
+    event = store.event("T", "relay:assistant", "run.finished", "r", "m", {"model": "x"}, "browser:owner")
+    digest = event.pop("record_hash")
+    assert hashlib.sha256(canonical(event).encode()).hexdigest() == digest
+    with sqlite3.connect(store.path) as con:
+        assert con.execute("SELECT actor_principal_id, effective_principal_id, record_hash FROM audit_events").fetchone() == (
+            "relay:assistant", "browser:owner", digest)
+        for sql in ("UPDATE audit_events SET kind='other'", "DELETE FROM audit_events"):
+            with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+                con.execute(sql)
+
+
+def test_concurrent_reservations_cannot_oversubscribe(tmp_path):
+    store = SqliteBoardStore(tmp_path / "board.db")
+    barrier = threading.Barrier(8)
+
+    def send(i):
+        barrier.wait()
+        try:
+            return store.reserve("T", f"peer:{i}", "send", "id", {}, 2, 3)
+        except CapacityError as exc:
+            return exc.code
+
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(send, range(8)))
+    assert results.count("capacity_unavailable") == 5
+    assert {r for r in results if isinstance(r, int)} == {1, 2, 3}
+
+
+def test_migrate_v1_receipt(tmp_path):
+    path = tmp_path / "board.db"
+    with sqlite3.connect(path) as con:
+        con.executescript("""
+            CREATE TABLE inbox(seq INTEGER PRIMARY KEY, scope TEXT, principal_id TEXT, op TEXT, idempotency_key TEXT,
+                               request_hash TEXT, expires_at TEXT, retain_until TEXT, state TEXT, envelope_json TEXT,
+                               receipt_json TEXT, created_at TEXT, UNIQUE(scope,principal_id,op,idempotency_key));
+            CREATE TABLE audit_events(seq INTEGER PRIMARY KEY);
+            INSERT INTO inbox(seq,scope,principal_id,op,idempotency_key,request_hash,state,envelope_json,receipt_json)
+              VALUES (1,'T','peer:A','send','k','44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
+                      'settled','{}','{"ok":true}');
+            PRAGMA user_version=1;
+        """)
+    assert SqliteBoardStore(path).reserve("T", "peer:A", "send", "k", {}, 1, 1) == {"ok": True}
+    with sqlite3.connect(path) as con, pytest.raises(sqlite3.IntegrityError, match="immutable"):
+        con.execute("DELETE FROM inbox")

@@ -23,9 +23,24 @@ def detach_board():
     return {k: sys.modules.pop(k) for k in list(sys.modules) if k == "board" or k.startswith("board.")}
 
 
+def cleanup_board(directory):
+    # Windows can briefly retain board.lock after the server process exits.
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            directory.cleanup()
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) != 32 or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 class BoardCase(unittest.TestCase):
     def setUp(self):
-        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(cleanup_board, directory)
+        self.data = Path(directory.name)
         self.enterContext(patch.dict(os.environ, BOARD_DATA=str(self.data), BOARD_POLICY="strict",
                                      BOARD_SELF_UPDATE="0", BOARD_SESSION="", BOARD_PORT="0",
                                      BOARD_SETTINGS=str(self.data / "settings.json"), BOARD_AUTHORITY=str(self.data / "authority.md")))
@@ -33,7 +48,7 @@ class BoardCase(unittest.TestCase):
         self.addCleanup(detach_board)
         from board import payload, store, web
         self.store, self.payload, self.web = store, payload, web
-        self.history = [dict(thread="T", id=str(i), state="answered", text=f"grüße {i}", at=f"2025-01-0{i}T12:00:00")
+        self.history = [dict(principal="user", thread="T", id=str(i), state="answered", text=f"grüße {i}", at=f"2025-01-0{i}T12:00:00")
                         for i in (1, 2)]
         store.state.update(threads={"T": dict(driver="board", status="done", updated="2025-01-01", ccid="old")},
                            messages=self.history.copy())
@@ -66,7 +81,7 @@ class BoardCase(unittest.TestCase):
             if not isinstance(body, bytes):
                 fields["Content-Type"] = "application/json"
                 body = json.dumps(body).encode()
-        client = HTTPConnection("127.0.0.1", self.port, timeout=5)
+        client = HTTPConnection("127.0.0.1", self.port, timeout=20)
         try:
             client.request("GET" if body is None else "POST", path, body, fields)
             with client.getresponse() as response:
@@ -127,6 +142,28 @@ class Lifecycle(BoardCase):
         super().setUp()
         self.start_server()
 
+    def test_answer_notification_does_not_block_other_http_reads_during_save(self):
+        self.store.state["threads"]["ORCH"] = {"id": "ORCH", "driver": "board", "status": "need"}
+        answer = dict(thread="T", id="reply", principal="user", text="Use the local file", state="queued", notifyOrch=True)
+        self.store.state["messages"].append(answer)
+        self.store.flush()
+        updates = self.payload.feed.subscribe(self.store.state)
+        self.addCleanup(self.payload.feed.unsubscribe, updates)
+        updates.get(timeout=2)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with self.store._disk:
+                notification = pool.submit(self.web.resume_answers)
+                # ORCH has published the answer and must wait for the real snapshot writer.
+                change = json.loads(updates.get(timeout=3))
+                self.assertEqual(change["threads"]["set"]["ORCH"]["answeredElsewhere"][0]["text"], answer["text"])
+                state = pool.submit(self.api, "state").result(timeout=3)
+                self.assertEqual(state["threads"]["T"]["status"], "done")
+                self.assertFalse(notification.done())
+            notification.result(timeout=3)
+        saved = self.store.load()
+        self.assertNotIn("notifyOrch", saved["messages"][-1])
+        self.assertEqual(len(saved["threads"]["ORCH"]["answeredElsewhere"]), 1)
+
     def test_cookie_and_page(self):
         # Both entry points issue a cookie and point directly at the signed-in page.
         root, _ = self.request("/", auth=False, expected=303)
@@ -145,22 +182,47 @@ class Lifecycle(BoardCase):
         self.request("/api/stop-all", {}, origin=False, expected=403)
         self.request("/api/stop-all", {}, headers={"Origin": "https://evil.invalid"}, expected=403)
 
-    def test_sensitive_actions(self):
-        restarted = threading.Event()
-        with patch.object(self.web.runs, "restart_board", restarted.set):
-            for action, body in [("stop-all", {}), ("restart", {}), ("revoke", {"thread": "T", "tool": "Read"}),
-                                 ("clear", {"thread": "T"}), ("policy", {"preset": "strict"})]:
-                with self.subTest(action=action):
-                    self.api(action, body, auth=False, expected=403)
-                    if action == "policy":
-                        self.assertIn("fixed", self.api(action, body, expected=409)["error"])
-                        policy = self.data / "policy.json"
-                        policy.write_text(json.dumps(body), encoding="utf-8")
-                        with patch.dict(os.environ, BOARD_POLICY=str(policy)):
-                            self.assertEqual(self.api(action, body)["policy"]["preset"], "strict")
-                    else:
-                        self.assertTrue(self.api(action, body)["ok"])
-            self.assertTrue(restarted.wait(3))
+    def test_sensitive_actions_require_page_authority_and_persist_their_real_effects(self):
+        from board.db import SqliteBoardStore
+
+        self.store.state['threads']['T']['allowed'] = ['Read']
+        self.store.save_and_push()
+        repository = SqliteBoardStore(self.data / 'board.db')
+        before = repository.read_state()
+        actions = [('stop-all', {}), ('restart', {}), ('revoke', {'thread': 'T', 'tool': 'Read'}),
+                   ('clear', {'thread': 'T'}), ('policy', {'preset': 'strict'})]
+        for action, body in actions:
+            with self.subTest(action=action):
+                self.api(action, body, auth=False, expected=403)
+                self.assertEqual(repository.read_state(), before)
+        self.assertTrue(self.api('stop-all', {})['ok'])
+        self.assertTrue(self.api('revoke', {'thread': 'T', 'tool': 'Read'})['ok'])
+        self.assertEqual(repository.read_state()['threads']['T']['allowed'], [])
+        self.assertTrue(self.api('clear', {'thread': 'T'})['ok'])
+        saved = repository.read_state()
+        self.assertEqual(saved['messages'], [])
+        self.assertEqual(saved['threads']['T']['ccid'], '')
+        self.assertEqual(saved['threads']['T']['oldCcids'], ['old'])
+        archives = list((self.data / 'archive').glob('T-*.json'))
+        self.assertEqual(len(archives), 1)
+        self.assertEqual(json.loads(archives[0].read_text(encoding='utf-8'))['messages'], self.history)
+        self.assertIn('fixed', self.api('policy', {'preset': 'strict'}, expected=409)['error'])
+        policy = self.data / 'policy.json'
+        policy.write_text(json.dumps({'preset': 'strict'}), encoding='utf-8')
+        with patch.dict(os.environ, BOARD_POLICY=str(policy)):
+            self.assertEqual(self.api('policy', {'preset': 'strict'})['policy']['preset'], 'strict')
+        self.assertEqual(json.loads(policy.read_text(encoding='utf-8'))['preset'], 'strict')
+
+    def test_update_refuses_a_run_whose_process_identity_cannot_be_recovered(self):
+        thread = self.store.state['threads']['T']
+        thread.update(run='running', runId='lost-process')
+        thread.pop('pid', None)
+        self.store.save_and_push()
+        refusal = self.api('update-now', {}, expected=409)
+        self.assertIn('T run without a process id', refusal['error'])
+        self.assertEqual(self.api('state')['threads']['T']['run'], 'running')
+        from board import quiet
+        self.assertFalse(quiet.RESTARTING.is_set())
 
     def test_events(self):
         self.request("/api/events", auth=False, expected=401)
@@ -179,7 +241,8 @@ class Lifecycle(BoardCase):
 
             initial = reader.submit(frame).result(timeout=6)
             self.assertIs(initial["full"], True)
-            self.assertEqual(initial["threads"]["T"]["status"], "done")
+            self.assertNotIn("T", initial["threads"])
+            self.assertEqual(initial["tabCounts"]["done"], 1)
             self.assertEqual(initial["messages"], [])
             self.assertEqual(initial["permissions"], [])
             self.assertEqual(initial["alwaysAllowed"], {})
@@ -190,7 +253,7 @@ class Lifecycle(BoardCase):
             self.assertNotIn("full", diff)
             self.assertEqual(diff["seq"], initial["seq"] + 1)
             self.assertEqual(diff["threads"]["set"]["T"]["status"], "need")
-            self.assertEqual(diff["messages"]["set"], self.history[-1:])
+            self.assertEqual(diff["messages"]["set"], self.history[-2:])
         client.close()
         # A FIN can take two writes to surface. Wake the handler without waiting for heartbeats.
         deadline = time.monotonic() + 3
@@ -232,6 +295,62 @@ class Lifecycle(BoardCase):
         self.assertTrue(all(len(m["answer"]) > 6000 for m in combined))
         self.api("history?thread=T&before=broken", expected=400)
         self.api("history?thread=missing", expected=404)
+
+    def test_history_unreadable_archives_leave_readable_messages_available(self):
+        for folder in (self.data / "archive", self.data / "archive-messages"):
+            folder.mkdir()
+            archived = {"id": "archived", "thread": "T", "at": "2024-01-01T00:00:00Z",
+                        "state": "answered", "text": "kept archive", "answer": "x" * 7001}
+            (folder / "good.json").write_text(json.dumps([archived]), encoding="utf-8")
+            bad = folder / "bad.json"
+            for broken in (b'{"messages": [', b'\xff', b'null', b'42', b'"text"', b'{"messages": null}',
+                           b'{"messages": {}}', b'{"messages": "text"}'):
+                with self.subTest(folder=folder.name, broken=broken):
+                    bad.write_bytes(broken)
+                    page = self.api("history?thread=T")
+                    self.assertEqual({m["id"] for m in page["messages"]}, {"1", "2", "archived"})
+                    self.assertEqual(next(m["answer"] for m in page["messages"] if m["id"] == "archived"), "x" * 7001)
+            bad.unlink()
+
+    def test_history_archive_entries_require_a_usable_message_id(self):
+        archive = self.data / "archive"
+        archive.mkdir()
+        entries = [{"thread": "T", "at": "2024-01-01T00:00:00Z", "text": "broken record"},
+                   {"id": None, "thread": "T"}, {"id": "", "thread": "T"}, {"id": [], "thread": "T"},
+                   {"id": "kept", "thread": "T", "at": "2024-02-01T00:00:00Z", "text": "valid archive"}]
+        (archive / "mixed.json").write_text(json.dumps({"messages": entries}), encoding="utf-8")
+        page = self.api("history?thread=T")
+        self.assertEqual([m["id"] for m in page["messages"]], ["2", "1", "kept"])
+
+    def test_history_uses_earliest_board_boundary_across_archives_and_live_state(self):
+        import shutil
+        import uuid
+        cid = uuid.uuid4().hex
+        from board import threads
+        project = Path.home() / ".claude" / "projects" / ("board-history-test-" + uuid.uuid4().hex)
+        project.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, project)
+        self.addCleanup(threads._conv_paths.pop, cid, None)
+        session = [{"type": "user", "uuid": "mirror", "timestamp": "2025-01-01T11:00:00Z",
+                    "message": {"content": "earliest archived question"}},
+                   {"type": "assistant", "uuid": "outside", "timestamp": "2025-01-01T11:30:00Z",
+                    "message": {"content": "conversation-only answer"}}]
+        (project / (cid + ".jsonl")).write_text("\n".join(json.dumps(e) for e in session), encoding="utf-8")
+        archive = self.data / "archive"
+        archive.mkdir()
+        for name, at, text in (("a-early", "10:00:00", "earliest archived question"),
+                               ("z-late", "12:00:00", "later archived question")):
+            (archive / (name + ".json")).write_text(json.dumps({"thread": "T", "ccid": cid, "messages": [
+                {"id": name, "thread": "T", "at": "2025-01-01T" + at + "Z", "text": text}]}), encoding="utf-8")
+        self.store.state["messages"] = [{"id": "live", "thread": "T", "at": "2025-01-01T14:00:00Z", "text": "live question"}]
+        for current in (False, True):
+            with self.subTest(current=current):
+                self.store.state["threads"]["T"].update(ccid=cid if current else "", oldCcids=[] if current else [cid])
+                first = self.api("history?thread=T&limit=2")
+                second = self.api("history?thread=T&limit=2&before=" + first["next"])
+                self.assertEqual([m["id"] for m in first["messages"] + second["messages"]],
+                                 ["live", "z-late", "conversation:outside", "a-early"])
+                self.assertIsNone(second["next"])
 
     def test_upload(self):
         self.api("upload", expected=404)

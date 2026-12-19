@@ -1,0 +1,27 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__________ CloudMerge.test_actual_worker_enqueues_one_durable_outcome __________
+
+self = <test_cloud_merge.CloudMerge testMethod=test_actual_worker_enqueues_one_durable_outcome>
+
+    def test_actual_worker_enqueues_one_durable_outcome(self):
+        msg = {"id": "finished", "thread": "T9", "state": "answered", "text": "work", "at": self.store.now(),
+               "answer": f"DONE: work\nMERGE REQUEST: osnova-gmbh/board#12 {self.sha}"}
+        self.store.state["messages"].append(msg)
+        self.assertTrue(self.cm.handle("T9", msg))
+        self.assertFalse(self.cm.handle("T9", msg))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            saved = self.store.load()
+            outcomes = [m for m in saved["messages"] if m["id"] != "finished"]
+            if outcomes:
+                break
+            time.sleep(0.02)
+        else:
+>           self.fail("merge outcome was not durably enqueued")
+E           AssertionError: merge outcome was not durably enqueued
+
+tests/test_cloud_merge.py:182: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_cloud_merge.py::CloudMerge::test_actual_worker_enqueues_one_durable_outcome
+1 failed in 7.07s

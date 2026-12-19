@@ -19,7 +19,8 @@ def summary_landed(msg: Message) -> None:
             return
         t.pop("needAfterSummary", None)
         if (t.get("status") == "working" and not t.get("deciding") and t.get("run") != "running"
-                and not t.get("waitingProbe") and not t.get("waitingReview") and status.is_latest(tid, msg)):
+                and not t.get("waitingProbe") and not t.get("waitingReview") and not t.get("waitingWinVerify")
+                and status.is_latest(tid, msg)):
             t["status"] = "need"
     store.save_and_push()
 
@@ -32,14 +33,22 @@ def summarize_then_settle(msg: Message) -> None:
 
 
 def summary_note(prompt: str, tid: str) -> dict[str, Any]:
-    """Try local drivers in order. A failed or malformed reply cannot hide the answer."""
-    for engine in (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY):
+    """Try local drivers in settings/continuity order. A failed or malformed reply cannot hide the answer."""
+    with store.lock:
+        thread_eng = (store.state["threads"].get(tid) or {}).get("engine")
+    if agents.fixture_enabled() and (agents.own_engine("summary") == engines.FIXTURE or thread_eng == engines.FIXTURE):
+        chain: list[str] = [engines.FIXTURE]
+    else:
+        preferred = continuity.order("work") if continuity.enabled() else []
+        fallback = (engines.CLAUDE, engines.CODEX, engines.PI, engines.ANTIGRAVITY)
+        chain = list(dict.fromkeys([*preferred, *fallback]))
+    for engine in chain:
         try:
             if continuity.is_out(engine) or continuity.over_cap(engine, tid) or agents.engine_missing(engine):
                 continue
             driver = engines.get(engine)
             # A report needs no access to the board's live data or the worktree.
-            with tempfile.TemporaryDirectory(prefix="board-summary-") as cwd:
+            with tempfile.TemporaryDirectory(prefix="board-summary-", ignore_cleanup_errors=True) as cwd:
                 reply, info = driver.ask(prompt, cwd, summary_thread=tid)
             if info.get("usage_limit") or info.get("error"):
                 continue
@@ -120,18 +129,20 @@ def recheck_complete_at_start(wait: bool = False):
     """At startup: every thread still marked complete whose latest answer (or its summary) asks the user or lists
     open work loses the mark, also while it runs (its next result is judged fresh anyway). A waiting thread whose
     question the board once made up itself is judged again too."""
-    for tid, t in list(store.state["threads"].items()):
-        if t.get("complete"):
-            last = last_answer(tid)
-            if last:
-                uncomplete_if_open(last, at_start=True)
+    with store.lock:
+        to_check = [last for tid, t in list(store.state["threads"].items())
+                    if t.get("complete") and (last := last_answer(tid)) is not None]
+    for last in to_check:
+        uncomplete_if_open(last, at_start=True)
     recheck_made_up_questions()
     # text from before this check existed: give it its buttons, or drop it. The git checks run side by side in the
     # background, so a slow folder never holds up the board's start.
     def match_all() -> None:
         import concurrent.futures
+        with store.lock:
+            tids = list(store.state["threads"])
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            list(pool.map(buttons.match_decision_buttons, list(store.state["threads"])))
+            list(pool.map(buttons.match_decision_buttons, tids))
     worker = threading.Thread(target=match_all, daemon=True)
     worker.start()
     if wait:
@@ -203,7 +214,7 @@ def settle_unfinished(tid: str, t: Any, msg: Any, found: str, ask: str, why: str
     t.pop("escalated", None)
     # the agent's own buttons (best first) answer its own question or name what is left, so they go on the row when
     # it gave any, not the follow-up ideas that came with the withdrawn "complete" or the made-up question
-    own = [] if t.get("kind") == "probe" else buttons.vet(tid, textrules.parse_summary(answer)["options"])[:3]
+    own = [] if t.get("kind") == "probe" else buttons.vet(tid, textrules.parse_summary(answer)["options"])[:buttons.MAX_BUTTONS]
     if ask:
         status.show_need(tid, t, msg, check_latest=False)
         t.pop("parked", None)

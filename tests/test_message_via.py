@@ -34,6 +34,8 @@ class Recorded(unittest.TestCase):
         cls.srv.shutdown()
 
     def setUp(self):
+        from unittest.mock import patch
+        self.enterContext(patch.dict(os.environ, BOARD_MOBILE_BEARER_TOKEN=config.SESSION))
         self.saved = runs.start_run
         runs.start_run = lambda tid, m: None
         with store.lock:
@@ -49,7 +51,7 @@ class Recorded(unittest.TestCase):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         c.request("POST", "/api/send", body=json.dumps({"thread": "T1", "text": text, "by": "you", **extra}),
                   headers={"Host": f"127.0.0.1:{config.PORT}", "Origin": f"http://127.0.0.1:{config.PORT}",
-                           "Content-Type": "application/json", "Cookie": f"{web.COOKIE}={config.SESSION}"})
+                           "Content-Type": "application/json", "Authorization": f"Bearer {config.SESSION}"})
         r = c.getresponse()
         out = (r.status, json.loads(r.read() or b"{}"))
         c.close()

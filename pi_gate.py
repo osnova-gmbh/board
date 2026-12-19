@@ -25,6 +25,7 @@ import logging
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import pathlib
 import re
@@ -230,6 +231,10 @@ def gate(call: dict, rules: dict) -> dict:
                 question = {"tool_name": "Write" if tool in WRITES else "Read", "input": {"file_path": path}}
     else:
         return {"block": True, "reason": UNKNOWN_TOOL.format(name=tool)}
+    if tool in WRITES and call.get("requestApproval") is True:
+        # App-server sandbox escalation. Always submit the original spelling so
+        # Board checks both lexical and resolved targets, even for ordinary files.
+        question = {"tool_name": "Edit", "input": {"file_path": data["path"]}}
     if question is None:
         return {"block": False}
     os.environ.update(BOARD_DIR=rules["data"], BOARD_THREAD=rules["thread"], BOARD_RUN=rules["run"],
@@ -277,16 +282,37 @@ def agy_paths(args: dict) -> list[str] | None:
     return out
 
 
-def agy_call(hook: dict) -> dict:
+def agy_call(hook: object) -> dict:
     """agy's PreToolUse input as the gate's call. Each tool by its list: the shell and text typed into a running
     command get the command check; reads and writes the file checks of every path they name; a few harmless tools
-    pass; tools that run code, drive the browser or reach other services are a card; any other tool is denied."""
-    tc = value if isinstance(value := hook.get("toolCall"), dict) else {}
-    name = str(tc.get("name") or "")
-    args = value if isinstance(value := tc.get("args"), dict) else {}
-    cwd = str(hook.get("cwd") or "")
+    pass; tools that run code, drive the browser or reach other services are a card; any other tool is denied.
+    The native envelope is an object with toolCall{name: nonempty string, args: object}, and optional string cwd.
+    Validate before even harmless-tool classification; missing or malformed arguments never become an empty object.
+    Generic approvals keep every native JSON value for the shared lossless renderer and its encoded 16000 limit."""
+    invalid = {"tool": "deny", "reason": "Antigravity requires an object envelope, a nonempty string tool name, "
+               "JSON object arguments and an optional string cwd. This step was not run."}
+    if not isinstance(hook, dict) or not isinstance(tc := hook.get("toolCall"), dict):
+        return invalid
+    name, args, cwd = tc.get("name"), tc.get("args"), hook.get("cwd", "")
+    if not isinstance(name, str) or not name.strip() or not isinstance(args, dict) or not isinstance(cwd, str):
+        return invalid
+    # json.loads accepts NaN/Infinity as an extension; those are not native JSON numbers.
+    # Walk without coercion so null, booleans, arrays and nested objects retain their types.
+    pending = [args]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if not all(isinstance(k, str) for k in value):
+                return invalid
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                return invalid
+        elif value is not None and not isinstance(value, (str, int, bool)):
+            return invalid
     shell = "PowerShell" if os.name == "nt" else "Bash"
-    shown = {str(k): (v if isinstance(v, (int, float, bool)) else str(v)[:500]) for k, v in list(args.items())[:12]}
     if name in AGY_SHELL or name in AGY_SHELL_INPUT:
         key = "CommandLine" if name in AGY_SHELL else next((k for k in AGY_INPUT_ARGS if isinstance(args.get(k), str)), "")
         command = args.get(key) if key else None
@@ -296,7 +322,7 @@ def agy_call(hook: dict) -> dict:
             if name in AGY_SHELL:
                 return {"tool": "pass", "cwd": cwd}            # nothing to run
             # a bare Enter into a running command can say yes to its prompt: a card
-            return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": shown, "cwd": cwd}
+            return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": args, "cwd": cwd}
         return {"tool": "bash", "input": {"command": command, "description": args.get("toolSummary", "")},
                 "cwd": str(args.get("Cwd") or cwd), "shell": shell}
     if name in AGY_READ or name in AGY_WRITE:
@@ -309,8 +335,8 @@ def agy_call(hook: dict) -> dict:
     if name in AGY_PASS:
         return {"tool": "pass", "cwd": cwd}
     if name in AGY_ASK or name.startswith("browser_"):
-        return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": shown, "cwd": cwd}
-    return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name or "(no name)"), "cwd": cwd}
+        return {"tool": "ask", "ask_as": f"Antigravity {name}", "input": args, "cwd": cwd}
+    return {"tool": "deny", "reason": UNKNOWN_TOOL.format(name=name), "cwd": cwd}
 
 
 # Codex's tools (hooks.PreToolUse of `codex exec` and `codex app-server`, set by the board for the run, see

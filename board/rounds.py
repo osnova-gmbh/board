@@ -62,6 +62,14 @@ def page_view() -> dict[str, Any]:
     return {"on": b["on"], "every_min": b["every_min"], "last": b.get("last") if isinstance(b.get("last"), dict) else None}
 
 
+def fast_view() -> dict[str, Any]:
+    """Lock-free read of round configuration for /api/run-settings so Settings never blocks on store.lock."""
+    raw = store.state.get("orchRounds")
+    b = dict(raw) if isinstance(raw, dict) else {}
+    on = b.get("on") if isinstance(b.get("on"), bool) else True
+    return {"on": on, "every_min": every(b.get("every_min"))}
+
+
 def set_rounds(on: Any = None, every_min: Any = None) -> dict[str, Any]:
     """The page's settings: on/off and the interval in minutes (MIN_EVERY..MAX_EVERY). Under the lock."""
     b = box()
@@ -140,10 +148,36 @@ def review_going(t: dict[str, Any], now_s: float) -> bool:
     return _going(rid, rv) or now_s - _last_change(rid, rv) < IDLE_WORKING_MIN * 60
 
 
+def winverify_going(t: dict[str, Any], now_s: float) -> bool:
+    """The thread waits for an active Windows staging verification run within the bounded wait window."""
+    wv = t.get("waitingWinVerify")
+    if not isinstance(wv, dict):
+        return False
+    started = store.ts(wv.get("startedAt"))
+    return 0 < started <= now_s and now_s - started < IDLE_WORKING_MIN * 60
+
+
+def failed_winverify(tid: str, t: dict[str, Any]) -> str:
+    """The thread's latest Windows staging verification receipt failed and no newer answer replaced it."""
+    wv = t.get("winVerify")
+    if not isinstance(wv, dict) or wv.get("ok") or wv.get("status") not in ("failed", "timeout", "error", "refused"):
+        return ""
+    last = last_message(tid)
+    finished = store.ts(wv.get("finishedAt"))
+    if last and store.ts(last.get("answeredAt")) > finished:
+        return ""
+    branch = str(wv.get("branch") or "")
+    sha = str(wv.get("sha") or "")[:10]
+    summary = textrules.short(str(wv.get("summary") or wv.get("reason") or ""), 140)
+    target = f"{branch}@{sha}" if branch and sha else (branch or sha or "its branch")
+    return f"Windows staging verification {wv['status']} for {target}" + (f": {summary}" if summary else "")
+
+
 def idle_working(tid: str, t: dict[str, Any], now_s: float) -> bool:
     """The row says "working" and nothing is going in it, for IDLE_WORKING_MIN or longer. Under the lock."""
     if (tid == "ORCH" or t.get("kind") in ("review", "probe") or tid in store.procs or t.get("run") == "running"
             or t.get("deciding") or t.get("needAfterSummary") or t.get("waitingProbe") or review_going(t, now_s)
+            or winverify_going(t, now_s)
             or t.get("limit") or t.get("handoff") or t.get("waitFor") or holds.hold_of(t) or t.get("held") or t.get("startWhen")
             or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering", "pending", "intake")
                    for m in store.state["messages"])):
@@ -180,6 +214,7 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
         return None
     if ((t.get("status") == "done" or (t.get("status") == "working" and not t.get("handoff"))) or t.get("kind") in ("review", "probe") or holds.hold_of(t) or t.get("held")
             or tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit")
+            or winverify_going(t, now_s)
             or t.get("waitFor") or (t.get("startWhen") and not t["startWhen"].get("blocked"))
             or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")
             or store.ts(t.get("snoozeUntil")) > now_s):   # waitFor / trunkQueue: the board wakes it itself
@@ -207,6 +242,9 @@ def thread_items(tid: str, t: dict[str, Any], now_s: float, user: list[str] | No
     rv = failed_review(tid)
     if rv:
         out.append(("review", rv))
+    wv_fail = failed_winverify(tid, t)
+    if wv_fail:
+        out.append(("win-verify", wv_fail))
     if user_only(t):
         if user is not None and not out:
             user.append(tid)                         # the user's to move: counted for the digest, not listed
@@ -315,10 +353,10 @@ def attention(now_s: float | None = None, user: list[str] | None = None) -> list
         listed = {      # the pull requests the threads' own lines name (pr_problem)
             m.lower() for x in out for m in re.findall(r"pull request ([\w.-]+/[\w.-]+#\d+)", str(x["line"]))}
         for x in CI_OPEN():                          # what the CI watch found red and is still red (ciwatch.py)
-            if str(x.get("key") or "").lower() in listed:
+            if not x.get("sweep") and str(x.get("key") or "").lower() in listed:
                 continue                             # its thread's line names that pull request already
             out.append({"thread": f"CI {x['key']}", "kinds": ["ci"], "sig": str(x.get("sig") or ""),
-                        "line": "still red (CI watch): " + str(x.get("line") or x["key"]).splitlines()[0]})
+                        "line": ("PR watch: " if x.get("sweep") else "still red (CI watch): ") + str(x.get("line") or x["key"]).splitlines()[0]})
     return out
 
 
@@ -349,8 +387,10 @@ def relist(entry: Any, sig: str) -> bool:
     return not isinstance(entry, dict) or entry.get("sig") != sig
 
 
-def reconcile_handoffs(now_s: float) -> bool:
-    """Retire completed round references. Three ignored rounds return a handoff to the user.
+def reconcile_handoffs(now_s: float, available_cloud: frozenset[str] | None = None) -> bool:
+    """Retire completed round references. Three ignored rounds move the thread to the next engine of the user's order
+    (continuity, within the thread's one pass along it), else return the handoff to the user. available_cloud: the
+    subscription cloud providers, probed by the caller outside the lock (cloud threads are only moved when given).
 
     Queued/running rounds never count. Failed/timed-out rounds count once too, so
     repeated ORCH failures cannot hide an unresolved handoff forever. Return whether
@@ -381,6 +421,9 @@ def reconcile_handoffs(now_s: float) -> bool:
         misses = int(entry.get("misses", 0)) if isinstance(entry, dict) else 0
         if m and m.get("state") != "deleted":
             misses += 1
+        if misses >= 3 and _fall_back(tid, t, messages, available_cloud):
+            del seen[tid]
+            continue
         if misses >= 3:
             item = textrules.short(t["handoff"].get("item"), 200)
             t.pop("handoff", None)
@@ -388,6 +431,7 @@ def reconcile_handoffs(now_s: float) -> bool:
             t["status"], t["complete"] = "need", False
             t["needs"] = ("The orchestrator left this handoff unresolved after three review rounds: " + item
                           + ". Please decide how to continue; no run or explicit wait was started.")
+            t["options"] = status.recovery_options(item, t.get("options"), rec=True)
             t["updated"] = store.now()
             t["lastDecision"] = {"kind": "ask-user", "source": "rule", "at": store.now(),
                                  "reason": t["needs"]}
@@ -397,6 +441,30 @@ def reconcile_handoffs(now_s: float) -> bool:
             # Keep the bounded count, but remove the old signature/message suppression.
             seen[tid] = {"misses": misses, "handoff": dict(t["handoff"])}
     return seen != before
+
+
+def _fall_back(tid: str, t: dict[str, Any], messages: dict[Any, dict[str, Any]],
+               available_cloud: frozenset[str] | None) -> bool:
+    """The orchestrator left the thread's handoff unresolved: another engine of the user's order picks it up with a
+    hand-over and the handoff's message (19 Dec: 73 threads went to needs-you this way without a switch). False when
+    continuity is off, the thread is the orchestrator's own, a cloud thread has no provider probe, or no engine is left.
+    Under the lock."""
+    from . import cloud, continuity
+    msg = messages.get((t.get("handoff") or {}).get("msg"))
+    if not msg or tid == "ORCH" or t.get("kind") in ("probe", "review") or (t.get("cloud") and available_cloud is None):
+        return False
+    engine = (cloud.provider(t) if t.get("cloud") else "") or str(t.get("engine") or "claude")
+    item = textrules.short((t.get("handoff") or {}).get("item"), 200)
+    if not continuity.failover(tid, t, msg, {"engine": engine, "kind": continuity.GAVE_UP, "when": "", "until": ""},
+                               available_cloud=available_cloud):
+        return False
+    t.pop("handoff", None)
+    t.pop("parked", None)
+    t["updated"] = store.now()
+    store.log_decision({"thread": tid, "decision": "handoff-failover", "source": "rule", "item": item, "to": t.get("engine"),
+                        "reason": "the orchestrator left this handoff unresolved after three rounds: the next engine "
+                                  "of the user's order takes it over"})
+    return True
 
 
 def due(now_s: float | None = None) -> bool:
@@ -416,18 +484,23 @@ def record(result: str, now_s: float, waits: int = 0) -> None:
 def run_round(now_s: float | None = None, force: bool = False) -> str | None:
     """One round when it is due (force: now). Returns the text sent to ORCH, or None."""
     now_s = time.time() if now_s is None else now_s
+    held_skip = False
     with store.lock:
         o = store.state["threads"].get("ORCH")
         if not o or not (force or due(now_s)):
             return None
         if holds.hold_of(o):
             record("skipped: the orchestrator is on hold", now_s)
-            store.save_and_push()
-            return None
-        if orch_busy():
+            held_skip = True
+        elif orch_busy():
             return None                              # it runs once ORCH's run is over: lastAt stays, so it is still due
+    if held_skip:
+        store.save_and_push()
+        return None
+    from . import cloud
+    ready = cloud.available_providers()          # probed outside the lock (CLI checks)
     with store.lock:
-        recovered = reconcile_handoffs(now_s)
+        recovered = reconcile_handoffs(now_s, available_cloud=ready)
     if recovered:
         store.save_and_push()
     waits: list[str] = []

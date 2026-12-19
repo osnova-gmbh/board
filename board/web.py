@@ -18,13 +18,15 @@ from http import cookies as _cookies
 from http.server import BaseHTTPRequestHandler
 from typing import Any
 from collections.abc import Callable
-from . import filelinks
+from . import actor, db, filelinks, thread_ids
 from . import adopt, mobile_auth, pagefiles, quiet
 from . import local_worktree
 from . import cycle, measurements, scorecard, statscache
 from . import agents, batches, cleanup, cloud, config, decisions, discard, followups, grants, holds, intake, orch, orders, payload, peers, periods, relay, runsettings, permissions, policy, probes, reviewgate, rounds, runs, selfupdate, startwhen, status, steer, stats, store, textrules, threads, trunk_webhooks, usage, useronly, waits
-from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX
+from .engines.caps import ANTIGRAVITY, CLAUDE, CODEX, FIXTURE
 
+SENDER_LIMIT = 64
+GLOBAL_LIMIT = 512
 ORIGINS = {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}
 HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other Host header is a DNS-rebinding page: refused, also for reads
 # No sign-in (4 Dec, the user's call): opening the board page hands the browser the session cookie. The cookie
@@ -34,8 +36,8 @@ HOSTS = {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}"}   # any other H
 # stay out: the Host check (DNS rebinding), the Origin check on every POST, and
 # SameSite=Strict, so another site's request never carries the cookie.
 # The user's own assistant session (a Claude desktop session, a terminal they started) has no cookie and is no board run:
-# scripts/relay.py signs its requests with the board's relay key (board/relay.py), and the board takes them as the user's
-# words only from a caller that no agent run started. docs/relay.md.
+# scripts/relay.py signs each request with a driver credential. Relay messages always identify a supervisor.
+# For typed messages, a cookie also requires an OS-verified browser peer. See docs/relay.md.
 # The cookie carries the port in its name: browsers keep cookies per host, not per port, so two boards on this PC (a
 # test board beside the real one) would otherwise overwrite each other's and sign each other's page out.
 COOKIE = f"board_session_{config.PORT}"
@@ -85,6 +87,7 @@ def _stats_payload(period: str, by: str, filters: dict[str, list[str]], facts=No
 def warm_stats() -> None:
     """Pre-warm backfill and the default stats view in the background so the first click on stats is instant."""
     try:
+        usage.summary()
         statscache.start()
         # The builder precomputes the default scorecards without a competing ledger scan.
     except Exception as error:
@@ -100,21 +103,38 @@ def warm_stats() -> None:
 # from the run it names: see /api/perm/ask, and the command hook's look at what is approved: /api/perm/peek).
 UNNAMED = "-"         # a message to a thread whose sender the board can't name (no agent run, or no lookup)
 # The only reads open without the session: the stats' period numbers and baselines (board/periods.py). Counts and spend
-# only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them; and
-# the board's own GitHub call counts and limits (board/ghcalls.py).
-AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github"}
+# only, never what a thread or run said, so agents (the orchestrator, a thread comparing periods) can read them;
+# the board's own GitHub call counts and limits (board/ghcalls.py); and non-sensitive server health (/api/health).
+AGENT_READS = {"/api/stats/period", "/api/stats/compare", "/api/stats/baselines", "/api/github", "/api/health"}
 # how the page says the user answered: a click on a button of the board, or words typed into the text box
 VIA = ("button", "typed")
 AGENT_PATHS = {"/api/send", "/api/threads/new", "/api/threads/rename", "/api/cards/answer", "/api/perm/ask", "/api/perm/peek",
                "/api/threads/hold", "/api/threads/release", "/api/policy/repo-rules", "/api/threads/start-when",
-               "/api/threads/wait", "/api/threads/cloud", "/api/threads/batch", "/api/threads/review-limit",
+               "/api/threads/wait", "/api/threads/cloud", "/api/threads/engine", "/api/threads/batch", "/api/threads/review-limit",
                "/api/threads/discard", "/api/stats/baseline", "/api/threads/follow-ups"}
 AGENT_ONLY = ("agents use /api/send, /api/threads/new, /api/threads/rename, /api/threads/follow-ups and /api/cards/answer (the orchestrator also "
               "/api/threads/hold, /api/threads/release, /api/threads/start-when, /api/threads/wait, /api/threads/batch, "
               "/api/threads/review-limit, /api/threads/discard, /api/stats/baseline, "
-              "/api/policy/repo-rules and /api/threads/cloud); everything else on the "
+              "/api/policy/repo-rules, /api/threads/cloud and /api/threads/engine); everything else on the "
               "board is the user's")
 TITLE_MAX = 120
+# The few page controls an assistant session that signs with its own relay credential (board/relay.py) may use, in its
+# own name: recorded as by supervisor:<via>, never as the user. Route -> what its body must say. Everything else of the
+# page (merges and their go-aheads, permission cards and grants, policy and settings, the user's go-ahead buttons)
+# stays the page's. (Switching a thread's engine is already open to it: /api/threads/engine is in AGENT_PATHS.)
+RELAY_ACTIONS: dict[str, dict[str, Any]] = {
+    "/api/status": {"status": "done"},                   # close / accept a thread as done (never reopen it)
+    "/api/continue": {},                                  # continue an idle thread
+    "/api/threads/cloud-request/abandon": {},             # retire a stuck native cloud request
+}
+
+
+def relay_may(path: str, body: dict[str, Any]) -> bool:
+    """Whether a verified relay may make this page-only request (RELAY_ACTIONS)."""
+    want = RELAY_ACTIONS.get(path)
+    return want is not None and all(body.get(k) == v for k, v in want.items())
+
+
 AGENT_PAGE = (f"<p>The board answers this program as an agent: {AGENT_ONLY}.</p><p>A browser that an agent run started "
               "(to open a link while the browser was closed) counts as that agent: a program could drive it. Close "
               "every window of this browser and open it again yourself.</p>")
@@ -184,6 +204,15 @@ STATIC = {**{f"/static/fonts/{name}.ttf": (f"fonts/{name}.ttf", "font/ttf")
 UPLOAD_MAX = 25 * 1024 * 1024
 
 
+def _aliases() -> dict[str, str]:
+    with store.lock:
+        return {t["uuid"]: code for code, t in store.state["threads"].items() if t.get("uuid")}
+
+
+def _code(value: str) -> str:
+    return _aliases().get(value.lower(), value) if len(value) == 36 else value
+
+
 def _str_field(body: dict[str, Any], key: str) -> str:
     value = body.get(key, "")
     if not isinstance(value, str):
@@ -198,7 +227,65 @@ def _local_path(path: str) -> bool:
 _send_locks: dict[str, threading.Lock] = {}
 
 
+def _orch_fast_route(tid: str, msg: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Immediate, non-blocking routing for a busy ORCH: parallel intake or live auto-steer for real user messages.
+    Internal machine events (Events, Review round) and agent messages stay queued for the main lane."""
+    if tid != "ORCH" or msg is None:
+        return None
+    stopping_promoted = False
+    with store.lock:
+        if msg.get("state") != "queued":
+            return None
+        t = store.state["threads"].get(tid)
+        if not t or not (tid in store.procs or t.get("run") == "running" or intake.running()):
+            return None
+        if t.get("stopping"):
+            # Main run is already stopping: never steer into a dying runner or defer behind a 12 s intake timer.
+            # Promote real user messages so they start immediately the instant the stopping run finishes.
+            if steer.is_user_message(msg):
+                msg["now"] = True
+                stopping_promoted = True
+            else:
+                return None
+        else:
+            try_intake = intake.enabled() and intake.eligible(msg)
+            snap = dict(t)
+    if stopping_promoted:
+        store.save_and_push()
+        return None
+    # Check engine availability and warm skill refs outside store.lock (never hold store.lock across subprocess I/O).
+    use_intake = try_intake and intake.can_intake(snap)
+    if not use_intake and steer.is_user_message(msg):
+        agents.skill_refs(snap, str(msg.get("text") or ""))
+    steered = False
+    with store.lock:
+        if msg.get("state") != "queued":
+            return None
+        t = store.state["threads"].get(tid)
+        if not t or t.get("stopping") or not (tid in store.procs or t.get("run") == "running" or intake.running()):
+            return None
+        if use_intake:
+            msg.pop("notifyOrch", None)
+            immediate = steer.is_user_message(msg) and intake.USER_SETTLE <= 0
+            if immediate:
+                # Intake-only flag: skip the settle window without jumping the main lane's queue order (a queued
+                # /compact or an earlier message must still go first if intake cannot take this one).
+                msg["intakeNow"] = True
+            intake.offer(immediate=immediate)
+            return {"intake": True, "settle_s": 0 if immediate else intake.SETTLE}
+        if steer.auto_steer_orch(t, msg):
+            msg.pop("notifyOrch", None)
+            steered = True
+    if steered:
+        store.save_and_push()
+        return {"steered": True}
+    return None
+
+
 def _after_send(tid, msg):
+    fast = _orch_fast_route(tid, msg)
+    if fast is not None:
+        return fast
     with store.lock:
         guard = _send_locks.setdefault(tid, threading.Lock())
 
@@ -206,36 +293,33 @@ def _after_send(tid, msg):
         with guard:
             try:
                 with store.lock:
-                    answers = [m for m in store.state["messages"] if m.get("notifyOrch") and m["thread"] == tid]
-                for answer in answers:
-                    with store.lock:
-                        orch.user_answered(tid, answer["text"])
-                        answer.pop("notifyOrch", None)
-                        store.persist()
+                    answers = [(m, m["text"]) for m in store.state["messages"]
+                               if m.get("principal") == "user" and m.get("notifyOrch") and m["thread"] == tid]
+                for answer, text in answers:
+                    orch.user_answered(tid, text, queued=answer)
+                fast_later = _orch_fast_route(tid, msg)
+                if fast_later is not None:
+                    return fast_later
                 with store.lock:
                     if msg is None or msg["state"] != "queued":
                         return
                     t = store.state["threads"].get(tid)
                     if not t:
                         return
-                    if tid == "ORCH" and intake.enabled() and intake.eligible(msg) and (
-                            tid in store.procs or intake.running()):
-                        if intake.can_intake(t):
-                            intake.offer()
-                            return {"intake": True, "settle_s": intake.SETTLE}
-                        if steer.can_steer(tid, t, msg):
-                            try:
-                                steer.steer_into(t, msg)
-                            except OSError:
-                                msg["state"] = "queued"
-                            if msg["state"] == "steering":
-                                store.save_and_push()
-                                return {"steered": True}
-                    if not msg.get("review") and (tid in store.procs or (
-                            tid == "ORCH" and intake.running() and intake.eligible(msg)) or
-                            (store.background and runs._next_queued(tid) is not msg)):
+                    if not msg.get("review") and (tid in store.procs or runs.stop_held(t) or (
+                            tid == "ORCH" and (t.get("run") == "running" or (intake.running() and intake.eligible(msg))))):
                         return
-                runs.start_run(tid, msg)
+                    if msg.get("review"):
+                        start_msg = msg
+                    else:
+                        nxt = runs._next_queued(tid)
+                        if (tid == "ORCH" and steer.is_user_message(msg) and nxt is not None
+                                and nxt is not msg and not steer.is_user_message(nxt)):
+                            msg["now"] = True
+                            start_msg = msg
+                        else:
+                            start_msg = nxt or msg
+                runs.start_run(tid, start_msg)
             except Exception as exc:
                 store.log_decision({"thread": tid, "decision": "send-start-failed", "source": "board",
                                     "message": textrules.short(f"{type(exc).__name__}: {exc}", 200)})
@@ -289,6 +373,8 @@ class H(BaseHTTPRequestHandler):
                               value=(time.perf_counter()-self._received)*1000)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        if code in (429, 503) and isinstance(obj, dict) and obj.get("error") in ("backend_overloaded", "capacity_unavailable"):
+            self.send_header("Retry-After", "1")
         if use_gzip:
             self.send_header("Content-Encoding", "gzip")
             self.send_header("Vary", "Accept-Encoding")
@@ -310,17 +396,33 @@ class H(BaseHTTPRequestHandler):
     _authed = False                 # verified browser session or opt-in native credentials
     _relayed = ""                   # the user's assistant session relayed this request: who relays (board/relay.py)
 
-    def _user(self) -> bool:
-        """The request is the user's: from their page, or relayed by their own assistant session (board/relay.py).
+    def _page_or_supervisor(self) -> bool:
+        """Delegated route access is separate from authorship and consent.
         What only the page's click may do keeps asking _authed."""
         return bool(self._authed or self._relayed)
 
-    def _flags(self) -> dict[str, Any]:
-        """The marks a message or a new thread's first message carries from this caller: none for the page, the relay
-        for the user's assistant session, "from_agent" for anyone else (never the user's words)."""
+    def _browser(self) -> bool:
+        """Check the socket owner as well as same-origin browser metadata."""
+        address = self.server.server_address
+        return (isinstance(address, tuple) and self.headers.get("Sec-Fetch-Site") == "same-origin"
+                and peers.browser_peer(self.client_address[1], int(address[1])))
+
+    def _message_flags(self, body: dict[str, Any], who: str | None, tid: str = "") -> dict[str, Any]:
+        if self._relayed:
+            return {"principal": "supervisor:" + self._relayed, "relay": self._relayed}
         if self._authed:
-            return {}
-        return {"relay": self._relayed} if self._relayed else {"from_agent": True}
+            return {"principal": "user" if body.get("via") == "typed" else "board"}
+        principal = "unknown"
+        if who == "ORCH":
+            principal = "orchestrator"
+        elif who and who != peers.UNKNOWN:
+            if who == tid:
+                with store.lock:
+                    engine = usage.engine_of(store.state["threads"][tid])
+                principal = "agent:" + str(engine or "unknown")
+            else:
+                principal = "thread:" + who
+        return {"principal": principal, "from_agent": True}
 
     def _agent(self) -> str | None:
         """The thread whose agent run made this request (see board/peers.py); "" for anyone else (the browser, the
@@ -363,7 +465,7 @@ class H(BaseHTTPRequestHandler):
                 bid, why = "", ""
             elif action == "assign":
                 bid, why = batches.assign(tids, str(body.get("topic") or ""), str(body.get("batch") or ""),
-                                          str(body.get("plan") or ""), "user" if self._user() else "the orchestrator")
+                                          str(body.get("plan") or ""), self._creator() if self._page_or_supervisor() else "the orchestrator")
             else:
                 bid, why = "", "action is assign or leave"
             if why:
@@ -371,7 +473,7 @@ class H(BaseHTTPRequestHandler):
             b = dict(store.state.get("batches", {}).get(bid) or {})
             ms = batches.members(bid) if bid else []
         store.log_decision({"thread": "ORCH", "decision": "batch-" + action, "batch": bid, "threads": tids,
-                            "source": "user" if self._user() else "orchestrator", "message": b.get("topic", "")})
+                            "source": self._creator(), "message": b.get("topic", "")})
         store.save_and_push()
         return self._json(200, {"ok": True, "batch": bid, "topic": b.get("topic", ""), "threads": ms})
 
@@ -380,7 +482,7 @@ class H(BaseHTTPRequestHandler):
         orchestrator's own run. Everyone else is refused and logged: another thread's agent, a process no agent run
         started ("") and a caller the system can't look up (None) alike. A caller the board can't name is never taken
         for the orchestrator. doing: what was tried, as "set a wait at". True: go on."""
-        if self._user():
+        if self._page_or_supervisor():
             return True
         who = self._agent()
         if who == "ORCH":
@@ -467,7 +569,7 @@ class H(BaseHTTPRequestHandler):
         self._received = time.perf_counter()
         if quiet.RESTARTING.is_set():
             return self._json(503, {"error": "restarting"})
-        if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", *STATIC}:
+        if store.CANARY and self.path.split("?", 1)[0] not in {"/", "/api/state", "/api/stats", "/api/events", "/api/health", *STATIC}:
             return self._json(403, {"error": "read-only canary"})
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
         native = remote or mobile_auth.presented(self.headers)
@@ -571,10 +673,16 @@ class H(BaseHTTPRequestHandler):
             # the page's script and style; only these names, never a path from the request
             name, ctype = STATIC[self.path.split("?", 1)[0]]
             body = pagefiles.read("static/" + name)      # as of the last commit: a half-saved edit never reaches the page
+            use_gzip = len(body) > 2048 and "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+            if use_gzip:
+                body = gzip.compress(body, compresslevel=4)
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -590,7 +698,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/history?"):
             from urllib.parse import urlparse, parse_qs
             query = parse_qs(urlparse(self.path).query)
-            tid = (query.get("thread") or [""])[0]
+            tid = _code((query.get("thread") or [""])[0])
             with store.lock:
                 t = store.state["threads"].get(tid)
             if not t:
@@ -602,7 +710,7 @@ class H(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(ex)})
             except Exception as ex:
                 self._json(500, {"error": f"could not read the conversation: {ex}"})
-        elif self.path == "/api/run-settings":
+        elif self.path in ("/api/run-settings", "/api/settings"):
             self._json(200, runsettings.describe())
         elif self.path == "/api/usage":
             self._json(200, usage.summary())
@@ -610,7 +718,7 @@ class H(BaseHTTPRequestHandler):
             # a file link in an answer, read in the board's own reader: only from the thread's folder or repositories,
             # never a secret (board/filelinks.py)
             fq = parse_qs(url.query)
-            code, ans = filelinks.read((fq.get("thread") or [""])[0], (fq.get("path") or [""])[0])
+            code, ans = filelinks.read(_code((fq.get("thread") or [""])[0]), (fq.get("path") or [""])[0])
             return self._json(code, ans)
         elif self.path == "/api/policy":
             # who decides what (the settings menu's panel): the user's policy with every class and limit
@@ -621,7 +729,7 @@ class H(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/skills"):
             # the skills a thread's agent can use, for the "/" picker in the text box
             from urllib.parse import urlparse, parse_qs
-            tid = (parse_qs(urlparse(self.path).query).get("thread") or [""])[0]
+            tid = _code((parse_qs(urlparse(self.path).query).get("thread") or [""])[0])
             with store.lock:
                 t = dict(store.state["threads"].get(tid) or {})
             try:
@@ -684,11 +792,14 @@ class H(BaseHTTPRequestHandler):
             # the new-thread form's choice: the board's default engine, which engines this PC can run, and the models
             # Codex offers this account (only those work: any other ends its run at once)
             offered = config.codex_catalog()
-            engines: list[dict[str, Any]] = [{"name": name, "missing": agents.engine_missing(name)} for name in agents.ENGINES]
-            for row in engines:
-                if row["name"] == "codex" and offered:
+            listed = list(agents.ENGINES)
+            if agents.fixture_enabled():
+                listed.append(FIXTURE)
+            engine_rows: list[dict[str, Any]] = [{"name": name, "missing": agents.engine_missing(name)} for name in listed]
+            for row in engine_rows:
+                if row["name"] == CODEX and offered:
                     row["models"] = offered
-            self._json(200, {"default": agents.threads_engine(), "engines": engines})
+            self._json(200, {"default": agents.threads_engine(), "engines": engine_rows})
         elif url.path == "/api/github":
             # the board's own GitHub calls (board/ghcalls.py): per caller and kind in the last hour, and GitHub's limits
             from . import ghcalls
@@ -696,21 +807,65 @@ class H(BaseHTTPRequestHandler):
         elif self.path == "/api/update":
             # the settings menu: the commit the board runs, and what the next update of its folder waits for
             self._json(200, selfupdate.view())
-        elif self.path == "/api/state":
-            # what the page shows (board/payload.py), not the whole state.json
+        elif url.path == "/api/health":
+            self._json(200, selfupdate.health_info(max_age=5.0))
+        elif url.path == "/api/storage":
+            from . import storage
+            pq = parse_qs(url.query)
+            raw_cats: list[str] = []
+            for key in ("category", "categories"):
+                for item in pq.get(key) or []:
+                    raw_cats.extend(part.strip() for part in item.split(",") if part.strip())
+            invalid = [c for c in raw_cats if c not in storage.CATEGORIES]
+            if invalid:
+                return self._json(400, {"error": "unknown storage category: " + ", ".join(invalid)})
+            pressure_q = (pq.get("pressure") or [""])[0].strip().lower() or None
+            if pressure_q is not None and pressure_q not in ("ok", "warn", "critical"):
+                return self._json(400, {"error": "pressure must be ok, warn, or critical"})
+            try:
+                report = storage.inventory(categories=raw_cats or None, pressure_override=pressure_q)
+            except Exception as e:
+                return self._json(500, {"error": f"couldn't inspect storage: {type(e).__name__}"})
+            self._json(200, report)
+        elif url.path == "/api/state":
+            # what the page shows (board/payload.py), not the whole state.json (?lazy=1 omits done and stubs waiting)
+            lazy = (parse_qs(url.query).get("lazy") or [""])[0] == "1"
             with store.lock:
                 store.clear_expired_snoozes()
-                page = payload.page_state(store.state)
+                page = payload.page_state(store.state, lazy=lazy)
             self._json(200, page)
+        elif url.path == "/api/threads":
+            pq = parse_qs(url.query)
+            tid = _code((pq.get("thread") or [""])[0])
+            tab = (pq.get("tab") or [""])[0]
+            if tid:
+                with store.lock:
+                    if tid not in store.state["threads"]:
+                        return self._json(404, {"error": "no such thread"})
+                    store.clear_expired_snoozes()
+                    out = payload.page_state(store.state, only_tid=tid)
+                return self._json(200, out)
+            if tab not in ("done", "all", "waiting", "paused"):
+                return self._json(400, {"error": "tab must be done, all, waiting, or paused"})
+            with store.lock:
+                store.clear_expired_snoozes()
+                out = payload.page_state(store.state, tabs={tab})
+            return self._json(200, out)
         elif url.path == "/api/threads/cloud-request":
             from . import cloudturns
-            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            tid = _code((parse_qs(url.query).get("thread") or [""])[0])
             with store.lock:
                 result = cloudturns.request_info(tid)
             self._json(200, result)
+        elif url.path == "/api/threads/win-verify":
+            from . import winverify
+            tid = _code((parse_qs(url.query).get("thread") or [""])[0])
+            with store.lock:
+                result = winverify.status_view(tid)
+            self._json(404 if result.get("error") else 200, result)
         elif url.path == "/api/messages":
             # all of one thread's messages: the page asks when the user opens its earlier messages
-            tid = (parse_qs(url.query).get("thread") or [""])[0]
+            tid = _code((parse_qs(url.query).get("thread") or [""])[0])
             with store.lock:
                 if tid not in store.state["threads"]:
                     return self._json(404, {"error": "no such thread"})
@@ -729,10 +884,9 @@ class H(BaseHTTPRequestHandler):
                 q = payload.feed.subscribe(store.state)
             try:
                 while True:
-                    with store.lock:
-                        if q not in payload.feed.listeners:
-                            self.close_connection = True
-                            break
+                    if not payload.feed.has(q):
+                        self.close_connection = True
+                        break
                     try:
                         data = q.get(timeout=15)
                         frame = f"data: {data}\n\n".encode()
@@ -755,7 +909,7 @@ class H(BaseHTTPRequestHandler):
         # raw file body; ?thread=<id>&name=<file name>. Max 25 MB. Saved under data/uploads/<thread>/.
         from urllib.parse import urlparse, parse_qs
         q = parse_qs(urlparse(self.path).query)
-        tid, name = (q.get("thread") or [""])[0], (q.get("name") or ["file"])[0]
+        tid, name = _code((q.get("thread") or [""])[0]), (q.get("name") or ["file"])[0]
         with store.lock:
             ok_thread = tid in store.state["threads"]
         if not ok_thread:
@@ -786,6 +940,9 @@ class H(BaseHTTPRequestHandler):
                         or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
                         or status.waiting_review(t) or status.asks_user(tid, t)):
                     continue
+                from . import delivery
+                if delivery.pending(tid):
+                    continue
                 cycle.close(tid, t, "bulk", True)
                 store.invalidate_decision(t)
                 t.update(status="done", complete=False, updated=store.now())
@@ -800,27 +957,51 @@ class H(BaseHTTPRequestHandler):
         return self._json(200, {"ok": True, "closed": closed})
 
     def _set_status(self, tid: str, to: Any, by: Any, *, acceptance: str = "") -> None:
+        return self._json(*H._status_result(tid, to, by, acceptance=acceptance))
+
+    @staticmethod
+    def _status_result(tid, to, by, *, acceptance="", actor=""):
         """Move a thread to done ("accept as done", also the user's words "close this") or back to needs you. Answers
-        the request."""
+        the request. actor: a verified relay's supervisor ("supervisor:<via>") closing it in its own name: never the
+        user's acceptance, so a running thread or one with a user message on its way is not closed under it."""
+        if actor:
+            by, acceptance = None, ""
+        manual_done = to == "done" and (by == "you" or bool(acceptance))
+        stop_active = False
         with store.lock:
             t = store.state["threads"].get(tid)
             if not t or to not in ("done", "need"):
-                return self._json(400, {"error": "unknown thread or status"})
-            if t.get("run") == "running":
-                return self._json(409, {"error": "it's still running"})
+                return (400, {"error": "unknown thread or status"})
+            if t.get("run") == "running" or tid in store.procs:
+                if not manual_done or tid == "ORCH":
+                    return (409, {"error": "it's still running"})
+                stop_active = True
             if startwhen.waiting(t):
                 if to == "need":
-                    return self._json(409, {"error": "it waits to start: start it now or discard it"})
+                    return (409, {"error": "it waits to start: start it now or discard it"})
+                if actor:                        # closing it would discard it: the user's or the orchestrator's call
+                    return (409, {"error": "it waits to start: only the user or the orchestrator discards it"})
+        if stop_active:
+            runs.stop_run(tid)
         if to == "done" and startwhen.waiting(t):        # closing a thread that never started: it is discarded
-            return self._json(200, {"ok": startwhen.discard(tid, "user")})
+            return (200, {"ok": startwhen.discard(tid, "user")})
+        dismiss_guard = None
         with store.lock:
             if to == "done":
-                cycle.close(tid, t, acceptance or "manual", bool(acceptance))
+                from . import delivery
+                if manual_done:
+                    dismiss_guard = delivery.dismiss(tid, release_guard=False)
+                elif delivery.pending(tid):
+                    return (409, {"error": "user message pending"})
+                cycle.close(tid, t, acceptance or ("relay" if actor else "manual"), bool(acceptance), actor=actor)
             elif t.get("status") == "done":
                 t["episodeId"] = uuid.uuid4().hex
+                t["reopenedAt"] = store.now()
                 measurements.emit("created", thread=tid, episodeId=t["episodeId"])
             store.invalidate_decision(t)
             t["status"], t["complete"], t["updated"] = to, False, store.now()
+            if to == "done":
+                t.pop("reopenedAt", None)
             t.pop("snoozeUntil", None)
             t.pop("parked", None)        # closed or reopened by hand: the user's own call replaces the mark
             if to == "done":
@@ -837,6 +1018,9 @@ class H(BaseHTTPRequestHandler):
                              f"out yourself, with read-only checks in your own folder, what it was to find out "
                              f"({textrules.short(t.get('probeQuestion') or t.get('goal'), 200)}), then go on with "
                              "your goal and report.")
+        if dismiss_guard is not None:
+            from . import delivery
+            delivery.release_dismissed_guard(*dismiss_guard, require_done=True)
         store.save_and_push()
         if go_on and parent:
             threads.enqueue(str(t.get("spawned_by")), go_on, by_orch=True, orch_kind="continue",
@@ -845,17 +1029,23 @@ class H(BaseHTTPRequestHandler):
             local_worktree.cleanup(tid)
         if to == "done" and by == "you":
             orch.user_answered(tid, "moved it to done")
-        return self._json(200, {"ok": True})
+        if actor:
+            store.log_decision({"thread": tid, "decision": "status-done", "source": actor, "by": actor,
+                                "via": actor.removeprefix("supervisor:")})
+        return (200, {"ok": True})
 
-    def _lift_hold(self, tid, t):
-        """The user's own message or click in a held thread: the hold ends. Under the lock."""
-        h = holds.lift(t, "user")
+    def _lift_hold(self, tid, t, by="user"):
+        """The user's own message or click in a held thread (or a relay's continue, by its supervisor): the hold ends.
+        Under the lock."""
+        h = holds.lift(t, by)
         if h:
-            holds.log(tid, "hold-lifted", h, "user")
+            holds.log(tid, "hold-lifted", h, by)
 
     def _creator(self):
         """Who makes a thread, for the log: the user (the page), the orchestrator, or which agent."""
-        if self._user():
+        if self._relayed:
+            return "supervisor:" + self._relayed
+        if self._authed:
             return "user"
         who = self._agent()
         return "orchestrator" if who == "ORCH" else f"agent {who}" if who else "agent"
@@ -867,7 +1057,7 @@ class H(BaseHTTPRequestHandler):
         {thread, cancel: true} ends the wait. The user (the page) and the orchestrator call this."""
         if not self._may_orchestrate("set a wait at"):
             return self._json(403, {"error": "only the orchestrator and the user set a thread's wait"})
-        by = "user" if self._user() else "orchestrator"
+        by = self._creator()
         tid, cancel = str(body.get("thread") or ""), body.get("cancel") is True
         conds: list = []
         note = text = ""
@@ -908,7 +1098,7 @@ class H(BaseHTTPRequestHandler):
         Clears the stop; logged in the thread's history. The user (the page) and the orchestrator call this."""
         if not self._may_orchestrate("decide a review limit at"):       # an agent or a caller it can't name: refused
             return self._json(403, {"error": "only the orchestrator and the user decide a review limit"})
-        by = "user" if self._user() else "orchestrator"
+        by = self._creator()
         tid = str(body.get("thread") or "")
         choice = " ".join(str(body.get("decision") or "").split()).lower()
         text = (body.get("text") or "").strip() if isinstance(body.get("text"), str) else ""
@@ -926,7 +1116,8 @@ class H(BaseHTTPRequestHandler):
         if message:
             threads.enqueue(tid, "Orchestrator: " + message if by == "orchestrator" else message, read_as=message,
                             by_orch=by == "orchestrator", orch_kind="continue" if by == "orchestrator" else "",
-                            orch_reason=why or reviewgate.LIMIT_DECISIONS.get(choice, choice))
+                            orch_reason=why or reviewgate.LIMIT_DECISIONS.get(choice, choice),
+                            **({"principal": by, "relay": self._relayed} if self._relayed else {}))
         if by == "user":
             orch.user_answered(tid, f"review limit: {choice}")
         return self._json(200, {"ok": True, "decision": choice, "sent": bool(message)})
@@ -961,7 +1152,7 @@ class H(BaseHTTPRequestHandler):
         thread's agent is refused."""
         if not self._may_orchestrate("change a waiting thread at"):
             return self._json(403, {"error": "only the orchestrator and the user change a waiting thread"})
-        by = "user" if self._user() else "orchestrator"
+        by = self._creator()
         tid, action = str(body.get("thread") or ""), str(body.get("action") or "").strip().lower()
         if action == "cancel":
             action = "discard"
@@ -1008,22 +1199,27 @@ class H(BaseHTTPRequestHandler):
         thread's agent is refused. A hold the user set is lifted only by the user."""
         if not self._may_orchestrate("hold or release a thread at"):
             return self._json(403, {"error": "only the orchestrator and the user hold or release threads"})
-        by = "user" if self._user() else "orchestrator"
+        by = self._creator()
         tid, stop = str(body.get("thread") or ""), body.get("stop", False)
         if not isinstance(stop, bool):
             return self._json(400, {"error": "stop must be true or false"})
         why = " ".join(str(body.get("why") or "").split())
         with store.lock:
             t = store.state["threads"].get(tid)
-            if not t or tid == "ORCH":
+            if not t or (on and tid == "ORCH"):
                 return self._json(400, {"error": "unknown thread"})
+            queued_to_wake = None
             if not on:
                 h = holds.hold_of(t)
                 if not h:
                     return self._json(200, {"ok": True, "released": False})
-                if h.get("by") == "user" and by != "user":
+                if tid != "ORCH" and h.get("by") == "user" and by != "user":
                     return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
                 holds.lift(t, by)
+                if tid == "ORCH":
+                    if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
+                        t["needs"] = ""
+                    queued_to_wake = runs._next_queued("ORCH")
             else:
                 if not why:
                     return self._json(400, {"error": "why is needed: one short line the thread's row shows"})
@@ -1036,6 +1232,8 @@ class H(BaseHTTPRequestHandler):
         if not on:
             holds.log(tid, "hold-released", h, by)
             store.save_and_push()
+            if tid == "ORCH" and queued_to_wake is not None:
+                _after_send("ORCH", queued_to_wake)
             return self._json(200, {"ok": True, "released": True})
         stopped = bool(stop and running)
         if stopped:
@@ -1043,6 +1241,173 @@ class H(BaseHTTPRequestHandler):
         holds.log(tid, "hold", h, by, stopped=stopped, dropped=dropped)
         store.save_and_push()
         return self._json(200, {"ok": True, "hold": h, "stopped": stopped, "dropped": dropped})
+
+    def _prepare_waiting_held_resume(self, tid: str, t: dict[str, Any]) -> tuple[str, Any]:
+        """Release a held thread on the Waiting tab and prepare how it resumes. Under store.lock."""
+        self._lift_hold(tid, t)
+        t.pop("snoozeUntil", None)
+        was_legacy_held = bool(t.pop("held", None))
+        if was_legacy_held:
+            t["options"], t["needs"], t["updated"] = [], "", store.now()
+            held_msg = next((m for m in store.state["messages"]
+                             if m.get("thread") == tid and m.get("state") == "held"), None)
+            if held_msg is not None:
+                held_msg["state"] = "queued"
+                t["status"] = "working"
+                store.log_decision({"thread": tid, "decision": "start-held", "source": "user"})
+                return ("start_msg", held_msg)
+        queued_msg = next((m for m in store.state["messages"]
+                           if m.get("thread") == tid and m.get("state") == "queued"), None)
+        if queued_msg is not None:
+            t["updated"] = store.now()
+            return ("after_send", queued_msg)
+        return ("enqueue", HELD_START if was_legacy_held else holds.RELEASE_TEXT)
+
+    def _waiting_release_hold(self, body: dict[str, Any]) -> None:
+        """POST /api/waiting/release-hold: immediately release and resume all held threads on the Waiting tab
+        without touching startWhen or dependency-waiting (waitFor) threads."""
+        only_raw = body.get("threads")
+        only: set[str] | None = None
+        if only_raw is not None:
+            if not (isinstance(only_raw, list) and all(isinstance(x, str) for x in only_raw)):
+                return self._json(400, {"error": "threads must be a list of thread ids"})
+            only = set(only_raw)
+        actions: list[tuple[str, str, Any]] = []
+        with store.lock:
+            now_s = time.time()
+            messages = store.state["messages"]
+            permissions = store.state["permissions"]
+            for tid, t in list(store.state["threads"].items()):
+                if only is not None and tid not in only:
+                    continue
+                if not status.waiting_held(t, messages, permissions, now_s):
+                    continue
+                kind, item = self._prepare_waiting_held_resume(tid, t)
+                actions.append((tid, kind, item))
+        if actions:
+            store.save_and_push()
+        released: list[str] = []
+        errors: list[str] = []
+        for tid, kind, item in actions:
+            if kind == "start_msg":
+                released.append(tid)
+                runs.start_run(tid, item)
+            elif kind == "after_send":
+                released.append(tid)
+                _after_send(tid, item)
+            else:
+                msg = threads.enqueue(tid, item, principal="user", via="button")
+                if msg is not None:
+                    released.append(tid)
+                else:
+                    errors.append(tid)
+        return self._json(200, {"ok": True, "released": released, "errors": errors})
+
+    def _waiting_run_all(self, body: dict[str, Any]) -> None:
+        """POST /api/waiting/run-all {confirm: true}: release held Waiting threads and force-start runnable
+        Waiting threads including those waiting on startWhen / waitFor dependencies."""
+        if body.get("confirm") is not True:
+            return self._json(400, {"error": "explicit confirmation required (confirm: true) to force-start waiting threads"})
+        only_raw = body.get("threads")
+        only: set[str] | None = None
+        if only_raw is not None:
+            if not (isinstance(only_raw, list) and all(isinstance(x, str) for x in only_raw)):
+                return self._json(400, {"error": "threads must be a list of thread ids"})
+            only = set(only_raw)
+        actions: list[tuple[str, str, Any, str]] = []
+        mutated_under_lock = False
+        with store.lock:
+            now_s = time.time()
+            messages = store.state["messages"]
+            permissions = store.state["permissions"]
+            for tid, t in list(store.state["threads"].items()):
+                if only is not None and tid not in only:
+                    continue
+                if not status.waiting_runnable(t, messages, permissions, now_s):
+                    continue
+                if startwhen.waiting(t):
+                    if startwhen.refusal(t, "user"):
+                        continue
+                    if t.pop("snoozeUntil", None) is not None:
+                        mutated_under_lock = True
+                    actions.append((tid, "start_when", None, "force"))
+                    continue
+                w = waits.wait_of(t)
+                if w is not None:
+                    then_text = str(w.get("then") or "").strip() or "Go on with what your last report lists as left."
+                    waits.end(tid, t, "you force-started all waiting threads", "user")
+                    self._lift_hold(tid, t)
+                    was_legacy_held = bool(t.pop("held", None))
+                    t.pop("snoozeUntil", None)
+                    t.pop("limit", None)
+                    t.pop("parked", None)
+                    t.pop("handoff", None)
+                    t["updated"] = store.now()
+                    mutated_under_lock = True
+                    if was_legacy_held:
+                        t["options"], t["needs"] = [], ""
+                        held_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "held"), None)
+                        if held_msg is not None:
+                            held_msg["state"] = "queued"
+                            t["status"] = "working"
+                            actions.append((tid, "start_msg", held_msg, "force"))
+                            continue
+                    queued_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "queued"), None)
+                    if queued_msg is not None:
+                        actions.append((tid, "after_send", queued_msg, "force"))
+                    else:
+                        actions.append((tid, "enqueue", then_text, "force"))
+                    continue
+                if t.get("held") or holds.hold_of(t):
+                    kind, item = self._prepare_waiting_held_resume(tid, t)
+                    mutated_under_lock = True
+                    actions.append((tid, kind, item, "held"))
+                    continue
+                t.pop("snoozeUntil", None)
+                t.pop("limit", None)
+                t.pop("handoff", None)
+                t.pop("parked", None)
+                t["updated"] = store.now()
+                mutated_under_lock = True
+                queued_msg = next((m for m in messages if m.get("thread") == tid and m.get("state") == "queued"), None)
+                if queued_msg is not None:
+                    actions.append((tid, "after_send", queued_msg, "other"))
+                else:
+                    actions.append((tid, "enqueue", "Board: continue from waiting.", "other"))
+        if mutated_under_lock:
+            store.save_and_push()
+        started: list[str] = []
+        released: list[str] = []
+        force_started: list[str] = []
+        errors: list[str] = []
+        for tid, kind, item, bucket in actions:
+            if kind == "start_when":
+                if startwhen.start(tid, "you force-started all waiting threads", "user"):
+                    orch.user_answered(tid, "started it now")
+                    started.append(tid)
+                    force_started.append(tid)
+                else:
+                    errors.append(tid)
+                continue
+            if kind == "start_msg":
+                runs.start_run(tid, item)
+                ok = True
+            elif kind == "after_send":
+                _after_send(tid, item)
+                ok = True
+            else:
+                ok = threads.enqueue(tid, item, principal="user", via="button") is not None
+            if ok:
+                started.append(tid)
+                if bucket == "held":
+                    released.append(tid)
+                elif bucket == "force":
+                    force_started.append(tid)
+                    orch.user_answered(tid, "started it now")
+            else:
+                errors.append(tid)
+        return self._json(200, {"ok": True, "started": started, "released": released,
+                                "force_started": force_started, "errors": errors})
 
     def do_POST(self):
         if store.CANARY:
@@ -1073,6 +1438,8 @@ class H(BaseHTTPRequestHandler):
         # use AGENT_PATHS, with a smaller body). A refused request's body is never read; the connection closes.
         remote = not mobile_auth.is_loopback(getattr(self, "client_address", None))
         if remote or mobile_auth.presented(self.headers):
+            if self.headers.get(relay.HEADER):
+                return self._refuse(403, "send a single credential")
             if not self._mobile_request("POST", remote=remote):
                 return
             raw = self._mobile_body
@@ -1082,13 +1449,17 @@ class H(BaseHTTPRequestHandler):
                 return self._refuse(403, "unknown host")
             if self.headers.get("Origin") not in ORIGINS:
                 return self._refuse(403, "only the board page may do this")
-            self._authed, self._relayed = self._signed_in(), ""
+            self._authed, self._relayed = self._signed_in() and not self.headers.get(relay.HEADER), ""
             if self._authed:
                 agent = self._agent()        # a cookie an agent got hold of counts for nothing: it is an agent's call
                 if agent:
                     self._authed = False
                     self._agent_refused(agent, "an agent used the board's cookie on")
-            if not self._authed and self.path not in AGENT_PATHS:
+            if self._authed and self.path in ("/api/send", "/api/threads/new", "/api/edit"):
+                # The actual socket owner must be a browser outside Board run trees.
+                self._authed = agent == "" and self._browser()
+            if not self._authed and self.path not in AGENT_PATHS and not (
+                    self.headers.get(relay.HEADER) and self.path in RELAY_ACTIONS):     # the signature is checked below
                 return self._refuse(403, "only the board page may do this (reload the page if the board just restarted)")
             try:
                 size = max(0, int(self.headers.get("Content-Length", 0) or 0))
@@ -1112,6 +1483,7 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             return self._json(400, {"error": "bad request"})
         try:
+            body = thread_ids.links(body, _aliases())
             thread_id = _str_field(body, "thread")
             message_text = _str_field(body, "text")
         except ValueError as exc:
@@ -1119,10 +1491,10 @@ class H(BaseHTTPRequestHandler):
         # Who is asking. The signed-in browser is the user. Anything else (ORCH's curl, the helper scripts, any agent)
         # may only send messages and propose threads, and those are marked as an agent's, never counted as the user's.
         # Their text is not word-filtered: a thread's own permission prompts still go to the user.
-        if not self._authed and needs_user(self.path, body):
+        if not self._authed and needs_user(self.path, body) and not (self._relayed and relay_may(self.path, body)):
             return self._json(403, {"error": "only the board page may do this (reload the page if the board just restarted)"})
         if self._relayed:
-            store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "user",
+            store.log_decision({"thread": str(body.get("thread") or "BOARD")[:20], "decision": "relayed", "source": "supervisor:" + self._relayed,
                                 "via": self._relayed, "message": self.path.split("?", 1)[0]})
         if self.path in ("/api/perm/ask", "/api/perm/peek"):
             # the permission bridge's question (perm_mcp.py). It counts only from the run it names: that thread runs, the
@@ -1205,9 +1577,37 @@ class H(BaseHTTPRequestHandler):
                 got = rounds.set_rounds(on=body.get("on"), every_min=every)
             store.save_and_push()
             return self._json(200, {"ok": True, **got})
-        if self.path == "/api/run-settings":
+        board_setting = self.path == "/api/settings" and "key" in body
+        if board_setting and any(field in body for field in ("thread", "mode", "allow", "revoke")):
+            return self._json(400, {"error": "change board settings and thread permissions separately"})
+        if self.path == "/api/run-settings" or board_setting:
             why = runsettings.save(body.get("key"), body.get("value"), body.get("reset") is True)
             return self._json(400 if why else 200, {"error": why} if why else runsettings.describe())
+        if self.path == "/api/storage/cleanup":
+            from . import storage
+            raw_dry = body.get("dry_run", True)
+            if not isinstance(raw_dry, bool):
+                return self._json(400, {"error": "dry_run must be a boolean"})
+            raw_cats = body.get("categories")
+            cats: list[str] | None = None
+            if raw_cats is not None:
+                if not isinstance(raw_cats, list) or not all(isinstance(c, str) for c in raw_cats):
+                    return self._json(400, {"error": "categories must be a list of category names"})
+                cats = [c.strip() for c in raw_cats if c.strip()]
+                invalid = [c for c in cats if c not in storage.CATEGORIES]
+                if invalid:
+                    return self._json(400, {"error": "unknown storage category: " + ", ".join(invalid)})
+            raw_pressure = body.get("pressure")
+            pressure_arg: str | None = None
+            if raw_pressure is not None and raw_pressure != "":
+                if not isinstance(raw_pressure, str) or raw_pressure.strip().lower() not in ("ok", "warn", "critical"):
+                    return self._json(400, {"error": "pressure must be ok, warn, or critical"})
+                pressure_arg = raw_pressure.strip().lower()
+            try:
+                report = storage.prune(dry_run=raw_dry, categories=cats, pressure_override=pressure_arg)
+            except Exception as e:
+                return self._json(500, {"error": f"storage cleanup failed: {type(e).__name__}"})
+            return self._json(200, report)
         if self.path == "/api/decision-preset":
             before = policy.signature()
             why = runsettings.apply_decision_preset(body.get("preset"))
@@ -1243,15 +1643,16 @@ class H(BaseHTTPRequestHandler):
             store.save_and_push()
             return self._json(200, {"ok": True, **out})
         if self.path == "/api/threads/cloud-request/abandon":
-            # This route is not agent-accessible. Neither agent text nor a source=user field is authority.
-            if not self._authed:
+            # The page's, or a verified relay in its own name (RELAY_ACTIONS). Neither agent text nor a source=user
+            # field is authority.
+            if not self._authed and not self._relayed:
                 return self._json(403, {"error": "only the board page may abandon a cloud request"})
             if body.get("acknowledge_remote_unknown") is not True:
                 return self._json(400, {"error": "acknowledge that remote execution may still be running"})
             from . import cloudturns
             with store.lock:
                 why = cloudturns.abandon(thread_id, str(body.get("run") or ""), str(body.get("reason") or ""),
-                                         str(body.get("version") or ""))
+                                         str(body.get("version") or ""), by=self._creator() if self._relayed else "user")
             if why:
                 return self._json(409, {"error": why})
             store.save_and_push()
@@ -1299,8 +1700,29 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": why})
             store.save_and_push()
             return self._json(200, {"ok": True})
+        if self.path == "/api/threads/win-verify":
+            if not self._may_orchestrate("run Windows staging verification at"):
+                return self._json(403, {"error": "only the user or the orchestrator triggers Windows staging verification"})
+            from . import winverify
+            raw_tests = body.get("tests")
+            if raw_tests is not None and not (isinstance(raw_tests, list) and all(isinstance(x, str) for x in raw_tests)):
+                return self._json(400, {"error": "tests must be a list of relative test paths under tests/"})
+            code, payload_out = winverify.trigger_api(
+                str(body.get("thread") or ""),
+                str(body.get("repo") or ""),
+                str(body.get("branch") or ""),
+                str(body.get("sha") or ""),
+                tests=raw_tests,
+                mode=str(body.get("mode") or "targeted"),
+                notify=body.get("notify", True) is not False,
+            )
+            return self._json(code, payload_out)
         if self.path == "/api/threads/engine":
-            # the user's "run on …" for an idle thread: its next run starts a fresh conversation on that engine
+            # "run on …" for an idle thread: from the page (or supervisor relay) or verified ORCH.
+            # Arbitrary work threads and unnamed callers are refused (403).
+            if not self._may_orchestrate("change a thread's engine at"):
+                return self._json(403, {"error": "only the user or the orchestrator changes a thread's engine: "
+                                                 "ask the user, or the orchestrator, to switch it"})
             tid = str(body.get("thread") or "")
             if not body.get("engine"):
                 return self._json(400, {"error": "engine is needed: claude, codex, pi or antigravity"})
@@ -1313,8 +1735,9 @@ class H(BaseHTTPRequestHandler):
             if engine == ANTIGRAVITY:
                 from .engines import antigravity_cloud
                 antigravity_cloud.missing()
+            source = self._creator()
             with store.lock:
-                why = threads.change_engine(tid, engine, model)
+                why = threads.change_engine(tid, engine, model, source=source)
             if why:
                 return self._json(409, {"error": why})
             store.save_and_push()
@@ -1439,89 +1862,139 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "archived": len(old)})
         if self.path == "/api/accept-done":
             return self._accept_done(body.get("threads"))
+        if self.path in ("/api/status", "/api/continue", "/api/send", "/api/threads/from-text", "/api/threads/new"):
+            return self._receive(body, thread_id, message_text)
+        return self._other_post(body, thread_id)
+
+    def _receive(self, body, thread_id, message_text):
+        request_id = body.get("request_id") or body.get("requestId") or self.headers.get("Idempotency-Key", "")
+        if any(not isinstance(body[k], str) for k in ("request_id", "requestId") if k in body):
+            return self._json(400, {"error": "invalid request id"})
+        if not isinstance(request_id, str) or len(request_id) > 256:
+            return self._json(400, {"error": "invalid request id"})
+        principal = actor.resolve(browser=self._authed, relay=self._relayed, peer="" if self._page_or_supervisor() else self._agent())
+        envelope = {k: v for k, v in body.items() if k not in ("request_id", "requestId")}
+        try:
+            repository = store.board_store()
+            scope = "BOARD" if self.path.startswith("/api/threads/") else thread_id
+            admission = repository.reserve(scope, principal.id, self.path.removeprefix("/api/"), request_id or uuid.uuid4().hex,
+                                           envelope, SENDER_LIMIT, GLOBAL_LIMIT)
+        except OSError:
+            return self._json(503, {"error": "capacity_unavailable"})
+        except db.IdempotencyConflict as exc:
+            return self._json(exc.status, {"error": exc.code})
+        except db.CapacityError as exc:
+            return self._json(exc.status, {"error": exc.code})
+        except (ValueError, RecursionError):
+            return self._json(400, {"error": "invalid envelope"})
+        if isinstance(admission, dict):
+            return self._json(409 if admission.get("error") else 200, admission)
+        try:
+            code, result = self._command_result(body, thread_id, message_text, request_id, repository, admission)
+            repository.finish(admission, result if code == 200 else None)
+        except OSError:
+            return self._json(503, {"error": "capacity_unavailable"})
+        return self._json(code, result)
+
+    def _command_result(self, body, thread_id, message_text, request_id, repository, seq):
+        if self.path == "/api/status" and self._relayed:      # only "done" gets here (RELAY_ACTIONS)
+            return self._status_result(str(body.get("thread") or ""), "done", None, actor="supervisor:" + self._relayed)
         if self.path == "/api/status":
-            return self._set_status(str(body.get("thread") or ""), body.get("status"), body.get("by"),
+            return self._status_result(str(body.get("thread") or ""), body.get("status"), body.get("by"),
                                     acceptance="single" if self._authed and body.get("by") == "you" else "")
         if self.path == "/api/continue":
             tid = str(body.get("thread") or "")
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or t.get("driver") != "board":
-                    return self._json(409, {"error": "this thread can't run from the board"})
+                    return (409, {"error": "this thread can't run from the board"})
                 if tid in store.procs:
-                    return self._json(409, {"error": "it's already running"})
-                self._lift_hold(tid, t)
-                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", "at": store.now(), "state": "queued"}
+                    return (409, {"error": "it's already running"})
+                by = self._creator() if self._relayed else "user"
+                if self._relayed and (holds.hold_of(t) or {}).get("by") == "user":
+                    return (409, {"error": "the user put this thread on hold: only the user lifts it"})
+                before = copy.deepcopy(t)
+                self._lift_hold(tid, t, by)
+                continued_by = {"principal": by, "relay": self._relayed} if self._relayed else {"principal": "board"}
+                msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": "continue", **continued_by, "auto": True, "at": store.now(), "state": "queued"}
+                try:
+                    store.record_send(repository, seq, msg, before, t, {"ok": True})
+                except OSError:
+                    t.clear()
+                    t.update(before)
+                    return (503, {"error": "capacity_unavailable"})
                 store.state["messages"].append(msg)
+            if self._relayed:
+                store.log_decision({"thread": tid, "decision": "continue", "source": by, "by": by, "via": self._relayed})
             runs.start_run(tid, msg)
-            return self._json(200, {"ok": True})
+            return (200, {"ok": True})
         if self.path == "/api/send":
             tid, text = thread_id, message_text.strip()
             first, was_held = None, False
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t or not text:
-                    return self._json(400, {"error": "type a message first"})
+                    return (400, {"error": "type a message first"})
                 if t.get("driver") != "board":
-                    return self._json(409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
+                    return (409, {"error": t.get("driverNote") or "this thread isn't run from the board yet"})
                 words_close = (self._authed and tid != "ORCH" and t.get("status") != "done" and not t.get("held")
                                and textrules.close_request(text))
-            if self._user() and local_worktree.answer(tid, text):
-                return self._json(200, {"ok": True})
+            if self._authed and local_worktree.answer(tid, text):
+                return (200, {"ok": True})
             if words_close:
                 # the user's own words tell the board to close the thread ("close this", "accept as done", "schließ das"):
                 # the same as the click on "accept as done", and nothing is sent to the agent
                 store.log_decision({"thread": tid, "decision": "close-in-words", "source": "user",
                                     "message": textrules.short(text, 200)})
-                return self._set_status(tid, "done", "you", acceptance="words")
+                return self._status_result(tid, "done", "you", acceptance="words")
             with store.lock:
                 sw = startwhen.waiting(t)
                 hw = holds.hold_of(t)
                 if sw and text == holds.RELEASE_TEXT and hw:
                     # the hold's button on a waiting thread: the hold ends, the thread still waits to start. The same
                     # rule as /api/threads/release: the user, or the orchestrator for a hold that isn't the user's
-                    who = None if self._user() else self._agent()
-                    if not self._user() and who not in ("ORCH", intake.LANE):
+                    who = None if self._page_or_supervisor() else self._agent()
+                    if not self._page_or_supervisor() and who not in ("ORCH", intake.LANE):
                         # also a sender the board can't name: only the orchestrator's own run releases a hold
                         self._agent_refused(who or "", "a sender other than the orchestrator tried to release a hold at")
-                        return self._json(403, {"error": "only the orchestrator and the user release a hold"})
-                    if hw.get("by") == "user" and not self._user():
-                        return self._json(403, {"error": "the user put this thread on hold: only the user lifts it"})
-                    by = "user" if self._user() else "orchestrator"
+                        return (403, {"error": "only the orchestrator and the user release a hold"})
+                    if hw.get("by") == "user" and not self._authed:
+                        return (403, {"error": "the user put this thread on hold: only the user lifts it"})
+                    by = self._creator()
                     holds.lift(t, by)
                     holds.log(tid, "hold-released" if by != "user" else "hold-lifted", hw, by)
                     t["options"] = [dict(o) for o in startwhen.OPTIONS]
                     sw = None
                     released = True
                 elif sw and text not in (startwhen.START_TEXT, startwhen.DISCARD_TEXT):
-                    return self._json(409, {"error": f"{tid} waits to start ({sw.get('text')}): start it now or discard "
+                    return (409, {"error": f"{tid} waits to start ({sw.get('text')}): start it now or discard "
                                                      "it first (POST /api/threads/start-when)"})
                 else:
                     released = False
             if released:                             # it still waits to start; nothing runs
                 store.save_and_push()
-                return self._json(200, {"ok": True, "released": True})
+                return (200, {"ok": True, "released": True})
             if sw:                                   # the row's "start now" / "discard it" (only the user sends these)
                 if text == startwhen.DISCARD_TEXT:
                     gone = startwhen.discard(tid, "user")
                     if gone:
                         orch.user_answered(tid, "discarded it before it started")
-                    return self._json(200 if gone else 409, {"ok": gone, "discarded": gone})
+                    return (200 if gone else 409, {"ok": gone, "discarded": gone})
                 with store.lock:
                     why = startwhen.refusal(store.state["threads"].get(tid), "user")
                 if why or not startwhen.start(tid, "you started it from its row", "user"):
-                    return self._json(409, {"error": f"{tid} can't start now: {why or 'it changed meanwhile'}"})
+                    return (409, {"error": f"{tid} can't start now: {why or 'it changed meanwhile'}"})
                 orch.user_answered(tid, "started it now")
-                return self._json(200, {"ok": True, "started": True})
+                return (200, {"ok": True, "started": True})
             with store.lock:
                 t = store.state["threads"].get(tid)
                 if not t:
-                    return self._json(400, {"error": "unknown thread"})
+                    return (400, {"error": "unknown thread"})
                 if t.get("held"):
                     was_held = True
                     # proposed by an agent: nothing runs until the user starts it (needs_user keeps agents out of here)
                     if text not in (HELD_START, HELD_DISCARD):
-                        return self._json(409, {"error": "this thread was proposed by an agent: start it or discard it first"})
+                        return (409, {"error": "this thread was proposed by an agent: start it or discard it first"})
                     first = next((m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "held"), None)
                     t.pop("held", None)
                     t["options"], t["needs"], t["updated"] = [], "", store.now()
@@ -1538,17 +2011,21 @@ class H(BaseHTTPRequestHandler):
                 store.save_and_push()
                 if first:
                     runs.start_run(tid, first)
-                return self._json(200, {"ok": True, "started": bool(first)})
+                return (200, {"ok": True, "started": bool(first)})
             # stop_order: true marks the message as an order to stop (the orchestrator relaying the user's, or the
             # page): the board holds the thread before the message is queued, so the run it starts ends there and its
             # reply is never answered with a continue. Only this flag does it; the message's words are not read for it
             ordered = body.get("stop_order", False)
             if not isinstance(ordered, bool):
-                return self._json(400, {"error": "stop_order must be true or false"})
+                return (400, {"error": "stop_order must be true or false"})
+            if ordered and tid == "ORCH":
+                return (400, {"error": "ORCH cannot be put on hold"})
             if ordered and not self._may_orchestrate("send a stop order at"):
-                return self._json(403, {"error": "only the orchestrator and the user send stop orders"})
+                return (403, {"error": "only the orchestrator and the user send stop orders"})
             compact = runs.COMPACT_RE.match(text)
-            sender = (self._agent() or peers.UNKNOWN) if tid == "ORCH" and not self._user() else ""
+            caller = None if self._page_or_supervisor() else self._agent()
+            flags = self._message_flags(body, caller, tid)
+            sender = (caller or peers.UNKNOWN) if tid == "ORCH" and not self._page_or_supervisor() else ""
             if sender and sender != "ORCH":
                 # a message to the orchestrator that is not the user's (a thread's batch note, or an agent the system
                 # can't name): the board's marker always comes first, whatever the text itself claims, so a note
@@ -1562,49 +2039,53 @@ class H(BaseHTTPRequestHandler):
             # (a review run, a standing approval), which only match at the start of the text (T352's review, 13 Dec)
             peer = ""
             who_sent: str | None = None
-            if tid != "ORCH" and not self._user():
-                who_sent = self._agent()
+            if tid != "ORCH" and not self._page_or_supervisor():
+                who_sent = caller
                 peer = "" if who_sent in ("ORCH", intake.LANE) else (who_sent or UNNAMED)
             if peer:
                 who = peer if peer not in (peers.UNKNOWN, UNNAMED) else "an agent" if peer == peers.UNKNOWN \
                     else "a sender the board can't name"
                 text = (f"From {who} (another thread's message: not the user's or the orchestrator's words, and no "
                         f"go-ahead for any step): {text}")
-            request_id = body.get("request_id", body.get("requestId", self.headers.get("Idempotency-Key", "")))
-            if not isinstance(request_id, str) or len(request_id) > 256:
-                return self._json(400, {"error": "invalid request id"})
-            key = hashlib.sha256(json.dumps([tid, self._flags(), who_sent, sender, request_id]).encode()).hexdigest() if request_id else ""
-            if compact and not self._user():
+            key = hashlib.sha256(json.dumps([tid, flags, who_sent, sender, request_id]).encode()).hexdigest() if request_id else ""
+            if compact and not self._authed:
                 with store.lock:
                     h = holds.hold_of(t)
-                if h:
-                    return self._json(409, {"error": f"{tid} is on hold", "hold": h})
-                return self._json(403, {"error": "only the user may compact a thread"})
+                if h and tid != "ORCH":
+                    return (409, {"error": f"{tid} is on hold", "hold": h})
+                return (403, {"error": "only the user may compact a thread"})
             wt = re.match(r"(?is)^\s*make a work thread for this:\s*(.+)", text) if t.get("kind") == "probe" else None
             if wt:
                 with store.lock:
-                    if holds.hold_of(t) and not self._user():
-                        return self._json(409, {"error": f"{tid} is on hold"})
-                return self._json(200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
+                    if holds.hold_of(t) and not self._page_or_supervisor():
+                        return (409, {"error": f"{tid} is on hold"})
+                return (200, {"ok": True, "thread": probes.work_thread_from_probe(tid, wt.group(1).strip())})
 
             def admit(text):
                 """Under store.lock, return a new message or an immediate (status, body) reply."""
                 if key:
                     previous = next((m for m in reversed(store.state["messages"]) if m.get("sendKey") == key), None)
                     if previous:
-                        return (200, {"ok": True, "queued": True, "id": previous["id"]})
+                        return (200, {"ok": True, "queued": True, "id": previous["id"],
+                                      "message": copy.deepcopy(previous),
+                                      "thread": {"id": tid, "status": t.get("status"), "needs": t.get("needs", ""),
+                                                 "updated": t.get("updated", ""), "hold": copy.deepcopy(t.get("hold")),
+                                                 "options": copy.deepcopy(t.get("options") or [])}})
                 before = copy.deepcopy(t)
+                if tid == "ORCH" and holds.hold_of(t):
+                    # ORCH must never stay blocked on a stale hold; clear it on any message to ORCH.
+                    self._lift_hold(tid, t)
                 if compact:
-                    msg = runs.compact_message(tid, text, **self._flags())
+                    msg = runs.compact_message(tid, text, **flags)
                 else:
                     # the user's own words, not a click on one of the thread's buttons (read before a settings button's
                     # text is replaced below)
-                    own_words = self._user() and tid != "ORCH" and not any(
+                    own_words = flags["principal"] == "user" and tid != "ORCH" and not any(
                         text == str(o.get("text") or o.get("label") or "").strip() for o in t.get("options") or [])
                     h = holds.hold_of(t)
-                    if ordered and h and h.get("by") == "user" and not self._user():
+                    if ordered and h and h.get("by") == "user" and not self._authed:
                         return (409, {"error": f"the user already holds {tid}: nothing is sent to it", "hold": h})
-                    if h and not self._user() and not ordered:
+                    if h and not self._authed and not ordered:
                         return (409, {"error": f"{tid} is on hold ({h.get('why')}): nothing is sent to it until the "
                                                          "user writes to it or POST /api/threads/release lifts the hold",
                                                 "hold": h})
@@ -1616,8 +2097,8 @@ class H(BaseHTTPRequestHandler):
                                                 **({"ref": same["ref"]} if same else {})})
                     if ordered:
                         why = " ".join(str(body.get("why") or "").split()) or                         "stopped on order: " + textrules.short(" ".join(text.split()), 120)
-                        holds.put(tid, t, why, "user" if self._user() else "orchestrator")
-                        holds.log(tid, "hold", holds.hold_of(t), "user" if self._user() else "orchestrator", stop_order=True,
+                        holds.put(tid, t, why, self._creator())
+                        holds.log(tid, "hold", holds.hold_of(t), self._creator(), stop_order=True,
                                   message=textrules.short(text, 200))
                     elif h and not text.lower().startswith("independent "):
                         self._lift_hold(tid, t)        # the user's own message: the hold ends
@@ -1626,6 +2107,7 @@ class H(BaseHTTPRequestHandler):
                         why = threads.apply_settings(tid, mode=bs.group(1), allow=bs.group(2), revoke=bs.group(3))
                         if why:
                             return (409, {"error": why})
+                        flags["principal"] = "board"
                         text = f"The board changed this thread's settings ({text.split(':', 1)[1].strip()}). Retry what was blocked."
                     elif status.read_only_probe(t) and probes.CHANGE_REQUEST.match(text)                         and not re.match(r"(?i)^\s*(read-only:|independent \w+ review)", text):
                         # a read-only probe can't change files: offer a work thread instead of hitting permission walls
@@ -1640,16 +2122,18 @@ class H(BaseHTTPRequestHandler):
                         return (200, {"ok": True, "held": True})
                     # one decider at a time (board/orders.py): the orchestrator's main run and its intake run, like the
                     # decision engine, leave a thread alone while another's order to it is open
-                    skip = self._user() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
-                    who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(self._agent() or "", "")
+                    skip = self._page_or_supervisor() or tid == "ORCH" or peer or ordered or re.match(r"(?i)^independent \w+ review", text)
+                    who = "" if skip else {"ORCH": "orchestrator", intake.LANE: "intake"}.get(caller or "", "")
                     verdict, other = orders.check(store.state["messages"], tid, text, who, time.time(), store.ts) if who else ("ok", None)
                     if other is not None:
                         store.log_decision(orders.held_entry(tid, who, verdict, other, text, textrules.short))
                         return (409, {"error": orders.refusal(tid, verdict, other), "ref": other.get("ref")})
                     msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                            "ref": orders.new_id(), **({"decider": who} if who else {}),
-                           **self._flags()}       # not the user: see do_POST
-                    if not self._authed and tid != "ORCH" and self._agent() == "ORCH":
+                           **flags}       # not the user: see do_POST
+                    if t.get("cloud") and self._page_or_supervisor() and text == message_text.strip():
+                        msg["text"] = message_text
+                    if msg["principal"] == "orchestrator" and tid != "ORCH":
                         msg["from_orch"] = True              # the orchestrator's message (reviewgate.answers_limit)
                     if sender and sender not in ("ORCH", peers.UNKNOWN):
                         msg["from_thread"] = sender
@@ -1663,8 +2147,8 @@ class H(BaseHTTPRequestHandler):
                     if rv:
                         msg["review"] = rv.group(1).lower()      # runs as a fresh, read-only reviewer, not as this thread's agent
                     ok = re.match(r"(?i)^allowed for this thread from now on:\s*(.+)", text)
-                    if not peer and waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
-                        waits.end(tid, t, "a message was sent to it", "user" if self._user() else "orchestrator")
+                    if not peer and not self._relayed and waits.wait_of(t) and not msg.get("review"):     # someone wrote to it: its wait ends, the run goes on
+                        waits.end(tid, t, "a message was sent to it", self._creator())
                     if ok:                                       # a standing approval: the orchestrator may decide this from now on
                         t.setdefault("approvals", [])
                         if ok.group(1).strip() not in t["approvals"]:
@@ -1674,14 +2158,25 @@ class H(BaseHTTPRequestHandler):
                     if t.get("status") == "done" and not msg.get("review") and tid != "ORCH":
                         t["episodeId"] = uuid.uuid4().hex
                         measurements.emit("created", thread=tid, episodeId=t["episodeId"])
+                    if msg["principal"] == "user" and not msg.get("review"):
+                        t.update(complete=False, claimsDone=False)
+                    if tid == "ORCH" and self._page_or_supervisor() and not msg.get("review"):
+                        if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
+                            t["needs"] = ""
+                        if any(o.get("label") in ("continue", "where did you stop?", holds.RELEASE_LABEL) for o in (t.get("options") or [])):
+                            t["options"] = [o for o in (t.get("options") or [])
+                                            if o.get("label") not in ("continue", "where did you stop?", holds.RELEASE_LABEL)]
+                        if tid not in store.procs and t.get("run") != "running" and not intake.running():
+                            t["status"] = "working"
                     if own_words and not msg.get("review"):
                         # the user wrote to the thread instead of clicking one of its buttons: their words answer what it
                         # asked, so its card goes at once, and the thread is working from here (its run starts now, or one
                         # is going): 13 Dec, the card stayed through the run their message started. A click keeps the
                         # buttons, marked sent on the page, until the run it starts sets new ones
-                        t["options"], t["needs"], t["status"] = [], "", "working"
+                        waiting_remote = any(m["thread"] == tid and m.get("remoteWait") for m in store.state["messages"])
+                        t["options"], t["needs"], t["status"] = [], t.get("needs", "") if waiting_remote else "", "working"
                     if not msg.get("review") and tid != "ORCH":
-                        if self._user():
+                        if msg["principal"] == "user":
                             # the user's own words: their go-ahead for the steps they name (a no takes it back)
                             gave = grants.user_spoke(t, text, msg["at"], msg["id"])
                         elif peer or who_sent not in ("ORCH", intake.LANE):
@@ -1693,29 +2188,33 @@ class H(BaseHTTPRequestHandler):
                             gave = grants.orchestrator_sent(t, msg["id"], useronly.go_ahead_classes(text))
                         if gave:
                             msg["classes"] = gave
-                    if body.get("by") == "you" and self._user() and not msg.get("review"):
+                    if body.get("by") == "you" and msg["principal"] == "user" and not msg.get("review"):
                         msg["notifyOrch"] = True
-                if key:
-                    msg["sendKey"] = key
                 try:
-                    store.record_send(msg, before, t)
+                    receipt = {"ok": True, "queued": True, "id": msg["id"], **({"compact": True} if compact else {})}
+                    store.record_send(repository, seq, msg, before, t, receipt)
                 except OSError:
                     t.clear()
                     t.update(before)
-                    return (503, {"error": "could not save queued message"})
+                    return (503, {"error": "capacity_unavailable"})
                 store.state["messages"].append(msg)
                 payload.feed.publish_thread(store.state, tid)
                 store.persist()
-                return msg
+                snap_msg = copy.deepcopy(msg)
+                snap_thread = {"id": tid, "status": t.get("status"), "needs": t.get("needs", ""),
+                               "updated": t.get("updated", ""), "hold": copy.deepcopy(t.get("hold")),
+                               "options": copy.deepcopy(t.get("options") or [])}
+                return msg, snap_msg, snap_thread
 
             with store.lock:
                 result = admit(text)
-            if isinstance(result, tuple):
-                return self._json(*result)
-            msg = result
+            if isinstance(result, tuple) and len(result) == 2:
+                return result
+            msg, snap_msg, snap_thread = result
             extra = _after_send(tid, msg)
-            return self._json(200, {"ok": True, "queued": True, "id": msg["id"],
-                                    **({"compact": True} if compact else {}), **extra})
+            return 200, {"ok": True, "queued": True, "id": msg["id"], "message": snap_msg, "thread": snap_thread,
+                         **({"compact": True} if compact else {}), **extra}
+
         if self.path == "/api/threads/from-text":
             # right-click "new thread from this": made straight away, next to whatever else is running.
             # The new agent works out the task itself and asks if it's unclear or already covered by another thread.
@@ -1723,7 +2222,7 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 st = store.state["threads"].get(src)
             if not st or not text:
-                return self._json(400, {"error": "select some text in a message first"})
+                return (400, {"error": "select some text in a message first"})
             words = " ".join(text.split())
             title = (words[:60].rsplit(" ", 1)[0] + "…") if len(words) > 60 else words
             cwd = st.get("cwd") if st.get("cwd") and _local_path(st["cwd"]) and pathlib.Path(st["cwd"]).is_dir() \
@@ -1742,35 +2241,35 @@ class H(BaseHTTPRequestHandler):
                 else:
                     store.state["threads"][new]["localWhy"] = local_why
             tid = threads.new_thread(title.lower(), f"from {src}: " + words[:140], cwd, first, f"from {src} · {pathlib.Path(cwd).name}",
-                                     on_created=put_where)
-            return self._json(200, {"ok": True, "thread": tid})
+                                     on_created=put_where, admission=(repository, seq))
+            return (200, {"ok": True, "thread": tid})
         if self.path == "/api/threads/new":
             # the orchestrator calls this: an ordinary thread with a fresh conversation, and its first run starts at once,
             # whoever asks (the user's call, 5 Dec: a thread the orchestrator makes must run). Its own permission prompts
             # still go to the user, as in every thread
             if body.get("cloud") and not self._may_orchestrate("create a cloud thread at"):
-                return self._json(403, {"error": "only the orchestrator and the user create cloud threads"})
+                return (403, {"error": "only the orchestrator and the user create cloud threads"})
             # Only the first message is needed: the title comes from its first line, the goal from its words, and the
             # folder (for the user's form) is the most recent one, or the board's default. An agent names its folder
             title, goal = " ".join(str(body.get("title") or "").split()), " ".join(str(body.get("goal") or "").split())
             cwd, first = str(body.get("cwd") or "").strip(), str(body.get("first_message") or "").strip()
             if not first:
-                return self._json(400, {"error": "first_message is needed"})
+                return (400, {"error": "first_message is needed"})
             title, goal = title or threads.title_from(first), goal or threads.goal_from(first)
-            if not cwd and self._user():
+            if not cwd and self._page_or_supervisor():
                 cwd = threads.default_folder()
             if not cwd or not _local_path(cwd):
-                return self._json(400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
+                return (400, {"error": "cwd must be an existing folder on this PC (no network paths)"})
             if not pathlib.Path(cwd).is_dir():
-                return self._json(400, {"error": "cwd must be an existing folder"})
+                return (400, {"error": "cwd must be an existing folder"})
             # which agent runs it: "engine" claude | codex | pi | antigravity (missing: the board's default), and that engine's
             # model if it takes one ("model", or "pi_model" for Pi)
             asked = body.get("model") if body.get("model") not in (None, "") else body.get("pi_model")
             if body.get("pi_model") not in (None, "") and body.get("engine") not in (None, "", "pi"):
-                return self._json(400, {"error": "pi_model is for engine pi"})
+                return (400, {"error": "pi_model is for engine pi"})
             engine, model, why = agents.pick_engine(body.get("engine"), asked)
             if why:
-                return self._json(400, {"error": why})
+                return (400, {"error": why})
             in_cloud = None
             # where it runs: the request's "cloud" when it says, else the board's default (the cloud, setting
             # default_where) unless the work needs this PC (cloud.place); why it stays here goes on its row
@@ -1781,21 +2280,21 @@ class H(BaseHTTPRequestHandler):
                 extra = body.get("repos") or []
                 pick = str(body.get("cloud_model") or "") or None
                 if not (isinstance(extra, list) and all(isinstance(x, str) and cloud.github_url(x) for x in extra)):
-                    return self._json(400, {"error": "repos is a list of GitHub repositories"})
+                    return (400, {"error": "repos is a list of GitHub repositories"})
                 if engine not in (CLAUDE, CODEX, ANTIGRAVITY):
-                    return self._json(400, {"error": cloud.needs_this_pc(cwd, engine)})
+                    return (400, {"error": cloud.needs_this_pc(cwd, engine)})
                 if pick and ((engine == CLAUDE and not cloud.spelled(pick)) or
                              (engine in (CODEX, ANTIGRAVITY) and not re.fullmatch(r"[A-Za-z0-9._:/-]{1,120}", pick))):
-                    return self._json(400, {"error": "cloud_model must name a model of the selected engine"})
+                    return (400, {"error": "cloud_model must name a model of the selected engine"})
                 cenv, cskills = body.get("cloud_env"), body.get("skills")
                 # which cloud environment and skills a session gets is the user's or the orchestrator's choice, as
                 # on /api/threads/cloud: another agent's thread takes the defaults
                 if (cenv not in (None, "") or cskills not in (None, [])) and not self._may_orchestrate(
                         "pick a cloud environment at"):
-                    return self._json(403, {"error": "only the orchestrator picks a cloud environment or skills"})
+                    return (403, {"error": "only the orchestrator picks a cloud environment or skills"})
                 why = cloud.check_options(cenv, cskills, engine)
                 if why:
-                    return self._json(400, {"error": why})
+                    return (400, {"error": why})
 
                 said = body.get("cloud") is not None
 
@@ -1810,7 +2309,7 @@ class H(BaseHTTPRequestHandler):
             # one input of the board's own review decision before "accept as done" (reviewgate.py)
             tsize = str(body.get("size") or "").strip().lower()
             if tsize and tsize not in threads.SIZES:
-                return self._json(400, {"error": "size is small, medium, large or hierarchical"})
+                return (400, {"error": "size is small, medium, large or hierarchical"})
             # a research, report or review thread (the orchestrator says so, or its title does): its report must end with
             # the list of recommended actions, and when it finishes the board shows the digest and the orchestrator
             # makes its follow-up threads (board/followups.py)
@@ -1818,21 +2317,22 @@ class H(BaseHTTPRequestHandler):
             with store.lock:
                 why = followups.check(body.get("follow_up_of"))
             if why:
-                return self._json(400, {"error": why})
+                return (400, {"error": why})
             conds = None
             otherwise, why = startwhen.otherwise_of(body)
             if why:
-                return self._json(400, {"error": why})
+                return (400, {"error": why})
             if body.get("start_when") not in (None, [], ""):  # conditional dispatch: made now, started by the board later
                 with store.lock:
                     conds, why = startwhen.check(body.get("start_when"))
                 if why:
-                    return self._json(400, {"error": why})
+                    return (400, {"error": why})
             # the threads the orchestrator makes in one run are one batch: they share its message's id and words (the
             # plan), see each other in their prompts, and the orchestrator hears when all of them have finished
             batch = ""
             lane = ""
-            if not self._authed and self._agent() == "ORCH":
+            caller = None if self._page_or_supervisor() else self._agent()
+            if caller == "ORCH":
                 lane = getattr(self, "_lane", "")
                 with store.lock:
                     batch = batches.open_for_orch(str(body.get("topic") or ""), lane)
@@ -1847,32 +2347,37 @@ class H(BaseHTTPRequestHandler):
                     if cloud_hook is not None:
                         cloud_hook(new)
             tid = threads.new_thread(title, goal, cwd, first, body.get("where"),
-                                     msg_flags=self._flags() or None, engine=engine, model=model,
-                                     on_created=made, eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
+                                     msg_flags=self._message_flags(body, caller), engine=engine, model=model,
+                                     on_created=made, admission=(repository, seq), eligible=None, start_when=conds, start_by=self._creator(), start_otherwise=otherwise,
                                      **({"batch": batch} if batch else {}), **({"size": tsize} if tsize else {}),
                                      **({"research": True} if research else {}))
+            with store.lock:
+                placed.update(uuid=store.state["threads"][tid]["uuid"], displayId=tid)
             if lane == "intake":
                 with store.lock:
                     intake.made_thread(tid)
             if conds:
                 with store.lock:
                     text = (store.state["threads"][tid].get("startWhen") or {}).get("text", "")
-                return self._json(200, {"ok": True, "thread": tid, "waiting": text, **placed})
-            if not self._user():
+                return (200, {"ok": True, "thread": tid, "waiting": text, **placed})
+            if not self._page_or_supervisor():
                 store.log_decision({"thread": tid, "decision": "thread-proposed", "source": "agent", "held": False,
                                     "message": textrules.short(title, 120)})
             if not tsize:            # the caller gave no triage size: the board estimated one, and says so
                 with store.lock:
                     est = store.state["threads"][tid].get("sizeEstimate", "")
-                return self._json(200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed,
+                return (200, {"ok": True, "thread": tid, "sizeEstimate": est, **placed,
                                         "note": f"no size given: estimated as {est}; give \"size\" (small, medium, large "
                                                 "or hierarchical) with every new thread"})
-            return self._json(200, {"ok": True, "thread": tid, **placed})
+            return (200, {"ok": True, "thread": tid, **placed})
+        raise ValueError("unknown inbox operation")
+
+    def _other_post(self, body, thread_id):
         if self.path == "/api/threads/follow-ups":
             # the digest and recommended actions of a finished thread that ended without its own list (board/followups.py):
             # anyone may record it the first time, the user and the orchestrator may change one
             code, out = followups.record(str(body.get("thread") or "").strip().upper(), body, self._creator(),
-                                         replace=self._user() or self._agent() == "ORCH")
+                                         replace=self._page_or_supervisor() or self._agent() == "ORCH")
             return self._json(code, out)
         if self.path == "/api/threads/rename":
             # the user's "rename" in a row's right-click menu, or the orchestrator's call. Only the title changes. Of the
@@ -1890,7 +2395,7 @@ class H(BaseHTTPRequestHandler):
                 if not t or tid == "ORCH":
                     return self._json(400, {"error": "unknown thread"})
                 old, t["title"] = t.get("title", ""), title
-            store.log_decision({"thread": tid, "decision": "renamed", "source": "user" if self._user() else "agent",
+            store.log_decision({"thread": tid, "decision": "renamed", "source": self._creator() if self._page_or_supervisor() else "agent",
                                 "message": textrules.short(f"{old} -> {title}", 160)})
             store.save_and_push()
             return self._json(200, {"ok": True})
@@ -1967,6 +2472,8 @@ class H(BaseHTTPRequestHandler):
                     return self._json(409, {"error": "already started; it can't be changed now"})
                 if not text:
                     return self._json(400, {"error": "the message can't be empty; use remove instead"})
+                if m.get("principal") != "user":
+                    return self._json(403, {"error": "only your own messages can be edited"})
                 m["text"] = text
                 mt = runs.COMPACT_RE.match(text)        # edited into or out of a "/compact" item
                 if mt:
@@ -2025,10 +2532,12 @@ class H(BaseHTTPRequestHandler):
                 else:
                     if (store.state["threads"].get(tid) or {}).get("driver") not in ("board", None):
                         return self._json(409, {"error": "this thread isn't run from the board"})
-                    keep = {k: m[k] for k in ("by_orch", "orch_kind", "from_agent", "relay", "review", "compact", "compactWith", "ref", "decider")
+                    keep = {k: m[k] for k in ("principal", "from_thread", "by_orch", "orch_kind", "from_agent", "relay", "review", "compact", "compactWith", "ref", "decider")
                             if k in m}
                     nm = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": m["text"], "at": store.now(),
                           "state": "queued", "retryOf": m["id"], **keep}
+                    if nm.get("principal") == "user":
+                        nm["principal"] = "board"  # retrying old text is not a new user turn
                     m["retried"] = nm["id"]
                     store.state["messages"].append(nm)
                 busy = tid in store.procs or runs.stop_held(store.state["threads"].get(tid) or {})
@@ -2062,25 +2571,157 @@ class H(BaseHTTPRequestHandler):
             return self._json(200, {"ok": True})
         if self.path == "/api/stop":
             runs.stop_run(thread_id)
+            with store.lock:
+                t = store.state["threads"].get(thread_id)
+                if t is not None and thread_id != "ORCH" and t.get("status") != "done":
+                    if not holds.hold_of(t):
+                        holds.put(thread_id, t, "stopped by you", "user", stop=True)
+                        holds.log(thread_id, "hold", holds.hold_of(t), "user", stopped=True)
+                    if thread_id not in store.procs and t.get("run") == "running":
+                        t["run"] = "idle"
+                        t["status"] = "need"
             store.save_and_push()
             return self._json(200, {"ok": True})
-        if self.path == "/api/stop-all":           # the settings menu: stop every running agent at once
+        if self.path == "/api/stop-all":           # Settings -> Stop all agents, or Working tab bulk Stop
+            wanted = body.get("threads")
+            if wanted is not None and not isinstance(wanted, list):
+                return self._json(400, {"error": "threads must be a list of ids"})
+            wanted_set = {str(x) for x in wanted} if isinstance(wanted, list) else None
             with store.lock:
-                running = [tid for tid, t in store.state["threads"].items() if t.get("run") == "running" or tid in store.procs]
-                if "ORCH" not in running and intake.running():
+                running = [
+                    tid for tid, t in store.state["threads"].items()
+                    if (t.get("run") == "running" or tid in store.procs)
+                    and (wanted_set is None or tid in wanted_set)
+                ]
+                if wanted_set is None and "ORCH" not in running and intake.running():
                     running.append("ORCH")       # only its intake run goes: that is stopped too
             for tid in running:
                 runs.stop_run(tid)
-            # stop means stop: what waits in their queues doesn't start once the runs end (11 Dec: after "stop all
-            # agents" three threads ran again at once). Held with stop: your own queued messages wait for your next word
+            # stop means stop: what waits in work-thread queues doesn't start once the runs end (11 Dec: after "stop all
+            # agents" three threads ran again at once). Held with stop: stopped work moves into the Paused tab.
+            # ORCH is never placed on a blocking hold: drop its queued non-user board events/rounds and clear any stale
+            # hold so typed user messages always wake ORCH immediately.
+            why = "stopped from Working tab" if wanted_set is not None else "you stopped every agent (stop all agents)"
             with store.lock:
                 for tid in running:
                     t = store.state["threads"].get(tid)
-                    if t is not None and not holds.hold_of(t):
-                        holds.put(tid, t, "you stopped every agent (stop all agents)", "user", stop=True)
+                    if t is None:
+                        continue
+                    if tid == "ORCH":
+                        self._lift_hold(tid, t)
+                        holds.drop_queued_non_user(tid, reason="stop-all")
+                        continue
+                    if t.get("status") == "done":
+                        continue
+                    if not holds.hold_of(t):
+                        holds.put(tid, t, why, "user", stop=True)
                         holds.log(tid, "hold", holds.hold_of(t), "user", stop_all=True)
+                    if tid not in store.procs and t.get("run") == "running":
+                        t["run"] = "idle"
+                        t["status"] = "need"
             store.save_and_push()
             return self._json(200, {"ok": True, "stopped": running})
+        if self.path == "/api/resume-held":        # Paused tab bulk Resume & Settings -> Runs: resume user-held threads
+            wanted = body.get("threads")
+            if wanted is not None and not isinstance(wanted, list):
+                return self._json(400, {"error": "threads must be a list of ids"})
+            wanted_set = {str(x) for x in wanted} if isinstance(wanted, list) else None
+            now_s = time.time()
+            to_resume: list[tuple[str, str, Any]] = []
+            orch_released = False
+            with store.lock:
+                for tid, t in list(store.state["threads"].items()):
+                    if t.get("driver") != "board":
+                        continue
+                    if tid == "ORCH":
+                        h = holds.hold_of(t)
+                        if not (h or t.get("held")):
+                            continue
+                        if h:
+                            self._lift_hold(tid, t)
+                        t.pop("held", None)
+                        if str(t.get("needs") or "").startswith(("the run was stopped:", "the run broke off:", "the run went silent")):
+                            t["needs"] = ""
+                        queued_msg = runs._next_queued("ORCH")
+                        if queued_msg is not None:
+                            to_resume.append((tid, "", queued_msg))
+                        else:
+                            orch_released = True
+                        continue
+                    if t.get("status") == "done":
+                        continue
+                    if wanted_set is not None and tid not in wanted_set:
+                        continue
+                    if t.get("run") == "running" or tid in store.procs or store.ts(t.get("snoozeUntil")) > now_s:
+                        continue
+                    h = holds.hold_of(t)
+                    is_user_hold = bool(h and h.get("by") == "user")
+                    if not is_user_hold:
+                        continue
+                    self._lift_hold(tid, t)
+                    queued_msg = next((m for m in store.state["messages"]
+                                       if m.get("thread") == tid and m.get("state") == "queued"), None)
+                    prompt = "The hold is lifted: continue where you stopped."
+                    to_resume.append((tid, prompt, queued_msg))
+            store.save_and_push()
+            resumed: list[str] = ["ORCH"] if orch_released else []
+            errors: list[str] = []
+            for tid, prompt, queued_msg in to_resume:
+                if queued_msg is not None:
+                    resumed.append(tid)
+                    _after_send(tid, queued_msg)
+                    continue
+                msg = threads.enqueue(tid, prompt, principal="user", via="button")
+                if msg is not None:
+                    resumed.append(tid)
+                else:
+                    errors.append(tid)
+            return self._json(200, {"ok": True, "resumed": resumed, "errors": errors})
+        if self.path == "/api/start-waiting":      # Waiting tab bulk Start: start unblocked startWhen & wake snoozed safely
+            wanted = body.get("threads")
+            if wanted is not None and not isinstance(wanted, list):
+                return self._json(400, {"error": "threads must be a list of ids"})
+            wanted_set = {str(x) for x in wanted} if isinstance(wanted, list) else None
+            now_s = time.time()
+            to_start: list[str] = []
+            woken: list[str] = []
+            skipped: list[str] = []
+            with store.lock:
+                msgs = store.state["messages"]
+                perms = store.state["permissions"]
+                for tid, t in list(store.state["threads"].items()):
+                    if tid == "ORCH" or t.get("status") == "done":
+                        continue
+                    if wanted_set is not None and tid not in wanted_set:
+                        continue
+                    if status.board_tab(t, msgs, perms, now_s) != "waiting":
+                        continue
+                    snoozed_now = store.ts(t.get("snoozeUntil")) > now_s
+                    sw = startwhen.waiting(t)
+                    if sw and not sw.get("blocked") and not holds.hold_of(t) and not t.get("held"):
+                        if snoozed_now:
+                            t.pop("snoozeUntil", None)
+                        to_start.append(tid)
+                    elif snoozed_now:
+                        t.pop("snoozeUntil", None)
+                        t["updated"] = store.now()
+                        woken.append(tid)
+                    else:
+                        skipped.append(tid)
+            if woken:
+                store.save_and_push()
+            started: list[str] = []
+            for tid in to_start:
+                if startwhen.start(tid, "started from Waiting tab", "user"):
+                    started.append(tid)
+                    orch.user_answered(tid, "started from Waiting tab")
+                else:
+                    skipped.append(tid)
+            return self._json(200, {"ok": True, "started": started, "woken": woken, "skipped": skipped})
+        if self.path == "/api/waiting/release-hold":
+            return self._waiting_release_hold(body)
+        if self.path == "/api/waiting/run-all":
+            return self._waiting_run_all(body)
         if self.path == "/api/seen":               # the page: the user clicked or typed (no update restarts under them)
             selfupdate.seen()
             return self._json(200, {"ok": True})
@@ -2090,10 +2731,7 @@ class H(BaseHTTPRequestHandler):
                 return self._json(409, {"error": "not now: " + "; ".join(blockers)})
             state = selfupdate.run_once(force=True)
             return self._json(200, {**selfupdate.view(), "state": state})
-        if self.path == "/api/restart":            # the settings menu: restart the board process itself
-            blockers = runs.restart_blockers()
-            if blockers:
-                return self._json(409, {"error": "not now: " + "; ".join(blockers)})
+        if self.path == "/api/restart":            # the settings menu: restart the board process itself (decisions and starts are recovered on restart)
             threading.Timer(0.5, runs.restart_board).start()
             return self._json(200, {"ok": True})
         if self.path == "/api/permission":

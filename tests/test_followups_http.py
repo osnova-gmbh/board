@@ -114,7 +114,8 @@ def test_record_survives_http_scans_persistence_restart_and_new_report(tmp_path)
         start = read_json(data / "cycles.json")["cycles"]
         checkpoint = wait_for(lambda: (v if (v := read_json(data / "cycles.json")).get("cycles", 0) >= start + 2 else None), log)
         assert checkpoint["followups"] == recorded
-        assert read_json(data / "state.json")["threads"]["T05"]["followups"] == recorded
+        persisted = SqliteBoardStore(data / "board.db").read_state()
+        assert persisted is not None and persisted["threads"]["T05"]["followups"] == recorded
         assert request(url, "/api/state")["threads"]["T05"]["followups"] == recorded
         print("scheduled scans after POST:", checkpoint["cycles"] - start, "disk and HTTP digest preserved")
     with running(data) as (url, log):
@@ -138,5 +139,6 @@ def test_record_survives_http_scans_persistence_restart_and_new_report(tmp_path)
         assert [a["where"] for a in fresh["actions"]] == ["starts", "user"]
         wait_for(lambda: read_json(data / "cycles.json").get("cycles", 0) >= 2, log)
         assert request(url, "/api/state")["threads"]["T05"]["followups"] == fresh
-        assert read_json(data / "state.json")["threads"]["T05"]["followups"] == fresh
+        latest = SqliteBoardStore(data / "board.db").read_state()
+        assert latest is not None and latest["threads"]["T05"]["followups"] == fresh
         print("new valid report: superseded once; repeated scan and persistence preserved link/classifications")

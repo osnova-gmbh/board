@@ -75,12 +75,17 @@ def prompt_rule(tid: str, t: dict[str, Any]) -> str:
 
 
 def _clip(v: Any, n: int = FIELD_MAX) -> str:
+    # An agent may give a field as a list of sentences; keep the sentences, never a Python list repr ("['a', 'b']").
+    if isinstance(v, (list, tuple)):
+        v = " ".join(str(x) for x in v if x not in (None, ""))
     return textrules.short(" ".join(str(v or "").split()), n)
 
 
 def parse(answer: str | None) -> dict[str, Any] | None:
     """The last ```follow-ups block of an answer, cleaned; None when there is none or it is not valid JSON."""
-    found = BLOCK.findall(answer or "")
+    if not answer or "```" not in answer or "follow" not in answer.lower():
+        return None
+    found = BLOCK.findall(answer)
     if not found:
         return None
     try:
@@ -171,10 +176,28 @@ def watch() -> list[str]:
     threads reported. Runs in the board's events loop."""
     due: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
     with store.lock:
+        finished_tids = {
+            tid for tid, t in store.state["threads"].items()
+            if tid != "ORCH" and t.get("kind") not in ("review", "probe") and finished(t)
+        }
+        latest_by_tid: dict[str, tuple[str, dict[str, Any]]] = {}
+        if finished_tids:
+            for m in reversed(store.state["messages"]):
+                tid_m = m.get("thread")
+                if tid_m not in finished_tids or tid_m in latest_by_tid:
+                    continue
+                ans = m.get("answer")
+                if not ans:
+                    continue
+                got = parse(str(ans))
+                if got is not None:
+                    latest_by_tid[tid_m] = (str(m.get("id") or ""), got)
+                    if len(latest_by_tid) == len(finished_tids):
+                        break
         for tid, t in store.state["threads"].items():
-            if tid == "ORCH" or t.get("kind") in ("review", "probe") or not finished(t):
+            if tid not in finished_tids:
                 continue
-            mid, got = _latest(tid)
+            mid, got = latest_by_tid.get(tid, ("", None))
             if got is None and not is_research(t):
                 continue
             sig = _sig(got)

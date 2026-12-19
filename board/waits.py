@@ -13,10 +13,11 @@ The wake goes through threads.enqueue as the orchestrator's instruction, so a st
 the policy keeps for them) is not sent but held for the user as one question, at the moment it can be done. A wait
 ends without a wake when the user or the orchestrator writes to the thread, a new decision is made for it, or it is
 cancelled. A thread on hold is not woken while held."""
+from functools import partial
 import re
 import time
 from typing import Any
-from . import events, grants, holds, startwhen, status, store, textrules, threads
+from . import cloudturns, events, grants, holds, policy, startwhen, status, store, textrules, threads
 
 WAKE_KIND = "continue"
 PHRASE = re.compile(
@@ -146,16 +147,129 @@ def _fact(c: dict[str, Any]) -> str:
 _waking: set[str] = set()  # protected by store.lock while enqueue starts the run outside it
 
 
+_PARK_PR_REF = (
+    r"(?:(?:the\s+)?(?:PR|pull\s+request)\s+)?"
+    r"(?:[\w.-]+/[\w.-]+#\d+|(?:https?://)?github\.com/[\w.-]+/[\w.-]+/pull/\d+)"
+    r"|(?:the\s+)?(?:PR|pull\s+request)\s*#\d+"
+)
+_PARK_WAIT_PREFIX = r"(?:(?:still\s+)?(?:waiting|wait|awaiting|pending)\s+(?:for|on)\s+|(?:awaiting|pending|until|for)\s+)"
+_PARK_MERGE_SUFFIX = r"(?:\s+(?:to\s+(?:be\s+)?merged?|to\s+land|merges?|merging|merged|merge)(?:\s+into\s+[\w./-]+)?)"
+_PARK_PR_WAIT = re.compile(
+    rf"(?i)^(?:"
+    rf"{_PARK_WAIT_PREFIX}(?:(?:the\s+)?merge\s+of\s+)?(?:{_PARK_PR_REF})(?:{_PARK_MERGE_SUFFIX})?"
+    rf"|(?:the\s+)?merge\s+of\s+(?:{_PARK_PR_REF})"
+    rf"|(?:{_PARK_PR_REF}){_PARK_MERGE_SUFFIX}"
+    rf")(?:\s*\(?(?:in|via|on)\s+(?:the\s+)?(?:trunk\s+)?merge\s+queue\)?)?[.!]*$"
+)
+_PARK_GENERIC_WHY = re.compile(
+    r"(?i)^(?:(?:it\s+)?waits?\s+(?:for|on)\s+(?:something\s+)?outside(?:\s+the\s+thread)?|"
+    r"waiting\s+(?:for|on)\s+(?:something\s+)?outside(?:\s+the\s+thread)?|"
+    r"waiting\s+for\s+trunk\s+merge\s+queue|"
+    r"external\s+wait|outside(?:\s+the\s+thread)?)[.!]*$"
+)
+
+
+def _snoozed(t: dict[str, Any], now_s: float | None = None) -> bool:
+    until = store.ts(t.get("snoozeUntil"))
+    return bool(until and until > (time.time() if now_s is None else now_s))
+
+
+def _single_park_pr(text: str, repo: str = "") -> str:
+    """Return owner/repo#num only when the entire phrase waits solely for that one PR to merge."""
+    s = " ".join(str(text or "").split()).strip()
+    if not s or len(PR_IN_TEXT.findall(s)) != 1 or not _PARK_PR_WAIT.fullmatch(s):
+        return ""
+    return pr_ref(s, repo)
+
+
+def _awaited_park_pr(park: dict[str, Any], repo: str = "") -> str:
+    """Return the exact PR awaited by an external park, or '' when there is no single awaited PR or other blockers remain."""
+    note = " ".join(str(park.get("note") or "").split()).strip()
+    why = " ".join(str(park.get("why") or "").split()).strip()
+    raw_pr = " ".join(str(park.get("pr") or "").split()).strip()
+    explicit = pr_ref(raw_pr, repo) if raw_pr and len(PR_IN_TEXT.findall(raw_pr)) == 1 else ""
+    if raw_pr and not explicit:
+        return ""
+    note_ref = _single_park_pr(note, repo) if note else ""
+    if note and not note_ref:
+        return ""
+    why_ref = ""
+    if why and not _PARK_GENERIC_WHY.fullmatch(why):
+        why_ref = _single_park_pr(why, repo)
+        if not why_ref:
+            return ""
+    refs = [r for r in (explicit, note_ref, why_ref) if r]
+    if not refs or len({r.lower() for r in refs}) != 1:
+        return ""
+    return refs[0]
+
+
+def _available(tid: str, t: dict[str, Any], now_s: float | None = None) -> bool:
+    return not (tid in store.procs or t.get("run") == "running" or t.get("status") == "done" or t.get("held")
+                or t.get("deciding") or t.get("limit") or holds.hold_of(t) or status.asks_user(tid, t)
+                or _snoozed(t, now_s) or cloudturns.reason(tid, t))
+
+
+def _external_parks(now_s: float | None = None):
+    """Under store.lock. Check queued work once for the whole sweep."""
+    busy = {m["thread"] for m in store.state["messages"] if m.get("state") in ("queued", "running", "steering", "pending", "intake")}
+    for tid, t in store.state["threads"].items():
+        park = t.get("parked")
+        if (isinstance(park, dict) and park.get("on") in (None, "outside") and not wait_of(t)
+                and not t.get("trunkQueue") and not t.get("handoff") and not t.get("startWhen") and not t.get("cutOff")
+                and tid not in busy and _available(tid, t, now_s)):
+            yield tid, t, park
+
+
+def _parked_prs(now_s: float) -> bool:
+    """Use the throttled PR checker for explicit external parks waiting solely
+    for a single named PR to merge. Never infer a PR from thread history, and
+    never wake while other external blockers or an active snooze stand."""
+    need_repo: list[tuple[str, str]] = []
+    with store.lock:
+        for tid, t, park in _external_parks(now_s):
+            if not _awaited_park_pr(park):
+                raw = f"{park.get('pr', '')} {park.get('note', '')} {park.get('why', '')}"
+                if t.get("cwd") and PR_IN_TEXT.search(raw):
+                    need_repo.append((tid, str(t["cwd"])))
+    repos = {tid: policy.repo_identity(cwd) for tid, cwd in need_repo}
+    changed = False
+    with store.lock:
+        for tid, _t, park in _external_parks(now_s):
+            ref = _awaited_park_pr(park, repos.get(tid, ""))
+            conds = park.get("conds")
+            if ref:
+                if not (isinstance(conds, list) and len(conds) == 1 and isinstance(conds[0], dict)
+                        and str(conds[0].get("pr") or "").lower() == ref.lower() and not conds[0].get("is")):
+                    park["conds"] = [{"pr": ref}]
+                    changed = True
+            elif "conds" in park:
+                park.pop("conds", None)
+                changed = True
+    changed = startwhen.mark("parked", now_s) or changed
+    with store.lock:
+        for tid, t, park in _external_parks(now_s):
+            ref = _awaited_park_pr(park, repos.get(tid, ""))
+            conds = park.get("conds") or []
+            if (ref and len(conds) == 1 and isinstance(conds[0], dict)
+                    and str(conds[0].get("pr") or "").lower() == ref.lower()
+                    and not conds[0].get("is") and conds[0].get("prState") == "MERGED"):
+                put(tid, t, conds, "Check the result and continue any remaining original work.", "board")
+                changed = True
+    return changed
+
+
 def due(now_s: float | None = None) -> list[str]:
     """Called every round of the board's loop: wakes every waiting thread whose conditions all hold, or one of
     whose conditions can no longer happen. Returns the threads it woke."""
     now_s = time.time() if now_s is None else now_s
-    startwhen.mark("waitFor", now_s)
+    changed = _parked_prs(now_s)
+    changed = startwhen.mark("waitFor", now_s) or changed
     wakes: list[tuple[str, str, str, dict[str, Any], str]] = []
     with store.lock:
         for tid, t in store.state["threads"].items():
             w = wait_of(t)
-            if not w or tid in store.procs or t.get("run") == "running" or holds.hold_of(t) or status.asks_user(tid, t):
+            if not w or not _available(tid, t, now_s):
                 continue                             # (a question that is the user's stays open until they answer)
             conds = w.get("conds") or []
             gone = "; ".join(x for x in (startwhen.impossible(c) for c in conds) if x)
@@ -183,10 +297,11 @@ def due(now_s: float | None = None) -> list[str]:
             _waking.add(tid)
         try:
             if users:
-                if not ask_user(tid, facts, then, w):
+                if not ask_user(tid, facts, then, w, now_s=now_s):
                     continue
             elif threads.enqueue(tid, text, read_as=then, by_orch=True, orch_kind=WAKE_KIND,
-                                 orch_reason="the board woke it: " + why, wake=True, expected_wait=w) is None:
+                                 orch_reason="the board woke it: " + why, wake=True, expected_wait=w,
+                                 eligible=partial(_available, tid, t, now_s)) is None:
                 continue
             with store.lock:
                 if wait_of(t) is w:
@@ -197,19 +312,21 @@ def due(now_s: float | None = None) -> list[str]:
         store.log_decision({"thread": tid, "decision": "wait-woke", "source": "rule", "reason": why,
                             "conditions": w.get("conds"), "message": textrules.short(text, 400), "asked_user": users})
         woke.append(tid)
-    if woke:
+    if woke or changed:
         store.save_and_push()
     return woke
 
 
-def ask_user(tid: str, facts: str, then: str, expected: dict[str, Any] | None = None) -> bool:
+def ask_user(tid: str, facts: str, then: str, expected: dict[str, Any] | None = None,
+             *, now_s: float | None = None) -> bool:
     """What the thread waited for has happened and its next step is one only the user may approve (a merge the
     policy keeps for them): one question on its row, with a button that is the go-ahead."""
     ask = textrules.short(f"{facts}. Go ahead: {then.rstrip('. ')}?", 300)
     with store.lock:
         t = store.state["threads"].get(tid)
         if not t or (expected is not None and (wait_of(t) is not expected or tid in store.procs or holds.hold_of(t)
-                                               or t.get("status") == "done" or status.asks_user(tid))):
+                                               or t.get("status") == "done" or status.asks_user(tid)
+                                               or _snoozed(t, now_s))):
             return False
         if expected is not None:
             t.pop("waitFor", None)

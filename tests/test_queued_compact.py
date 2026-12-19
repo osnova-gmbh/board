@@ -3,7 +3,6 @@ message, for the orchestrator row and for threads; in its turn the engine's own 
 going to the agent, and what was queued after it runs afterwards. No agent is ever started: spawn is faked.
 Run:  python -I tests\\test_queued_compact.py
 """
-from unittest.mock import ANY
 import io
 import json
 import os
@@ -19,14 +18,20 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for this file, on its own BOARD_DATA
-from board import agents, config, peers, runs, steer, store, web
+from board import agents, config, intake, peers, runs, steer, store, web
 from board.engines import pi as pi_engine
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
+    def _agent(self):
+        return ""
+
     def __init__(self, path, body, user=True):
-        raw = json.dumps(body).encode()
+        raw = json.dumps({"via": "typed", **body}).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
                         "Host": f"127.0.0.1:{config.PORT}"}
@@ -131,6 +136,11 @@ class Base(unittest.TestCase):
 
 class QueueOrder(Base):
     def run_order(self, tid):
+        if tid == "ORCH":
+            # This pins the main lane's queue order (message, /compact, message). A busy ORCH otherwise hands typed
+            # messages to its parallel intake lane at once; that path is covered in test_orch_intake.py.
+            self.addCleanup(setattr, intake, "enabled", intake.enabled)
+            intake.enabled = lambda: False
         self.thread(tid)
         self.busy(tid)
         for text in ("first", "/compact keep the parser decisions", "second"):
@@ -169,13 +179,29 @@ class QueueOrder(Base):
 
     def test_a_message_sent_during_the_compaction_waits_for_it(self):
         self.thread()
-        out = post("/api/send", {"thread": "T1", "text": "/compact", "by": "you"})
-        self.assertEqual(out, (200, {"ok": True, "queued": True, "id": ANY, "compact": True}))        # idle: it compacts at once
-        self.assertEqual(len(self.spawned), 1)
-        out = post("/api/send", {"thread": "T1", "text": "go on", "by": "you"})
-        self.assertTrue(out[1].get("queued"), out)
-        self.assertEqual(self.started, [])
-        self.end_compaction()
+        code, body = post("/api/send", {"thread": "T1", "text": "/compact", "by": "you"})
+        try:
+            self.assertEqual(code, 200, body)
+            self.assertTrue(body.get("ok"), body)
+            self.assertTrue(body.get("queued"), body)
+            self.assertTrue(body.get("compact"), body)
+            mid = body.get("id")
+            self.assertTrue(mid, body)
+            self.assertEqual((body["message"]["id"], body["message"]["thread"]), (mid, "T1"))
+            self.assertTrue(body["message"].get("compact"), body)
+            self.assertEqual(body["thread"]["id"], "T1")
+            self.assertEqual(len(self.spawned), 1)
+            code2, body2 = post("/api/send", {"thread": "T1", "text": "go on", "by": "you"})
+            self.assertEqual(code2, 200, body2)
+            self.assertTrue(body2.get("ok"), body2)
+            self.assertTrue(body2.get("queued"), body2)
+            self.assertEqual((body2["message"]["id"], body2["message"]["thread"], body2["message"]["text"]),
+                             (body2.get("id"), "T1", "go on"))
+            self.assertEqual(body2["thread"]["id"], "T1")
+            self.assertEqual(self.started, [])
+        finally:
+            if self.spawned and not self.spawned[-1][1].done.is_set():
+                self.end_compaction()
         self.assertEqual(self.started, ["go on"])
 
     def test_compact_twice_is_not_refused_as_a_repeat(self):

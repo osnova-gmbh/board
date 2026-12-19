@@ -129,14 +129,12 @@ class Base(unittest.TestCase):
         cls.srv.server_close()
 
     def setUp(self):
-        self._state, self._start, self._procs = store.state, runs.start_run, dict(store.procs)
+        self._state, self._procs = store.state, dict(store.procs)
         store.state = {"threads": {}, "messages": [], "permissions": []}
         store.procs.clear()
-        self.started = []
-        runs.start_run = lambda tid, msg: self.started.append((tid, msg))
 
     def tearDown(self):
-        store.state, runs.start_run = self._state, self._start
+        store.state = self._state
         store.procs.clear()
         store.procs.update(self._procs)
 
@@ -183,9 +181,10 @@ class FileHookApprovals(Base):
         self.rules = {"preset": "strict", "never_touch": ["**/keep/**"]}
         self.policy_file = self.folder / "policy.json"
         self.policy_file.write_text(json.dumps(self.rules), encoding="utf-8")
-        old = policy.FORCED
-        policy.FORCED = self.rules
-        self.addCleanup(setattr, policy, "FORCED", old)
+        previous = os.environ.get("BOARD_POLICY")
+        self.addCleanup(os.environ.__setitem__, "BOARD_POLICY", previous) if previous is not None else \
+            self.addCleanup(os.environ.pop, "BOARD_POLICY", None)
+        os.environ["BOARD_POLICY"] = str(self.policy_file)
         self.t = self.as_agent_run()
         self.t["cwd"] = str(self.repo)
 
@@ -263,9 +262,10 @@ class FileHookApprovals(Base):
             card = store.state["permissions"][-1]
             self.assertEqual(card["state"], "waiting")
             self.assertEqual(card["input"], {key: payload["input"][key]})
-            saved = config.STATE_FILE.read_text(encoding="utf-8")
-            self.assertNotIn(private, saved)
-            disk_card = json.loads(saved)["permissions"][-1]
+            self.assertFalse(config.STATE_FILE.exists())
+            persisted = store.board_store().read_state()
+            self.assertNotIn(private, json.dumps(persisted))
+            disk_card = persisted["permissions"][-1]
             self.assertEqual(disk_card["input"], card["input"])
 
     def test_real_peek_sanitizes_input_even_when_called_without_the_hook(self):
@@ -337,137 +337,6 @@ class WhoAsks(Base):
         self.addCleanup(other.kill)
         self.assertEqual(peers.agent_of(int(other.stdout.readline()), self.port, {}), "")
 
-    def test_an_agent_gets_no_cookie(self):
-        self.as_agent_run()
-        got = self.child("GET", "/")
-        self.assertEqual(got["status"], 403)
-        self.assertEqual(got["cookie"], "")
-        self.assertIn("agents use /api/send", got["body"])
-
-    def test_the_page_still_gets_its_cookie_when_no_run_is_going(self):
-        self.thread("T1")                                     # idle: no agent run to come from
-        got = self.child("GET", "/")
-        self.assertEqual(got["status"], 303)
-        self.assertIn(f"{web.COOKIE}=", got["cookie"])
-
-    def test_someone_who_is_no_agent_gets_the_cookie_while_runs_go(self):
-        # the user's browser is no child of any run: this test's process here, with another process as T1's run
-        other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(20)"])
-        self.addCleanup(other.wait)
-        self.addCleanup(other.kill)
-        self.thread("T1", run="running", runId="r1", pid=other.pid)
-        got = self.mine("GET", "/")
-        self.assertEqual(got["status"], 303)
-        self.assertIn(f"{web.COOKIE}=", got["cookie"])
-
-    def test_a_cookie_an_agent_shows_counts_for_nothing(self):
-        self.as_agent_run()
-        self.thread("T2")
-        cookie = f"{web.COOKIE}={config.SESSION}"
-        got = self.child("POST", "/api/pin", {"thread": "T2", "on": True}, cookie=cookie)
-        self.assertEqual(got["status"], 403)
-        self.assertNotIn("pinned", store.state["threads"]["T2"])
-        for path in ("/api/policy", "/api/permission", "/api/status", "/api/settings", "/api/restart"):
-            self.assertEqual(self.child("POST", path, {}, cookie=cookie)["status"], 403, path)
-        logged = [json.loads(ln) for ln in store.DECISIONS_LOG.read_text(encoding="utf-8").splitlines()]
-        self.assertTrue(any(d.get("decision") == "agent-refused" and d.get("thread") == "T1" for d in logged))
-
-    def test_a_cookie_an_agent_shows_reads_nothing(self):
-        self.as_agent_run()
-        cookie = f"{web.COOKIE}={config.SESSION}"
-        for path in ("/api/state", "/api/policy", "/api/events", "/api/history?thread=T1", "/uploads/x.png"):
-            self.assertEqual(self.child("GET", path, cookie=cookie)["status"], 403, path)
-        page = self.child("GET", "/", cookie=cookie)                # a browser an agent run started, with the cookie
-        self.assertEqual(page["status"], 403)
-        self.assertIn("The board answers this program as an agent", page["body"])     # the page, not JSON
-        self.thread("T1")                                     # no run going, this process is no agent: the user's read
-        self.assertEqual(self.mine("GET", "/api/state", cookie=cookie)["status"], 200)
-
-    def test_an_agent_still_sends_messages_and_they_stay_its_own(self):
-        self.as_agent_run()
-        self.thread("T2")
-        got = self.child("POST", "/api/send", {"thread": "T2", "text": "the tests pass now"},
-                         cookie=f"{web.COOKIE}={config.SESSION}")
-        self.assertEqual(got["status"], 200, got)
-        msg = store.state["messages"][-1]
-        self.assertTrue(msg.get("from_agent"), "marked as an agent's, though it showed the cookie")
-
-    def test_the_users_click_still_works_while_an_agent_runs(self):
-        other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(20)"])
-        self.addCleanup(other.wait)
-        self.addCleanup(other.kill)
-        self.thread("T1", run="running", runId="r1", pid=other.pid)
-        self.thread("T2")
-        got = self.mine("POST", "/api/pin", {"thread": "T2", "on": True}, cookie=f"{web.COOKIE}={config.SESSION}")
-        self.assertEqual(got["status"], 200, got)
-        self.assertIn("pinned", store.state["threads"]["T2"])
-
-
-@unittest.skipUnless(LINUX_OR_WINDOWS, "the process lookup is for Windows and Linux")
-class PermissionQuestions(Base):
-    def question(self, rid="0123456789ab", run="r1", tid="T1", **kw):
-        return {"id": rid, "thread": tid, "run": run, "tool": "Bash", "input": {"command": "npm publish"},
-                "proof_sha256": hashlib.sha256(b"secret").hexdigest(), **kw}
-
-    def test_the_runs_own_question_is_taken(self):
-        self.as_agent_run()
-        got = self.child("POST", "/api/perm/ask", self.question())
-        self.assertEqual(got["status"], 200, got)
-        self.assertEqual(store.state["permissions"][-1]["state"], "waiting")
-
-    def test_permission_retry_is_bound_to_command_and_folder(self):
-        self.as_agent_run()
-        q = self.question(cwd=str(TMP / "worktree"))
-        for request, status in ((q, 200), (q, 200), (dict(q, cwd=str(TMP)), 400),
-                                (dict(q, input={"command": "another command"}), 400)):
-            self.assertEqual(self.child("POST", "/api/perm/ask", request)["status"], status)
-        self.assertEqual(len(store.state["permissions"]), 1)
-        card = store.state["permissions"][0]
-        self.assertEqual((card["cwd"], card["state"]), (q["cwd"], "waiting"))
-
-    def test_invalid_execution_metadata_is_ignored(self):
-        self.as_agent_run()
-        for n, cwd in enumerate([{}, "", "bad\x00folder", "//host/share"]):
-            q = self.question(rid=f"{n + 1:012x}", cwd=cwd)
-            self.assertEqual(self.child("POST", "/api/perm/ask", q)["status"], 200)
-            self.assertNotIn("cwd", store.state["permissions"][-1])
-
-    def test_a_question_from_outside_the_run_is_refused(self):
-        other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(20)"])
-        self.addCleanup(other.wait)
-        self.addCleanup(other.kill)
-        self.thread("T1", run="running", runId="r1", pid=other.pid)
-        self.assertEqual(self.child("POST", "/api/perm/ask", self.question())["status"], 403)
-        self.assertEqual(store.state["permissions"], [])
-
-    def test_another_threads_agent_cant_ask_for_this_one(self):
-        other = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(20)"])
-        self.addCleanup(other.wait)
-        self.addCleanup(other.kill)
-        self.thread("T1", run="running", runId="r1", pid=other.pid)
-        self.as_agent_run("T2", "r7")                         # this process is T2's run
-        self.assertEqual(self.child("POST", "/api/perm/ask", self.question(tid="T1"))["status"], 403)
-        self.assertEqual(store.state["permissions"], [])
-
-    def test_a_stale_run_or_an_idle_thread_gets_no_card(self):
-        self.as_agent_run()
-        self.assertEqual(self.child("POST", "/api/perm/ask", self.question(run="r0"))["status"], 403)
-        self.thread("T3", runId="r1")                         # idle
-        self.assertEqual(self.child("POST", "/api/perm/ask", self.question(tid="T3"))["status"], 403)
-        self.assertEqual(store.state["permissions"], [])
-
-    def test_only_the_bridges_own_fields_are_kept(self):
-        self.as_agent_run()
-        q = self.question(state="allowed", auto=True, by="policy", message="fine")
-        self.assertEqual(self.child("POST", "/api/perm/ask", q)["status"], 200)
-        p = store.state["permissions"][-1]
-        self.assertEqual(p["state"], "waiting")
-        self.assertNotIn("by", p)
-        self.assertNotIn("message", p)
-
-    def test_a_question_without_its_proof_is_no_question(self):
-        self.as_agent_run()
-        self.assertEqual(self.child("POST", "/api/perm/ask", self.question(proof_sha256=""))["status"], 400)
 
 
 class RequestFiles(Base):

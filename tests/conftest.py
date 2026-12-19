@@ -8,6 +8,14 @@ import os
 import pathlib
 import tempfile
 
+# Git hooks (pre-push, pre-commit) export variables that point git at the repository being pushed. A test that runs
+# `git init` or `git config user.name test` in a temporary folder then writes into that real repository instead: the
+# shared .git/config got core.bare=true, core.worktree=<a worktree> and user.name=test that way (Dec 2026). Every
+# test's git works on the folder it names, however pytest was started.
+for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+           "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"):
+    os.environ.pop(_k, None)
+
 os.environ.setdefault("BOARD_POLICY", "strict")
 _NONE = pathlib.Path(tempfile.mkdtemp(prefix="board-test-settings-"))   # empty: the files there don't exist
 _SYSTEM_TEMP = pathlib.Path(tempfile.gettempdir()).resolve()
@@ -33,15 +41,22 @@ def _board_modules() -> dict:
 
 _SLOW_FILE_RANK = {
     name: idx for idx, name in enumerate((
+        "test_followups_http.py",
         "test_policy_hook.py",
         "test_restart_keeps_timers.py",
-        "test_followups_http.py",
         "test_status_and_routing.py",
         "test_decision_engine.py",
         "test_reattach_offset.py",
         "test_selfupdate_canary_wave4a.py",
         "test_idle_working_rows.py",
         "test_screen_card_fits.py",
+        "test_continuity_runner_process.py",
+        "test_review_gate.py",
+        "test_queue_delivery.py",
+        "test_codex_gate.py",
+        "test_live_saves_coalesce.py",
+        "test_review_conversation.py",
+        "test_signals_telemetry_review_wave5b.py",
     ))
 }
 
@@ -74,6 +89,9 @@ def _restore_gate_environment():
                 os.environ.pop(key, None)
             elif os.environ.get(key) != value:
                 os.environ[key] = value
+        for leaked in (_NONE / "board-settings.json", _NONE / "authority.md"):
+            if leaked.exists():
+                leaked.unlink(missing_ok=True)
 
 
 @pytest.fixture(autouse=True, scope="module")

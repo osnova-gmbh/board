@@ -8,8 +8,10 @@ import statistics
 import subprocess
 import sys
 import time
+from collections.abc import Callable, Iterable
 from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -38,13 +40,13 @@ def test_manifest_revision_without_git_metadata(tmp_path):
     assert checkout_revision(tmp_path) == "unknown"
 
 
-def _update_manifest(updater):
+def _update_manifest(updater: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
     """Cross-process locked, atomic read-modify-write for OUT/manifest.json under pytest-xdist."""
     OUT.mkdir(parents=True, exist_ok=True)
     lock_path = OUT / ".manifest.lock"
     manifest_path = OUT / "manifest.json"
     with lock_path.open("a+b") as lock_file:
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
             lock_file.seek(0)
             msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
@@ -52,21 +54,25 @@ def _update_manifest(updater):
             import fcntl
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+            manifest: dict[str, Any] = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
             updater(manifest)
             tmp = OUT / f"manifest.{os.getpid()}.tmp"
             tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
             os.replace(tmp, manifest_path)
             return manifest
         finally:
-            if os.name == "nt":
+            if sys.platform == "win32":
                 lock_file.seek(0)
                 msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
-def _merge_manifest_media(manifest, screenshots=(), videos=()):
+def _merge_manifest_media(
+    manifest: dict[str, Any],
+    screenshots: Iterable[dict[str, Any]] = (),
+    videos: Iterable[str] = (),
+) -> None:
     shots = {shot["path"]: shot for shot in [*manifest.get("screenshots", []), *screenshots]}
     manifest["screenshots"] = sorted(shots.values(), key=lambda shot: shot["path"])
     if videos:
@@ -148,61 +154,69 @@ def capture(page, screenshots, filename, view):
     screenshots.append({"path": filename, "viewport": page.viewport_size, "view": view})
 
 
-def check_waiting_tabs(page, screenshots):
+def check_waiting_tabs(page, screenshots, data):
     # Compare real rendered membership and counts with the HTTP view, excluding pinned ORCH.
     state = page.request.get("/api/state").json()
     expected = {key: {tid for tid, t in state["threads"].items() if tid != "ORCH" and t["tab"] == key}
-                for key in ("need", "working", "waiting", "done")}
-    assert "T512" in expected["waiting"]
-    resume = page.get_by_role("button", name="resume held", exact=True)
-    expect(resume).to_be_hidden()
-    expect(page.locator(".toolbar #resume-held")).to_have_count(0)
+                for key in ("need", "working", "paused", "waiting", "done")}
+    assert "T512" in expected["paused"]
+    assert "T513" in expected["paused"]
+    assert "T514" in expected["waiting"]
+    expect(page.locator("table #resume-held")).to_have_count(0)
+    expect(page.locator("#waiting-actions")).to_have_count(0)
     assert expected["waiting"]
-    assert page.locator(".tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "waiting", "done", "all"]
+    assert page.locator(".toolbar .tab").evaluate_all("els => els.map(el => el.dataset.f)") == ["need", "working", "paused", "waiting", "done", "all"]
     for key, tids in expected.items():
-        page.locator(f'[data-f="{key}"]').click()
+        if key in ("done",):
+            with page.expect_response("**/api/threads?tab=done"):
+                page.locator(f'[data-f="{key}"]').click()
+        else:
+            page.locator(f'[data-f="{key}"]').click()
         rows = page.locator("#rows tr[data-t]")
         assert rows.first.get_attribute("data-t") == "ORCH"
         assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
         expect(page.locator(f"#n-{key}")).to_have_text(str(len(tids)))
         if key == "waiting":
-            expect(resume).to_be_visible()
             capture(page, screenshots, "11_desktop_1440_waiting.png", "waiting")
             desktop_viewport = page.viewport_size
             page.set_viewport_size({"width": 390, "height": 844})
             expect(page.locator('[data-f="waiting"]')).to_have_attribute("aria-selected", "true")
             assert set(rows.evaluate_all("els => els.map(el => el.dataset.t)")) == tids | {"ORCH"}
-            expect(resume).to_be_visible()
             capture(page, screenshots, "12_mobile_390_waiting.png", "waiting mobile")
             page.set_viewport_size(desktop_viewport)
-        else:
-            expect(resume).to_be_hidden()
     total = sum(len(tids) for tids in expected.values())
     expect(page.locator("#n-all")).to_have_text(str(total))
     page.locator('[data-f="all"]').click()
     expect(page.locator("#rows tr[data-t]")).to_have_count(total + 1)
-    page.locator('[data-f="waiting"]').click()
-    sent = []
-
-    def resume_boundary(route):
-        # Observe the real UI command; release through HTTP while replacing only agent launch.
-        body = route.request.post_data_json
-        sent.append(body)
-        response = page.request.post("/api/threads/release", headers={"Origin": route.request.headers["origin"]},
-                                     data={"thread": body["thread"]})
-        assert response.ok
-        route.fulfill(json={"ok": True})
-
-    page.route("**/api/send", resume_boundary)
-    try:
+    expect(page.locator("#accept-done")).to_be_hidden()
+    page.locator('[data-f="need"]').click()
+    page.locator("#menu-btn").click()
+    page.get_by_role("menuitem", name="Settings", exact=True).click()
+    expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible()
+    resume = page.get_by_role("button", name=re.compile(r"^Resume all held"))
+    expect(resume).to_be_visible()
+    with page.expect_response(lambda response: response.url.endswith("/api/resume-held") and response.request.method == "POST") as sent:
         resume.click()
-        expect(resume).to_be_hidden()
-        assert sent == [{"thread": "T512", "text": "The hold is lifted: continue where you stopped."}]
-        state = page.request.get("/api/state").json()
-        assert "hold" not in state["threads"]["T512"]
-        assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
-    finally:
-        page.unroute("**/api/send", resume_boundary)
+    response = sent.value
+    assert response.ok, response.text()
+    assert response.json()["resumed"] == ["T512"]
+    page.locator("#who-x").click()
+    state = page.request.get("/api/state").json()
+    assert "hold" not in state["threads"]["T512"]
+    assert state["threads"]["T513"]["hold"]["by"] == "orchestrator"
+    # Wait for the real provider executable and background store writer, without
+    # saving on the test's behalf or intercepting the production request.
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        saved = SqliteBoardStore(data / "board.db").read_state()
+        calls = data / "provider/calls.jsonl"
+        runs = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
+        if (saved["threads"]["T512"].get("runId")
+                and any(call["kind"] == "run" and "The hold is lifted" in call["text"] for call in runs)):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("resume did not launch a provider process and persist its actual HTTP admission")
     page.locator('[data-f="need"]').click()
 
 
@@ -384,9 +398,16 @@ def check_accept_layout(page):
     bounds = button.bounding_box()
     menu = page.locator(".board-menu").bounding_box()
     sibling = page.locator("#new-thread").bounding_box()
+    vw = page.viewport_size["width"]
     assert abs(bounds["height"] - sibling["height"]) < 1, (bounds, sibling)
-    assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
-    assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    if vw > 820:
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= menu["x"]
+        assert abs(bounds["y"] + bounds["height"] / 2 - menu["y"] - menu["height"] / 2) < 12
+    else:
+        # Option A mobile: row 2 action bar pins the contextual button right, aligned with new thread and always visible
+        assert bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= vw + 1
+        assert abs(bounds["y"] + bounds["height"] / 2 - sibling["y"] - sibling["height"] / 2) < 4
+        assert bounds["y"] >= menu["y"] + menu["height"] - 2
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
@@ -395,7 +416,11 @@ def check_push(page, url):
     expect(row).to_be_visible()
     origin = page.evaluate("performance.timeOrigin")
     page.evaluate("""() => boardStream.addEventListener('message', e => {
-        if (JSON.parse(e.data).threads?.set?.T509?.status === 'done') window.receivedStatus = true;
+        const msg = JSON.parse(e.data);
+        if (msg.threads?.set?.T509?.status === 'done'
+            || (msg.threads?.del?.includes('T509') && msg.tabCounts?.done === 501)) {
+            window.receivedStatus = true;
+        }
     })""")
     response = page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T509", "status": "done"})
     assert response.status == 200
@@ -434,15 +459,24 @@ def test_board(tmp_path):
     state = json.loads(path.read_text(encoding="utf-8"))
     state["batches"] = {"b1": {"id": "b1", "topic": "Customer reports"}}
     threads = state["threads"]
+    work = tmp_path / "work"
+    work.mkdir()
+    threads["T512"].update(cwd=str(work), engine="claude", kind="probe", probeDone=True)
     threads["T512"]["hold"] = {"by": "user", "why": "stop all agents", "stop": True}
     threads["T513"]["hold"] = {"by": "orchestrator", "why": "keep this cloud thread held", "stop": True}
+    threads["T514"]["waitFor"] = {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": "2099-01-01T00:00:00Z"}],
+                                  "set": threads["T514"]["updated"]}
     for tid in ("T509", "T507"):
         threads[tid]["batch"] = "b1"
     threads["T509"]["updated"], threads["T507"]["updated"] = threads["T507"]["updated"], threads["T509"]["updated"]
     path.write_text(json.dumps(state), encoding="utf-8")
     errors, timings, samples = [], [], []
     record = os.getenv("BOARD_RECORD_UAT") == "1"
-    with server(tmp_path) as (url, log), sync_playwright() as pw:
+    from continuity.stand_in import make_claude
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
+    with server(tmp_path, claude=make_claude(tmp_path / "bin"),
+                overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, log), sync_playwright() as pw:
         env = os.environ.copy()
         if sys.platform == "linux":
             env.setdefault("FONTCONFIG_FILE", str(Path(__file__).with_name("fonts.conf")))
@@ -497,7 +531,7 @@ def test_board(tmp_path):
                     check_accept_layout(page)
                     capture(page, screenshots, "07_mobile_390_main.png", "main")
                     page.set_viewport_size(desktop)
-                    check_waiting_tabs(page, screenshots)
+                    check_waiting_tabs(page, screenshots, tmp_path)
                     check_grouping(page, screenshots)
                     check_threads(page, zombie, screenshots)
                     check_controls(page, screenshots)
@@ -525,7 +559,7 @@ def test_board(tmp_path):
     assert any(e["metric"] == "ssePayloadKB" and e["value"] > 0 for e in events)
     assert any(e["metric"] == "statsLatencyMs" and e["phase"] == "warm" for e in events)
     (OUT / "cold-load.jsonl").write_text("".join(json.dumps(s)+"\n" for s in samples), encoding="utf-8")
-    def _save_board_manifest(manifest):
+    def _save_board_manifest(manifest: dict[str, Any]) -> None:
         _merge_manifest_media(manifest, screenshots=screenshots, videos=videos)
         manifest["timings_ms"] = {"cold_load_samples": timings, "cold_load_median": median, "stats_warm": warm}
         manifest["payload_bytes"] = {"state_gzip": state_size, "initial_sse": size}
@@ -558,7 +592,12 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
                            capture_output=True, text=True, timeout=15)
     assert child.returncode == 0, child.stderr
     guard = Path(cfg["request_guard"])
-    record = json.loads((guard / "request.json").read_text())
+    assert not (guard / "request.json").exists()
+    th = hashlib.sha256(b"T509").hexdigest()
+    db_store = SqliteBoardStore(tmp_path / "board.db")
+    guard_row = db_store.get_active_cloud_guard(th)
+    assert guard_row is not None
+    record = json.loads(guard_row["payload_json"])
     launch = tmp_path / "runs" / "T509-r1"
     launch.mkdir(parents=True, exist_ok=True)
     native = {**cfg, "codex": "unused", "standalone": False, "cwd": str(tmp_path), "text": "work",
@@ -569,10 +608,13 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
     log_path.write_text("")
     thread.update(pid=record["watcher_pid"], log=str(log_path))
     path.write_text(json.dumps(state), encoding="utf-8")
-    if damage == "torn":
-        (guard / "request.json").write_text("{")
-    elif damage == "empty":
-        (guard / "request.json").unlink()
+    if damage in ("torn", "empty"):
+        import sqlite3
+        with sqlite3.connect(tmp_path / "board.db") as con:
+            con.execute(
+                "UPDATE runs SET payload_json=? WHERE thread_hash=? AND kind='guard' AND state='active'",
+                ("{" if damage == "torn" else "", th),
+            )
     with server(tmp_path) as (url, _log), sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
         context = browser.new_context()
@@ -587,8 +629,8 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         anonymous.dispose()
         stale = context.request.post(url + "/api/threads/cloud-request/abandon", data={**body, "run": "stale"},
                                      headers={"Origin": url})
-        assert stale.status == 409 and guard.exists()
-        page.locator('[data-f="waiting"]').click()
+        assert stale.status == 409 and db_store.has_active_cloud_guard(th)
+        page.locator('[data-f="paused"]').click()
         page.locator('tr[data-t="T509"]').click(button="right")
         control = page.get_by_role("menuitem", name="abandon local cloud wait", exact=True)
         expect(control).to_be_visible()
@@ -609,10 +651,11 @@ def test_user_can_abandon_local_cloud_request_from_page_control(tmp_path, damage
         assert saved["threads"]["T509"]["hold"]["why"] == "wait for my decision"
         assert next(m for m in saved["messages"] if m["id"] == "queued-native-work")["state"] == "stopped"
         assert saved["threads"]["T509"]["cloudSid"] == "remote"
-        assert not guard.exists()
-        archive = guard.parent / "abandoned" / (guard.name + "-" + hashlib.sha256(b"r1").hexdigest())
-        assert json.loads((archive / "request.json").read_text())["remote_status"] == "unknown"
-        assert (archive / "guard" / "request.json").is_file()
+        assert not db_store.has_active_cloud_guard(th)
+        assert not (tmp_path / "cloud-requests").exists()
+        run_row = db_store.get_cloud_run_record(th, hashlib.sha256(b"r1").hexdigest())
+        assert run_row is not None and run_row["state"] == "abandoned" and run_row["released_at"]
+        assert json.loads(run_row["payload_json"])["remote_status"] == "unknown"
         assert log_path.read_text() == ""
         context.close()
         browser.close()
@@ -638,18 +681,27 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
             page.on("request", read_policy)
             page.locator("#menu-btn").click()
             expect(page.get_by_role("menuitem", name="who decides", exact=True)).to_have_count(0)
-            expect(page.get_by_role("menuitem", name="restart board", exact=True)).to_be_visible()
+            expect(page.get_by_role("menuitem", name="restart board (same code)", exact=True)).to_be_visible()
             expect(page.get_by_role("menuitem", name="stop all agents", exact=True)).to_be_visible()
             page.get_by_role("menuitem", name="Settings", exact=True).click()
-            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=20000)
+            expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
             page.remove_listener("request", read_policy)
             assert len(policy_reads) == 1
 
         page.goto(url)
         open_settings()
         expect(page.locator("#settings-local-count")).to_have_text("0 active local runs on this PC")
+        expect(page.locator("#settings-runs-note")).to_contain_text("subscription cloud")
+        page.get_by_label("Primary engine", exact=True).select_option("antigravity")
+        expect(page.get_by_label("Work failover order", exact=True)).to_have_value("antigravity → codex → claude → pi")
         page.get_by_label("Local concurrency cap", exact=True).fill("7")
         page.get_by_label("Antigravity cloud project", exact=True).fill("board-t669")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("15")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("10")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("24")
+        page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True).fill("25")
+        page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True).fill("5")
+        page.get_by_label("PR sweep stale threshold (hours)", exact=True).fill("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         page.get_by_label("Reviewer routing", exact=True).select_option("matrix")
         routes = page.locator(".settings-route")
@@ -660,6 +712,8 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         page.get_by_label("Pi per-thread cap (USD)", exact=True).fill("6")
         page.get_by_label("Pi per-day cap (USD)", exact=True).fill("21")
+        page.get_by_label("Low-disk warning threshold (GB)", exact=True).fill("20")
+        page.get_by_label("Merged worktree cleanup age (hours)", exact=True).fill("36")
         page.locator('[data-preset=".env*"]').click()
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/.env.local")
         expect(page.locator("#settings-path-result")).to_have_text("Protected by **/.env*")
@@ -702,8 +756,15 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.locator("#settings-save").click()
         expect(page.locator("#settings-status")).to_have_text("Settings saved")
         saved = json.loads((tmp_path / "settings.json").read_text())
+        assert saved["agents"] == "antigravity"
+        assert saved["continuity"]["order"]["work"][0] == "antigravity"
         assert saved["local_runs_max"] == 7
+        assert saved["trunk_reconcile_minutes"] == 25
+        assert saved["pr_unqueued_minutes"] == 5
+        assert saved["pr_stale_hours"] == 48
         assert saved["continuity"]["cost_caps_usd"]["pi"] == {"per_thread": 6, "per_day": 21}
+        assert saved["storage"]["warn_free_gb"] == 20
+        assert saved["storage"]["worktree_min_age_hours"] == 36
         assert saved["review_routing"]["matrix"]["claude"] == "codex"
         policy = json.loads((tmp_path / "policy.json").read_text())
         assert "t669-production" in policy["production_names"]
@@ -712,6 +773,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         open_settings()
         expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
         expect(page.get_by_label("Antigravity cloud project", exact=True)).to_have_value("board-t669")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         expect(page.locator(".settings-route").nth(0).get_by_label("From engine", exact=True)).to_have_value("claude")
@@ -722,19 +786,38 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         expect(page.get_by_label("note for t669-verification/disposable", exact=True)).to_have_value("persists after reload and restart")
         for width in (viewport_width,):
             page.set_viewport_size({"width": width, "height": 1000 if width == 1440 else 844})
+            boxes = []
             for tab, slug in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
                 page.get_by_role("tab", name=tab, exact=True).click()
                 page.locator(".settings-content").evaluate("el => el.scrollTop = 0")
                 assert page.locator("#who").evaluate("el => el.scrollWidth <= el.clientWidth")
+                box = page.locator("#who").bounding_box()
+                assert box is not None
+                boxes.append((tab, box["y"], box["x"], box["x"] + box["width"]))
+                assert page.locator(f"#who [data-settings-tab='{tab}']").evaluate("el => getComputedStyle(el).fontFamily").startswith('"DM Sans"')
+                if slug == "limits":
+                    for h3_font in page.locator("#who .settings-card h3").evaluate_all("els => els.map(e => getComputedStyle(e).fontFamily)"):
+                        assert "Newsreader" not in h3_font and h3_font.startswith('"DM Sans"')
                 capture(page, screenshots, f"settings-{width}-{slug}.png", f"Settings: {tab}")
                 if slug == "limits":
                     page.locator("#settings-paths").scroll_into_view_if_needed()
                     capture(page, screenshots, f"settings-{width}-paths.png", "Settings: Never Touch Paths")
+            base_y, base_x, base_r = boxes[0][1], boxes[0][2], boxes[0][3]
+            for tab_name, ty, tx, tr in boxes[1:]:
+                assert abs(ty - base_y) <= 1.5, f"{tab_name} top shifted: {ty} vs {base_y}"
+                assert abs(tx - base_x) <= 1.5, f"{tab_name} left shifted: {tx} vs {base_x}"
+                assert abs(tr - base_r) <= 1.5, f"{tab_name} right shifted: {tr} vs {base_r}"
         page.get_by_role("tab", name="Limits & Safety", exact=True).click()
         expect(page.locator('[data-remove-rule="0"]')).to_contain_text("**/.env*")
         page.get_by_label("Test a path against your rules", exact=True).fill("/repo/src/app.py")
         expect(page.locator("#settings-path-result")).to_have_text("No matching rule")
         assert page.request.get(url + "/api/usage").json() == page.request.get(url + "/api/stats").json()["usage"]
+        storage_resp = page.request.get(url + "/api/storage?categories=temp_dirs")
+        assert storage_resp.ok
+        storage_body = storage_resp.json()
+        assert storage_body["dryRun"] is True
+        assert storage_body["policy"]["warnFreeGb"] == 20
+        assert storage_body["policy"]["worktreeMinAgeHours"] == 36
         assert not errors, errors
         video = page.video.path()
         context.close()
@@ -744,7 +827,7 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
     revision = checkout_revision()
     video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
 
-    def _save_settings_manifest(manifest):
+    def _save_settings_manifest(manifest: dict[str, Any]) -> None:
         _merge_manifest_media(manifest, screenshots=screenshots, videos=(video_rel,))
         manifest.setdefault("settings_verification", {})[str(viewport_width)] = {
             "revision": revision, "url": url,
@@ -761,6 +844,9 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         page.goto(restarted_url)
         open_settings()
         expect(page.get_by_label("Local concurrency cap", exact=True)).to_have_value("7")
+        expect(page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)).to_have_value("25")
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("5")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("48")
         page.get_by_role("tab", name="Reviews", exact=True).click()
         expect(page.get_by_label("Reviewer routing", exact=True)).to_have_value("matrix")
         page.get_by_role("tab", name="Decisions", exact=True).click()
@@ -769,6 +855,54 @@ def test_settings_four_tabs_persist(tmp_path, viewport_width):
         browser.close()
 
     _update_manifest(lambda m: m.setdefault("settings_verification", {}).setdefault(str(viewport_width), {}).update(restart_persistence="pass"))
+
+
+@pytest.mark.parametrize("viewport_width", [1440, 390])
+def test_settings_trunk_reconcile_env_override_hint(tmp_path, viewport_width):
+    """Settings renders the BOARD_TRUNK_RECONCILE_MINUTES env-override hint cleanly and saves 0 = off."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    sweep = {"pr_unqueued_minutes": "37", "pr_stale_hours": "72"}
+    override = "0.001" if viewport_width == 390 else "5"
+    with server(tmp_path, settings=sweep, overrides={"BOARD_TRUNK_RECONCILE_MINUTES": override}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        context = browser.new_context(record_video_dir=OUT / "settings-videos",
+                                      viewport={"width": viewport_width, "height": 1000 if viewport_width == 1440 else 844})
+        page = context.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(url)
+        page.locator("#menu-btn").click()
+        page.get_by_role("menuitem", name="Settings", exact=True).click()
+        expect(page.get_by_role("dialog", name="Settings", exact=True)).to_be_visible(timeout=5000)
+
+        reconcile_input = page.get_by_label("Trunk reconcile interval (minutes; 0 = off)", exact=True)
+        expect(reconcile_input).to_have_value("15")
+        hint = page.locator('[data-env-override="trunk_reconcile_minutes"]')
+        expect(hint).to_be_visible()
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
+        expect(hint).to_contain_text(f"effective: {override} min")
+
+        reconcile_input.scroll_into_view_if_needed()
+        assert page.locator(".settings-content").evaluate("el => el.scrollWidth <= el.clientWidth")
+        capture(page, screenshots, f"settings-{viewport_width}-trunk-env-override.png", "Settings: Trunk reconcile env override")
+
+        reconcile_input.fill("0")
+        page.locator("#settings-save").click()
+        expect(page.locator("#settings-status")).to_have_text("Settings saved")
+        expect(reconcile_input).to_have_value("0")
+        expect(hint).to_contain_text(f"BOARD_TRUNK_RECONCILE_MINUTES={override}")
+        saved = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8"))
+        assert saved["trunk_reconcile_minutes"] == 0
+        assert {key: saved[key] for key in sweep} == sweep
+        expect(page.get_by_label("PR sweep unqueued threshold (minutes)", exact=True)).to_have_value("10")
+        expect(page.get_by_label("PR sweep stale threshold (hours)", exact=True)).to_have_value("24")
+        assert not errors, errors
+        video = page.video.path()
+        context.close()
+        browser.close()
+    video_rel = Path(video).relative_to(OUT.resolve()).as_posix()
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots, [video_rel]))
 
 
 @pytest.mark.parametrize("viewport_width", [1440, 390])
@@ -820,7 +954,7 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 ctx = browser.new_context(base_url=url, viewport={"width": viewport_width, "height": 900},
                                           record_video_dir=OUT / "projection-videos")
                 page = ctx.new_page()
-                page.goto("/")
+                page.goto("/", wait_until="domcontentloaded")
                 response = page.request.get("/api/state")
                 assert response.status == 200
                 state = response.json()
@@ -829,10 +963,13 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                     # Compare the actual persisted condition and clocks, not its derived label.
                     return {k: v for k, v in value.items() if k != "text"} if key in ("waitFor", "startWhen") else value
 
+                paused_tabs = {"T1", "T2", "T7", "T9"}
+                surfaced_need = {"T8"}
                 for tid, (blocker, owner) in expected.items():
                     effective = state["threads"][tid]["effective"]
                     assert (effective["blocker"], effective["owner"]) == (blocker, owner)
-                    assert state["threads"][tid]["tab"] == "waiting"
+                    want_tab = "paused" if tid in paused_tabs else ("need" if tid in surfaced_need else "waiting")
+                    assert state["threads"][tid]["tab"] == want_tab
                     for key in patches[tid]:
                         assert stable(state["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key)
                 for tid, kind, child in (("T10", "review", "T12"), ("T11", "probe", "T13")):
@@ -842,10 +979,15 @@ def test_stop_projection_http_and_restart(tmp_path, viewport_width):
                 assert all("effective" not in t for t in disk["threads"].values())
                 for tid, patch in patches.items():
                     assert all(stable(disk["threads"][tid][key], key) == stable(baseline["threads"][tid][key], key) for key in patch)
-                # Current main's tab behavior remains authoritative despite projected ownership.
-                page.locator('[data-f="waiting"]').click()
+                # Holds live in Paused; outside outages surface in Needs You; waitFor and snooze remain in Waiting.
+                page.locator('[data-f="paused"]').click()
                 expect(page.locator('#rows [data-t="T2"]')).to_have_count(1)
                 expect(page.locator('#rows [data-t="T1"]')).to_have_count(1)
+                page.locator('[data-f="need"]').click()
+                expect(page.locator('#rows [data-t="T8"]')).to_have_count(1)
+                page.locator('[data-f="waiting"]').click()
+                expect(page.locator('#rows [data-t="T4"]')).to_have_count(1)
+                expect(page.locator('#rows [data-t="T6"]')).to_have_count(1)
                 page.screenshot(path=OUT / f"projection-{viewport_width}-restart-{restart}.png")
                 assert page.request.get("/api/state").json()["threads"]["T9"]["hold"]["by"] == "user"
                 ctx.close()
@@ -991,12 +1133,21 @@ def test_orch_lost_receipt(tmp_path):
         page = browser.new_page()
         receipts = []
 
-        def lose_reply(route):
-            response = route.fetch()
-            receipts.append(response.json())
-            route.abort()
+        # Pause the browser's own response. route.fetch() would issue a new
+        # request from Playwright's Node process, a different OS principal.
+        import base64
+        cdp = page.context.new_cdp_session(page)
 
-        page.route("**/api/send", lose_reply, times=1)
+        def lose_reply(event):
+            args = {"requestId": event["requestId"]}
+            response = cdp.send("Fetch.getResponseBody", args)
+            body = response["body"]
+            receipts.append(json.loads(base64.b64decode(body) if response["base64Encoded"] else body))
+            cdp.send("Fetch.failRequest", {**args, "errorReason": "Failed"})
+            cdp.send("Fetch.disable")
+
+        cdp.on("Fetch.requestPaused", lose_reply)
+        cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*/api/send", "requestStage": "Response"}]})
         page.goto(url + "/#ORCH")
         page.locator("#msg").fill("Check this invoice once")
         page.locator("#orb").click()
@@ -1246,10 +1397,10 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
                 if theme == "dark":
                     contrasts.extend(theme_contrast(page, selector, minimum))
 
-            for tab in ("working", "waiting", "done", "all", "need"):
+            for tab in ("working", "paused", "waiting", "done", "all", "need"):
                 page.locator(f'[data-f="{tab}"]').click()
                 expect(page.locator(f'[data-f="{tab}"]')).to_have_attribute("aria-selected", "true")
-            page.locator(".tabs").evaluate("el=>el.scrollLeft=0")
+            page.locator(".toolbar .tabs").evaluate("el=>el.scrollLeft=0")
             shot("main")
             for control in (button, page.locator("#menu-btn")):
                 rect = control.bounding_box()
@@ -1306,10 +1457,17 @@ def test_theme_surfaces_and_persistence(tmp_path, tmp_path_factory, width, heigh
             contrast(".scr-name,.scr-sub,.scr-body p,.scr-note,.scr-b:not(:disabled)")
             page.locator("#panel-view").click()
             page.locator("#menu-btn").click()
+            expect(page.locator("#menu-ver")).to_be_hidden()
             shot("menu")
             page.get_by_role("menuitem", name="Settings", exact=True).click()
+            # Settings tabs reuse the toolbar .tabs/.tab component and exact theme tokens in light and dark modes.
+            assert page.locator("#who .settings-tabs").evaluate("el => el.classList.contains('tabs')")
             for tab, suffix in (("Runs", "runs"), ("Reviews", "reviews"), ("Limits & Safety", "limits"), ("Decisions", "decisions")):
-                page.get_by_role("tab", name=tab, exact=True).click()
+                tab_btn = page.locator("#who").get_by_role("tab", name=tab, exact=True)
+                tab_btn.click()
+                assert tab_btn.evaluate("el => el.classList.contains('tab')")
+                assert tab_btn.evaluate("el => getComputedStyle(el).backgroundColor") == page.locator('.toolbar .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).backgroundColor")
+                assert tab_btn.evaluate("el => getComputedStyle(el).color") == page.locator('.toolbar .tab[aria-selected="true"]').evaluate("el => getComputedStyle(el).color")
                 shot("settings-" + suffix)
                 contrast(".settings-tabs button,.settings-card h3,.settings-field input,.settings-field select,.usage-engine small,.settings-footer .button,.decisions-preset,.decisions-preset span")
                 for control in page.locator(".settings-tabs button,#who-x,#settings-save").all():
@@ -1394,11 +1552,16 @@ def test_full_history_phone(tmp_path):
         page.goto('/#' + tid)
         page.reload()
         timeline = page.locator(f'[data-history="{tid}"]').first
+        # The history is folded under the card's answer; it opens on request, never as a wall of text.
+        earlier = page.locator(f'details[data-full="scr-hist:{tid}"]').first
+        expect(earlier).not_to_have_attribute("open", "")
+        expect(timeline).to_be_hidden()
+        earlier.locator('summary').click()
         expect(timeline).to_contain_text('History question 54')
         for _ in range(8):
             if timeline.locator('[data-history-id="h000"]').count():
                 break
-            sc = timeline.locator('..')
+            sc = timeline.locator('xpath=ancestor::div[contains(@class,"scr-scroll")]')
             sc.evaluate('(el) => { el.scrollTop=el.scrollHeight; el.dispatchEvent(new Event("scroll")); }')
             page.wait_for_timeout(200)
         expect(timeline).to_contain_text('History question 0')
@@ -1715,3 +1878,1077 @@ def test_snoozed_screens(tmp_path, width, save_blocked):
         finally:
             ctx.close()
             browser.close()
+
+
+def test_incremental_save_latency(tmp_path):
+    """Time synchronous save_and_push including publication and real DB commits."""
+    subprocess.run([sys.executable, "-I", "-c", """
+import statistics, sys, time
+sys.path.insert(0, ".")
+from board import store
+store.state.update(
+    threads={f"T{i}": dict(id=f"T{i}", title=f"Check invoice {i}", status="done",
+                          goal="verify " * 128, options=[]) for i in range(1000)},
+    messages=[dict(id=str(j), thread=f"T{j//10}", state="answered", text=f"Check invoice {j}",
+                   answer="Checked ledger totals. " * 40, at=store.now()) for j in range(10000)])
+store.state["messages"][-1].update(state="running")
+store.save_and_push()
+times = []
+for j in range(12):
+    store.state["messages"][-1]["live"] = str(j)
+    store.state["threads"]["T999"]["title"] = str(j)
+    start = time.perf_counter()
+    store.save_and_push()
+    times.append((time.perf_counter() - start) * 1000)
+print("save_and_push median %.1f ms, max %.1f ms" % (statistics.median(times), max(times)))
+assert statistics.median(times) < 250, times
+assert store.load() == store.state
+"""], cwd=ROOT, env=dict(os.environ, BOARD_DATA=str(tmp_path), BOARD_CANARY="0"), check=True)
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_thread_view_and_latest_message(tmp_path, width, theme):
+    build(tmp_path)
+    path = tmp_path / "state.json"
+    state = json.loads(path.read_text())
+    ids = ("T509", "T541", "T512", "T508", "ORCH", "T1")
+    state["threads"] = {tid: state["threads"][tid] for tid in ids}
+    state["permissions"] = []
+    state["messages"] = [m for m in state["messages"] if m["thread"] in ids]
+    # Startup clears stale runs. A recent answer awaiting its summary is working.
+    next(m for m in reversed(state["messages"]) if m["thread"] == "T541")["answeredAt"] = time.strftime(
+        "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    state["threads"]["T512"]["hold"] = {"by": "user", "why": "Waiting for review", "stop": True}
+    state["threads"]["T508"]["snoozeUntil"] = "2999-01-01T00:00:00Z"
+    state["messages"] = [m for m in state["messages"] if m["thread"] != "T1"]
+    for i in range(65):
+        state["messages"].append(dict(id=f"long{i:02}", thread="T1", state="answered",
+                                      at=f"2026-01-01T12:{i // 60:02}:{i % 60:02}Z", text=f"Question {i}",
+                                      title=f"Result {i}", subtitle="Export checked", summary="Totals match",
+                                      answer=f"Answer {i} " + "Detailed report. " * 250))
+    path.write_text(json.dumps(state))
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 844})
+        page.add_init_script(f"localStorage.setItem('theme', '{theme}')")
+        page.goto("/#T509")
+        threads = page.request.get("/api/state").json()["threads"]
+        assert [threads[tid]["tab"] for tid in ids if tid != "ORCH"] == ["need", "working", "paused", "waiting", "done"]
+        assert threads["T508"]["snoozeUntil"]
+        assert page.locator("html").evaluate("el => el.classList.contains('dark')") == (theme == "dark")
+        toggle = page.locator("#panel-view")
+        conv = page.locator("#conv")
+        card = page.locator('.scr-scroll[data-tid="T1"]')
+
+        def bottom():
+            expect(conv).to_contain_text("Question 45")
+            expect(conv).to_contain_text("Question 64")
+            page.wait_for_function("""() => {
+                const c = document.querySelector('#conv');
+                return c.scrollTop > 0 && Math.abs(c.scrollHeight - c.clientHeight - c.scrollTop) <= 1;
+            }""")
+
+        def select(tid, screens):
+            page.locator(f'#rows [data-t="{tid}"] .row-name').click()
+            expect(toggle).to_have_attribute("aria-pressed", str(screens).lower())
+            assert page.evaluate("localStorage.getItem('board.view') || 'screens'") == ("screens" if screens else "chat")
+            if screens:
+                expect(page.locator("#scr-actions")).to_have_attribute("data-key", re.compile(rf"^{tid}\|"))
+                expect(page.locator(f'.scr-scroll[data-tid="{tid}"]')).to_have_js_property("scrollTop", 0)
+            else:
+                expect(conv).to_be_visible()
+                expect(page.locator("#msg")).to_have_attribute("placeholder", re.compile("orchestrator" if tid == "ORCH" else tid))
+
+        for screens in (True, False):
+            page.locator('[data-f="all"]').click()
+            for tid in ids:
+                select(tid, screens)
+            if screens:
+                expect(card.locator(".scr-h")).to_have_text("Result 64")
+                expect(card.locator(".scr-sub")).to_have_text("Export checked")
+                expect(card.locator(".scr-body")).to_contain_text("Totals match")
+                expect(card.locator(".scr-fulltext")).to_contain_text("Answer 64")
+                card.locator(".scr-full summary").click()
+                expect(card.locator(".scr-fulltext")).to_be_visible()
+                card.evaluate("c => c.scrollTop = c.scrollHeight")
+                assert card.evaluate("c => c.scrollTop") > 0
+                page.locator('[data-scr-open="T1"]').click()
+                expect(toggle).to_have_attribute("aria-pressed", "true")
+                expect(card).to_have_js_property("scrollTop", 0)
+                page.reload()
+                expect(card.locator(".scr-h")).to_have_text("Result 64")
+                toggle.click()
+        bottom()
+        page.reload()
+        bottom()
+        expect(conv.locator(".screen.done")).to_have_count(1)
+        assert page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T1", "status": "need"}).ok
+        expect(conv.locator(".screen.done")).to_have_count(0)
+        bottom()
+        select("ORCH", False)
+        select("T1", False)
+        bottom()
+        expect(conv).not_to_contain_text("Question 24")
+        conv.evaluate("c => c.scrollTop = 0")
+        expect(conv).to_contain_text("Question 25")
+        with page.expect_response("**/api/history?thread=T1&before=*"):
+            conv.evaluate("c => c.scrollTop = 0")
+        expect(conv).to_contain_text("Question 24")
+        assert conv.evaluate("c => c.scrollTop > 0 && c.scrollTop + c.clientHeight < c.scrollHeight")
+        reading = conv.evaluate("c => c.scrollTop")
+        assert page.request.post("/api/status", headers={"Origin": url}, data={"thread": "T1", "status": "done"}).ok
+        expect(conv.locator(".screen.done")).to_have_count(1)
+        assert abs(conv.evaluate("c => c.scrollTop") - reading) <= 1
+        page.evaluate("location.hash = 'ORCH'")
+        expect(page.locator("#msg")).to_have_attribute("placeholder", re.compile("orchestrator"))
+        page.evaluate("location.hash = 'T1'")
+        bottom()
+        browser.close()
+
+
+def test_proposal_buttons_and_left_hand_shortcuts(tmp_path):
+    """Left-hand shortcuts A, S, D, Y/Z, X, C trigger accept/options 1..6 and never fire in editable controls."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    def six_opts(prefix):
+        return [
+            {"label": f"{prefix} primary", "text": f"{prefix}: run primary action", "rec": True},
+            {"label": f"{prefix} second", "text": f"{prefix}: run second action", "rec": False},
+            {"label": f"{prefix} third", "text": f"{prefix}: run third action", "rec": False},
+            {"label": f"{prefix} fourth", "text": f"{prefix}: run fourth action", "rec": False},
+            {"label": f"{prefix} fifth", "text": f"{prefix}: run fifth action", "rec": False},
+            {"label": f"{prefix} sixth", "text": f"{prefix}: run sixth action", "rec": False},
+        ]
+
+    state = {
+        "threads": {
+            "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "options": []},
+            "T911": {"id": "T911", "title": "QWERTZ Y test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick one of 6 paths", "options": six_opts("T911")},
+            "T912": {"id": "T912", "title": "QWERTY Z test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick one of 6 paths", "options": six_opts("T912")},
+            "T913": {"id": "T913", "title": "Slot S test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T913")},
+            "T914": {"id": "T914", "title": "Slot D test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T914")},
+            "T915": {"id": "T915", "title": "Slot X test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T915")},
+            "T916": {"id": "T916", "title": "Slot C test", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T916")},
+            "T917": {"id": "T917", "title": "Slot A primary", "status": "need", "driver": "board", "run": "idle",
+                     "cwd": str(tmp_path), "updated": now, "needs": "Pick path", "options": six_opts("T917")[:3]},
+            "T918": {"id": "T918", "title": "Goal reached screens", "status": "need", "driver": "board", "run": "idle",
+                     "complete": True, "cwd": str(tmp_path), "updated": now, "needs": "the goal looks reached: accept as done",
+                     "options": six_opts("T918")[:3]},
+            "T919": {"id": "T919", "title": "Goal reached chat", "status": "need", "driver": "board", "run": "idle",
+                     "complete": True, "cwd": str(tmp_path), "updated": now, "needs": "the goal looks reached: accept as done",
+                     "options": six_opts("T919")[:2]},
+        },
+        "messages": [
+            {"id": f"m-{tid}", "thread": tid, "state": "answered", "at": now, "answeredAt": now,
+             "text": f"Task for {tid}",
+             "answer": (f"Finished {tid}.\nDONE: finished {tid}\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"
+                        if tid in ("T918", "T919") else f"Report for {tid}"),
+             "title": f"Summary {tid}",
+             "subtitle": f"Subtitle {tid}", "summary": f"Task: triage {tid}."}
+            for tid in ("T911", "T912", "T913", "T914", "T915", "T916", "T917", "T918", "T919")
+        ],
+        "permissions": [],
+    }
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "agents": "claude"}), encoding="utf-8")
+
+    with server(tmp_path, reset=False, claude=tmp_path / "absent-claude") as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+        page.goto("/#T911")
+        dock = page.locator("#scr-actions")
+        expect(dock).to_have_attribute("data-key", re.compile(r"^T911\|"))
+
+        # All 6 proposal buttons render with subtle left-hand key hints A, S, D, Y/Z, X, C.
+        btns = dock.locator(".scr-b")
+        expect(btns).to_have_count(6)
+        assert btns.locator(".kbd-hint").all_text_contents() == ["A", "S", "D", "Y/Z", "X", "C"]
+        capture(page, [], "proposal-shortcuts-screens.png", "screens")
+
+        # Q, W, E are intentionally unbound and must not fire any request.
+        sent_events = []
+        page.on("request", lambda req: sent_events.append(req.url) if "/api/send" in req.url or "/api/status" in req.url else None)
+        for key in ("q", "w", "e"):
+            page.keyboard.press(key)
+        page.wait_for_timeout(120)
+        assert not sent_events, f"Q/W/E should not trigger actions: {sent_events}"
+
+        # Typing inside #msg must NEVER trigger shortcuts.
+        msg_box = page.locator("#msg")
+        msg_box.click()
+        msg_box.type("asdyzxc")
+        expect(msg_box).to_have_value("asdyzxc")
+        assert not sent_events, f"Typing in #msg triggered shortcut: {sent_events}"
+        msg_box.fill("")
+        msg_box.evaluate("el => el.blur()")
+
+        # Focus inside a contenteditable element must also suppress shortcuts.
+        page.evaluate("""() => {
+            const ce = document.createElement('div');
+            ce.id = 'ce-guard';
+            ce.setAttribute('contenteditable', 'true');
+            document.body.appendChild(ce);
+            ce.focus();
+        }""")
+        page.keyboard.press("a")
+        page.wait_for_timeout(100)
+        assert not sent_events, f"Contenteditable triggered shortcut: {sent_events}"
+        page.evaluate("document.getElementById('ce-guard')?.remove()")
+
+        def open_card(tid):
+            page.locator(f'#rows [data-t="{tid}"] .row-name').click()
+            expect(dock).to_have_attribute("data-key", re.compile(rf"^{tid}\|"))
+
+        def press_and_verify_send(tid, key, expected_text):
+            open_card(tid)
+            with page.expect_response("**/api/send") as resp:
+                page.keyboard.press(key)
+            assert resp.value.status == 200
+            msgs = page.request.get("/api/state").json()["messages"]
+            assert any(m["thread"] == tid and m.get("text") == expected_text for m in msgs), (tid, key, expected_text)
+
+        # Verify Y (German QWERTZ) and Z (English QWERTY) BOTH trigger slot 4, plus A, S, D, X, C.
+        press_and_verify_send("T911", "y", "T911: run fourth action")
+        press_and_verify_send("T912", "z", "T912: run fourth action")
+        press_and_verify_send("T913", "s", "T913: run second action")
+        press_and_verify_send("T914", "d", "T914: run third action")
+        press_and_verify_send("T915", "x", "T915: run fifth action")
+        press_and_verify_send("T916", "c", "T916: run sixth action")
+        press_and_verify_send("T917", "a", "T917: run primary action")
+        # Pressing A after focusing #scr-feed must never draw a focus-visible outline around the card deck.
+        page.locator("#scr-feed").focus()
+        page.wait_for_timeout(80)
+        assert page.locator("#scr-feed").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+        capture(page, [], "proposal-shortcuts-after-a.png", "screens")
+
+        # Complete thread in Screens: Accept is slot 0 (A) and fits cleanly; pressing A marks it done.
+        open_card("T918")
+        expect(dock.locator(".scr-b")).to_have_count(4)
+        assert dock.locator(".scr-b .kbd-hint").all_text_contents() == ["A", "S", "D", "Y/Z"]
+        assert_accept_text_fits(dock.locator(".accept-button"))
+        with page.expect_response("**/api/status") as resp:
+            page.keyboard.press("a")
+        assert resp.value.status == 200
+        assert page.request.get("/api/state").json()["threads"]["T918"]["status"] == "done"
+
+        # Chat view triage: A accepts when composer is not focused, and never fires while typing in #msg.
+        page.locator("#panel-view").click()
+        page.locator('#rows [data-t="T919"] .row-name').click()
+        quick = page.locator("#quick")
+        expect(quick).to_be_visible()
+        assert quick.locator(".button .kbd-hint").all_text_contents() == ["A", "S", "D"]
+        msg_box.click()
+        msg_box.type("a")
+        expect(msg_box).to_have_value("a")
+        assert page.request.get("/api/state").json()["threads"]["T919"]["status"] == "need"
+        msg_box.fill("")
+        msg_box.evaluate("el => el.blur()")
+        with page.expect_response("**/api/status") as resp:
+            page.keyboard.press("a")
+        assert resp.value.status == 200
+        assert page.request.get("/api/state").json()["threads"]["T919"]["status"] == "done"
+        page.locator("#conv").focus()
+        assert page.locator("#conv").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+        browser.close()
+
+
+def test_stagnant_limbo_threads_surface_in_needs_you_and_snooze_resurfaces(tmp_path):
+    """Parked 3-retry, outside outage, 10-continue brake, and non-done hold surface in Needs You;
+    legitimate waitFor stays in Waiting; snooze moves to Waiting and wake/expiry returns to Needs You."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    future = "2099-01-01T00:00:00Z"
+    threads = {
+        "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "done", "driver": "board", "run": "idle",
+                 "hold": {"by": "user", "why": "isolated browser test", "at": stamp}},
+        "T1": {"id": "T1", "title": "Azure outage", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "parked": {"on": "outside", "note": "Azure quota exceeded", "why": "external outage", "at": stamp}},
+        "T2": {"id": "T2", "title": "Continue brake", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "limit": {"until": future, "rest": "brake", "why": "brake: 10 automatic continues in a row (limit 10)"},
+               "parked": {"on": "board", "note": "a brake of the decision engine", "at": stamp}},
+        "T3": {"id": "T3", "title": "Held task", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "hold": {"by": "orchestrator", "why": "needs operator direction", "at": stamp}},
+        "T4": {"id": "T4", "title": "Exhausted handoff", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "handoff": {"item": "missing live proof", "at": stamp},
+               "parked": {"on": "orchestrator", "note": "missing live proof", "at": stamp}},
+        "T5": {"id": "T5", "title": "Waiting on upstream", "status": "need", "driver": "board", "run": "idle", "updated": stamp,
+               "needs": "", "options": [],
+               "waitFor": {"text": "it is 01 Jan 2099, 00:00", "conds": [{"at": future}], "set": stamp},
+               "parked": {"on": "outside", "note": "upstream wait", "at": stamp}},
+    }
+    messages = [{"id": "m-orch-3", "thread": "ORCH", "state": "answered", "at": stamp, "answeredAt": stamp, "answer": "Noted."}]
+    state = {
+        "threads": threads,
+        "messages": messages,
+        "permissions": [],
+        "orchRounds": {
+            "on": False,
+            "seen": {"T4": {"msg": "m-orch-3", "misses": 2, "handoff": {"item": "missing live proof", "at": stamp}}},
+        },
+    }
+    (tmp_path / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+        page.goto("/")
+        for tid in ("T1", "T2", "T4"):
+            row = page.locator(f'#rows tr[data-t="{tid}"]')
+            expect(row).to_be_visible()
+            expect(row.locator(f'[data-snooze-open="{tid}"]')).to_be_visible()
+            expect(row.locator(f'[data-act-status="done"][data-thread="{tid}"]')).to_be_visible()
+        expect(page.locator('#rows tr[data-t="T4"]')).to_contain_text("continue")
+        expect(page.locator('#rows tr[data-t="T4"]')).to_contain_text("retry")
+        expect(page.locator('#rows tr[data-t="T3"]')).to_have_count(0)
+        expect(page.locator('#rows tr[data-t="T5"]')).to_have_count(0)
+
+        page.locator('[data-f="paused"]').click()
+        t3_row = page.locator('#rows tr[data-t="T3"]')
+        expect(t3_row).to_be_visible()
+        expect(t3_row.locator('[data-snooze-open="T3"]')).to_be_visible()
+        expect(t3_row.locator('[data-act-status="done"][data-thread="T3"]')).to_be_visible()
+
+        page.locator('[data-f="waiting"]').click()
+        expect(page.locator('#rows tr[data-t="T5"]')).to_be_visible()
+
+        # Snooze T1 from Needs You -> moves to Waiting; wake -> returns to Needs You.
+        page.locator('[data-f="need"]').click()
+        page.locator('#rows [data-snooze-open="T1"]').click()
+        with page.expect_response("**/api/snooze") as resp:
+            page.locator('#rows [data-snooze="1"][data-thread="T1"]').click()
+        assert resp.value.status == 200
+        expect(page.locator('#rows tr[data-t="T1"]')).to_have_count(0)
+
+        page.locator('[data-f="waiting"]').click()
+        expect(page.locator('#rows tr[data-t="T1"]')).to_be_visible()
+        page.locator('#rows [data-snooze-open="T1"]').click()
+        with page.expect_response("**/api/snooze") as resp:
+            page.locator('#rows [data-snooze="0"][data-thread="T1"]').click()
+        assert resp.value.status == 200
+        expect(page.locator('#rows tr[data-t="T1"]')).to_have_count(0)
+
+        page.locator('[data-f="need"]').click()
+        expect(page.locator('#rows tr[data-t="T1"]')).to_be_visible()
+        browser.close()
+
+
+
+# Performance and timeout behavior stays in this browser module. The helper uses
+# production HTTP/store/processes, doubling only the external paid provider CLI.
+sys.path.insert(0, str(ROOT / "tests"))
+from test_relay_live import RelayBoard
+from test_server_restart_http import FullBoard
+from process_security import suspended_process
+
+
+class SendTimeout(RelayBoard):
+    def test_unresponsive_board_preserves_input_and_replays_once_after_recovery(self):
+        initial = 'Keep the actual run busy. FAKE-SLOW 120'
+        code, output = self.call('send', 'T5', initial)
+        self.assertEqual(code, 0, output)
+        self.addCleanup(self.request, '/api/threads/hold', {'thread': 'T5', 'why': 'test cleanup', 'stop': True})
+        text = 'Retain this follow-up through an actual HTTP timeout'
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                expect(page.locator('#msg')).to_be_enabled()
+                # Verify the real interpreter PID is this fixture's process (a
+                # Windows venv launcher may itself have a different PID).
+                self.assertTrue(self.evaluate('from board import peers; '
+                                             'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                             self.proc.pid, self.server_pid))
+                page.locator('#msg').fill(text)
+                page.evaluate("() => document.fonts ? document.fonts.ready : Promise.resolve()")
+                with suspended_process(self.server_pid):
+                    with page.expect_request('**/api/send') as sent:
+                        page.locator('#msg').press('Enter')
+                    body = sent.value.post_data_json
+                    request_id = body['request_id']
+                    page.wait_for_function("""() => {
+                        const out = JSON.parse(localStorage.getItem('board.outbox') || '[]');
+                        return out.length === 1;
+                    }""", timeout=25000)
+                    outbox = page.evaluate("JSON.parse(localStorage.getItem('board.outbox'))")
+                    self.assertEqual((outbox[0]['text'], outbox[0]['request_id']), (text, request_id))
+                    expect(page.locator('#msg')).to_be_enabled()
+                    expect(page.locator('#orb')).to_be_enabled()
+                    OUT.mkdir(parents=True, exist_ok=True)
+                    capture(page, [], 'send-timeout-970.png', 'Actual send timeout')
+                page.reload(wait_until='domcontentloaded')
+                page.wait_for_function("JSON.parse(localStorage.getItem('board.outbox') || '[]').length === 0",
+                                       timeout=25000)
+                saved = self.snapshot()
+                followups = [m for m in saved['messages'] if m.get('text') == text]
+                self.assertEqual(len(followups), 1)
+                _, raw = self.request('/api/send', body, bearer=True)
+                self.assertEqual(json.loads(raw)['id'], followups[0]['id'])
+                self.assertEqual(len([m for m in self.snapshot()['messages'] if m.get('text') == text]), 1)
+                self.assertEqual(len([m for m in saved['messages'] if m.get('text') == initial]), 1)
+            finally:
+                browser.close()
+
+
+    def test_real_hung_upload_clears_busy_attachment_and_keeps_composer_usable(self):
+        code, output = self.call('send', 'T5', 'Actual busy run FAKE-SLOW 180')
+        self.assertEqual(code, 0, output)
+        self.addCleanup(self.request, '/api/threads/hold', {'thread': 'T5', 'why': 'test cleanup', 'stop': True})
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 390, 'height': 850})
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                page.locator('[data-f="working"]').click()
+                page.evaluate('document.fonts.ready')
+                transfer = page.evaluate_handle("""() => {
+                    const data = new DataTransfer();
+                    data.items.add(new File(['actual attachment bytes'], 'timeout.txt', {type:'text/plain'}));
+                    return data;
+                }""")
+                with suspended_process(self.server_pid):
+                    with page.expect_request('**/api/upload?**'):
+                        page.dispatch_event('.panel', 'drop', {'dataTransfer': transfer})
+                        expect(page.locator('#att-tray .busy')).to_have_count(1)
+                    with page.expect_request('**/api/pin'):
+                        page.locator('[data-pin="T5"]').click()
+                    expect(page.locator('#p-sub')).to_contain_text("didn't answer within 15 s", timeout=25000)
+                    expect(page.locator('#p-sub')).to_contain_text('look at the thread')
+                    # Wait for the shipped minute-long upload timeout, without
+                    # substituting fetch, AbortController, timers or handlers.
+                    expect(page.locator('#att-tray')).to_be_hidden(timeout=65000)
+                    expect(page.locator('#p-sub')).to_contain_text('attach it again')
+                    expect(page.locator('#msg')).to_be_enabled()
+                    expect(page.locator('#orb')).to_be_enabled()
+                    OUT.mkdir(parents=True, exist_ok=True)
+                    page.locator('#p-sub').scroll_into_view_if_needed()
+                    capture(page, [], 'upload-timeout-390.png', 'Actual upload timeout')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                with page.expect_response('**/api/upload?**') as response:
+                    page.dispatch_event('.panel', 'drop', {'dataTransfer': transfer})
+                self.assertEqual(response.value.status, 200)
+                uploaded = response.value.json()
+                expect(page.locator('#att-tray .att-chip:not(.busy)')).to_have_count(1)
+                self.assertEqual(Path(uploaded['path']).read_bytes(), b'actual attachment bytes')
+                expect(page.locator('#msg')).to_be_enabled()
+            finally:
+                browser.close()
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_screens_table_order_actions_and_errors(tmp_path, width):
+    threads = {"ORCH": dict(id="ORCH", title="Orchestrator", kind="orch", status="need", driver="board", run="idle")}
+    messages = []
+    for i in range(1, 6):
+        tid = f"T{i}"
+        threads[tid] = dict(id=tid, title=f"Review export {i}", complete=True, status="need", driver="board",
+                            run="idle", updated=f"2026-01-02T10:0{i}:00Z")
+        messages.append(dict(id=f"m{i}", thread=tid, state="answered", at=f"2026-01-01T10:0{6-i}:00Z",
+                             title=f"Export {i} ready", summary="Totals verified", answer="All rows matched.\nDONE: Verified\nLEFT: nothing\nNEEDS YOU: nothing\nGOAL REACHED: yes"))
+    threads["T2"]["pinned"] = "2026-01-01T12:00:00Z"
+    (tmp_path / "state.json").write_text(json.dumps(dict(threads=threads, messages=messages, permissions=[],
+                                                        orchRounds={"on": False})), encoding="utf-8")
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": 900})
+        page.goto("/#T2")
+        rows = page.locator("#rows tr[data-t]")
+        feed = page.locator("#scr-feed")
+        dock = page.locator("#scr-actions")
+        accept = dock.get_by_role("button", name="accept", exact=True)
+
+        def order():
+            page.wait_for_function("""() => {
+                const rows = [...document.querySelectorAll('#rows tr[data-t]')].map(e => e.dataset.t);
+                const cards = [...document.querySelectorAll('#scr-feed [data-scr-open]')].map(e => e.dataset.scrOpen);
+                return rows.length && JSON.stringify(cards) === JSON.stringify(rows);
+            }""")
+            return rows.evaluate_all("els => els.map(el => el.dataset.t)")
+
+        def active(tid):
+            expect(dock).to_have_attribute("data-key", re.compile(rf"^{tid}\|"))
+            expect(feed.locator(f'[data-scr-open="{tid}"]')).to_be_in_viewport()
+            expect(page.locator(f'#rows [data-t="{tid}"]')).to_have_attribute("aria-selected", "true")
+
+        expect(rows).to_have_count(6)
+        assert order() == ["ORCH", "T2", "T5", "T4", "T3", "T1"]
+        active("T2")
+        feed.press("ArrowRight")
+        active("T5")
+        # A real SSE update inserts a pinned row before the selected card.
+        assert page.request.post("/api/pin", headers={"Origin": url}, data={"thread": "T1", "on": True}).ok
+        expect(rows.nth(2)).to_have_attribute("data-t", "T1")
+        assert order()[3:5] == ["T5", "T4"]
+        active("T5")
+        # Only the rejected requests are intercepted. Manual completion normally
+        # dismisses pending delivery, so force this specific HTTP conflict.
+        for button, reason in [(page.locator('[data-t="T5"] .done-ico[data-act-status]'), "user message pending"),
+                               (accept, "pending review")]:
+            page.route("**/api/status", lambda route, _request=None, reason=reason: route.fulfill(status=409, json={"error": reason}), times=1)
+            button.click()
+            expect(page.locator("#p-sub")).to_contain_text(reason)
+            expect(page.locator("#p-sub")).to_be_in_viewport()
+            active("T5")
+            expect(button).to_be_enabled()
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"screens-error-{width}.png", "Screens action error")
+        for current, following in [("T5", "T4"), ("T4", "T3")]:
+            active(current)
+            with page.expect_response("**/api/status") as response:
+                accept.click()
+            assert response.value.ok
+            expect(page.locator(f'#rows [data-t="{current}"]')).to_have_count(0)
+            order()
+            active(following)
+        # Reorder after both acknowledgments and cross the old delayed advance.
+        assert page.request.post("/api/pin", headers={"Origin": url}, data={"thread": "T2", "on": False}).ok
+        expect(rows.nth(1)).to_have_attribute("data-t", "T1")
+        order()
+        page.wait_for_timeout(650)
+        active("T3")
+        page.locator('[data-f="done"]').click()
+        expect(rows).to_have_count(3)
+        assert set(order()) == {"ORCH", "T4", "T5"}
+        browser.close()
+
+
+class RestartMenu(FullBoard):
+    def server_pid(self):
+        if os.name != "nt":
+            return super().server_pid()
+        from board import peers
+        with socket.create_connection(("127.0.0.1", self.port), timeout=5) as conn:
+            client_port = conn.getsockname()[1]
+            for _ in range(5):
+                pid = peers.owner(self.port, client_port)
+                if isinstance(pid, int) and pid > 0:
+                    return pid
+                time.sleep(0.05)
+        return None
+
+    def test_real_restart_check_aborts_a_hung_request_then_reloads_with_draft(self):
+        previous = self.until(self.server_pid, lambda pid: isinstance(pid, int))
+        draft = 'Keep this unsent draft through the actual menu restart'
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.getenv('BOARD_CHROMIUM'))
+            try:
+                page = browser.new_page(viewport={'width': 970, 'height': 850})
+                page.add_init_script("""
+                    window.__restartGate = new Promise(resolve => { window.releaseRestartReceipt = resolve; });
+                    const originalFetch = window.fetch;
+                    window.fetch = async (...args) => {
+                        const response = await originalFetch(...args);
+                        const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+                        if (url.endsWith('/api/restart')) await window.__restartGate;
+                        return response;
+                    };
+                """)
+                page.goto(self.origin + '/#T5', wait_until='domcontentloaded')
+                expect(page.locator('#live')).to_have_class(re.compile(r'\bon\b'))
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                page.locator('#msg').fill(draft)
+                page.locator('#menu-btn').click()
+                with page.expect_navigation(wait_until='domcontentloaded', timeout=40000):
+                    page.locator('[data-menu="restart"]').click()
+                    replacement = self.until(self.server_pid, lambda pid: isinstance(pid, int) and pid != previous)
+                    with suspended_process(replacement):
+                        page.evaluate("window.releaseRestartReceipt && window.releaseRestartReceipt()")
+                        failed = page.wait_for_event('requestfailed',
+                                                     predicate=lambda request: request.url.endswith('/api/state'),
+                                                     timeout=12000)
+                        self.assertIn('ABORTED', failed.failure.upper())
+                    if os.name != "nt":
+                        self.assertTrue(self.evaluate('from board import peers; '
+                                                     'print(json.dumps(int(sys.argv[2]) in peers.ancestry(int(sys.argv[3]))))',
+                                                     self.proc.pid, replacement))
+                    else:
+                        self.assertNotEqual(replacement, previous)
+                        self.assertTrue(self.evaluate('from board import peers; '
+                                                     'chain = peers.ancestry(int(sys.argv[2])); '
+                                                     'print(json.dumps(bool(chain) and chain[0] == int(sys.argv[2])))',
+                                                     replacement))
+                expect(page).to_have_url(self.origin + '/#T5')
+                if not page.locator('#conv').is_visible():
+                    page.locator('#panel-view').click()
+                expect(page.locator('#msg')).to_have_value(draft)
+                expect(page.locator('#msg')).to_be_enabled()
+                self.assertEqual(self.request('/api/state')[0]['Content-Type'], 'application/json')
+                self.assertFalse(self.snapshot()['messages'])
+            finally:
+                browser.close()
+
+
+@pytest.mark.parametrize("width,height", [(1440, 900), (390, 844)])
+def test_hides_internal_kitchen_prompts_in_chat_and_screens(tmp_path, width, height):
+    OUT.mkdir(parents=True, exist_ok=True)
+    stamp = "2026-12-16T15:00:00Z"
+    tid = "T10"
+    state = {
+        "threads": {
+            "ORCH": {"id": "ORCH", "title": "orchestrator", "status": "need", "driver": "board", "run": "idle", "updated": stamp},
+            tid: {"id": tid, "title": "Panel cleanup check", "status": "need", "driver": "board", "run": "idle",
+                  "updated": stamp, "needs": "Confirm the fix?",
+                  "options": [{"label": "Ship it", "text": "Ship it", "rec": True}]},
+        },
+        "messages": [
+            {"id": "m1", "thread": tid, "at": "2026-12-16T14:50:00Z", "answeredAt": "2026-12-16T14:51:00Z",
+             "state": "answered", "text": "Fix the panel layout", "answer": "Applied first pass.\nDONE: First pass\nLEFT: Verify\nNEEDS YOU: none\nGOAL REACHED: no",
+             "title": "First pass", "subtitle": "Ready", "summary": "Applied first pass."},
+            {"id": "order", "thread": tid, "at": "2026-12-16T14:51:00Z", "answeredAt": "2026-12-16T14:52:00Z",
+             "state": "answered", "from_agent": True, "decider": "orchestrator", "ref": "ord999",
+             "text": "Orchestrator: INTERNAL ORDER", "answer": "Checked the layout."},
+            {"id": "m2", "thread": tid, "at": "2026-12-16T14:52:00Z", "answeredAt": "2026-12-16T14:53:00Z",
+             "state": "answered", "by_orch": True, "decider": "engine", "orch_kind": "continue", "ref": "dec999",
+             "text": "Decision: INTERNAL KITCHEN PROMPT MUST NOT APPEAR IN PANEL",
+             "orch_reason": "Failed Ubuntu checks remain actionable.",
+             "answer": "Cleaned internal noise.\nDONE: Cleaned noise\nLEFT: Confirm\nNEEDS YOU: Confirm the fix?\nGOAL REACHED: no",
+             "title": "Panel Ready", "subtitle": "Confirm the fix?", "summary": "Cleaned internal noise."},
+            {"id": "m3", "thread": tid, "at": "2026-12-16T14:54:00Z", "answeredAt": "2026-12-16T14:54:00Z",
+             "state": "answered", "review": "quality", "by_orch": True, "orch_kind": "review",
+             "text": "Independent quality review (14:54)", "answer": "VERDICT: pass"},
+        ],
+        "permissions": [],
+    }
+    SqliteBoardStore(tmp_path / "board.db").write_state(state)
+    with server(tmp_path) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": width, "height": height})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto(f"/#{tid}")
+        expect(page.locator("#conv")).to_contain_text("Fix the panel layout")
+        expect(page.locator("#conv")).to_contain_text("Cleaned internal noise.")
+        expect(page.locator("#conv")).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
+        expect(page.locator("#conv")).not_to_contain_text("decision engine")
+        expect(page.locator("#conv")).not_to_contain_text("INTERNAL ORDER")
+        expect(page.locator("#conv")).to_contain_text("Checked the layout.")
+        expect(page.locator("#conv")).not_to_contain_text("ord999")
+        expect(page.locator("#conv")).not_to_contain_text("dec999")
+        expect(page.locator("#conv")).not_to_contain_text("Independent quality review (14:54)")
+        capture(page, [], f"kitchen-hidden-chat-{width}.png", "work chat")
+
+        page.locator("#panel-view").click()
+        expect(page.locator("#screens")).to_contain_text("Panel Ready")
+        earlier = page.locator(f'details[data-full="scr-hist:{tid}"]').first
+        earlier.locator("summary").click()
+        hist = page.locator(f'[data-history="{tid}"]').first
+        expect(hist).to_contain_text("Fix the panel layout")
+        expect(hist).not_to_contain_text("INTERNAL KITCHEN PROMPT MUST NOT APPEAR")
+        expect(hist).not_to_contain_text("decision engine")
+        expect(hist).not_to_contain_text("INTERNAL ORDER")
+        expect(hist).to_contain_text("Checked the layout.")
+        expect(hist).not_to_contain_text("ord999")
+        expect(hist).not_to_contain_text("dec999")
+        capture(page, [], f"kitchen-hidden-screens-{width}.png", "work history")
+        browser.close()
+
+
+def test_late_send_receipt_preserves_streamed_message(tmp_path):
+    from continuity.stand_in import make_claude
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
+    thread = dict(id="T10", title="Delayed receipt", cwd=str(tmp_path), engine="claude",
+                  driver="board", status="working", run="idle", updated="2026-01-01T00:00:00Z")
+    SqliteBoardStore(tmp_path / "board.db").write_state(dict(threads={"T10": thread}, messages=[], permissions=[], orchRounds={"on": False}))
+    with server(tmp_path, claude=make_claude(tmp_path / "bin"),
+                settings={"agents": "claude"},
+                overrides={"FAKE_CLAUDE_CTL": str(ctl)}) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url)
+        # Delay only the receipt. The real server, runner and SSE connection keep working.
+        page.add_init_script("""localStorage.setItem('board.view','chat');
+            const originalFetch = window.fetch;
+            window.fetch = async (...args) => {
+                const response = await originalFetch(...args);
+                if (args[0] === '/api/send') await new Promise(resolve => window.releaseReceipt = resolve);
+                return response;
+            };""")
+        page.goto("/#T10")
+        page.locator("#msg").fill("Check receipt ordering")
+        with page.expect_response("**/api/send") as response:
+            page.locator("#orb").click()
+        receipt = response.value.json()["message"]
+        assert receipt["state"] == "queued"
+        question = page.locator(f'#conv [data-copy="{receipt["id"]}"][data-kind="q"]')
+        answer = page.locator(f'#conv .who [data-copy="{receipt["id"]}"][data-kind="a"]')
+        expect(answer).to_be_attached(timeout=12000)
+        expect(question).to_be_attached()
+        page.evaluate("window.releaseReceipt()")
+        expect(page.locator("#msg")).to_have_value("")
+        # Sending from Needs You may return the panel to the orchestrator.
+        page.locator('.tab[data-f="all"]').click()
+        page.locator('#rows [data-t="T10"] .row-name').click()
+        expect(question).to_be_attached()
+        expect(answer).to_be_attached()
+        expect(page.locator("#conv .queued")).to_have_count(0)
+        browser.close()
+
+
+def test_panel_engine_switch_control(tmp_path):
+    """Visible thread-panel engine-switch control (#enginekey) switches idle work threads via POST /api/threads/engine,
+    disables cleanly for ORCH/running/probe threads, preserves clean focus outlines, and renders cleanly in light/dark/mobile."""
+    fake_agy = tmp_path / "fake-agy.py"
+    fake_agy.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")
+    fake_agy.chmod(0o755)
+    slow_claude = tmp_path / "slow-claude.py"
+    slow_claude.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys, time\n"
+        "if '--version' in sys.argv:\n"
+        "    print('2.1.100 (Claude Code)', flush=True)\n"
+        "    sys.exit(0)\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'sess-slow-1'}), flush=True)\n"
+        "time.sleep(20)\n",
+        encoding="utf-8",
+    )
+    slow_claude.chmod(0o755)
+    now = "2026-12-16T19:00:00Z"
+    seed = {
+        "threads": {
+            "ORCH": {
+                "id": "ORCH", "title": "orchestrator", "goal": "oversee threads", "cwd": str(tmp_path),
+                "engine": "antigravity", "driver": "board", "status": "need", "run": "idle", "updated": now,
+                "needs": "review status", "options": [{"label": "continue", "text": "Continue.", "rec": True}],
+            },
+            "T10": {
+                "id": "T10", "title": "switchable idle work thread", "goal": "verify engine switcher",
+                "cwd": str(tmp_path), "engine": "claude", "driver": "board", "status": "need", "run": "idle",
+                "updated": now, "needs": "ready for engine switch",
+                "options": [{"label": "continue", "text": "Continue.", "rec": True}],
+            },
+            "T11": {
+                "id": "T11", "title": "live running work thread", "goal": "stay locked while running",
+                "cwd": str(tmp_path), "engine": "claude", "driver": "board", "status": "need", "run": "idle",
+                "updated": now, "needs": "ready to run",
+                "options": [{"label": "continue", "text": "Continue.", "rec": True}],
+            },
+            "T12": {
+                "id": "T12", "title": "probe: check build", "goal": "inspect build", "kind": "probe",
+                "cwd": str(tmp_path), "engine": "antigravity", "driver": "board", "status": "need", "run": "idle",
+                "updated": now, "needs": "probe done", "options": [],
+            },
+        },
+        "messages": [
+            {"id": "m1", "thread": "T10", "text": "Check status", "at": now, "answeredAt": now,
+             "state": "answered", "principal": "user", "answer": "All checks are green.\nDONE: checked\nLEFT: nothing\nNEEDS YOU: ready for engine switch"},
+        ],
+        "permissions": [],
+    }
+    SqliteBoardStore(tmp_path / "board.db").write_state(seed)
+
+    with server(
+        tmp_path,
+        settings={"agents": "antigravity", "orch_where": "local"},
+        overrides={"BOARD_AGY": str(fake_agy)},
+        claude=slow_claude,
+    ) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 1280, "height": 820})
+        page.add_init_script("localStorage.setItem('board.view', 'chat')")
+        page.goto("/#T10")
+
+        ek = page.locator("#enginekey")
+        expect(page.locator("#panel-meta")).to_be_visible()
+        expect(ek).to_be_visible()
+        expect(ek).to_be_enabled()
+        expect(ek).to_contain_text("claude")
+        capture(page, [], "panel-engine-switch-chat-light.png", "engine switch idle")
+
+        # Open menu via visible #enginekey button.
+        ek.click()
+        menu = page.locator('.ctx[role="menu"]')
+        expect(menu).to_be_visible()
+        expect(ek).to_have_attribute("aria-expanded", "true")
+        expect(menu.locator('[data-engine-switch="antigravity"]')).to_be_visible()
+        expect(menu.locator('[data-engine-switch="codex"]')).to_be_visible()
+        expect(menu.locator('[data-engine-switch="pi"]')).to_be_visible()
+        expect(menu.locator('[data-engine-switch="claude"]')).to_have_count(0)
+        capture(page, [], "panel-engine-switch-menu-open.png", "engine switch menu")
+
+        # Switch T10 from claude -> antigravity and verify live HTTP + UI update.
+        with page.expect_response("**/api/threads/engine") as resp:
+            menu.locator('[data-engine-switch="antigravity"]').click()
+        assert resp.value.status == 200
+        expect(ek).to_contain_text("antigravity")
+        expect(ek).to_have_attribute("aria-expanded", "false")
+        page.locator('.tab[data-f="all"]').click()
+        expect(page.locator('#rows tr[data-t="T10"] .row-engine').first).to_contain_text("antigravity")
+        assert page.request.get("/api/state").json()["threads"]["T10"]["engine"] == "antigravity"
+
+        # Conversation focus keeps clean outline=none.
+        page.locator("#conv").focus()
+        assert page.locator("#conv").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+
+        # ORCH shows antigravity and stays disabled (configured in Settings).
+        page.locator('#rows tr[data-t="ORCH"] .row-name').click()
+        expect(ek).to_be_visible()
+        expect(ek).to_contain_text("antigravity")
+        expect(ek).to_be_disabled()
+
+        # Probe shows antigravity and stays disabled.
+        page.locator('#rows tr[data-t="T12"] .row-name').click()
+        expect(ek).to_be_visible()
+        expect(ek).to_contain_text("antigravity")
+        expect(ek).to_be_disabled()
+
+        # Start a real running turn on T11 and verify #enginekey disables while running.
+        page.locator('#rows tr[data-t="T11"] .row-name').click()
+        expect(ek).to_be_enabled()
+        page.locator("#msg").fill("Run slow task")
+        page.locator("#orb").click()
+        expect(ek).to_be_disabled(timeout=10000)
+
+        # Dark theme check on idle T10 with open menu.
+        page.locator('#rows tr[data-t="T10"] .row-name').click()
+        expect(ek).to_be_enabled()
+        page.locator("#theme-toggle").click()
+        expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
+        ek.click()
+        expect(page.locator('.ctx[role="menu"]')).to_be_visible()
+        capture(page, [], "panel-engine-switch-dark.png", "engine switch dark")
+        page.keyboard.press("Escape")
+        expect(page.locator('.ctx[role="menu"]')).to_have_count(0)
+
+        # Screens view keeps #scr-feed focus outline clean and #enginekey visible without overflow.
+        page.locator("#theme-toggle").click()
+        page.locator("#panel-view").click()
+        expect(page.locator("#scr-feed")).to_be_visible()
+        page.locator("#scr-feed").focus()
+        assert page.locator("#scr-feed").evaluate("el => getComputedStyle(el).outlineStyle") == "none"
+
+        # Mobile viewport (390px): #enginekey fits inside viewport width without horizontal overflow.
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_timeout(120)
+        box = ek.bounding_box()
+        assert box is not None and box["x"] >= 0 and box["x"] + box["width"] <= 390, box
+        capture(page, [], "panel-engine-switch-mobile.png", "engine switch mobile")
+        browser.close()
+
+
+def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
+    """Waiting tab exposes Release Hold (immediate, skips startWhen/waitFor) and warned Run All (cancel/confirm)."""
+    OUT.mkdir(parents=True, exist_ok=True)
+    screenshots = []
+    work = tmp_path / "work"
+    work.mkdir()
+    now = "2026-12-17T12:00:00Z"
+    future = "2099-01-01T00:00:00Z"
+    base = {
+        "cwd": str(work), "engine": "claude", "driver": "board",
+        "status": "need", "run": "idle", "updated": now, "needs": "", "options": [],
+    }
+    seed = {
+        "threads": {
+            "ORCH": {**base, "id": "ORCH", "title": "orchestrator", "goal": "oversee threads"},
+            "T_UP": {**base, "id": "T_UP", "title": "upstream dependency task", "needs": "in progress"},
+            "T_HELD": {**base, "id": "T_HELD", "title": "held proposed task", "held": True},
+            "T_SNOOZE_HOLD": {
+                **base, "id": "T_SNOOZE_HOLD", "title": "snoozed held task",
+                "hold": {"by": "user", "why": "paused during check", "at": now, "stop": True},
+                "snoozeUntil": future,
+            },
+            "T_START_WHEN": {
+                **base, "id": "T_START_WHEN", "title": "startWhen dependent task",
+                "startWhen": {"conds": [{"thread": "T_UP", "is": "done"}], "text": "T_UP is done", "set": now},
+            },
+            "T_WAIT_FOR": {
+                **base, "id": "T_WAIT_FOR", "title": "waitFor upstream task",
+                "waitFor": {
+                    "conds": [{"thread": "T_UP", "is": "done"}], "text": "T_UP is done",
+                    "then": "Continue after T_UP finishes.", "by": "user", "set": now,
+                },
+            },
+        },
+        "messages": [
+            {"id": "m-held", "thread": "T_HELD", "text": "Start held task now.", "at": now, "state": "held", "principal": "user"},
+            {"id": "m-sw", "thread": "T_START_WHEN", "text": "Start startWhen task.", "at": now, "state": "pending", "principal": "user"},
+        ],
+        "permissions": [],
+    }
+    SqliteBoardStore(tmp_path / "board.db").write_state(seed)
+    from continuity.stand_in import make_claude
+    ctl = tmp_path / "provider.json"
+    ctl.write_text(json.dumps({"dir": str(tmp_path / "provider")}), encoding="utf-8")
+
+    def wait_for_runs(tids):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            saved = SqliteBoardStore(tmp_path / "board.db").read_state()
+            if all(saved["threads"][tid].get("runId") for tid in tids):
+                return saved
+            time.sleep(0.05)
+        raise AssertionError(f"Timed out waiting for persisted runIds on {sorted(tids)}")
+
+    with server(
+        tmp_path,
+        claude=make_claude(tmp_path / "bin"),
+        overrides={"FAKE_CLAUDE_CTL": str(ctl)},
+    ) as (url, _), sync_playwright() as pw:
+        env = os.environ.copy()
+        if sys.platform == "linux":
+            env.setdefault("FONTCONFIG_FILE", str(Path(__file__).with_name("fonts.conf")))
+        browser = pw.chromium.launch(env=env, executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(base_url=url, viewport={"width": 1440, "height": 900})
+        page.set_default_timeout(8000)
+        run_all_requests = []
+        page.on("request", lambda req: run_all_requests.append(req.url) if req.url.endswith("/api/waiting/run-all") else None)
+        page.goto("/")
+
+        bar = page.locator("#waiting-bar")
+        rel_btn = page.locator("#waiting-release-hold")
+        run_btn = page.locator("#waiting-run-all")
+        dlg = page.locator("#run-all-confirm")
+
+        # Hidden on Needs You tab.
+        expect(bar).to_be_hidden()
+
+        # Visible on Waiting tab with exact counts and no overflow across light, dark, and mobile viewports.
+        page.locator('[data-f="waiting"]').click()
+        expect(bar).to_be_visible()
+        expect(rel_btn).to_be_enabled()
+        # T_HELD is held without a snooze, so it lives on the Paused tab and neither control counts it.
+        expect(page.locator('#rows tr[data-t="T_HELD"]')).to_have_count(0)
+        expect(rel_btn).to_have_text("Release Hold (1)")
+        expect(run_btn).to_be_enabled()
+        expect(run_btn).to_have_text("Run All (3)")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        capture(page, screenshots, "waiting-controls-desktop-light.png", "waiting")
+
+        # Dark mode check on Waiting tab controls.
+        page.locator("#theme-toggle").click()
+        expect(page.locator("html")).to_have_class(re.compile(r"\bdark\b"))
+        capture(page, screenshots, "waiting-controls-desktop-dark.png", "waiting")
+        page.locator("#theme-toggle").click()
+        expect(page.locator("html")).not_to_have_class(re.compile(r"\bdark\b"))
+
+        # Mobile 390px check on Waiting tab controls.
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(bar).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        capture(page, screenshots, "waiting-controls-mobile-light.png", "waiting mobile")
+        page.set_viewport_size({"width": 1440, "height": 900})
+
+        # 1. Release Hold: immediately releases held threads without confirmation dialog and leaves startWhen/waitFor untouched.
+        with page.expect_response(lambda r: r.url.endswith("/api/waiting/release-hold") and r.request.method == "POST") as resp:
+            rel_btn.click()
+        assert resp.value.status == 200
+        assert set(resp.value.json()["released"]) == {"T_SNOOZE_HOLD"}
+        expect(dlg).to_be_hidden()
+        wait_for_runs({"T_SNOOZE_HOLD"})
+
+        expect(page.locator('#rows tr[data-t="T_SNOOZE_HOLD"]')).to_have_count(0)
+        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(1)
+        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
+        expect(rel_btn).to_be_disabled()
+        expect(rel_btn).to_have_text("Release Hold")
+        expect(run_btn).to_be_enabled()
+        expect(run_btn).to_have_text("Run All (2)")
+        state_after_rel = page.request.get("/api/state").json()["threads"]
+        assert state_after_rel["T_HELD"].get("held") and state_after_rel["T_HELD"]["tab"] == "paused"
+        assert "startWhen" in state_after_rel["T_START_WHEN"]
+        assert "waitFor" in state_after_rel["T_WAIT_FOR"]
+        capture(page, screenshots, "waiting-controls-after-release-hold.png", "waiting")
+
+        # 2. Run All -> Cancel: opens explicit warning dialog, safe focus on cancel, cancel leaves waiting threads untouched.
+        run_btn.click()
+        expect(dlg).to_be_visible()
+        expect(page.locator("#run-all-desc")).to_contain_text("startWhen")
+        expect(page.locator("#run-all-desc")).to_contain_text("upstream dependencies")
+        expect(page.locator("#run-all-detail")).to_contain_text("T_START_WHEN")
+        expect(page.locator("#run-all-detail")).to_contain_text("T_WAIT_FOR")
+        assert page.evaluate("document.activeElement && document.activeElement.id") == "run-all-cancel"
+        capture(page, screenshots, "waiting-run-all-confirm-light.png", "waiting confirm light")
+
+        page.locator("#run-all-cancel").click()
+        expect(dlg).to_be_hidden()
+        assert run_all_requests == []
+        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(1)
+        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(1)
+
+        # Dark theme check on Run All confirmation dialog (cancel again leaves untouched).
+        page.locator("#theme-toggle").click()
+        run_btn.click()
+        expect(dlg).to_be_visible()
+        capture(page, screenshots, "waiting-run-all-confirm-dark.png", "waiting confirm dark")
+        page.locator("#run-all-cancel").click()
+        expect(dlg).to_be_hidden()
+        assert run_all_requests == []
+        page.locator("#theme-toggle").click()
+
+        # 3. Run All -> Confirm: sends confirmed request and force-starts startWhen and waitFor threads.
+        run_btn.click()
+        expect(dlg).to_be_visible()
+        with page.expect_response(lambda r: r.url.endswith("/api/waiting/run-all") and r.request.method == "POST") as resp:
+            page.locator("#run-all-go").click()
+        assert resp.value.status == 200
+        body = resp.value.json()
+        assert set(body["force_started"]) == {"T_START_WHEN", "T_WAIT_FOR"}
+        assert set(body["started"]) == {"T_START_WHEN", "T_WAIT_FOR"}
+        expect(dlg).to_be_hidden()
+        wait_for_runs({"T_START_WHEN", "T_WAIT_FOR"})
+
+        expect(page.locator('#rows tr[data-t="T_START_WHEN"]')).to_have_count(0)
+        expect(page.locator('#rows tr[data-t="T_WAIT_FOR"]')).to_have_count(0)
+        expect(rel_btn).to_be_disabled()
+        expect(run_btn).to_be_disabled()
+        state_after_all = page.request.get("/api/state").json()["threads"]
+        assert "startWhen" not in state_after_all["T_START_WHEN"]
+        assert "waitFor" not in state_after_all["T_WAIT_FOR"]
+        capture(page, screenshots, "waiting-controls-after-run-all.png", "waiting")
+        browser.close()
+    _update_manifest(lambda m: _merge_manifest_media(m, screenshots=screenshots))
+
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_rehomed_row_says_where_the_next_run_goes(tmp_path, width):
+    """A thread the board re-homed off an engine that is out (continuity.rehome_due) says on its row where and when its
+    next run is; an ordinary failover keeps its 'moved from' line."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    note = "next run on claude at 11:01 (codex out until 22 Dec)"
+    hold = {"by": "user", "why": "rendering only", "at": stamp}
+    threads = {
+        "T1013": {"id": "T1013", "title": "land the trunk PR", "goal": "PR merged", "engine": "claude", "cwd": str(tmp_path),
+                  "status": "need", "run": "idle", "hold": hold, "now": note,
+                  "movedFrom": {"from": "codex", "to": "claude", "why": "usage limit", "kind": "rehome", "note": note,
+                                "until": "2026-12-22T09:00:00Z", "at": stamp}},
+        "T1075": {"id": "T1075", "title": "fix the parser", "goal": "tests pass", "engine": "codex", "cwd": str(tmp_path),
+                  "status": "need", "run": "idle", "hold": hold,
+                  "movedFrom": {"from": "claude", "to": "codex", "why": "usage limit", "kind": "limit", "at": stamp}},
+        "ORCH": {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
+                 "hold": {"by": "user", "why": "isolated", "stop": True, "at": stamp}},
+    }
+    (tmp_path / "state.json").write_text(json.dumps({"threads": threads, "messages": [], "permissions": [],
+                                                    "alwaysAllowed": {}, "orchRounds": {"on": False}}))
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False}}))
+    with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.goto(url)
+        page.locator('[data-f="all"]').click()
+        rehomed = page.locator('#rows tr[data-t="T1013"]')
+        expect(rehomed).to_contain_text(note)
+        expect(rehomed).not_to_contain_text("moved from codex")
+        expect(page.locator('#rows tr[data-t="T1075"]')).to_contain_text("moved from claude to codex: usage limit")
+        line = rehomed.locator(".row-snooze", has_text="next run on claude")
+        assert line.evaluate("el => el.scrollWidth <= el.parentElement.clientWidth + 1")
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"rehomed-row-{width}.png", "rehome")
+        browser.close()

@@ -1,6 +1,7 @@
 """Threads: new threads, queued messages (with the user-only backstop), thread settings and the earlier conversation."""
 import itertools
 import json
+import logging
 import os
 import pathlib
 import re
@@ -8,7 +9,7 @@ import time
 import uuid
 from typing import Any
 from collections.abc import Callable
-from . import agents, config, engines, events, grants, holds, orders, runs, startwhen, status, store, textrules
+from . import agents, config, engines, events, grants, holds, orders, runs, senders, startwhen, status, store, textrules
 from .shapes import Message, Thread
 
 SETTING_MODES = config.SETTING_MODES
@@ -53,8 +54,8 @@ def apply_settings(tid: str, mode: str | None = None, allow: str | None = None, 
 ENGINE_SID = engines.sid_fields()   # each engine's own conversation id (engines/caps.py)
 
 
-def change_engine(tid: str, engine: str, model: str) -> str:
-    """The user's "run on …" for an idle work thread (engine and model checked by agents.pick_engine). A conversation
+def change_engine(tid: str, engine: str, model: str, source: str = "user") -> str:
+    """The user's or orchestrator's "run on …" for an idle work thread (engine and model checked by agents.pick_engine). A conversation
     can't move between engines: the next run starts a fresh one on the new engine, which is handed where the thread
     stands and where the earlier agent's history is (runs.start_run). Returns '' when changed, else why not. Under the lock."""
     t = store.state["threads"].get(tid)
@@ -71,8 +72,11 @@ def change_engine(tid: str, engine: str, model: str) -> str:
         from . import cloud
         cloud.set_cloud(tid, False)               # a provider's remote conversation never belongs to another engine
     if t.get("engine") != engine:
-        t.pop(ENGINE_SID[engine], None)              # never resume an older conversation of that engine: start fresh
+        sid_field = ENGINE_SID.get(engine) or engines.caps(engine).sid_field
+        if sid_field:
+            t.pop(sid_field, None)                   # never resume an older conversation of that engine: start fresh
     t["engine"], t["model"] = engine, model
+    _drop_foreign_limit(tid, t, str(old_engine or ""))
     if was_cloud:
         from . import cloud
         if old_engine != engine:
@@ -81,8 +85,40 @@ def change_engine(tid: str, engine: str, model: str) -> str:
                 t["localWhy"] = why
         else:
             t["cloudPick"] = model                # changing the model starts a matching remote conversation next time
-    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": "user"})
+    store.log_decision({"thread": tid, "decision": "engine", "engine": engine, "model": model, "source": source,
+                        **({"by": source} if source.startswith("supervisor:") else {})})
     return ""
+
+
+def _drop_foreign_limit(tid: str, t: Thread, old_engine: str) -> None:
+    """A usage-limit wait belongs to the account of the engine whose run hit it: after a move to another account it
+    would only keep the thread waiting (18 Dec: T1013 kept 'until 2026-12-22' after it moved to Claude, and the limit
+    kept its timed wake from firing). The wait goes; its message runs on the new engine, at once, or after that
+    engine's own reset when the board knows it is out (runs.start_run's guard). A rest of the board's own and the
+    decision engine's limit stay. Under the lock."""
+    from . import continuity, limits
+    lim = t.get("limit")
+    if not isinstance(lim, dict) or lim.get("rest") or lim.get("what") != "run":
+        return
+    owner = continuity.account(str(lim.get("engine") or old_engine or ""))
+    new = continuity.account(continuity.engine_of(t))
+    if not owner or owner == new:
+        return
+    t.pop("limit", None)
+    msg = next((m for m in store.state["messages"] if m.get("id") == lim.get("msg") and m.get("thread") == tid), None)
+    if msg and msg.get("state") in ("failed", "queued"):
+        store.preserve_finished(msg, carry_authority=True)
+        for key in ("limit", "account", "answer", "answeredAt", "cost", "live", "brokeOff", "incomplete"):
+            msg.pop(key, None)
+        msg.update(state="queued", now=True)
+        back = continuity.back_at(new)
+        if back:                                 # the new engine is out too: its own reset, not the old one's
+            t["limit"] = {"until": limits._stamp(continuity._secs(back) + limits.MARGIN_SECS), "when": "",
+                          "msg": msg.get("id"), "what": "run", "at": store.now(), "engine": new, "prestart": True}
+    if isinstance(t.get("parked"), dict) and t["parked"].get("on") == "outside":
+        t.pop("parked", None)
+    store.log_decision({"thread": tid, "decision": "limit-dropped", "source": "rule", "engine": new, "was": owner,
+                        "until": lim.get("until"), "reason": f"the wait was for {owner}'s reset; the thread runs on {new} now"})
 
 
 ORCH_INSTRUCTIONS ={"continue", "notify", "probe", "review-fix", "approve", "answer"}   # board-made work for a thread
@@ -152,6 +188,7 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
                 held = None
                 msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": text, "at": store.now(), "state": "queued",
                        "ref": orders.new_id(), **({"decider": who} if who else {}), **flags}
+                msg.setdefault("principal", senders.internal(msg))
                 if on_admit:
                     on_admit()
                 if expected_wait is not None and current:
@@ -174,7 +211,8 @@ def enqueue(tid: str, text: str, read_as: str | None = None, *,
             from . import measurements
             t["episodeId"] = uuid.uuid4().hex
             measurements.emit("created", thread=tid, episodeId=t["episodeId"])
-        waiting = bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe"
+        waiting = ((bool(t.get("waitingProbe")) and flags.get("by_orch") and flags.get("orch_kind") != "probe")
+                   or (bool(t.get("waitingWinVerify")) and flags.get("by_orch") and flags.get("orch_kind") != "win-verify"))
         busy = (tid in store.procs or waiting) and not msg.get("review")   # a review runs in its own thread: it never waits
     store.save_and_push()
     if not busy:
@@ -234,28 +272,51 @@ def history_page(t, before="", limit=40):
         live = copy.deepcopy([m for m in store.state["messages"] if m.get("thread") == t["id"]])
         permissions = copy.deepcopy([p for p in store.state["permissions"] if p.get("thread") == t["id"]])
     records = {}
-    starts = {}
+    starts: dict[str, str] = {}
     ccids = list(dict.fromkeys([*(t.get("oldCcids") or []), t.get("ccid")]))
+    tid_prefix = str(t["id"])
     for folder in (config.DATA / "archive", config.STATE_FILE.with_name("archive-messages")):
         if not folder.exists():
             continue
         for path in sorted(folder.glob("*.json")):
-            data = json.loads(path.read_text(encoding="utf-8"))
-            msgs = data if isinstance(data, list) else data.get("messages", [])
-            relevant = [m for m in msgs if isinstance(m, dict) and m.get("thread") == t["id"]]
-            if isinstance(data, dict) and data.get("thread") == t["id"] and data.get("ccid"):
+            stem_match = re.match(r"^(ORCH|T\d+)[-.]", path.name)
+            if stem_match and stem_match.group(1) != tid_prefix:
+                continue
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as ex:
+                logging.getLogger(__name__).warning("Cannot read history archive %s: %s", path, ex)
+                continue
+            msgs = data if isinstance(data, list) else data.get("messages", []) if isinstance(data, dict) else None
+            if not isinstance(msgs, list):
+                logging.getLogger(__name__).warning("Invalid message list in history archive %s", path)
+                continue
+            relevant = []
+            for m in msgs:
+                if not isinstance(m, dict) or m.get("thread") != t["id"]:
+                    continue
+                if not isinstance(m.get("id"), str) or not m["id"]:
+                    logging.getLogger(__name__).warning("Missing or invalid message id in history archive %s", path)
+                    continue
+                relevant.append(m)
+            if (isinstance(data, dict) and data.get("thread") == t["id"]
+                    and isinstance(data.get("ccid"), str) and data["ccid"]):
                 cid = data["ccid"]
                 ccids.append(cid)
                 if relevant:
-                    starts[cid] = min(m.get("at", "") for m in relevant)
+                    start = min(m.get("at", "") for m in relevant)
+                    starts[cid] = min(starts.get(cid, start), start)
             for m in relevant:
+                if not m.get("principal"):
+                    m["principal"] = senders.legacy(m)
                 records[str(m["id"])] = m
     for m in live:
         if m.get("thread") == t["id"]:
             records[str(m["id"])] = m
     current = [m.get("at", "") for m in live if m.get("thread") == t["id"]]
     if current and t.get("ccid"):
-        starts[t["ccid"]] = min(current)
+        start = min(current)
+        starts[t["ccid"]] = min(starts.get(t["ccid"], start), start)
     board_start = min((m.get("at", "") for m in records.values()), default=None)
     for cid in dict.fromkeys(ccids):
         path = conversation_file(cid)
@@ -295,6 +356,7 @@ def history_page(t, before="", limit=40):
                 ident = "conversation:" + str(e.get("uuid") or hashlib.sha256(
                     (str(cid) + line).encode()).hexdigest())
                 records[ident] = {"id": ident, "thread": t["id"], "at": at, "answeredAt": at,
+                                  "principal": "unknown", "answerPrincipal": "agent:claude",
                                   "state": "answered", "summary": "",
                                   "text": text if e["type"] == "user" else "",
                                   "answer": text if e["type"] == "assistant" else ""}
@@ -330,9 +392,9 @@ def ensure_orch() -> bool:
     with store.lock:
         if "ORCH" in store.state["threads"]:
             return False
-    engine = agents.agents_engine()
+    engine = agents.own_engine("orch")
     orch_t: dict[str, Any] = {
-        "id": "ORCH", "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
+        "id": "ORCH", "displayId": "ORCH", "uuid": str(uuid.uuid4()), "title": "orchestrator", "goal": "oversee the board's threads", "where": str(config.HERE),
         "whereShort": config.HERE.name, "status": "need", "done": "", "left": "", "needs": "", "now": "",
         "options": [], "ccid": "", "cwd": str(config.HERE), "driver": "board", "driverNote": "", "run": "idle",
         "updated": store.now(), "mode": "default", "allowed": [], "engine": engine,
@@ -430,7 +492,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
                msg_flags: dict[str, Any] | None = None, on_created: Callable[[str], None] | None = None,
                engine: str | None = None, model: str | None = None, start_when: list[dict[str, Any]] | None = None,
                start_by: str = "orchestrator", start_otherwise: str = "", eligible: Callable[[], bool] | None = None,
-               **extra: Any) -> str:
+               admission: tuple[store.BoardStore, int] | None = None, **extra: Any) -> str:
     """An ordinary thread with a fresh conversation; its first run starts at once, also when the orchestrator made it.
     first may be a function of the new thread id; extra fields (e.g. kind="probe") go onto the thread.
     on_created(tid) runs under the lock BEFORE the first run starts (a parent must be waiting before its probe can finish).
@@ -445,8 +507,9 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
     with store.lock:
         if eligible and not eligible():
             return ""
-        nums = [int(k[1:]) for k in store.state["threads"] if k[:1] == "T" and k[1:].isdigit()]
-        tid = f"T{max(nums or [0]) + 1:02d}"
+        nums = [int(k[1:]) for k in store.allocated_codes() if k[:1] == "T" and k[1:].isdigit()]
+        width = 1 if os.getenv("BOARD_THREAD_CODES") == "compact" else 2
+        tid = f"T{max(nums or [0]) + 1:0{width}d}"
         where = " ".join(str(where or cwd).split())
         store.state["threads"][tid] = {
             "id": tid, "title": title[:80], "goal": goal, "where": where, "whereShort": pathlib.Path(cwd).name,
@@ -456,7 +519,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             # the chosen engine (the board's "agents" setting when none was chosen), steerable, fast tier
             "engine": engine, "model": model,
             "effort": "high", "tier": "ultrafast", "steering": True,
-            "created": store.now(), **extra,
+            "created": store.now(), **extra, "uuid": str(uuid.uuid4()), "displayId": tid,
         }
         if callable(first):
             first = first(tid)
@@ -467,7 +530,7 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             th.pop("size", None)
             th["sizeEstimate"] = estimate_size(first)
         msg = {"id": uuid.uuid4().hex[:10], "thread": tid, "text": first, "at": store.now(), "state": "queued",
-               **(msg_flags or {})}
+               "principal": "board", **(msg_flags or {})}
         if start_when:
             msg["state"] = "pending"
             startwhen.put(store.state["threads"][tid], start_when, start_by, start_otherwise)
@@ -477,6 +540,14 @@ def new_thread(title: str, goal: str, cwd: str, first: str | Callable[[str], str
             measurements.emit("created", thread=tid, episodeId=tid)
         if on_created:
             on_created(tid)
+        if admission:
+            repository, seq = admission
+            try:
+                store.record_send(repository, seq, msg, {}, th, {"ok": True, "thread": tid, "uuid": th["uuid"], "displayId": tid})
+            except OSError:
+                store.state["messages"].remove(msg)
+                del store.state["threads"][tid]
+                raise
     if start_when:
         store.log_decision({"thread": tid, "decision": "start-when-set", "source": start_by, "conditions": start_when,
                             "reason": "waits to start: " + startwhen.plain(store.state["threads"][tid]["startWhen"])})

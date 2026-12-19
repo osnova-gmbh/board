@@ -111,6 +111,91 @@ def orch_recheck() -> None:
     threading.Thread(target=reask_orch, args=(gen, snap, list(a), changed), daemon=True).start()
 
 
+def _watch_name(watch: Any, seen: set[str]) -> str:
+    mod = str(getattr(watch, "__module__", "") or "").removeprefix("board.")
+    qual = str(getattr(watch, "__qualname__", "") or getattr(watch, "__name__", "") or type(watch).__name__)
+    base = f"{mod}.{qual}" if mod else qual
+    name = base
+    n = 2
+    while name in seen:
+        name = f"{base}#{n}"
+        n += 1
+    seen.add(name)
+    return name
+
+
+def _run_watch(name: str, watch: Any, started_mono: float) -> None:
+    error = ""
+    try:
+        watch()
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"[:300]
+        print(f"watch ({name}):", type(e).__name__, e, flush=True)
+    finally:
+        finished_at = store.now()
+        duration_ms = round((time.monotonic() - started_mono) * 1000)
+        with _watch_lock:
+            rec = _watch_stats.setdefault(name, {
+                "lastRunAt": "", "durationMs": None, "consecutiveFailures": 0, "lastError": "",
+                "inFlight": False, "startedMonotonic": None, "skippedOverlaps": 0,
+            })
+            rec["inFlight"] = False
+            rec["startedMonotonic"] = None
+            rec["lastRunAt"] = finished_at
+            rec["durationMs"] = duration_ms
+            if error:
+                rec["consecutiveFailures"] = int(rec.get("consecutiveFailures") or 0) + 1
+                rec["lastError"] = error
+            else:
+                rec["consecutiveFailures"] = 0
+                rec["lastError"] = ""
+
+
+def dispatch_watches(watches: list[Any] | None = None) -> list[threading.Thread]:
+    """Run each watch callback in its own single-flight daemon thread so a stalled gh/disk check
+    cannot block sibling sweeps or HTTP endpoints. Returns the threads launched in this round."""
+    items = list(WATCHES if watches is None else watches)
+    seen: set[str] = set()
+    started: list[threading.Thread] = []
+    for watch in items:
+        name = _watch_name(watch, seen)
+        t0 = time.monotonic()
+        with _watch_lock:
+            rec = _watch_stats.setdefault(name, {
+                "lastRunAt": "", "durationMs": None, "consecutiveFailures": 0, "lastError": "",
+                "inFlight": False, "startedMonotonic": None, "skippedOverlaps": 0,
+            })
+            if rec.get("inFlight"):
+                rec["skippedOverlaps"] = int(rec.get("skippedOverlaps") or 0) + 1
+                continue
+            rec["inFlight"] = True
+            rec["startedMonotonic"] = t0
+        worker = threading.Thread(target=_run_watch, args=(name, watch, t0), daemon=True, name=f"watch-{name}")
+        worker.start()
+        started.append(worker)
+    return started
+
+
+def watch_health() -> dict[str, dict[str, Any]]:
+    """Snapshot of per-watch sweep health: lastRunAt, durationMs, consecutiveFailures, lastError, inFlight."""
+    now_mono = time.monotonic()
+    out: dict[str, dict[str, Any]] = {}
+    with _watch_lock:
+        for name, rec in _watch_stats.items():
+            in_flight = bool(rec.get("inFlight"))
+            started = rec.get("startedMonotonic")
+            out[name] = {
+                "lastRunAt": str(rec.get("lastRunAt") or ""),
+                "durationMs": rec.get("durationMs"),
+                "consecutiveFailures": int(rec.get("consecutiveFailures") or 0),
+                "lastError": str(rec.get("lastError") or ""),
+                "inFlight": in_flight,
+                "runningMs": round((now_mono - started) * 1000) if in_flight and isinstance(started, (int, float)) else 0,
+                "skippedOverlaps": int(rec.get("skippedOverlaps") or 0),
+            }
+    return out
+
+
 def events_loop() -> None:
     while True:
         try:
@@ -133,56 +218,70 @@ def events_loop() -> None:
             flush_events()
         except Exception as e:
             print("events:", type(e).__name__, e, flush=True)
-        for watch in WATCHES:                 # e.g. the policy file, edited by hand (set by the board's start)
-            try:
-                watch()
-            except Exception as e:
-                print("watch:", type(e).__name__, e, flush=True)
+        dispatch_watches()                    # each watch runs single-flight off the loop so stalls never starve siblings
         time.sleep(10)
 
 
 _orch_sync: dict[str, Any] = {"gen": 0}   # newest ORCH re-ask; older ones that finish late are dropped
 WATCHES: list[Any] = []                    # called every round of events_loop
+_watch_lock = threading.Lock()
+_watch_stats: dict[str, dict[str, Any]] = {}
+
+
+_UNSET: Any = object()
 
 
 def mentions(text: str, tid: str) -> bool:
-    return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![0-9])", text or ""))
+    if not text or not tid or tid not in text:
+        return False
+    return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(tid)}(?![0-9])", text))
 
 
-def user_answered(tid: str, text: str) -> None:
+def user_answered(tid: str, text: str, *, queued: dict[str, Any] | None = None) -> None:
     """The user answered a thread in the thread itself: ORCH must stop asking about it. Its waiting events go,
     and if ORCH's NEEDS line or buttons are about it, they are regenerated for what is still open."""
-    if not tid or tid == "ORCH":
-        return
     with store.lock:
-        box = events.events_box()
-        box["pending"] = [e for e in box["pending"] if e["thread"] != tid]
-        o = store.state["threads"].get("ORCH")
-        if not o:
+        # Commit the notification and its replay marker together. Never hold the
+        # shared lock while waiting for the snapshot writer below.
+        if queued is not None and not queued.pop("notifyOrch", None):
             return
-        o.setdefault("answeredElsewhere", [])
-        o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
-            {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
+        if tid and tid != "ORCH":
+            box = events.events_box()
+            box["pending"] = [e for e in box["pending"] if e["thread"] != tid]
+            o = store.state["threads"].get("ORCH")
+            if o:
+                o.setdefault("answeredElsewhere", [])
+                o["answeredElsewhere"] = [a for a in o["answeredElsewhere"] if a["thread"] != tid] + [
+                    {"thread": tid, "text": textrules.short(text, 200), "at": store.now()}]
+        elif queued is None:
+            return
     store.save_and_push()                     # orch_recheck regenerates ORCH's question within ~10 s if it names this thread
 
 
-def thread_now(tid: str) -> str:
+def thread_now(tid: str, *, running_msg: Any = _UNSET, waiting_card: Any = _UNSET) -> str:
     """One line on where a thread stands right now by the board's own check, sorted as the page sorts its tabs: for
     the re-ask prompt and for the note every message to ORCH carries (board_view). Called under the lock."""
     t = store.state["threads"].get(tid) or {}
-    cur = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") == "running"), None)
     if t.get("status") == "done":
         return f"{tid}: closed (done)."
-    perms = store.state.get("permissions")
-    card = next((p for p in (perms if isinstance(perms, list) else [])
-                 if isinstance(p, dict) and p.get("thread") == tid and p.get("state") == "waiting"), None)
+    if waiting_card is _UNSET:
+        perms = store.state.get("permissions")
+        card = next((p for p in (perms if isinstance(perms, list) else [])
+                     if isinstance(p, dict) and p.get("thread") == tid and p.get("state") == "waiting"), None)
+    else:
+        card = waiting_card
     if card:                                  # its run is open but stands still until the user answers the card
         data = card.get("input")
         data = data if isinstance(data, dict) else {}
         step = textrules.short(" ".join(str(data.get("command") or card.get("tool") or "").split()), 160)
         return f"{tid}: NOT finished; it waits for the user: a permission card on its own row asks to allow: {step}"
-    if t.get("run") == "running" and cur:
-        return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
+    if t.get("run") == "running":
+        if running_msg is _UNSET:
+            cur = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") == "running"), None)
+        else:
+            cur = running_msg
+        if cur:
+            return f"{tid}: working now on: {textrules.short(cur.get('text'), 200)} (it asks the user nothing while it works)"
     if status.deciding(t):
         return f"{tid}: working: the orchestrator is deciding its last answer (it asks the user nothing)."
     ho = t.get("handoff") if isinstance(t.get("handoff"), dict) else None
@@ -246,13 +345,37 @@ def board_view() -> str:
     threads as "complete; they only need your accept as done", with a button to move them to done.) '' when no thread
     is open."""
     with store.lock:
-        lines = [thread_now(k) for k, t in store.state["threads"].items() if k != "ORCH" and t.get("status") != "done"]
         now = time.time()
+        running_by_tid: dict[str, dict[str, Any]] = {}
+        leased_by_tid: dict[str, list[dict[str, Any]]] = {}
+        for m in store.state["messages"]:
+            if not isinstance(m, dict):
+                continue
+            mtid = m.get("thread")
+            if not mtid or mtid == "ORCH":
+                continue
+            mst = m.get("state")
+            if mst == "running":
+                running_by_tid[mtid] = m
+            if mst in orders.OPEN and m.get("decider") in orders.LEASED and not m.get("review"):
+                if now - store.ts(m.get("at")) < orders.LEASE_SECS:
+                    leased_by_tid.setdefault(mtid, []).append(m)
+        waiting_card_by_tid: dict[str, dict[str, Any]] = {}
+        perms = store.state.get("permissions")
+        for p in perms if isinstance(perms, list) else ():
+            if isinstance(p, dict) and p.get("state") == "waiting":
+                ptid = p.get("thread")
+                if ptid and ptid not in waiting_card_by_tid:
+                    waiting_card_by_tid[ptid] = p
+        lines = [
+            thread_now(k, running_msg=running_by_tid.get(k), waiting_card=waiting_card_by_tid.get(k))
+            for k, t in store.state["threads"].items()
+            if k != "ORCH" and t.get("status") != "done"
+        ]
         for k in list(store.state["threads"]):
             if k == "ORCH":
                 continue
-            live = [m for m in orders.open_items(store.state["messages"], k)
-                    if m.get("decider") in orders.LEASED and now - store.ts(m.get("at")) < orders.LEASE_SECS]
+            live = leased_by_tid.get(k)
             if live:                          # named by kind: ORDERS are yours, DECISIONS the decision engine's
                 lines.append(f"{k} has open: " + "; ".join(orders.describe(m, textrules.short) for m in live)
                              + ". Send it no second order until this is answered: the board refuses it.")
@@ -327,7 +450,7 @@ def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]
           if answered else []),
         "", "Reply with exactly these lines and nothing else:",
         "NEEDS YOU: <one short line for what is still open, or nothing>",
-        "OPTION: <label, 1-4 words> | <the message the button sends>   (one per still-open choice, at most 4; none if nothing is open)",
+        "OPTION: <label, 1-4 words> | <the message the button sends>   (one per still-open choice, usually 3 and at most 6, recommended first; none if nothing is open)",
     ])
     text, info = decider.ENGINE(prompt, str(config.HERE))
     summ = textrules.parse_summary(text)
@@ -339,7 +462,7 @@ def _reask_orch(gen: int, before: tuple[str, str], answered: list[dict[str, Any]
         done = {a["thread"] for a in answered if a["thread"] in named} | set(changed)
         if text and "needs" in summ:
             o["needs"] = "" if textrules.is_none(summ["needs"]) else summ["needs"]
-            o["options"] = [dict(x, rec=False) for x in summ["options"][:4]]
+            o["options"] = [dict(x, rec=False) for x in summ["options"][:textrules.MAX_BUTTONS]]
         else:
             # no model answer (e.g. a usage limit): drop only the buttons that are about answered threads alone
             o["options"] = [x for x in opts if not (any(mentions(x.get("label", "") + " " + x.get("text", ""), d) for d in done)

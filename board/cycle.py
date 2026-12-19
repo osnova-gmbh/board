@@ -15,7 +15,28 @@ def transition(state: Row) -> None:
     from . import status
 
     waiting = {p.get("thread") for p in state.get("permissions", []) if p.get("state") in ("waiting", "deciding")}
-    for tid, t in state["threads"].items():
+    threads = state["threads"]
+    # Pre-index latest non-review message in ONE reverse pass for threads that might satisfy asks_user().
+    need_last: set[str] = set()
+    for tid, t in threads.items():
+        if tid == "ORCH" or t.get("kind") in ("review", "probe") or not t.get("created") or t.get("status") == "done":
+            continue
+        if t.get("complete") or tid in waiting or t.get("deciding") or t.get("run") == "running" or t.get("localWorktreePending"):
+            continue
+        ld = t.get("lastDecision")
+        if isinstance(ld, dict) and (ld.get("kind") in status.ASKS_USER_KINDS or (ld.get("kind") == "park" and ld.get("words") == "asks you")):
+            need_last.add(tid)
+    last_by_tid: dict[str, Any] = {}
+    if need_last:
+        for m in reversed(state.get("messages") or ()):
+            if not isinstance(m, dict):
+                continue
+            mtid = m.get("thread")
+            if mtid in need_last and mtid not in last_by_tid and m.get("state") != "deleted" and not m.get("review") and not m.get("reviewThread"):
+                last_by_tid[mtid] = m
+                if len(last_by_tid) == len(need_last):
+                    break
+    for tid, t in threads.items():
         if tid == "ORCH" or t.get("kind") in ("review", "probe") or not t.get("created"):
             continue
         episode = t.get("episodeId", tid)
@@ -25,7 +46,7 @@ def transition(state: Row) -> None:
         flags = set()
         if t.get("hold") or t.get("snoozeUntil") or t.get("held"):
             flags.add("paused")
-        if t.get("complete") or tid in waiting or status.asks_user(tid, t):
+        if t.get("complete") or tid in waiting or status.asks_user(tid, t, last_msg=last_by_tid.get(tid)):
             flags.add("human")
         if status.waiting_review(t):
             flags.add("review")
@@ -43,7 +64,7 @@ def transition(state: Row) -> None:
             _previous[tid] = key
 
 
-def close(tid: str, t: Row, route: str, human: bool) -> None:
+def close(tid: str, t: Row, route: str, human: bool, actor: str = "") -> None:
     if tid == "ORCH" or t.get("kind") in ("probe", "review") or t.get("status") == "done":
         return
     accepted = bool(human and t.get("complete"))
@@ -52,7 +73,7 @@ def close(tid: str, t: Row, route: str, human: bool) -> None:
         thread=tid,
         episodeId=t.get("episodeId", tid),
         route=route,
-        actor="user" if human else "other",
+        actor=actor or ("user" if human else "other"),
         version=t.get("updated"),
     )
 
@@ -225,24 +246,26 @@ def clocks(history: list[Row], rows: list[Row], lo: float, hi: float) -> Row:
         )
     created = [e for e in history if lo <= e["created"] < hi]
     metrics["completionShare"] = rate(lo, hi, "creation cohort", sum(e.get("done", hi) < hi for e in created), len(created))
-    times: Counter[str] = Counter()
+    times: dict[str, float] = {}
     rework = tagged = 0.0
     for e in history:
         if e.get("inactive") and not (e.get("done") or e.get("closed")):
             continue
         stop = min(hi, e.get("done", hi), e.get("closed", hi))
         points = [(e["created"], "unknown"), *e["states"], (stop, "end")]
-        for (start, reason), (end, _) in pairwise(points):
-            a, b = max(start, lo), min(stop, end)
+        for (seg_start, reason), (seg_end, _) in pairwise(points):
+            a, b = max(seg_start, lo), min(stop, seg_end)
             if a >= b:
                 continue
-            times[reason] += b - a
+            times[reason] = times.get(reason, 0.0) + (b - a)
             if reason == "running":
                 spans = [(max(a, r["at"]), min(b, r.get("end", b)), r.get("runPurpose")) for r in e["work"]]
                 tagged += union((x, y) for x, y, k in spans if k in ("work", "rework"))
                 rework += union((x, y) for x, y, k in spans if k == "rework")
-    metrics["activeShare"] = rate(lo, hi, "state seconds", times["running"], sum(times.values()) - times["unknown"], times["unknown"])
-    metrics["reworkTimeShare"] = rate(lo, hi, "active seconds", rework, tagged, max(0, times["running"] - tagged))
+    running = times.get("running", 0.0)
+    unknown = times.get("unknown", 0.0)
+    metrics["activeShare"] = rate(lo, hi, "state seconds", running, sum(times.values()) - unknown, unknown)
+    metrics["reworkTimeShare"] = rate(lo, hi, "active seconds", rework, tagged, max(0.0, running - tagged))
     merges = sorted({(r.get("repo"), r.get("pr")): r["at"] for r in rows if r["metric"] == "merge" and r["at"] < hi}.values())
     gaps = [(b - a) / 60 for a, b in pairwise(merges) if b >= lo]
     metrics["mergeGap"] = metric(lo, hi, "min", "GitHub", len(gaps), percentile(gaps, 0.5), p90=percentile(gaps, 0.9))

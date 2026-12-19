@@ -1,0 +1,21 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+__ OneRun.test_concurrent_requests_start_one_real_process_and_queue_the_other __
+
+self = <test_one_run_per_thread.OneRun testMethod=test_concurrent_requests_start_one_real_process_and_queue_the_other>
+
+    def test_concurrent_requests_start_one_real_process_and_queue_the_other(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(self.send, ("first", "second")))
+        self.assertEqual(len({result["id"] for result in results}), 2)
+>       records = self.until(self.provider_runs, lambda records: len(records) >= 1)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_one_run_per_thread.py:44: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_one_run_per_thread.py:30: in until
+    self.fail(f"condition did not become true; last value: {value}")
+E   AssertionError: condition did not become true; last value: []
+=========================== short test summary info ============================
+FAILED tests/test_one_run_per_thread.py::OneRun::test_concurrent_requests_start_one_real_process_and_queue_the_other
+1 failed in 32.61s

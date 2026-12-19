@@ -21,15 +21,21 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
     del sys.modules[_name]           # a fresh board for each test file, on its own BOARD_DATA
-from board import config, decisions, orch, runs, steer, store, summaries, web
+from board import config, decisions, runs, steer, store, summaries, web
 assert config.DATA == TMP, "tests must never touch the real data folder"
 sys.path.insert(0, str(HERE))
 import steer_runner
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
+    def _agent(self):
+        return ""
+
     def __init__(self, path, body):
-        raw = json.dumps(body).encode()
+        raw = json.dumps({"via": "typed", **body}).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
                         "Host": f"127.0.0.1:{config.PORT}", "Cookie": f"{web.COOKIE}={config.SESSION}"}
@@ -51,15 +57,14 @@ class BoardSide(unittest.TestCase):
     def setUp(self):
         self._state, self._procs = store.state, dict(store.procs)
         self.killed, self.started = [], []
-        self._kill, self._start, self._ua = runs.kill_tree, runs.start_run, orch.user_answered
+        self._kill, self._start = runs.kill_tree, runs.start_run
         runs.kill_tree = lambda p: self.killed.append(p)
         runs.start_run = lambda tid, m: self.started.append(m["id"])
-        orch.user_answered = lambda tid, text: None
         store.state = {"threads": {}, "messages": []}
         store.procs.clear()
 
     def tearDown(self):
-        runs.kill_tree, runs.start_run, orch.user_answered = self._kill, self._start, self._ua
+        runs.kill_tree, runs.start_run = self._kill, self._start
         store.state = self._state
         store.procs.clear(); store.procs.update(self._procs)
 
@@ -74,12 +79,9 @@ class BoardSide(unittest.TestCase):
         store.procs[tid] = type("P", (), {"pid": 1})()
         return t, d
 
-    def test_send_to_a_busy_thread_always_waits_in_the_queue(self):
-        self.addCleanup(setattr, web.agents, "engine_missing", web.agents.engine_missing)
-        web.agents.engine_missing = lambda engine: ""
-        # the user's rule (5 Dec): a message to a running thread, ORCH included, goes into the visible queue and is
-        # delivered only by "send now" or when the run ends; nothing is steered or delivered on its own
-        for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi"), ("ORCH", "claude")):
+    def test_send_to_a_busy_work_thread_waits_in_the_queue(self):
+        # ORCH has its own immediate intake or auto-steering path. Work threads still require "send now".
+        for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi")):
             _t, d = self.running(tid, engine)
             code, out = post("/api/send", {"thread": tid, "text": f"also do X ({engine})", "by": "you"})
             self.assertEqual((code, out.get("queued"), out.get("steered")), (200, True, None), tid)
@@ -151,7 +153,7 @@ class ClaudeRunStartsSteerable(unittest.TestCase):
         try:
             store.state = {"threads": {"T1": {"title": "x", "cwd": str(TMP), "engine": "claude", "mode": "default"}},
                            "messages": []}
-            msg = {"id": "m1", "thread": "T1", "text": "do it", "state": "queued"}
+            msg = {"principal": "user", "id": "m1", "thread": "T1", "text": "do it", "state": "queued"}
             store.state["messages"].append(msg)
 
             def fake_spawn(args, cwd, log, env, prompt=None):

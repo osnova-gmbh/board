@@ -120,57 +120,106 @@ def mcp_config(tid, run_id):
 
 
 WORK_ONLY = engines.names(work=True, own_runs=False)   # engines that run work threads only: the board's own runs use Claude then (engines/caps.py)
+OWN_RUNS = engines.names(work=True, own_runs=True)     # engines that may run the board's own runs (ORCH, decider, reviews, probes)
+ENGINES = engines.names(work=True)                     # the agent CLIs a work thread can run on (engines/caps.py)
+ENGINE_MODEL_MAX = 120
+
+
+def fixture_enabled() -> bool:
+    """True when the zero-cost fixture-agent benchmark engine is explicitly enabled."""
+    from .engines import fixture_agent
+    return fixture_agent.enabled()
+
+
+def _work_engines() -> tuple[str, ...]:
+    return engines.names(work=True, include_synthetic=fixture_enabled())
+
+
+def _own_run_engines() -> tuple[str, ...]:
+    return engines.names(work=True, own_runs=True, include_synthetic=fixture_enabled())
+
+
+def _continuity_own_order(kind: str = "") -> list[str]:
+    """Own-run engines configured in continuity.order when continuity is active (not explicitly disabled)."""
+    cont = config.setting("continuity", {})
+    if not isinstance(cont, dict) or cont.get("enabled") is False:
+        return []
+    order = cont.get("order")
+    if not isinstance(order, dict):
+        return []
+    allowed = _own_run_engines()
+    kinds = (kind,) if kind else ("orch", "decider", "review", "probe")
+    for k in kinds:
+        items = order.get(k)
+        if isinstance(items, list):
+            found = [e for e in items if isinstance(e, str) and e in allowed]
+            if found:
+                return found
+    return []
 
 
 def agents_setting() -> str:
-    """board-settings.json "agents": "codex" (default), "claude", "pi" or "antigravity"."""
-    try:
-        v = json.loads(config.settings_text()).get("agents")
-    except Exception:
-        v = None
-    return v if v in ("claude", *WORK_ONLY) else "codex"
+    """board-settings.json "agents": "codex" (default), "claude", "pi", "antigravity" (or "fixture-agent" when enabled)."""
+    v = config.settings().get("agents")
+    return v if isinstance(v, str) and v in _work_engines() else engines.CODEX
 
 
 def agents_engine() -> str:
-    """Which CLI the board's own runs use (decider, reviews, the orchestrator): "codex" (default) or "claude" (the
-    fallback when Codex usage runs out). With "pi" or "antigravity" the board's own runs use Claude: those engines run
-    the work threads only."""
-    return "claude" if agents_setting() in ("claude", *WORK_ONLY) else "codex"
+    """Which CLI the board's own runs use (decider, reviews, probes, the orchestrator): "codex" (default), "claude",
+    or "antigravity". Honors active continuity.order (orch first, or other own-run kinds when "agents" is unset or
+    work-only) and "agents" when it supports own runs; falls back to Claude for work-only engines (Pi)."""
+    cont_orch = _continuity_own_order("orch")
+    if cont_orch:
+        return cont_orch[0]
+    explicit = config.settings().get("agents")
+    if isinstance(explicit, str) and explicit in _own_run_engines():
+        return explicit
+    cont_any = _continuity_own_order()
+    if cont_any:
+        return cont_any[0]
+    s = agents_setting()
+    return engines.CLAUDE if s in WORK_ONLY else s
+
+
+_DEFAULT_AGENTS_ENGINE = agents_engine
+
+
+def own_engine(kind: str) -> str:
+    """Engine for a specific board-owned run kind ("orch", "decider", "review", "probe"): respects active
+    continuity.order[kind], falling back to agents_engine() (and honoring monkeypatched agents_engine in tests)."""
+    if agents_engine is not _DEFAULT_AGENTS_ENGINE:
+        return agents_engine()
+    cont = _continuity_own_order(kind)
+    if cont:
+        return cont[0]
+    return agents_engine()
 
 
 def threads_engine() -> str:
     """Which CLI new work threads run on: the "agents" setting, Pi and Antigravity included. Existing threads keep
     their own engine."""
-    s = agents_setting()
-    return s if s in WORK_ONLY else agents_engine()
-
-
-ENGINES = engines.names(work=True)      # the agent CLIs a work thread can run on (engines/caps.py)
-ENGINE_MODEL_MAX = 120
+    return agents_setting()
 
 
 def engine_missing(engine: str) -> str:
     """Why a thread can't run on this engine on this PC ('' when it can): its program isn't found, or is one the board
     won't start (a .cmd/.bat script)."""
-    if engine == "pi":
-        return engines.get(engines.PI).missing()
-    if engine == "antigravity":
-        return engines.get(engines.ANTIGRAVITY).missing()
-    if engine == "codex":
-        return engines.get(engines.CODEX).missing()
-    return engines.get(engines.CLAUDE).missing()
+    if engine in engines.CAPS and engines.caps(engine).work:
+        return str(engines.get(engine).missing())
+    return str(engines.get(engines.CLAUDE).missing())
 
 
 def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
     """(engine, model, why not) for a new thread or an engine change. A missing engine is the board's default for
-    new threads (not checked here, as before); anything but claude, codex, pi or antigravity is refused, and so is a
+    new threads (not checked here, as before); anything outside known work engines is refused, and so is a
     chosen engine this PC can't run. The model is the engine's own ("provider/id" for Pi, a Codex model name, an
     Antigravity slug, for Claude opus, sonnet, opusplan or a claude-... name)."""
     eng = threads_engine() if engine in (None, "") else str(engine).strip().lower()
-    if eng not in ENGINES:
+    allowed = engines.names(work=True, include_synthetic=True)
+    if eng not in allowed:
         return "", "", f"engine must be one of {', '.join(ENGINES)} (got {str(engine)[:40]!r})"
     m = "" if model is None else " ".join(str(model).split())
-    if m and eng == "claude":
+    if m and eng == engines.CLAUDE:
         # its default follows the work's size (claude_route): a model given here overrides that for this thread
         c = claude_spelled(m)
         if not c:
@@ -178,7 +227,7 @@ def pick_engine(engine: Any, model: Any = None) -> tuple[str, str, str]:
         m = c
     if len(m) > ENGINE_MODEL_MAX or (m and not re.fullmatch(r"[A-Za-z0-9._:/@+-]+", m)):
         return "", "", "model must be one name like provider/model-id (letters, digits, . _ : / @ + -)"
-    offered = config.codex_catalog() if m and eng == "codex" else []
+    offered = config.codex_catalog() if m and eng == engines.CODEX else []
     if offered and m not in offered:
         # Codex would start and fail at once ("not supported when using Codex with a ChatGPT account")
         return "", "", f"Codex on this PC doesn't offer {m} to its account: pick one of {', '.join(offered)}"
@@ -195,6 +244,73 @@ def tier_of(t):
 
 
 _SID: list[str] = []
+_ELEVATED: list[bool] = []
+_OWNER_ACCESS_CACHE: dict[tuple[str, str, bool], tuple[float, bool]] = {}
+_owner_access_lock = threading.Lock()
+OWNER_ACCESS_OK_TTL = 600.0
+OWNER_ACCESS_FAIL_TTL = 60.0
+_ACL_ACE = re.compile(r"([^\r\n:]+):((?:\([^()\r\n]+\))+)\s*$")
+_ACL_DENY = re.compile(r"\((?:N|DENY)\)", re.I)
+_ACL_MODIFY = re.compile(r"\((?:[^()]*,)?(?:F|M)(?:,[^()]*)?\)", re.I)
+_ACL_BROAD_GROUP = re.compile(
+    r"(?:^|[\s\\])(?:"
+    r"Authenticated Users|Authentifizierte Benutzer|S-1-5-11|"
+    r"Everyone|Jeder|S-1-1-0"
+    r")$",
+    re.I,
+)
+_ACL_ADMIN_GROUP = re.compile(
+    r"(?:^|[\s\\])(?:"
+    r"Administrators|Administratoren|S-1-5-32-544"
+    r")$",
+    re.I,
+)
+
+
+def _is_elevated_admin() -> bool:
+    """True when the current Windows process holds an enabled Administrators group (not UAC deny-only)."""
+    if sys.platform != "win32":
+        return False
+    if not _ELEVATED:
+        try:
+            import ctypes
+            _ELEVATED.append(bool(ctypes.windll.shell32.IsUserAnAdmin()))  # type: ignore[attr-defined]
+        except Exception:
+            _ELEVATED.append(False)
+    return _ELEVATED[0]
+
+
+def _acl_grants_access(acl: str, sid: str, username: str, *, admin_enabled: bool | None = None) -> bool:
+    """True when `icacls <folder>` output already grants this user effective modify/full access (directly, via
+    Authenticated Users / Everyone, or via Administrators when elevated) without a matching deny ACE."""
+    elevated = _is_elevated_admin() if admin_enabled is None else bool(admin_enabled)
+    granted = False
+    sid_re = re.compile(rf"(?:^|[\s\\*]){re.escape(sid)}$", re.I) if sid else None
+    user_re = re.compile(rf"(?:^|[\s\\]){re.escape(username)}$", re.I) if username else None
+    for raw in (acl or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        m = _ACL_ACE.search(line)
+        if not m:
+            continue
+        principal, rights = m.group(1).strip(), m.group(2)
+        is_user = bool((sid_re and sid_re.search(principal)) or (user_re and user_re.search(principal)))
+        is_broad = bool(_ACL_BROAD_GROUP.search(principal))
+        is_admin = bool(_ACL_ADMIN_GROUP.search(principal))
+        if not (is_user or is_broad or is_admin):
+            continue
+        if _ACL_DENY.search(rights):
+            # Under UAC, even an unelevated admin token keeps Administrators as USE_FOR_DENY_ONLY.
+            return False
+        tokens = {part.strip().upper() for grp in re.findall(r"\(([^)]+)\)", rights) for part in grp.split(",")}
+        has_modify = bool(
+            _ACL_MODIFY.search(rights) or "GA" in tokens
+            or {"W", "R"} <= tokens or {"WD", "RD"} <= tokens or {"GW", "GR"} <= tokens
+        )
+        if (is_user or is_broad or (is_admin and elevated)) and has_modify:
+            granted = True
+    return granted
 
 
 def user_sid() -> str:
@@ -212,25 +328,47 @@ def user_sid() -> str:
     return _SID[0]
 
 
-def owner_access(folder: str) -> bool:
+def owner_access(folder: str, *, sid: str = "", admin_enabled: bool | None = None) -> bool:
     """Codex runs its commands as a sandbox user (windows.sandbox = "elevated"): a file it makes belongs to that user,
     and in a folder whose access list names only OWNER RIGHTS (Python's temporary folders, 11 Dec) the board's own
-    user can't even read it. Before a Codex run the folder gets this user's inheritable access when it has none of its
-    own; a folder that already names the user (the usual case) is left as it is. True when the user has it now."""
-    sid = user_sid()
-    if not sid or not folder or not pathlib.Path(folder).is_dir():
+    user can't even read it. Before a Codex run the folder gets this user's inheritable access only when the current
+    user does not already have effective modify/full access (directly, via Authenticated Users / Everyone, or via
+    Administrators when elevated), and checked folders are cached per (resolved_folder, sid, elevated) so launches
+    never block on repeated icacls walks. True when the user has it now."""
+    sid = sid or user_sid()
+    if not sid or not folder:
         return True
+    path = pathlib.Path(folder)
+    if not path.is_dir():
+        return True
+    elevated = _is_elevated_admin() if admin_enabled is None else bool(admin_enabled)
+    try:
+        resolved = os.path.normcase(str(path.resolve()))
+    except OSError:
+        resolved = os.path.normcase(os.path.abspath(folder))
+    key = (resolved, sid, elevated)
+    now = time.monotonic()
+    with _owner_access_lock:
+        cached = _OWNER_ACCESS_CACHE.get(key)
+        if cached is not None and now < cached[0]:
+            return cached[1]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    ok = False
     try:
         acl = subprocess.run(["icacls", folder], capture_output=True, text=True, timeout=15, creationflags=flags).stdout
         name = os.environ.get("USERNAME", "")
-        if sid in acl or (name and re.search(rf"\\{re.escape(name)}:", acl, re.I)):
-            return True
-        r = subprocess.run(["icacls", folder, "/grant", f"*{sid}:(OI)(CI)(M)"], capture_output=True, text=True,
-                           timeout=30, creationflags=flags)
-        return r.returncode == 0
+        if _acl_grants_access(acl, sid, name, admin_enabled=elevated):
+            ok = True
+        else:
+            r = subprocess.run(["icacls", folder, "/grant", f"*{sid}:(OI)(CI)(M)"], capture_output=True, text=True,
+                               timeout=30, creationflags=flags)
+            ok = r.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        ok = False
+    ttl = OWNER_ACCESS_OK_TTL if ok else OWNER_ACCESS_FAIL_TTL
+    with _owner_access_lock:
+        _OWNER_ACCESS_CACHE[key] = (time.monotonic() + ttl, ok)
+    return ok
 
 
 WINDOWSAPPS = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WindowsApps"
@@ -625,7 +763,7 @@ def codex_session_file(sid):
 
 def skill_refs(t, text):
     """Skills named in a message with /name or $name, as Codex skill inputs ({name, path}). Never fails a send."""
-    if "/" not in (text or "") and "$" not in (text or ""):
+    if not config.skills.REF.search(text or ""):
         return []
     try:
         return config.skills.find_refs(text, config.skills.list_skills(find_codex(), t.get("cwd") or str(config.HERE)))

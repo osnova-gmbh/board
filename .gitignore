@@ -1,11 +1,11 @@
 __pycache__/
 backups/
 data/
+data-backup-*/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
 .venv/
-uv.lock
 *.bak
 # the user's own copies (the repository ships *.example versions, copied on first start)
 .env

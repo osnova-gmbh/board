@@ -50,7 +50,7 @@ ACTIONS = {
     "manager": {"read", "send", "new-thread", "stop", "orchestrate"},
     "customer": {"read", "send", "new-thread"},
 }
-PAGE_ONLY = {"settings", "standing-approval", "card", "accept-done", "drivers"}
+PAGE_ONLY = {"settings", "standing-approval", "card", "accept-done", "start-waiting", "drivers"}
 
 _lock = threading.Lock()
 _seen: dict[str, float] = {}        # "<kid>:<nonce>" -> when it was used, for the replay check
@@ -109,6 +109,11 @@ class Principal:
     label: str = ""
     threads: list[str] = field(default_factory=list)      # customer: the threads it may see and write to
     folders: list[str] = field(default_factory=list)      # customer: where it may start threads
+
+    @property
+    def identity(self):
+        from . import actor
+        return actor.resolve(driver=self)
 
     @property
     def authority(self) -> str:

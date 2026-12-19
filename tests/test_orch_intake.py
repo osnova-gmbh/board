@@ -28,8 +28,14 @@ assert config.DATA == TMP, "tests must never touch the real data folder"
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
+    def _agent(self):
+        return "" if self.headers.get("Cookie") else None
+
     def __init__(self, path, body, user=True):
-        raw = json.dumps(body).encode()
+        raw = json.dumps({"via": "typed", **body}).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
         self.headers = {"Content-Length": str(len(raw)), "Origin": f"http://127.0.0.1:{config.PORT}",
                         "Host": f"127.0.0.1:{config.PORT}"}
@@ -74,7 +80,7 @@ class Base(unittest.TestCase):
         agents.claude_transcript = lambda ccid: f"/x/{ccid}.jsonl" if ccid else ""
         store.DECISIONS_LOG.unlink(missing_ok=True)
         intake.read = lambda *a, **k: None
-        intake.offer = lambda: None
+        intake.offer = lambda **kwargs: None
         summaries.summarize = lambda m: None
         steer.can_steer = lambda tid, t, m=None: tid == "ORCH" and "ORCH" in store.procs
         steer.steer_into = lambda t, m: (self.steered.append(m["id"]), m.update(state="steering"))
@@ -112,7 +118,7 @@ class Base(unittest.TestCase):
         return [r for r in rows if r.get("decision") == name]
 
     def queue(self, text, age=30, **flags):
-        m = {"id": f"m{len(store.state['messages'])}", "thread": "ORCH", "text": text, "at": ago(age), "state": "queued", **flags}
+        m = {"principal": "agent:unknown" if flags.get("from_agent") else "user", "id": f"m{len(store.state['messages'])}", "thread": "ORCH", "text": text, "at": ago(age), "state": "queued", **flags}
         with store.lock:
             store.state["messages"].append(m)
         return m
@@ -122,11 +128,67 @@ class IntakeLane(Base):
     def test_send_while_busy_goes_to_intake(self):
         self.busy()
         offered = []
-        intake.offer = lambda: offered.append(1)
+        intake.offer = lambda *, immediate: offered.append(immediate)
         code, out = post("/api/send", {"thread": "ORCH", "text": "make a thread to fix the login page"})
         self.assertEqual(code, 200)
         self.assertTrue(out.get("intake") and out.get("queued"))
-        self.assertEqual(offered, [1])
+        self.assertEqual(offered, [True])
+        self.assertEqual(out["settle_s"], 0)
+        self.assertTrue(intake.tick())
+
+    def test_stop_during_planning_prevents_spawn(self):
+        self.busy()
+        msg = self.queue("cancel before launch")
+        driver = engines.get(engines.CLAUDE)
+        plan = driver.args
+
+        def cancel_before_launch(*args, **kwargs):
+            argv = plan(*args, **kwargs)
+            intake.stop()
+            return argv
+
+        driver.args = cancel_before_launch
+        self.assertFalse(intake.tick())
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(msg["state"], "stopped")
+        self.assertIsNone(intake.running())
+
+    def test_stop_during_spawn_kills_late_child_and_preserves_replacement(self):
+        self.busy()
+        old = self.queue("cancel during launch")
+        children = []
+        replacement = {}
+        normal_spawn = runs.spawn
+
+        def cancel_before_registration(args, cwd, log, env, prompt):
+            # Put stop and replacement exactly between real process creation and PID registration.
+            child = self.saved["spawn"]([sys.executable, "-c", "import time; time.sleep(60)"], cwd, log, env)
+            children.append(child)
+            self.addCleanup(child.kill)
+            rid = intake.run_id()
+            intake.stop()
+            runs.spawn = normal_spawn
+            fresh = self.queue("new request")
+            intake.tick()
+            replacement.update(old=rid, msg=fresh, rid=intake.run_id(), proc=intake._proc["p"])
+            return child
+
+        runs.spawn = cancel_before_registration
+        self.assertFalse(intake.tick())
+        self.assertEqual(len(children), 1)
+        self.assertNotEqual(children[0].wait(timeout=5), 0)
+        self.assertTrue(replacement["rid"])
+        rid = replacement["old"]
+        self.assertEqual(intake.finish(rid, [old], "FOR THE MAIN RUN: stale answer", 1, "old-session", False), "stopped")
+        self.assertEqual(intake.finish(rid, [old], None, None, "", True), "stopped")
+        intake.ended_by_stop(rid, [old])
+        self.assertEqual(old["state"], "stopped")
+        self.assertEqual(self.steered, [])
+        self.assertEqual(self.decisions("intake-answered"), [])
+        self.assertEqual(intake.run_id(), replacement["rid"])
+        self.assertIs(intake._proc["p"], replacement["proc"])
+        self.assertEqual(intake.pid(), replacement["proc"].pid)
+        self.assertEqual(replacement["msg"]["state"], "intake")
 
     def test_settles_then_one_run_for_request_and_corrections(self):
         self.busy()
@@ -428,6 +490,20 @@ class Stop(Base):
         self.assertIn(4242, self.killed, "the intake run's process is ended")
         self.assertIn(1111, self.killed, "and the main run as before")
         self.stopped(a, b, rid)
+        self.assertTrue(store.state["threads"]["ORCH"].get("stopping"), "main process is still draining")
+        code, out = post("/api/send", {"thread": "ORCH", "text": "fresh request", "via": "typed"})
+        self.assertEqual(code, 200)
+        self.assertFalse(out.get("intake") or out.get("steered"))
+        fresh = next(m for m in store.state["messages"] if m["id"] == out["id"])
+        self.assertEqual(fresh["state"], "queued")
+        self.assertTrue(fresh["now"])
+
+    def test_intake_cleanup_preserves_a_main_stop_already_in_progress(self):
+        self.take()
+        orch = store.state["threads"]["ORCH"]
+        orch["stopping"] = True
+        self.assertTrue(intake.stop())
+        self.assertTrue(orch.get("stopping"))
 
     def test_stop_route_when_only_the_intake_run_goes(self):
         a, b, rid = self.take(main=False)
@@ -442,7 +518,7 @@ class Stop(Base):
         self.assertEqual(code, 200)
         self.assertIn("ORCH", out["stopped"])
         self.assertEqual(self.killed, [4242])
-        self.assertTrue(store.state["threads"]["ORCH"].get("hold"), "held like every stopped agent")
+        self.assertFalse(store.state["threads"]["ORCH"].get("hold"), "ORCH must never get a blocking stop-all hold")
         self.stopped(a, b, rid)
 
     def test_an_answer_that_lands_after_the_stop_stays_stopped(self):
@@ -593,13 +669,20 @@ class Fork(Base):
         self.assertFalse(intake.tick())
         self.assertFalse(self.spawned)
 
-    def test_cloud_main_run_keeps_main_queue(self):
+    def test_cloud_main_run_runs_local_intake_without_fork(self):
         self.busy()
         with store.lock:
             store.state["threads"]["ORCH"]["cloud"] = True
         self.queue("another request")
+        self.assertTrue(intake.tick())
+        self.assertEqual(len(self.spawned), 1)
+        self.assertNotIn("--fork-session", self.argv[0])
+        # When no local engine is available (and cwd missing), cloud main run falls back to main queue.
+        intake.finish(intake.run_id(), [store.state["messages"][-1]], "DONE: ok", 0.01, "s", False)
+        with store.lock:
+            store.state["threads"]["ORCH"]["cwd"] = str(TMP / "no-such-dir")
+        self.queue("queued when cwd missing")
         self.assertFalse(intake.tick())
-        self.assertFalse(self.spawned)
 
     def test_setting_switches_forking_off(self):
         saved = config.setting

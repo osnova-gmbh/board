@@ -116,6 +116,8 @@ def _win_started(pid: int) -> int | None:
         times = [wintypes.FILETIME() for _ in range(4)]
         if not k32.GetProcessTimes(wintypes.HANDLE(h), *(ctypes.byref(t) for t in times)):
             return None
+        if times[1].dwHighDateTime or times[1].dwLowDateTime:
+            return None
         return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
     finally:
         k32.CloseHandle(h)
@@ -442,3 +444,34 @@ def agent_of(client_port: int, server_port: int, roots: dict[int, str]) -> str |
         return who
     except Exception:
         return None
+
+
+def browser_peer(client_port: int, server_port: int) -> bool:
+    """A cookie and browser headers alone are reproducible by any local script."""
+    pid = owner(client_port, server_port)
+    if not pid:
+        return False
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            handle = kernel.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return False
+            try:
+                buf = ctypes.create_unicode_buffer(32768)
+                length = wintypes.DWORD(len(buf))
+                if not kernel.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, buf, ctypes.byref(length)):
+                    return False
+                path = buf.value
+            finally:
+                kernel.CloseHandle(wintypes.HANDLE(handle))
+        else:
+            path = os.readlink(f"/proc/{pid}/exe")
+        return os.path.basename(path).lower().removesuffix(".exe") in {
+            "chrome", "chromium", "chromium-browser", "msedge", "firefox", "firefox-bin",
+            "brave", "vivaldi", "opera", "headless_shell", "chrome-headless-shell", "librewolf", "zen"}
+    except OSError:
+        return False

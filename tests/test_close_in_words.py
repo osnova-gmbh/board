@@ -46,6 +46,9 @@ class Words(unittest.TestCase):
 
 
 class FakeRequest(web.H):
+    def _browser(self):
+        return True
+
     def __init__(self, path, body, cookie=True, agent=""):
         raw = json.dumps(body).encode()
         self.path, self.rfile = path, io.BytesIO(raw)
@@ -136,11 +139,15 @@ class Closing(unittest.TestCase):
         self.assertNotEqual(store.state["threads"]["T01"]["status"], "done")
         self.assertEqual(len(self.messages()), 1)
 
-    def test_a_running_thread_is_not_closed_under_its_run(self):
+    def test_a_running_thread_stops_and_closes_when_user_closes_it(self):
         store.state["threads"]["T01"]["run"] = "running"
+        stopped = []
+        self.addCleanup(setattr, runs, "stop_run", runs.stop_run)
+        runs.stop_run = lambda tid: stopped.append(tid)
         code, _out = post("/api/send", {"thread": "T01", "text": "close this"})
-        self.assertEqual(code, 409)
-        self.assertEqual(store.state["threads"]["T01"]["status"], "need")
+        self.assertEqual(code, 200)
+        self.assertEqual(stopped, ["T01"])
+        self.assertEqual(store.state["threads"]["T01"]["status"], "done")
 
     def test_an_agents_words_never_close_a_thread(self):
         for who in ("ORCH", "T09", ""):

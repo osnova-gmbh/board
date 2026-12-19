@@ -160,6 +160,117 @@ class Folders(unittest.TestCase):
                          (2, 405, 2, "2026-12-13T10:00:00Z", "2026-12-13T11:00:00Z"))
         self.assertEqual(t["freed"], "3.0 GB")
 
+    def test_acl_denied_temp_folder_is_skipped_while_sibling_is_removed_and_logged(self):
+        self.threads()
+        denied = folder(self.root, own("denied"), 3 * DAY, 2000)
+        git_entry = denied / ".git"
+        git_entry.mkdir()
+        old = time.time() - 3 * DAY
+        for q in (git_entry, denied):
+            os.utime(q, (old, old))
+        sibling = folder(self.root, own("sibling"), 3 * DAY, 3000)
+
+        if os.name == "nt":
+            subprocess.run(["icacls", str(git_entry), "/deny", "*S-1-1-0:(R)"], capture_output=True, check=False)
+            self.addCleanup(subprocess.run, ["icacls", str(git_entry), "/remove:d", "*S-1-1-0"], capture_output=True, check=False)
+        else:
+            os.chmod(denied, 0o000)
+            self.addCleanup(lambda: denied.exists() and os.chmod(denied, 0o700))
+
+        os_denied = False
+        try:
+            git_entry.is_file()
+        except PermissionError:
+            os_denied = True
+
+        if os_denied:
+            # Real OS permission enforcement (non-root Linux or Windows NTFS ACL): zero mocks.
+            self.assertTrue(cleanup._is_git_file(denied))
+            self.assertEqual(cleanup._remove(denied, 2000), 0)
+            got = cleanup.run_once(root=self.root)
+        else:
+            # Fallback for root containers where chmod 0o000 still permits stat().
+            if os.name != "nt":
+                os.chmod(denied, 0o700)
+            orig_is_file = pathlib.Path.is_file
+
+            def denied_git_is_file(path_self):
+                if path_self == git_entry:
+                    raise PermissionError(13, "Access is denied", str(path_self))
+                return orig_is_file(path_self)
+
+            pathlib.Path.is_file = denied_git_is_file
+            try:
+                self.assertTrue(cleanup._is_git_file(denied))
+                got = cleanup.run_once(root=self.root)
+            finally:
+                pathlib.Path.is_file = orig_is_file
+
+        self.assertIsNotNone(got)
+        self.assertTrue(denied.exists())
+        self.assertFalse(sibling.exists())
+        self.assertEqual((got["folders"], got["bytes"], got["names"]), (1, 3000, [sibling.name]))
+        self.assertTrue(cleanup.LOG.exists())
+        line = json.loads(cleanup.LOG.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual((line["folders"], line["bytes"], line["names"]), (1, 3000, [sibling.name]))
+
+    def test_run_once_isolates_git_probe_and_remove_permission_errors_per_candidate(self):
+        # Covers the Windows NTFS case where the temp folder is scannable by candidates()
+        # while p/.git raises PermissionError inside _remove(), as well as unexpected OSError
+        # raised by _remove() for a single candidate.
+        self.threads()
+        denied = folder(self.root, own("gitacl"), 3 * DAY, 2000)
+        git_entry = denied / ".git"
+        git_entry.mkdir()
+        old = time.time() - 3 * DAY
+        for q in (git_entry, denied):
+            os.utime(q, (old, old))
+        sibling = folder(self.root, own("sibok"), 3 * DAY, 3000)
+
+        orig_is_file = pathlib.Path.is_file
+
+        def denied_git_is_file(path_self):
+            if path_self == git_entry:
+                raise PermissionError(13, "Access is denied", str(path_self))
+            return orig_is_file(path_self)
+
+        pathlib.Path.is_file = denied_git_is_file
+        try:
+            got = cleanup.run_once(root=self.root)
+        finally:
+            pathlib.Path.is_file = orig_is_file
+
+        self.assertIsNotNone(got)
+        self.assertTrue(denied.exists())
+        self.assertFalse(sibling.exists())
+        self.assertEqual((got["folders"], got["bytes"], got["names"]), (1, 3000, [sibling.name]))
+        line = json.loads(cleanup.LOG.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual((line["folders"], line["bytes"], line["names"]), (1, 3000, [sibling.name]))
+
+        broken = folder(self.root, own("broken"), 3 * DAY, 1500)
+        survivor_gone = folder(self.root, own("clean2"), 3 * DAY, 2500)
+        orig_remove = cleanup._remove
+
+        def flaky_remove(p, size):
+            if p == broken:
+                raise PermissionError(13, "Access is denied", str(p))
+            return orig_remove(p, size)
+
+        cleanup._remove = flaky_remove
+        try:
+            got2 = cleanup.run_once(root=self.root)
+        finally:
+            cleanup._remove = orig_remove
+
+        self.assertIsNotNone(got2)
+        self.assertTrue(broken.exists())
+        self.assertFalse(survivor_gone.exists())
+        self.assertIn(survivor_gone.name, got2["names"])
+        self.assertNotIn(broken.name, got2["names"])
+        line2 = json.loads(cleanup.LOG.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertIn(survivor_gone.name, line2["names"])
+        self.assertNotIn(broken.name, line2["names"])
+
 
 class TestBoards(unittest.TestCase):
     """Stand-ins for test boards: a process running a file called server.py, with board-test.json in its data folder."""
@@ -342,6 +453,57 @@ class TestBoards(unittest.TestCase):
         store.state["threads"]["T5"]["status"] = "done"
         cleanup.run_once(root=self.root)
         self.assertTrue(self.gone(p))
+
+    def test_ancestor_cwd_does_not_stop_sibling_standalone_board_while_exact_cwd_still_stops(self):
+        workspace = pathlib.Path(tempfile.mkdtemp(prefix="cleanup-workspace-"))
+        self.addCleanup(shutil.rmtree, workspace, True)
+        clean_env = {k: v for k, v in os.environ.items() if k != "BOARD_RUN_THREAD"}
+
+        def spawn_plain(where):
+            where.mkdir(parents=True, exist_ok=True)
+            (where / "server.py").write_text("import time\ntime.sleep(120)\n", encoding="utf-8")
+            proc = subprocess.Popen([sys.executable, "-I", str(where / "server.py")], env=clean_env)
+            self.addCleanup(self.end, proc)
+            for _ in range(100):
+                listed = cleanup._cmdlines()
+                if not listed or proc.pid in listed:
+                    break
+                time.sleep(0.1)
+            return proc
+
+        staging = workspace / "board-staging"
+        (staging / ".git").mkdir(parents=True)
+        (staging / ".env").write_text("BOARD_PORT=8899\n", encoding="utf-8")
+        staging_proc = spawn_plain(staging)
+
+        lock_only = workspace / "board-lockonly"
+        (lock_only / "data").mkdir(parents=True)
+        (lock_only / "data" / "board.lock").write_text("", encoding="utf-8")
+        lock_only_proc = spawn_plain(lock_only)
+
+        exact = workspace / "exact-clone"
+        exact_proc = spawn_plain(exact)
+
+        listed = cleanup._cmdlines()
+        if not listed.get(staging_proc.pid) or not listed.get(exact_proc.pid):
+            self.skipTest("this system doesn't tell command lines")
+
+        store.state["threads"] = {
+            "T_ANC": {"status": "done", "cwd": str(workspace)},
+            "T_EXACT": {"status": "done", "cwd": str(exact)},
+        }
+        got = cleanup.run_once(root=self.root)
+        self.assertIsNone(staging_proc.poll())
+        self.assertIsNone(lock_only_proc.poll())
+        self.assertTrue(self.gone(exact_proc))
+        self.assertIsNotNone(got)
+        stopped = [(s["pid"], s["thread"]) for s in got["stopped"]]
+        self.assertIn((exact_proc.pid, "T_EXACT"), stopped)
+        self.assertEqual({thread for _, thread in stopped}, {"T_EXACT"})
+        self.assertTrue(all(pid not in (staging_proc.pid, lock_only_proc.pid) for pid, _ in stopped))
+        self.assertIsNone(
+            cleanup.owner(staging_proc.pid, f"{sys.executable} {staging / 'nested' / 'server.py'}", None, store.state, root=self.root)
+        )
 
 
 class Stop(unittest.TestCase):

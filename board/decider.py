@@ -3,8 +3,8 @@ import os
 import subprocess
 from typing import Any
 from collections.abc import Callable
-from . import agents, brakes, config, continuity, limits, store, textrules
-from .engines import claude, codex, oneshot, pi
+from . import agents, brakes, config, continuity, engines, limits, store, textrules
+from .engines import antigravity, claude, codex, fixture_agent, oneshot, pi
 from .shapes import Message, Decision
 
 # The decider on Claude runs in -p mode: anything not allowed here is refused. No shell at all: even an exact
@@ -33,17 +33,24 @@ def git_facts(cwd: str) -> str:
 
 
 def run_engine(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
-    """One read-only Codex (or Claude) run. Returns (final text, info). Tests replace ENGINE with a fake."""
+    """One read-only Codex, Claude, Antigravity, or fixture-agent run. Returns (final text, info). Tests replace ENGINE with a fake."""
     if limited := known_limit():
         return "", limited
-    if agents.agents_engine() == "claude":
+    if os.environ.get("BOARD_DECIDER_MODE", "").strip().lower() in ("fixture", "stub") and agents.fixture_enabled():
+        return run_engine_fixture(prompt, cwd)
+    engine = agents.own_engine("decider")
+    if engine == engines.FIXTURE:
+        return run_engine_fixture(prompt, cwd)
+    if engine == engines.CLAUDE:
         return run_engine_claude(prompt, cwd)
+    if engine == engines.ANTIGRAVITY:
+        return run_engine_antigravity(prompt, cwd)
     return run_engine_codex(prompt, cwd)
 
 
 def known_limit() -> dict[str, Any]:
     """Do not spend a command's approval timeout on an account already known to be at its limit."""
-    engine = agents.agents_engine()
+    engine = agents.own_engine("decider")
     with store.lock:
         out = (store.state.get("accounts") or {}).get(continuity.account(engine)) or {}
         if continuity.enabled() and out.get("kind") == "limit" and continuity.is_out(engine):
@@ -80,11 +87,26 @@ def run_engine_pi(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
     return pi.ENGINE.ask(prompt, cwd, effort=effort())
 
 
+def run_engine_antigravity(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """The decider on Antigravity in plan mode without tool permissions (board/engines/antigravity.py)."""
+    return antigravity.ENGINE.ask(prompt, cwd, summary_thread="decider")
+
+
+def run_engine_fixture(prompt: str, cwd: str) -> tuple[str, dict[str, Any]]:
+    """Deterministic zero-cost decider on fixture-agent (subprocess or stub mode, board/engines/fixture_agent.py)."""
+    return fixture_agent.ENGINE.ask(prompt, cwd, effort=effort())
+
+
 ENGINE = run_engine
 # when Codex hits its usage limit, the decision is asked once more on Claude (read-only tools); None turns that off
 ENGINE_FALLBACK: Callable[[str, str], tuple[str, dict[str, Any]]] | None = run_engine_claude
 # the other engines the decider can fall back to by the user's "decider" order (board-settings.json "continuity")
-FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {"codex": run_engine_codex, "pi": run_engine_pi}
+FALLBACKS: dict[str, Callable[[str, str], tuple[str, dict[str, Any]]]] = {
+    engines.CODEX: run_engine_codex,
+    engines.ANTIGRAVITY: run_engine_antigravity,
+    engines.PI: run_engine_pi,
+    engines.FIXTURE: run_engine_fixture,
+}
 
 
 def engine_failure(text: str, info: dict[str, Any]) -> str:
@@ -114,13 +136,14 @@ def fallback_after_limit(tid: str, prompt: str, cwd: str, info: dict[str, Any], 
                          failure: Callable[[str, dict[str, Any]], str] = engine_failure) -> tuple[str, dict[str, Any]]:
     """The same read-only failover for course and command decisions. A valid no is never retried.
     Each caller validates its own reply protocol; a STEP reply must not be checked for a DECISION line."""
-    failed = agents.agents_engine()
+    failed = agents.own_engine("decider")
     when = str(info.get("usage_limit") or "")
     when = "" if when == "unknown time" else when
     with store.lock:
-        if continuity.enabled():
+        if continuity.enabled() and not info.get("skipped"):
+            # a limit that names no reset is out for the user's wait_minutes, not "ask it again next time"
             continuity.mark_out({"engine": failed, "kind": "limit", "when": when,
-                                 "until": limits.until(when) if when else ""}, tid)
+                                 "until": limits.until(when, engine=failed) if when else continuity.unknown_until()}, tid)
         chain = continuity.decider_chain(failed)
     for name in chain:
         runner = ENGINE_FALLBACK if name == "claude" else FALLBACKS.get(name)
@@ -150,7 +173,7 @@ def superseded_by_user(tid: str, msg: Message, req_at: str) -> bool:
         for index, m in enumerate(mine):
             if m is msg or (msg.get("id") and msg["id"] == m.get("id")):
                 return any(not later.get("review") for later in mine[index + 1:])
-        return any(m["at"] >= req_at and not m.get("by_orch") and not m.get("review") for m in mine)
+        return any(m["at"] >= req_at and m.get("principal") == "user" and not m.get("review") for m in mine)
 
 
 def wait_unless_superseded(tid: str, msg: Message, req_at: str, secs: float) -> bool:
@@ -187,6 +210,13 @@ def ask_engine(tid: str, msg: Message, prompt: str, cwd: str, req_at: str) -> tu
         if not why:
             # (the reply as written is kept beside the decision: the log shows it when the board gives it back)
             return textrules.parse_decision(text), dict(info, reply=(text or "").strip()[:1500]), "", attempt
+        if why == "usage limit" and info.get("skipped"):
+            # the engine was not called (known_limit: its account is out until its reset): no try to log, the user's
+            # decider order goes on at once. 19 Dec: ~70 engine-retry lines an hour for an engine out for 4 days
+            text2, info = fallback_after_limit(tid, prompt, cwd, info, {"run": msg.get("id")})
+            if text2:
+                return textrules.parse_decision(text2), info, "", attempt
+            break
         store.log_decision({"thread": tid, "decision": "engine-retry", "attempt": attempt, "error": why,
                       "usage_limit": info.get("usage_limit", ""), "engine_secs": info.get("secs"),
                       **brakes.cost_fields(info), "inputs": {"run": msg.get("id")}})   # a failed try can cost too

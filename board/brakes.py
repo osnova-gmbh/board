@@ -79,7 +79,7 @@ def spend_last_hour(tid: str, msgs: list[Message], now_s: float, decs: list[dict
 
 
 def user_spoke_at(tid: str, msgs: list[Message]) -> str:
-    """When the user last wrote to the thread. Buttons count; the engine's, the board's and other agents' messages
+    """When the user last wrote to the thread. Only typed messages count. The engine's, the board's and other agents' messages
     (sent without the page's token, marked from_agent) don't: an agent can't reset the user's brakes."""
     return store.last_user_message(tid, msgs).get("at", "")
 
@@ -92,6 +92,12 @@ def after_user(d: dict[str, Any], user: Message) -> bool:
     return stamp >= since
 
 
+def is_continue_brake(reason: str | None) -> bool:
+    """True when a brake reason is the automatic continue-streak brake (e.g. 10 continues in a row)."""
+    low = str(reason or "").lower()
+    return "continues" in low and ("brake" in low or "in a row" in low or "without you" in low)
+
+
 def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The automatic continues that count toward the streak brake: those logged after the user last wrote and after the
     thread last rested on that brake (a rest ends the streak: after it the board goes on by itself, and counts again).
@@ -99,8 +105,7 @@ def streak_decisions(tid: str, msgs: list[Message], decs: list[dict[str, Any]]) 
     continues made in the rest's own second would be counted again after it."""
     last = -1
     for i, d in enumerate(decs):
-        if d.get("decision") == "rest" and d.get("rest") == "brake" and str(d.get("reason") or "").startswith("brake: ") \
-                and "continues" in str(d.get("reason")):
+        if d.get("decision") == "rest" and d.get("rest") == "brake" and is_continue_brake(d.get("reason")):
             last = i
     user = store.last_user_message(tid, msgs)
     return [d for d in decs[last + 1:] if d.get("decision") in ("continue", "approve", "answer") and not d.get("brake")
@@ -137,7 +142,7 @@ def free_at(reason: str, decs: list[dict[str, Any]], now_s: float) -> float:
     the hour, the streak after a fixed rest, the spend cap when it is looked at again."""
     if reason.startswith("budget"):
         return now_s + config.BUDGET_REST_SECS
-    if "continues" in reason:
+    if is_continue_brake(reason):
         return now_s + config.STREAK_REST_SECS
     hour = sorted(store.ts(d.get("at")) for d in hour_decisions(decs, now_s))
     per_hour = max(1, int(policy.limit("decisions_per_hour")))

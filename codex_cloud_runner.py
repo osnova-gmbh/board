@@ -17,7 +17,7 @@ from typing import Any
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))  # started with -I
 from board.engines.base import json_line, kill_child_tree
-from board import cloudturns
+from board import cloudturns, delivery
 
 PROVIDER = "codex"
 
@@ -27,7 +27,7 @@ def emit(event: dict[str, Any]) -> None:
 
 
 def arguments(cfg: dict[str, Any]) -> list[str]:
-    args = [str(cfg[PROVIDER]), *([] if cfg.get("standalone") else ["exec"]), "--cloud", "--json"]
+    args = [str(cfg[PROVIDER]), *([] if cfg.get("standalone") else ["exec"]), "--cloud", "--json", "--skip-git-repo-check"]
     if not cfg.get("session") and cfg.get("model"):
         args += ["--model", str(cfg["model"])]
     # Native Cloud exec rejects local reasoning overrides, including in older saved run plans.
@@ -59,6 +59,8 @@ def event_of(raw: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
                     "cloud_identity_mismatch": True}
         return {"type": "board.cloud", "provider": PROVIDER, "session": sid, "url": "", "trigger": "",
                 "model": cfg.get("model") or "", "env": cfg.get("environment") or "", "tool_events": False}
+    if event.get("type") == "turn.completed" and not event.get("model"):
+        event = {**event, "model": str((event.get("usage") or {}).get("model") or cfg.get("model") or "")}
     return event
 
 
@@ -88,6 +90,9 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
     threading.Thread(target=_lines, args=(child.stdout, lines), daemon=True).start()
     ended, reported_error = False, False
     stream_cfg = dict(cfg)
+    cfg["native_event"] = False
+    cfg["turn_submitted"] = False
+    cfg["reported_errors"] = []
     while True:
         if pathlib.Path(cfg["stop_file"]).exists():
             _interrupt(child)
@@ -101,30 +106,40 @@ def _relay(child: subprocess.Popen[str], cfg: dict[str, Any]) -> tuple[bool, boo
             return ended, reported_error
         event = event_of(raw, stream_cfg)
         if event:
+            cfg["native_event"] = True
+            etype = event.get("type")
+            if etype in ("board.submitting", "board.submitted", "turn.started", "turn.completed"):
+                cfg["turn_submitted"] = True
             path = pathlib.Path(cfg["request_guard"]) if cfg.get("request_guard") else None
-            if event.get("type") == "board.cloud":
+            if etype == "board.cloud":
                 stream_cfg["session"] = event["session"]
                 cloudturns.receipt(path, session=event["session"])
-            if event.get("type") in ("board.submitting", "board.submitted"):
+            if etype in ("board.submitting", "board.submitted"):
                 if not stream_cfg.get("session") or stream_cfg["session"] != event.get("session"):
                     return False, True
-                field = "turn" if event["type"] == "board.submitted" else "client_message"
+                field = "turn" if etype == "board.submitted" else "client_message"
                 cloudturns.receipt(path, **{field: event.get(field)})
                 continue
             if event.get("is_error"):
-                match = cloudturns.CHECK.search(str(event.get("result") or ""))
+                err_txt = str(event.get("result") or "")
+                cfg["reported_errors"].append(err_txt)
+                match = cloudturns.CHECK.search(err_txt)
                 if match:
                     cloudturns.receipt(path, session=match[1], client_message=match[2])
             emit(event)
             if event.get("cloud_identity_mismatch"):
                 return False, True
-            if event.get("type") == "turn.started":
+            if etype == "turn.started":
                 emit({"type": "board.remote-request", "pending": True})
-            if event.get("type") == "turn.completed":
+            if etype == "turn.completed":
                 emit({"type": "board.remote-request", "pending": False})
                 emit({"type": "board.finished"})
-            ended = ended or event.get("type") == "turn.completed"
-            reported_error = reported_error or (event.get("type") == "result" and bool(event.get("is_error")))
+            ended = ended or etype == "turn.completed"
+            reported_error = reported_error or (etype == "result" and bool(event.get("is_error")))
+
+
+def _is_active_turn_refusal(text: str) -> bool:
+    return bool(text) and (delivery.REFUSAL in text or "remote thread already has an active turn" in text.lower())
 
 
 def run(cfg: dict[str, Any]) -> int:
@@ -153,8 +168,11 @@ def run(cfg: dict[str, Any]) -> int:
                 raise OSError("Codex has no input stream")
             if isinstance(child.stdin, io.TextIOWrapper):
                 child.stdin.reconfigure(newline="")   # Windows must not rewrite the user's LF bytes to CRLF
-            child.stdin.write(str(cfg["text"]).encode("utf-8", "replace").decode())
-            child.stdin.close()
+            try:
+                child.stdin.write(str(cfg["text"]).encode("utf-8", "replace").decode())
+                child.stdin.close()
+            except BrokenPipeError:
+                pass
             ended, reported_error = _relay(child, cfg)
             result = child.wait(timeout=10)
         finally:
@@ -164,13 +182,16 @@ def run(cfg: dict[str, Any]) -> int:
                 child.stdout.close()
     if pathlib.Path(cfg["stop_file"]).exists():
         return 0
-    if reported_error:
-        return result or 1               # preserve the actual structured failure instead of replacing it with EOF
-    if result or not ended:
+    if result or not ended or reported_error:
         reason = error_file.read_text(encoding="utf-8", errors="replace")[-1500:].strip()
+        if not ended and cfg.get("session") and not cfg.get("turn_submitted"):
+            if any(_is_active_turn_refusal(txt) for txt in (reason, *cfg.get("reported_errors", ()))):
+                cloudturns.receipt(request, status="refused-active")
         match = cloudturns.CHECK.search(reason)
         if match:
             cloudturns.receipt(request, session=match[1], client_message=match[2])
+        if reported_error:
+            return result or 1               # preserve the actual structured failure instead of replacing it with EOF
         emit({"type": "result", "is_error": True,
               "result": "the run ended with an error: " + (reason or f"Codex cloud exited {result} without completing")})
         return result or 1

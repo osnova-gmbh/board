@@ -48,10 +48,25 @@ def notice(text: str | None) -> str:
     return (when.group("when").strip(" .·∙,;") if when else "") or "unknown time"
 
 
-def until(when: str | None, now: float | None = None) -> str:
+def until(when: str | None, now: float | None = None, engine: str = "") -> str:
     """When the board tries again, as the board stamps time: the notice's time of day on this PC's clock plus a small
-    margin; RETRY_SECS from now when it names no time, or one that has passed."""
+    margin; RETRY_SECS from now when it names no time, or one that has passed. When the notice gives no usable time
+    (a time of day that has passed, a date with no time, no time at all) while the engine's account is known out
+    until later (state["accounts"]): that reset plus the margin, never a guess sooner than what the board knows
+    (18 Dec: 'resets 11am' read at 13:48 retried every 30 minutes until the next morning; 19 Dec, scratch board:
+    the decision engine's 'Dec 22' cut codex's known 3-day reset down to 30 minutes in mark_out)."""
     now = time.time() if now is None else now
+    at = reset_at(when, now)
+    if not at and engine:
+        from . import continuity
+        back = continuity.back_at(engine, _stamp(now))
+        if back:
+            at = continuity._secs(back)
+    return _stamp(at + MARGIN_SECS if at else now + RETRY_SECS)
+
+
+def reset_at(when: str | None, now: float) -> float:
+    """The reset the notice names, in seconds since the epoch; 0 when it names none, or one that has passed."""
     at = exact(when or "", now)
     m = None if at else CLOCK.search(when or "") or CLOCK24.search(when or "")
     if m:
@@ -70,7 +85,7 @@ def until(when: str | None, now: float | None = None) -> str:
                     at = now                         # it has only just passed: the limit is over, or will be in a moment
                 elif at <= now:
                     at = at + 86400 if at + 86400 - now <= NEAR_SECS else 0.0
-    return _stamp(at + MARGIN_SECS if at else now + RETRY_SECS)
+    return at
 
 
 def exact(when: str, now: float) -> float:
@@ -108,7 +123,10 @@ def hold(tid: str, t: Thread, msg: Message, what: str, when: str = "", also: str
     """The thread waits for the reset. what: 'run' (msg's run ended at the limit) or 'decision' (the engine did while
     deciding msg's answer). also: what else went wrong, for the record. Under the lock."""
     when = when or str(msg.get("limit") or "") or "unknown time"
-    t["limit"] = {"until": until(when), "when": when, "msg": msg.get("id"), "what": what, "at": store.now()}
+    from . import continuity
+    eng = continuity.account(continuity.engine_of(t)) if what == "run" else ""
+    t["limit"] = {"until": until(when, engine=eng), "when": when, "msg": msg.get("id"), "what": what, "at": store.now(),
+                  **({"engine": eng} if eng else {})}     # whose account the wait is for (threads.change_engine)
     if what == "decision":
         t["limit"]["decisionRevision"] = t.get("decisionRevision", 0)
     status.park(tid, t, msg, "the usage limit to reset" + ("" if when == "unknown time" else f" ({when})"),
@@ -194,6 +212,8 @@ def rest(tid: str, t: Thread, msg: Message, until_s: float, kind: str, why_text:
     status.park(tid, t, msg, f"{REST_WORDS.get(kind, kind)}: the board goes on by itself at {at}", check_latest=False,
                 ground={"on": "board", "why": textrules.short(why_text, 200) + ". Nothing for you to do"}, ask=False)
     t["needs"] = ""
+    if kind == "brake" and brakes.is_continue_brake(why_text):
+        t["options"] = status.recovery_options(why_text, t.get("options"), rec=False)
     t["lastDecision"] = {"kind": "park", "words": "rests", "short": f"rests until {at}: {textrules.short(why_text, 50)}",
                          "reason": why_text, "at": store.now(), "source": "rule", "rest": kind}
     store.log_decision({"thread": tid, "decision": "rest", "rest": kind, "what": what, "until": t["limit"]["until"],
@@ -257,7 +277,13 @@ def retry_run(tid: str, t: Thread, msg: Message, why_text: str) -> bool:
     if tries >= len(RETRY_SECS_RUN):
         broke_off_again(tid, t, msg, tries + 1, why_text)
         return True
-    rest(tid, t, msg, time.time() + RETRY_SECS_RUN[tries], "retry", why_text, what="retry")
+    until = time.time() + RETRY_SECS_RUN[tries]
+    from . import cloud
+    if t.get("cloud") and cloud.provider(t) == cloud.CLAUDE and not cloud.session(t):
+        # the retry needs a new cloud session, so a launch slot: while the board's launch queue is backed off past the
+        # usual wait, the retry waits for the queue instead of claiming one more slot behind it (19 Dec)
+        until = max(until, cloud.launch_queue_until())
+    rest(tid, t, msg, until, "retry", why_text, what="retry")
     return True
 
 
@@ -278,6 +304,7 @@ def engine_rest_secs(tid: str) -> float:
 def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
     """The threads whose wait is over, and where it no longer applies (the user went on, the thread is closed): those
     lose the mark here. Under the lock."""
+    from . import continuity                    # (continuity imports limits lazily too)
     now = now or store.now()
     out: list[tuple[str, dict[str, Any]]] = []
     for tid, t in store.state["threads"].items():
@@ -287,16 +314,19 @@ def due(now: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
         at = next((i for i, m in enumerate(mine) if m.get("id") == lim.get("msg")), -1)
         # what is queued behind the message waits its turn; anything else after it means somebody went on
+        # a wait set before the run started (runs.start_run's known-out guard, continuity.rehome_one) keeps its
+        # message queued; one set when the run ended keeps it failed
+        expect = ("answered",) if lim.get("what") == "decision" else ("failed", "queued") if lim.get("prestart") else ("failed",)
         moved_on = (at < 0 or any(m.get("state") != "queued" for m in mine[at + 1:]) or t.get("status") == "done"
-                    or t.get("held") or mine[at].get("state") != ("answered" if lim.get("what") == "decision" else "failed"))
+                    or t.get("held") or mine[at].get("state") not in expect)
         if lim.get("what") == "decision" and lim.get("decisionRevision", 0) != t.get("decisionRevision", 0):
             moved_on = True
         if at >= 0 and mine[at].get("review") and mine[at].get("reviewRevision", 0) != t.get("decisionRevision", 0):
             moved_on = True
         if moved_on:
             t.pop("limit", None)
-        elif tid not in store.procs and str(lim.get("until") or "") <= now:
-            out.append((tid, dict(lim)))
+        elif tid not in store.procs and (str(lim.get("until") or "") <= now or continuity.outage_back(lim, now)):
+            out.append((tid, dict(lim)))        # (an outage wait also ends once an engine of its order is in again)
     return out
 
 
@@ -322,6 +352,10 @@ def resume_due(now: str | None = None) -> list[str]:
                 t.pop("limit", None)
                 continue
             t.pop("limit", None)
+            if lim.get("outage"):
+                # counted on the thread, so a restart keeps it: past continuity.RESUMES_MAX the next outage asks the user
+                t.setdefault("outageResumes", []).append(store.now())
+                t.pop("parked", None)
             if lim.get("what") == "run":
                 store.preserve_finished(msg, carry_authority=True)
                 for key in ("limit", "answer", "answeredAt", "cost", "live"):
@@ -330,9 +364,12 @@ def resume_due(now: str | None = None) -> list[str]:
             revision = t.get("decisionRevision", 0)
             tries = int(msg.get("retryTry") or 0) + 1       # a run that broke off: which try the next one is
         over = (f"the rest is over ({REST_WORDS.get(lim['rest'], lim['rest'])}): the board goes on" if lim.get("rest")
-                else "the usage limit's reset time has come: the board goes on")
-        store.log_decision({"thread": tid, "decision": "limit-over", "what": lim.get("what"), "source": "rule",
-                            "reason": over, "inputs": {"run": lim.get("msg")}, **({"rest": lim["rest"]} if lim.get("rest") else {})})
+                else "an engine of the thread's order is in again after the outage: the same message starts again"
+                if lim.get("outage") else "the usage limit's reset time has come: the board goes on")
+        store.log_decision({"thread": tid, "decision": "outage-resume" if lim.get("outage") else "limit-over",
+                            "what": lim.get("what"), "source": "rule", "reason": over, "inputs": {"run": lim.get("msg")},
+                            **({"rest": lim["rest"]} if lim.get("rest") else {}),
+                            **({"outage": lim["outage"]} if lim.get("outage") else {})})
         if lim.get("what") == "retry":
             # the run that broke off goes on as a new turn: a continue from the board, no go-ahead of the old one
             threads.enqueue(tid, f"Orchestrator: the last run broke off ({textrules.short(lim.get('why'), 160)}). Continue "

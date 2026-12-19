@@ -24,6 +24,9 @@ and behavioral `cases`.
 This package is authored in `board-skills/plugins/board/skills/` and installed
 into hosts rather than committed to repo-root `.agents/skills/` or
 `.claude/skills/` (both are git-ignored at the repository root).
+Project-local installation may create these ignored host directories; they are
+installation output, never the tracked source of skills. Repository checks reject
+tracked copies while allowing this documented installation workflow.
 
 ### Universal Skills CLI (`npx skills`) — Claude Code, Codex, and Pi
 
