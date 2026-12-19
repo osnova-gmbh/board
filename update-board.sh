@@ -3,7 +3,7 @@
 #   ./update-board.sh [--non-interactive] [--check] [--wait-timeout SECONDS]
 # BOARD_PORT (7820) and BOARD_DATA (./data) work as for start-board.sh. The branch is the checkout's own upstream (main or staging).
 # Steps: refuse a dirty tree, wait until no thread has a live run (read from BOARD_DATA/board.db), fetch, fast-forward only,
-# py_compile + node --check, restart gracefully, wait for /api/health, confirm the threads that were active are still there.
+# py_compile + node --check, restart gracefully (the board saves its state itself), wait for /api/health, confirm the threads that were active are still there.
 # --check changes nothing: it reports tree, upstream, active runs and whether an update is waiting.
 # Without --non-interactive it pauses before closing, so a double-click window stays readable.
 cd "$(dirname "$0")" || exit 1
@@ -54,6 +54,12 @@ port_owner() {
     if command -v lsof >/dev/null 2>&1; then lsof -t -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | sort -u
     elif command -v ss >/dev/null 2>&1; then ss -ltnp "sport = :$PORT" 2>/dev/null | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | sort -u; fi
 }
+restart_request() { "$PY" -I -c '
+import sys,urllib.request
+try:
+    req=urllib.request.Request("http://127.0.0.1:%s/api/restart"%sys.argv[1],data=b"{}",method="POST",headers={"Content-Type":"application/json","Origin":"http://127.0.0.1:%s"%sys.argv[1]})
+    sys.exit(0 if urllib.request.urlopen(req,timeout=10).status==200 else 1)
+except Exception: sys.exit(1)' "$PORT"; }
 active() { "$PY" -I scripts/running_threads.py --data "$DATA"; }   # exit 2 = database unreadable
 
 # 1. the checkout
@@ -108,15 +114,21 @@ if [ "$UP" = 1 ]; then
     if [ "$OLD" = "$NEW" ]; then say "nothing new; the board keeps running"; finish 0; fi
     IDS=$(active) || fail "board.db became unreadable"
     [ -z "$IDS" ] || { BEFORE=$IDS; say "a run started meanwhile ($IDS); the board resumes it after the restart"; }
-    # stop the server that owns the port (SIGTERM, then SIGKILL after 30 s; agents re-attach after a restart), then start it again
-    PIDS=$(port_owner)
-    [ -n "$PIDS" ] || fail "cannot find the process listening on port $PORT; restart the board by hand"
-    kill $PIDS 2>/dev/null
-    for _ in $(seq 1 30); do [ -z "$(port_owner)" ] && break; sleep 1; done
-    [ -z "$(port_owner)" ] || { kill -9 $(port_owner) 2>/dev/null; sleep 2; }
-    [ -z "$(port_owner)" ] || fail "port $PORT is still in use after stopping the server; not starting a second one"
-    mkdir -p "$DATA/logs"
-    BOARD_NO_BROWSER=1 nohup sh ./start-board.sh >>"$DATA/logs/update-board.log" 2>&1 &
+    # ask the board to restart itself: it saves its state, starts the new process and re-attaches the agents. Only when it
+    # does not answer (an old board, a stuck one) is the process that owns the port stopped by hand, SIGTERM then SIGKILL.
+    if restart_request; then
+        say "the board is restarting itself (state saved first)"
+    else
+        say "the board did not accept a restart request; stopping it by process id"
+        PIDS=$(port_owner)
+        [ -n "$PIDS" ] || fail "cannot find the process listening on port $PORT; restart the board by hand"
+        kill $PIDS 2>/dev/null
+        for _ in $(seq 1 30); do [ -z "$(port_owner)" ] && break; sleep 1; done
+        [ -z "$(port_owner)" ] || { kill -9 $(port_owner) 2>/dev/null; sleep 2; }
+        [ -z "$(port_owner)" ] || fail "port $PORT is still in use after stopping the server; not starting a second one"
+        mkdir -p "$DATA/logs"
+        BOARD_NO_BROWSER=1 nohup sh ./start-board.sh >>"$DATA/logs/update-board.log" 2>&1 &
+    fi
 else
     mkdir -p "$DATA/logs"
     BOARD_NO_BROWSER=1 nohup sh ./start-board.sh >>"$DATA/logs/update-board.log" 2>&1 &
@@ -131,14 +143,19 @@ done
 [ "${OK:-0}" = 1 ] || fail "the board did not report health on commit $WANT within 3 minutes (see $DATA/logs)"
 say "board healthy on port $PORT at $WANT"
 
-# 7. previously active threads
+# 7. previously active threads: each must still exist, and one that was running must run again (agent process alive)
 if [ -n "$BEFORE" ]; then
     LIST=$(echo "$BEFORE" | paste -sd, -)
-    STATES=$("$PY" -I scripts/running_threads.py --data "$DATA" --states "$LIST") || fail "board.db unreadable after the restart"
+    for _ in $(seq 1 30); do
+        STATES=$("$PY" -I scripts/running_threads.py --data "$DATA" --states "$LIST") || fail "board.db unreadable after the restart"
+        echo "$STATES" | grep -q '=running-dead$' || break
+        sleep 3
+    done
     for tid in $(echo "$BEFORE"); do
         echo "$STATES" | grep -q "^$tid=" || fail "thread $tid is missing after the restart"
+        ! echo "$STATES" | grep -q "^$tid=running-dead$" || fail "thread $tid says running but its agent process is gone after the restart"
     done
-    say "threads that were active are present after the restart: $(echo "$STATES" | tr '\n' ' ')"
+    say "threads that were active, now: $(echo "$STATES" | tr '\n' ' ')"
 fi
 say "done"
 finish 0

@@ -1,4 +1,4 @@
-"""Print the ids of threads with a live run, read from the board's SQLite store (BOARD_DATA/board.db).
+"""Print the codes (T123, ORCH) of threads with a live run, read from the board's SQLite store (BOARD_DATA/board.db).
 
 Used by update-board.sh, update-board.ps1 and restart-when-idle.ps1. Read-only: opens the database with mode=ro.
 A thread counts as running while its run is "running" and its agent pid (if recorded) is alive; a run waiting on a
@@ -34,34 +34,56 @@ def pid_alive(pid: int) -> bool:
     return True
 
 
+def _pid(t: dict) -> int:
+    try:
+        return int(t.get("pid") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _code(row_id: str, display_id, body: dict) -> str:
+    """The code people see (T123, ORCH): display_id, else the body's own id, else the row id."""
+    return str(display_id or body.get("id") or row_id)
+
+
 def running_threads(db_path: Path) -> list[str]:
+    """Display codes of threads with a live run. Rows are keyed by a UUID; cards name a thread by UUID (the
+    permissions.thread_id column) or by code (the card body), so a card matches on either."""
     con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=5)
     try:
         on_card = set()
-        for (body,) in con.execute("SELECT body_json FROM permissions WHERE state='waiting'"):
+        for thread_id, body in con.execute("SELECT thread_id, body_json FROM permissions WHERE state='waiting'"):
+            on_card.add(str(thread_id or ""))
             on_card.add(str(json.loads(body).get("thread") or ""))
+        on_card.discard("")
         ids = []
-        for tid, body in con.execute("SELECT id, body_json FROM threads"):
-            t = json.loads(body)
-            if t.get("run") != "running" or tid in on_card:
+        for row_id, display_id, body_json in con.execute("SELECT id, display_id, body_json FROM threads"):
+            t = json.loads(body_json)
+            code = _code(row_id, display_id, t)
+            if t.get("run") != "running" or {str(row_id), code} & on_card:
                 continue
-            pid = t.get("pid")
-            try:
-                pid = int(pid) if pid else 0
-            except (TypeError, ValueError):
-                pid = 0
+            pid = _pid(t)
             if not pid or pid_alive(pid):
-                ids.append(tid)
+                ids.append(code)
         return sorted(ids)
     finally:
         con.close()
 
 
-def thread_states(db_path: Path, ids: list[str]) -> dict[str, str]:
+def thread_states(db_path: Path, codes: list[str]) -> dict[str, str]:
+    """code -> run state for the given thread codes (or row ids); a thread that is gone is left out."""
     con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=5)
     try:
-        return {tid: str(json.loads(body).get("run") or "") for tid, body in
-                con.execute("SELECT id, body_json FROM threads") if tid in ids}
+        out = {}
+        for row_id, display_id, body_json in con.execute("SELECT id, display_id, body_json FROM threads"):
+            t = json.loads(body_json)
+            code = _code(row_id, display_id, t)
+            if code in codes or str(row_id) in codes:
+                run = str(t.get("run") or "")
+                if run == "running" and _pid(t) and not pid_alive(_pid(t)):
+                    run = "running-dead"      # says running, but its agent process is gone: not resumed
+                out[code] = run
+        return out
     finally:
         con.close()
 
