@@ -32,7 +32,7 @@ or a replaced menu. These are the candidate causes, in order of fit; none is con
 PID reuse of the dead claim child (old `runs.pid_alive(pid)` without start-time check) was ruled OUT as the
 cause of a missing item: it leaves the item visible and turns `can_abandon` false (control below).
 
-## Matched controls (scratch driver `evidence/torn-request-menu-probe.py`, real server, SQLite/files, real Chromium)
+## Matched controls (scratch driver `evidence/torn-request-menu-probe.py.txt`, real server, SQLite/files, real Chromium)
 Same results at `e1a0a291` and at main:
 
 | case | menu item | can_abandon | POST abandon |
