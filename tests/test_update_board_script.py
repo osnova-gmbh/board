@@ -62,6 +62,12 @@ class UpdateBoardTest(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("BOARD_")}
         self.env.update(BOARD_PORT=str(self.port), BOARD_DATA=str(self.data), BOARD_NO_BROWSER="1", BOARD_SELF_UPDATE="0",
                         BOARD_CLEANUP="0", BOARD_SETTINGS=str(tmp / "settings.json"), BOARD_AUTHORITY=str(tmp / "authority.md"))
+        # start-board.sh asks uv for a Python; hand it the interpreter running this test (it has the board's dependencies)
+        shim = tmp / "bin"
+        shim.mkdir()
+        (shim / "uv").write_text(f'#!/bin/sh\n[ "$1 $2" = "python find" ] && echo {sys.executable}\n', encoding="utf-8")
+        (shim / "uv").chmod(0o755)
+        self.env["PATH"] = f"{shim}{os.pathsep}{self.env.get('PATH', '')}"
         self.server = None
         self.addCleanup(self.stop_server)
 
@@ -101,12 +107,12 @@ class UpdateBoardTest(unittest.TestCase):
     def seed_db(self, run, pid=None):
         self.data.mkdir(exist_ok=True)
         con = sqlite3.connect(self.data / "board.db")
-        con.execute("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, status TEXT, updated_at TEXT, owner_principal_id TEXT, body_json TEXT NOT NULL)")
+        con.execute("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, status TEXT, updated_at TEXT, owner_principal_id TEXT, body_json TEXT NOT NULL, display_id TEXT)")
         con.execute("CREATE TABLE IF NOT EXISTS permissions (id TEXT PRIMARY KEY, thread_id TEXT, seq INTEGER NOT NULL, state TEXT, created_at TEXT, body_json TEXT NOT NULL)")
         body = {"id": "T1", "run": run}
         if pid:
             body["pid"] = pid
-        con.execute("INSERT OR REPLACE INTO threads VALUES ('T1', 1, 'working', '', '', ?)", (json.dumps(body),))
+        con.execute("INSERT OR REPLACE INTO threads (id, rev, status, updated_at, owner_principal_id, body_json, display_id) VALUES ('T1', 1, 'working', '', '', ?, 'T1')", (json.dumps(body),))
         con.commit()
         con.close()
 
@@ -167,7 +173,8 @@ class UpdateBoardTest(unittest.TestCase):
         old = health(self.port)["running"]
         new = self.push_commit({"NOTE.txt": "new\n"})
         done = self.update()
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        logs = "".join(f"\n--- {f.name}\n{f.read_text(errors='replace')[-3000:]}" for f in sorted((self.data / "logs").glob("*.log")))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr + logs)
         self.assertEqual(git(self.clone, "rev-parse", "HEAD"), new)
         info = health(self.port)
         self.assertIsNotNone(info)
