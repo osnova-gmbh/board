@@ -46,7 +46,14 @@ ACCOUNT = {
 }
 MAX_TEXT = 600                       # a longer text is a report, not the CLI's notice
 KINDS = ("limit", "quota", "auth", "model")   # what ends a run on an account or its setting, not on the work
-WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed", "model": "model refused"}
+# what ends a run on the thread's own conversation or remote session, not on the account: the thread moves to the next
+# engine with a hand-over, and the account stays in for every other thread
+SESSION = "session"
+WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed", "model": "model refused",
+       SESSION: "session lost"}
+SESSION_LOST = re.compile(r"(?i)\b(session not found|no conversation found with session id|"
+                          r"cloud startup did not produce a verified remote session)\b")
+CHAIN_HOURS = 6        # failovers of one thread within this many hours count against its one pass along the order
 OUT_SECS = {"limit": 1800, "quota": 6 * 3600, "auth": 6 * 3600, "model": 6 * 3600}   # out this long when no reset is named
 WAIT_MINUTES = 45
 UNCLASSIFIED = "unclassified-endings.jsonl"
@@ -271,6 +278,39 @@ def mark_out(sig: dict[str, Any], tid: str = "") -> bool:
                      "the next engine of the user's order, or wait for the reset. Nothing for the user to do"
                      + (" unless it is a sign-in or a model setting" if sig.get("kind") in ("auth", "model") else "")})
     return new
+
+
+def unknown_until(now: float | None = None) -> str:
+    """When an engine whose limit names no reset is tried again: after the user's wait_minutes."""
+    mins = float(settings().get("wait_minutes", WAIT_MINUTES) or WAIT_MINUTES)
+    return _stamp((time.time() if now is None else now) + mins * 60)
+
+
+def session_lost(text: str | None) -> dict[str, Any]:
+    """{"kind": "session"} when a run ended because its conversation or remote session is gone, else {}."""
+    collapsed = " ".join((text or "").split())
+    return {"kind": SESSION, "when": "", "until": ""} if collapsed and SESSION_LOST.search(collapsed[-4000:]) else {}
+
+
+def chain_spent(t: Thread, kind: str) -> bool:
+    """The thread already went once along the user's order for its kind within CHAIN_HOURS: no engine is left to try."""
+    cut = _stamp(time.time() - CHAIN_HOURS * 3600)
+    recent = [f for f in t.get("failovers") or [] if str(f.get("at") or "") >= cut]
+    return len(recent) >= max(1, len(order(kind)) - 1)
+
+
+def exhaust(tid: str, t: Thread, msg: Message, why: str) -> None:
+    """Every engine of the user's order failed for this thread: it asks the user once and nothing continues it by
+    itself (no retry, no wait for a reset) until the user answers. Under the lock."""
+    if t.get("chainExhausted") or tid == "ORCH" or t.get("kind") in ("probe", "review"):
+        return                               # (the orchestrator, reviews and probes have fallbacks of their own)
+    t["chainExhausted"] = {"at": store.now(), "msg": msg.get("id"), "why": why}
+    t.update(run="idle", status="need", updated=store.now(),
+             needs=f"{why[:1].upper()}{why[1:]}. Retry it, or move it to done?"[:300])
+    t.pop("autoContinue", None)
+    t.pop("limit", None)
+    store.log_decision({"thread": tid, "decision": "failover-exhausted", "source": "rule", "reason": why,
+                        "inputs": {"run": msg.get("id")}})
 
 
 def is_out(engine: str, now: str | None = None) -> bool:
@@ -710,13 +750,17 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             msg.update(state="queued", now=True)
             t["run"], t["needs"] = "idle", ""
             return True
-    if not enabled() or not sig or (sig.get("kind") not in KINDS and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
+    if not enabled() or not sig or (sig.get("kind") not in (*KINDS, SESSION) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
         return False
     src_cloud = cloud.provider(t) if from_cloud else ""
     mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
-    if sig["kind"] != "observation":
+    if sig["kind"] not in ("observation", SESSION):  # a lost session is the thread's, not the account's
         mark_out(mark_sig, tid)
     kind = kind_of(tid, t)
+    if chain_spent(t, kind):
+        exhaust(tid, t, msg, f"every engine in your {kind} order failed within {CHAIN_HOURS} h, the last with "
+                             f"{WHY.get(str(sig['kind']), 'native history unavailable')} on {src_cloud or t.get('engine') or 'claude'}")
+        return False
     old = str(t.get("engine") or "claude")
     if wait_instead(sig):
         return False
@@ -731,6 +775,7 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
     if cloud_only and (new not in cloud.PROVIDERS or new == src_cloud):
         return False
     why = "native history unavailable" if sig["kind"] == "observation" else WHY[str(sig["kind"])]
+    t.pop("chainExhausted", None)
     wip = "" if from_cloud else wip_commit(tid, t, why)
     to_cloud = False
     if from_cloud:

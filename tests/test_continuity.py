@@ -1446,5 +1446,124 @@ class ReHome(Base):
         self.assertEqual(limits.until(when, now, engine="codex"), limits._stamp(now + limits.RETRY_SECS))  # codex is in
 
 
+LOST = "the run ended with an error: Session not found: ab3ac6ad-3f3e-4504-a645-7e849facb273"
+
+
+class FallbackBudget(Checked):
+    """19 Dec: every decision first went through the engine out for ~4 days; runs whose session was gone rested and
+    resumed it again and again; a failing chain went on by itself. Each is now one pass, then one question."""
+
+    def setUp(self):
+        super().setUp()
+        store.DECISIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        self.mark = store.DECISIONS_LOG.stat().st_size if store.DECISIONS_LOG.exists() else 0
+
+    def decisions(self, tid="T1"):
+        """Only what this test logged (the file is shared by the whole module)."""
+        with open(store.DECISIONS_LOG, "rb") as f:
+            f.seek(self.mark)
+            rows = [json.loads(x) for x in f.read().decode("utf-8").splitlines() if x.strip()]
+        return [r["decision"] for r in rows if r.get("thread") == tid]
+
+    def test_a_decider_engine_marked_out_is_not_called_and_logs_no_retry(self):
+        self.cfg["order"]["decider"] = ["codex", "claude"]
+        self.addCleanup(setattr, agents, "agents_engine", agents.agents_engine)
+        agents.agents_engine = lambda: "codex"
+        continuity.mark_out({"engine": "codex", "kind": "limit", "until": stamp(4 * 86400)})
+        calls = []
+        self.addCleanup(setattr, decider, "run_engine_codex", decider.run_engine_codex)
+        decider.run_engine_codex = lambda prompt, cwd: calls.append("codex") or ("", {"error": "should not run"})
+        self.addCleanup(setattr, decider, "ENGINE", decider.ENGINE)
+        decider.ENGINE = decider.run_engine
+        counter = TMP / "claude-calls.txt"
+        counter.unlink(missing_ok=True)
+
+        def claude_process(prompt, cwd):         # a real engine process: it counts its own starts on disk
+            out = subprocess.run([sys.executable, "-I", "-c",
+                                  "import sys,pathlib; p=pathlib.Path(sys.argv[1]); p.write_text(p.read_text()+'x' "
+                                  "if p.exists() else 'x'); print(sys.argv[2])", str(counter), GOOD],
+                                 capture_output=True, text=True, timeout=60)
+            return out.stdout.strip(), {"secs": 0.1}
+        self.addCleanup(setattr, decider, "ENGINE_FALLBACK", decider.ENGINE_FALLBACK)
+        decider.ENGINE_FALLBACK = claude_process
+        for _ in range(3):
+            dec, _info, why, _ = decider.ask_engine("T1", self.message(), "decide", str(TMP), store.now())
+            self.assertEqual((why, dec.get("decision")), ("", "continue"))
+        self.assertEqual(calls, [])
+        self.assertEqual(counter.read_text(), "xxx")
+        kinds = self.decisions()
+        self.assertNotIn("engine-retry", kinds)
+        self.assertEqual(kinds.count("engine-fallback"), 3)
+
+    def test_a_limit_with_no_reset_is_out_for_wait_minutes(self):
+        self.cfg["wait_minutes"] = 45
+        until = continuity.unknown_until()
+        self.assertGreater(store.ts(until) - time.time(), 44 * 60)
+        self.assertLess(store.ts(until) - time.time(), 46 * 60)
+
+    def test_a_lost_session_moves_the_thread_to_the_next_engine_and_keeps_the_account_in(self):
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        msg = self.message()
+        self.run_ends(msg, LOST)
+        self.assertEqual(self.t["engine"], "codex")
+        self.assertFalse(continuity.is_out("claude"))      # the conversation was gone, not the account
+        self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
+        self.assertNotIn("rest", self.decisions())
+        self.assertIn("failover", self.decisions())
+
+    def test_an_exhausted_chain_lands_in_need_and_stays_there_after_a_restart(self):
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        first = self.message()
+        self.run_ends(first, LOST)
+        self.assertEqual(self.t["engine"], "codex")
+        first.update(state="failed", answer=LOST)        # its restart on codex ran (the start is stubbed here)
+        self.started.clear()
+        self.t["run"] = "running"
+        second = self.message(text="Fix the parser, again.")
+        self.run_ends(second, LOST)
+        self.assertEqual(self.t["engine"], "codex")         # no second pass along the order
+        self.assertEqual((self.t["status"], self.t["run"]), ("need", "idle"))
+        self.assertTrue(self.t.get("chainExhausted"))
+        self.assertIn("Retry it, or move it to done?", self.t["needs"])
+        self.assertFalse(self.t.get("autoContinue") or self.t.get("limit") or self.t.get("rest"))
+        self.assertEqual(self.started, [])                  # nothing starts it again by itself
+        kinds = self.decisions()
+        self.assertEqual(kinds.count("failover-exhausted"), 1)
+        self.assertNotIn("rest", kinds)
+        store.flush(cache=False)
+        code = (f"import json,sys; sys.path.insert(0, {str(HERE)!r})\n"
+                "from board import runs, store\n"
+                "runs.sweep_queue()\n"
+                "t = store.state['threads']['T1']\n"
+                "print(json.dumps([t['status'], bool(t.get('chainExhausted')), sorted(store.procs), runs.stranded()]))")
+        out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=120,
+                             env=dict(os.environ, BOARD_DATA=str(TMP)), cwd=str(HERE))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout.strip().splitlines()[-1]), ["need", True, [], []])
+
+    def test_the_decision_prompt_survives_threads_added_while_it_is_built(self):
+        import threading
+        for i in range(400):
+            self.thread(f"T{100 + i}", status="need")
+        stop = threading.Event()
+
+        def churn():
+            n = 1000
+            while not stop.is_set():
+                with store.lock:
+                    store.state["threads"][f"T{n}"] = {"title": "x", "status": "need"}
+                    store.state["threads"].pop(f"T{n - 50}", None)
+                n += 1
+        worker = threading.Thread(target=churn, daemon=True)
+        worker.start()
+        try:
+            msg = self.message(state="answered", answer="DONE: x")
+            for _ in range(200):
+                decisions.engine_prompt("T1", self.t, msg, {}, store.state["messages"], [])
+        finally:
+            stop.set()
+            worker.join(5)
+
+
 if __name__ == "__main__":
     unittest.main()

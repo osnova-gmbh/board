@@ -107,6 +107,19 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
 - **Auth and model** failures move the thread too. They also send one event to ORCH (`notify_on`), because only the
   user can sign in again or change the model setting.
 
+### Lost sessions and the one-pass budget
+
+- A run that ends with its conversation or remote session gone ("Session not found", Claude's "No conversation found
+  with session ID", an Antigravity cloud startup without a verified remote session) is kind `session`. The thread moves
+  to the next engine of its order with a hand-over, as for a limit, but the account is **not** marked out: other
+  threads on it are fine. Resting and resuming the same session would fail the same way.
+- Each thread gets one pass along its order: `len(order) - 1` failovers within `CHAIN_HOURS` (6 h). After that, or
+  when a lost session has no engine left, the thread goes to needs-you with one question ("Retry it, or move it to
+  done?") and `chainExhausted` is set. Then nothing continues it by itself: no retry rest and no wait for a reset. It
+  survives a restart. A run that answers clears it.
+- The decision engine doesn't log a retry for an engine already known to be out: it goes straight to the next one in
+  the decider order. A limit that names no reset puts the engine out for `wait_minutes`.
+
 ## 3. Handover
 
 ### What the next engine gets
