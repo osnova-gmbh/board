@@ -26,6 +26,10 @@ for _k in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
 os.environ.setdefault("BOARD_POLICY", "strict")
 # the suite's many cloud runs start their sessions 0.25 s apart, not the live board's one by one (cloud_runner.LAUNCH_GAP)
 os.environ.setdefault("BOARD_CLOUD_LAUNCH_GAP", "0.25")
+# the shared cloud read broker (cloud_runner.broker) a test's runs start ends a few seconds after their last read, and
+# gathers a batch for a fraction of a second: never a broker left serving a finished test's temporary folder
+os.environ.setdefault("BOARD_CLOUD_BROKER_IDLE_S", "5")
+os.environ.setdefault("BOARD_CLOUD_BATCH_WAIT_S", "0.5")
 # tests of other things see the relaunch unpaced: no 20 s between rounds (the pacing test sets app.RELAUNCH_*)
 os.environ.setdefault("BOARD_RELAUNCH_GAP_S", "0")
 os.environ.setdefault("BOARD_RELAUNCH_PER_ROUND", "1000")   # (and every cut-off thread in one round)
