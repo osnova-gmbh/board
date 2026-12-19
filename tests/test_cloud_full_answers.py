@@ -1,8 +1,11 @@
 """A Claude cloud answer longer than get_run_log shows: the runner (cloud_runner.py, a real process) reads the rest from
 the session, against the stand-in Claude CLI (tests/fixtures/continuity/fake_claude.py), whose log cuts every event
-after 2,000 characters with "… [+N chars]" and puts it on one line, as the real one does. The whole answer, its line
-breaks and its MERGE REQUEST line come through; when the rest can't be read, the answer keeps its marker, says so,
-and the board keeps it on the message as incomplete, never as a whole answer. Run:
+with "… [+N chars]" where the real one does (assistant text after 2,000 characters, a user message after 1,000, a tool
+output after 400) and puts it on one line. The whole answer, its line breaks and its MERGE REQUEST line come through;
+when the rest can't be read, the answer keeps its marker, says so, and the board keeps it on the message as
+incomplete, never as a whole answer. The other way, the board's message reaches the session whole: a message longer
+than a command line goes in as parts, a send that fails on the way is tried again without going in twice, a thread
+handed to the cloud gets its whole original task, and a message that arrived cut is said on the result. Run:
 python -I tests\\test_cloud_full_answers.py
 """
 import json
@@ -38,26 +41,32 @@ class LongCloudAnswers(unittest.TestCase):
         self.ctl = self.dir / "ctl.json"
         store.state["threads"], store.state["messages"] = {}, []
 
-    def run_runner(self, fetch=None):
-        """The runner on a known session with a message whose answer is LENGTH characters long: its stdout lines."""
-        self.ctl.write_text(json.dumps({"dir": str(self.dir / "fake"), **({"fetch": fetch} if fetch else {})}),
-                            encoding="utf-8")
+    def run_runner(self, fetch=None, text=f"write the report FAKE-LONG {LENGTH}", cut=True, **control):
+        """The runner on a known session with a message (by default one whose answer is LENGTH characters long): its
+        stdout lines. `control` goes to the stand-in's control file."""
+        self.ctl.write_text(json.dumps({"dir": str(self.dir / "fake"), **({"fetch": fetch} if fetch else {}),
+                                        **control}), encoding="utf-8")
         cfg = {"claude": str(self.claude), "name": "n", "repos": ["https://github.com/o/r"], "model": "m", "env_id": "e",
-               "text": f"write the report FAKE-LONG {LENGTH}", "session": "session_abc", "poll": 1}
+               "text": text, "session": "session_abc", "poll": 1}
         (self.dir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         p = subprocess.Popen([sys.executable, "-I", str(HERE / "cloud_runner.py"), str(self.dir / "run.json")],
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                             env=dict(os.environ, FAKE_CLAUDE_CTL=str(self.ctl)))
+                             env=dict(os.environ, FAKE_CLAUDE_CTL=str(self.ctl), BOARD_CLOUD_SEND_RETRY_S="0.2"))
         out, err = p.communicate(timeout=180)
         self.log = self.dir / "T5-r1.jsonl"
         self.log.write_text(out, encoding="utf-8")
         self.pid = p.pid                                       # ended: the board reads its log to the end and closes it
         events = [json.loads(x) for x in out.splitlines() if x.startswith("{")]
         self.assertTrue(events and events[-1]["type"] == "result", out[-2000:] + err[-2000:])
-        # the log the runner read did cut the answer: the live line shows the marker
-        said = [c.get("text") or "" for e in events if e["type"] == "assistant" for c in e["message"]["content"]]
-        self.assertTrue(any(fake_claude.CUT_MARK.search(s) for s in said), said[-3:])
+        self.said = [c.get("text") or "" for e in events if e["type"] == "assistant" for c in e["message"]["content"]]
+        if cut:                          # the log the runner read did cut the answer: the live line shows the marker
+            self.assertTrue(any(fake_claude.CUT_MARK.search(s) for s in self.said), self.said[-3:])
         return events
+
+    def inbox(self):
+        """Every message that went into the simulated session, whole, in order."""
+        f = self.dir / "fake" / "inbox-session_abc.jsonl"
+        return [json.loads(x)["text"] for x in f.read_text(encoding="utf-8").splitlines()] if f.is_file() else []
 
     def board_reads(self):
         """The board reads the runner's log for a cloud thread's message, as it does a real run's."""
@@ -86,6 +95,46 @@ class LongCloudAnswers(unittest.TestCase):
         self.assertNotIn("incomplete", msg)
         self.assertEqual(cloudmerge.parse(msg["answer"]), [("osnova-gmbh/board", 42, SHA)])
 
+    def test_answers_of_every_length_come_through_whole(self):
+        # 2,300 characters: the shortest cut answer (19 Dec: 281 characters over, and still "part 1 came back
+        # unreadable"); 11,000 characters that hardly compress: many parts, numbered past 10 (19 Dec: "part 11 came back
+        # unreadable"); each part's line has to fit the 400 characters the log keeps of a tool output
+        for text, expected in (("write it FAKE-LONG 2300", fake_claude.long_answer(2300)),
+                               ("write it FAKE-NOISY 11000", fake_claude.noisy_answer(11000))):
+            with self.subTest(length=len(expected)):
+                self.setUp()
+                end = self.run_runner(text=text)[-1]
+                self.assertNotIn("board_incomplete", end, end.get("board_incomplete"))
+                self.assertEqual(end["result"], expected)
+                log = json.loads((self.dir / "fake" / "cloud-session_abc.json").read_text(encoding="utf-8"))["events"]
+                outputs = [t for _, kind, t in log if kind == "tool_result" and "BOARD_PART" in t]
+                self.assertGreater(len(outputs), 1)
+                self.assertTrue(all(len(" ".join(t.split())) <= fake_claude.LOG_CUTS["tool_result"] for t in outputs),
+                                max(len(t) for t in outputs))
+                if len(expected) > 10000:
+                    self.assertGreater(len(outputs), 10)
+
+    def test_parts_the_session_left_out_are_asked_for_again(self):
+        end = self.run_runner("drop-once")[-1]
+        self.assertNotIn("board_incomplete", end, end.get("board_incomplete"))
+        self.assertEqual(end["result"], fake_claude.long_answer(LENGTH))
+        self.assertTrue(any("asking the session for them again" in s for s in self.said), self.said)
+        asks = [t for t in self.inbox() if "BOARD_PART" in t]
+        self.assertEqual(len(asks), 2)
+        self.assertIn("these k values:", asks[1])
+
+    def test_parts_printed_together_in_one_call_are_read_where_whole_and_the_rest_said(self):
+        # a session that prints every part in one Bash call: the log keeps the start of that one output, so one part
+        # per ask comes through; a short answer is still read whole over the asks again, a long one is said cut
+        end = self.run_runner("loop")[-1]
+        self.assertNotIn("board_incomplete", end, end.get("board_incomplete"))
+        self.assertEqual(end["result"], fake_claude.long_answer(LENGTH))
+        self.setUp()
+        end = self.run_runner("loop", text="write it FAKE-NOISY 11000")[-1]
+        self.assertIn("cut in the cloud log", end["board_incomplete"]["why"])
+        self.assertIn("could not read the rest of this answer", end["result"])
+        self.assertNotIn(fake_claude.MERGE_LINE, end["result"])
+
     def test_an_answer_whose_rest_cannot_be_read_is_marked_incomplete(self):
         for fetch, why in (("ignore", "without printing the parts"), ("garble", "checksum"), ("drop", "of its")):
             with self.subTest(fetch=fetch):
@@ -102,6 +151,71 @@ class LongCloudAnswers(unittest.TestCase):
                 self.assertEqual(msg["incomplete"]["why"], end["board_incomplete"]["why"])
                 self.assertIn("could not read the rest of this answer", msg["answer"])
                 self.assertEqual(cloudmerge.parse(msg["answer"]), [])
+
+
+
+class TheMessageGoesInWhole(LongCloudAnswers):
+    """The board's message to a cloud session arrives whole, or the thread says it didn't."""
+    test_a_long_answer_comes_through_whole_with_its_merge_request = None
+    test_answers_of_every_length_come_through_whole = None
+    test_parts_the_session_left_out_are_asked_for_again = None
+    test_parts_printed_together_in_one_call_are_read_where_whole_and_the_rest_said = None
+    test_an_answer_whose_rest_cannot_be_read_is_marked_incomplete = None
+
+    def brief(self, n):
+        """A brief of about n characters in lines, with the facts the work needs at its end."""
+        rows = [f"Step {i}: check module {i} and write down what you find, line by line." for i in range(n // 70)]
+        return "\n".join(rows) + "\nEvidence branch: evidence/wave-3b. Push the reports there. FAKE-LONG 2300"
+
+    def test_a_brief_longer_than_a_command_line_goes_in_as_parts(self):
+        text = self.brief(70000)
+        end = self.run_runner(text=text)[-1]
+        self.assertFalse(end["is_error"], end["result"][:500])
+        self.assertNotIn("board_incomplete", end, end.get("board_incomplete"))
+        self.assertEqual(end["result"], fake_claude.long_answer(2300))     # the answer, not a "part k kept."
+        got = self.inbox()
+        tasks = [t for t in got if "BOARD_PART" not in t]
+        self.assertEqual(len(tasks), 3)
+        pieces = [t.split(")\n\n", 1)[1] for t in tasks]                  # each part without its board line
+        self.assertEqual("".join(pieces)[:len(text)], text)              # every character, in order
+        self.assertIn("Evidence branch: evidence/wave-3b", tasks[-1])
+        self.assertIn("part 1 of 3", tasks[0])
+        self.assertIn("board bookkeeping", tasks[-1])                    # the usage step stays on the last part
+        self.assertTrue(all(len(t) <= 30000 for t in tasks))
+
+    def test_a_send_that_fails_on_the_way_is_tried_again_once_only(self):
+        for arrives in (False, True):
+            with self.subTest(arrives=arrives):
+                self.setUp()
+                end = self.run_runner(text="short task FAKE-LONG 2300", send_fail=1, send_fail_arrives=arrives)[-1]
+                self.assertFalse(end["is_error"], end["result"][:500])
+                self.assertEqual(end["result"], fake_claude.long_answer(2300))
+                tasks = [t for t in self.inbox() if "BOARD_PART" not in t]
+                self.assertEqual(len(tasks), 1, "the message went in exactly once")
+
+    def test_a_brief_that_arrived_cut_is_said_on_the_result(self):
+        text = self.brief(5000)
+        end = self.run_runner(text=text, cut=False, arrive_cut=2000)[-1]
+        brief = end["board_incomplete"]["brief"]
+        self.assertEqual(brief["got"], len(" ".join(text[:2000].split())))
+        self.assertGreater(brief["sent"], 5000)
+        self.assertIn("message reached the cloud session cut", end["board_incomplete"]["why"])
+        self.assertIn(f"got only {brief['got']} of the {brief['sent']} characters", end["result"])
+        self.assertTrue(any("cut on its way in" in s for s in self.said))
+        msg = self.board_reads()
+        self.assertEqual(msg["incomplete"]["brief"], brief)
+
+    def test_a_thread_handed_to_the_cloud_gets_its_whole_original_task(self):
+        from board import cloud
+        task = self.brief(20000)
+        self.assertGreater(task.index("Evidence branch"), 3000)
+        store.state["threads"]["T7"] = {"id": "T7", "title": "wave 3b", "engine": "claude", "cwd": ""}
+        store.state["messages"].append({"id": "m7", "thread": "T7", "text": task, "state": "answered",
+                                        "answer": "x" * 5000 + " where it stands"})
+        text = cloud.handover("T7", store.state["threads"]["T7"])
+        self.assertIn(task, text)                                        # whole, its line breaks too
+        self.assertIn("where it stands", text)
+        self.assertIn("its first 2016 characters are left out here", text)
 
 
 if __name__ == "__main__":

@@ -122,8 +122,10 @@ def handover(tid: str, t: dict[str, Any]) -> str:
               "model; from now on it runs here." if t.get("cloudSid") else
               "Until now it ran on the user's PC; from now on it runs here, in the cloud.")
     title = t.get("title", "")
-    task = status.first_task(tid) or "(none recorded)"
-    answer = last["answer"][-3000:] if last else "(no answer yet)"
+    task = status.first_task(tid, whole=True) or "(none recorded)"   # whole: the session works from it
+    answer = last["answer"] if last else "(no answer yet)"
+    if len(answer) > 3000:                        # its end: where it stands; the cut is said, never hidden
+        answer = f"(its first {len(answer) - 3000} characters are left out here)\n…" + answer[-3000:]
     heading = f"You continue board thread {tid}: {title}."
     if provider(t) == CODEX:
         marker = fence.new_marker()
