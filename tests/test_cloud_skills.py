@@ -422,6 +422,95 @@ class TheLaunches(unittest.TestCase):
         longest 429 wait) must give a line at least that often."""
         self.assertLess(cloud_runner.WAIT_BEAT * 2, runs.STALL_QUIET)
 
+    def test_a_dead_run_never_holds_its_place(self):
+        a, b, c = "a", "b", "c"
+        cloud_runner.launch_slot(self.file)                       # the previous launch: the gap starts now
+        waits = {t: cloud_runner.launch_turn(self.file, t) for t in (a, b, c)}
+        self.assertEqual(waits[a], cloud_runner.LAUNCH_GAP)
+        self.assertEqual(waits[c], 3 * cloud_runner.LAUNCH_GAP)
+        self.clock[0] += cloud_runner.WAIT_BEAT                   # a is closed by the board and polls no more
+        cloud_runner.launch_turn(self.file, b)
+        cloud_runner.launch_turn(self.file, c)
+        self.clock[0] += cloud_runner.QUEUE_STALE
+        cloud_runner.launch_turn(self.file, c)                    # c renews, a does not
+        self.assertEqual(cloud_runner.launch_turn(self.file, b), 0)       # b goes first, a's place was dropped
+        self.assertEqual(cloud_runner.launch_turn(self.file, c), cloud_runner.LAUNCH_GAP)
+
+    def test_the_old_reservations_never_block_the_queue(self):
+        with open(self.file, "w", encoding="utf-8") as f:
+            json.dump({"next": self.clock[0] + 56 * 60}, f)       # what the board's file held at 17:07
+        cloud_runner.launch_slot(self.file)
+        self.assertEqual(self.slept, [])
+        self.assertNotIn("next", json.load(open(self.file, encoding="utf-8")))
+
+    def test_a_full_queue_fails_at_once_and_says_so(self):
+        cloud_runner.launch_slot(self.file)                       # the gap after a launch makes the others wait
+        for i in range(cloud_runner.QUEUE_MAX):
+            cloud_runner.launch_turn(self.file, f"run{i}")
+        with self.assertRaisesRegex(cloud_runner.LaunchQueueFull, "launch queue full"):
+            cloud_runner.launch_turn(self.file, "late")
+        self.assertEqual(len(json.load(open(self.file, encoding="utf-8"))["queue"]), cloud_runner.QUEUE_MAX)
+        # the whole queue drains inside the board's silence limit
+        self.assertLess(cloud_runner.QUEUE_MAX * cloud_runner.LAUNCH_GAP, runs.STALL_QUIET)
+
+    def test_sixty_queued_launches_with_closed_runs_drain(self):
+        """60 cloud threads start at once. The board closes a run after 15 quiet minutes and starts it again: here a
+        closed run stops polling, and the restart is a new run 5 minutes later. The queue never grows past QUEUE_MAX,
+        no place is held by a dead run, and every thread gets its session."""
+        gap = cloud_runner.LAUNCH_GAP
+        cloud_runner.launch_slot(self.file)                       # the file is in use already
+        todo = {f"T{i}": 0.0 for i in range(60)}                 # thread -> when its (next) run starts
+        live: dict[str, str] = {}                                 # token -> its thread
+        poll: dict[str, float] = {}                              # token -> its next poll
+        created: list[str] = []
+        refused = closed = starts = 0
+        crash = {f"T{i}" for i in range(0, 60, 4)}               # these runs are killed right after queueing, once
+        longest = 0
+        for _ in range(60 * 60):                                 # one tick = 10 s
+            self.clock[0] += 10
+            now = self.clock[0]
+            for thread, at in sorted(todo.items()):
+                if at <= now:
+                    starts += 1
+                    del todo[thread]
+                    token = f"{thread}#{starts}"
+                    try:
+                        wait = cloud_runner.launch_turn(self.file, token)
+                    except cloud_runner.LaunchQueueFull:
+                        refused += 1
+                        todo[thread] = now + 300                 # the board starts it again later
+                        continue
+                    if thread in crash:                          # killed while it waits: it never polls again
+                        crash.discard(thread)
+                        todo[thread] = now + 300
+                        closed += 1
+                        continue
+                    if wait <= 0:
+                        created.append(thread)
+                    else:
+                        live[token] = thread
+                        poll[token] = now + min(cloud_runner.WAIT_BEAT, wait)
+            for token in list(live):
+                thread = live[token]
+                if poll[token] > now:
+                    continue
+                wait = cloud_runner.launch_turn(self.file, token)    # a waiting run polls, and prints a sign of life
+                if wait <= 0:
+                    created.append(thread)
+                    del live[token]
+                else:
+                    poll[token] = now + min(cloud_runner.WAIT_BEAT, max(wait, 1.0))
+            longest = max(longest, len(json.load(open(self.file, encoding="utf-8"))["queue"]))
+            if len(created) == 60:
+                break
+        self.assertEqual(sorted(created, key=lambda t: int(t[1:])), [f"T{i}" for i in range(60)])
+        self.assertLessEqual(longest, cloud_runner.QUEUE_MAX)
+        self.assertGreater(refused, 0)                            # the queue really was full
+        self.assertEqual(closed, 15)
+        self.assertEqual(json.load(open(self.file, encoding="utf-8"))["queue"], [])
+        # the work was done inside the time 60 launches take, plus the dead runs' places that went stale
+        self.assertLess(self.clock[0] - 1000.0, 60 * gap + 20 * 300)
+
     def test_a_named_wait_is_capped(self):
         answers = iter(["HTTP 429\nTrigger creation rate limit reached. Try again in 999999s",
                         'HTTP 200\n{"trigger":{"id":"t"}}'])

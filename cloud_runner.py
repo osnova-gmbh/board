@@ -19,7 +19,7 @@ How (the route a board thread proved on 11 Dec 2026):
           says so: {"type": "board.unread", "at": <epoch>, "said": <the helper's own words>}. When those words are
           the account's usage limit, the board waits for the reset instead of counting the silence; the reads go on,
           slower, until one gets through.
-  launch  session creations are spaced out across all the board's cloud runs (launch_file holds when the next may
+  launch  session creations are spaced out across all the board's cloud runs (launch_file holds the queue, and when the next may
           go), and a create refused with HTTP 429 ("Try again in Ns") waits N seconds and tries again: 20 sessions at
           once got 429 for half of them (Dec 2026).
   skills  a thread that asks for skills (skills_check) has its session opened with a check instead of "ready": one
@@ -61,6 +61,8 @@ IDLE = float(os.environ.get("BOARD_CLOUD_IDLE_S") or 60 * 60)
 LAUNCH_GAP = 30                           # seconds between two session creations, across the board's cloud runs
 MAX_WAIT = 600                            # longest wait after a 429, named or backed off
 WAIT_BEAT = 60                            # seconds between two signs of life while a run waits for its launch slot
+QUEUE_MAX = 20                            # runs that may wait for a launch slot at once: 20 x LAUNCH_GAP, under the silence limit
+QUEUE_STALE = 3 * WAIT_BEAT               # a waiting run that did not renew its place for this long is dead: its place goes
 RUN_AHEAD = 90                            # seconds a new cloud task's run time lies ahead when the create goes in
 CREATE_TRIES = 6                          # creates refused with HTTP 429 before the run gives up
 RATE_LIMIT = re.compile(r"Try again in (\d+)\s*s", re.I)
@@ -266,7 +268,8 @@ def tool_input(text):
 
 
 def _launch_state(path, change=None):
-    """Read (and with `change`, rewrite) the shared launch file under its lock: {"next": epoch seconds}."""
+    """Read (and with `change`, rewrite) the shared launch file under its lock: {"queue": the runs waiting, "last": when
+    the latest session was created, "until": the end of the latest rate limit; all epoch seconds}."""
     lock = path + ".lock"
     waited = 0.0
     while True:
@@ -314,33 +317,66 @@ def run_at(ahead=RUN_AHEAD):
     return (now_utc() + datetime.timedelta(seconds=ahead)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+class LaunchQueueFull(RuntimeError):
+    pass
+
+
 def launch_slot(path):
     """Wait for this run's turn to create a session: no sooner than LAUNCH_GAP seconds after the one before, and not
-    before a rate limit any run met has passed. The slot is taken under the lock, so two runs never get the same one.
-    The wait can last minutes, and the board closes a run that prints nothing for a quarter of an hour: every WAIT_BEAT
-    seconds of waiting the run says it is alive ("board.alive"), so a wait for a slot is never taken for silence."""
+    before a rate limit any run met has passed. The runs waiting stand in a queue in the launch file, in the order they
+    came; each run in it renews its entry at every poll, at most WAIT_BEAT seconds apart. The entry of a run that
+    stopped renewing (the board closed it, its process died, the PC slept) is dropped by the next run that polls, so a
+    dead run never holds a place, and the places behind it move up. At most QUEUE_MAX runs wait: a later one fails at
+    once with "launch queue full" (the board starts it again later) instead of queueing farther ahead than the board's
+    silence limit. Every poll of a waiting run prints a sign of life ("board.alive"), so the wait is never taken for
+    silence by the board's watchdog."""
     if not path:
         return
-    taken = {}
-
-    def take(state):
-        now = clock()
-        at = max(now, float(state.get("next") or 0))
-        taken["at"] = at
-        return {**state, "next": at + LAUNCH_GAP}
-    _launch_state(path, take)
-    wait = taken["at"] - clock()
-    while wait > 0:
-        step = min(wait, WAIT_BEAT)
-        nap(step)
-        wait -= step
+    token = uuid.uuid4().hex
+    while True:
+        wait = launch_turn(path, token)
+        if wait <= 0:
+            return
+        nap(min(WAIT_BEAT, max(wait, 1.0)))
         emit({"type": "board.alive", "session": ""})
+
+
+def launch_turn(path, token):
+    """One poll of the launch queue by the run `token`: 0 when this run's turn has come (its place is given up and the
+    gap to the next launch starts now), else the seconds it still has to wait, at least. A run that is not in the
+    queue yet takes the last place, or is refused with LaunchQueueFull when the queue is full."""
+    out: dict = {}
+
+    def turn(state):
+        now = clock()
+        queue = [e for e in state.get("queue") or []
+                 if isinstance(e, dict) and (e.get("id") == token or now - float(e.get("seen") or 0) <= QUEUE_STALE)]
+        mine = next((e for e in queue if e.get("id") == token), None)
+        if mine is None:
+            if len(queue) >= QUEUE_MAX:
+                out["full"] = len(queue)
+                return {**state, "queue": queue}
+            mine = {"id": token}
+            queue.append(mine)
+        mine["seen"] = now
+        first = max(now, float(state.get("until") or 0), float(state.get("last") or 0) + LAUNCH_GAP)
+        ahead = queue.index(mine)
+        out["wait"] = first - now + ahead * LAUNCH_GAP
+        rest = {k: v for k, v in state.items() if k != "next"}     # "next": the reservations of the old queue, dropped
+        if ahead == 0 and first <= now:
+            return {**rest, "queue": queue[1:], "last": now}
+        return {**rest, "queue": queue}
+    _launch_state(path, turn)
+    if "full" in out:
+        raise LaunchQueueFull(f"launch queue full: {out['full']} cloud runs already wait for their turn to create a "
+                              "session; this run was not queued and starts again later")
+    return max(out["wait"], 0.0)
 
 
 def rate_limited(path, seconds):
     """A create got HTTP 429: no run of the board creates a session again for `seconds`."""
     if path:
-        _launch_state(path, lambda s: {**s, "next": max(float(s.get("next") or 0), clock() + seconds)})
+        _launch_state(path, lambda s: {**s, "until": max(float(s.get("until") or 0), clock() + seconds)})
 
 
 def create(cfg, body):
