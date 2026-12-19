@@ -45,16 +45,20 @@ ACCOUNT = {
     "antigravity-cloud": engines.ANTIGRAVITY,
 }
 MAX_TEXT = 600                       # a longer text is a report, not the CLI's notice
-KINDS = ("limit", "quota", "auth", "model")   # what ends a run on an account or its setting, not on the work
+KINDS = ("limit", "quota", "auth", "model", "capacity")   # what ends a run on an account or its setting, not the work
 # what ends a run on the thread's own conversation or remote session, not on the account: the thread moves to the next
 # engine with a hand-over, and the account stays in for every other thread
 SESSION = "session"
+# a handoff the orchestrator left unresolved for three rounds: the thread's engine could not take it further
+GAVE_UP = "handoff"
+THREAD_KINDS = (SESSION, GAVE_UP)   # the thread's own, never the account's: nothing is marked out for other threads
 WHY = {"limit": "usage limit", "quota": "quota spent", "auth": "sign-in failed", "model": "model refused",
-       SESSION: "session lost"}
+       "capacity": "running-environment limit", SESSION: "session lost", GAVE_UP: "handoff left unresolved"}
 SESSION_LOST = re.compile(r"(?i)\b(session not found|no conversation found with session id|"
                           r"cloud startup did not produce a verified remote session)\b")
 CHAIN_HOURS = 6        # failovers of one thread within this many hours count against its one pass along the order
-OUT_SECS = {"limit": 1800, "quota": 6 * 3600, "auth": 6 * 3600, "model": 6 * 3600}   # out this long when no reset is named
+OUT_SECS = {"limit": 1800, "quota": 6 * 3600, "auth": 6 * 3600, "model": 6 * 3600,
+            "capacity": 900}   # environments free up as runs end: the engine is tried again soon   # out this long when no reset is named
 WAIT_MINUTES = 45
 UNCLASSIFIED = "unclassified-endings.jsonl"
 
@@ -750,11 +754,11 @@ def failover(tid: str, t: Thread, msg: Message, sig: dict[str, Any], *,
             msg.update(state="queued", now=True)
             t["run"], t["needs"] = "idle", ""
             return True
-    if not enabled() or not sig or (sig.get("kind") not in (*KINDS, SESSION) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
+    if not enabled() or not sig or (sig.get("kind") not in (*KINDS, *THREAD_KINDS) and not (from_cloud and sig.get("kind") == "observation")) or t.get("hold") or t.get("held"):
         return False
     src_cloud = cloud.provider(t) if from_cloud else ""
     mark_sig = {**sig, "engine": src_cloud} if from_cloud and src_cloud else sig
-    if sig["kind"] not in ("observation", SESSION):  # a lost session is the thread's, not the account's
+    if sig["kind"] not in ("observation", *THREAD_KINDS):  # a lost session or a given-up handoff is the thread's
         mark_out(mark_sig, tid)
     kind = kind_of(tid, t)
     if chain_spent(t, kind):

@@ -303,7 +303,7 @@ def main() -> None:
         for _tid in status.parked_to_needs():
             store.log_decision({"thread": _tid, "decision": "park-to-needs", "source": "rule",
                                 "reason": "no waiting state any more: a thread the board can't take further is in needs you"})
-        rounds.reconcile_handoffs(time.time())
+        rounds.reconcile_handoffs(time.time())  # no cloud probe here: it would hold up startup (watchdog has one)
         status.surface_stagnant_at_start()
     with store.lock:                             # a yes that stands on words the engine quoted is read again by today's rule
         _back = {_tid: grants.recheck_said(_t, store.state["messages"]) for _tid, _t in store.state["threads"].items()}

@@ -1565,5 +1565,84 @@ class FallbackBudget(Checked):
             worker.join(5)
 
 
+CAPACITY = ("the run ended with an error: Antigravity Remote Agents reached its running-environment limit; "
+            "stop an unused cloud environment and retry.")
+
+
+class OtherEndings(Checked):
+    """19 Dec: 181 needs-you threads, none switched engine: Antigravity's cap on running environments was not read as
+    an account notice, and a handoff the orchestrator gave up on went straight to the user."""
+
+    def setUp(self):
+        super().setUp()
+        store.DECISIONS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        self.mark = store.DECISIONS_LOG.stat().st_size if store.DECISIONS_LOG.exists() else 0
+
+    decisions = FallbackBudget.decisions
+
+    def test_antigravitys_environment_cap_moves_the_thread_and_puts_antigravity_out_for_a_while(self):
+        self.cfg["order"]["work"] = ["antigravity", "claude"]
+        self.t["engine"] = "antigravity"
+        msg = self.message()
+        self.run_ends(msg, CAPACITY)
+        self.assertEqual(self.t["engine"], "claude")
+        self.assertEqual([m["id"] for _, m in self.started], [msg["id"]])
+        self.assertTrue(continuity.is_out("antigravity"))
+        until = store.ts(store.state["accounts"][continuity.account("antigravity")]["until"])
+        self.assertLess(until - time.time(), 16 * 60)      # environments free up: tried again soon, not in hours
+        self.assertNotIn("rest", self.decisions())
+
+    def round_msg(self):
+        """The orchestrator's round that listed the handoff, answered without acting on it."""
+        return self.message(tid="ORCH", text="round", state="answered", answer="Checked.")["id"]
+
+    def gave_up(self, misses=2, **kw):
+        from board import rounds
+        msg = self.message(state="failed", answer="the run broke off")
+        self.t.update(run="idle", status="working", handoff={"item": "the run broke off 4 times in a row",
+                      "why": "the board's automatic retries are used up", "msg": msg["id"], "at": store.now(),
+                      "fromAgent": False}, **kw)
+        with store.lock:
+            rounds.box()["seen"]["T1"] = {"misses": misses, "handoff": dict(self.t["handoff"]), "msg": self.round_msg()}
+            changed = rounds.reconcile_handoffs(time.time(), available_cloud=frozenset())
+        return msg, changed
+
+    def test_a_handoff_the_orchestrator_gave_up_on_moves_to_the_next_engine(self):
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        msg, changed = self.gave_up()
+        self.assertTrue(changed)
+        self.assertEqual(self.t["engine"], "codex")
+        self.assertNotIn("handoff", self.t)
+        self.assertNotEqual(self.t["status"], "need")
+        self.assertEqual((msg["state"], msg.get("now")), ("queued", True))   # the sweep starts it on codex
+        self.assertIn("claude", self.t.get("handoverNote", ""))
+        self.assertFalse(continuity.is_out("claude"))      # the thread's trouble, not the account's
+        self.assertEqual(self.decisions().count("handoff-failover"), 1)
+
+    def test_with_no_engine_left_the_given_up_handoff_still_asks_the_user(self):
+        self.cfg["order"]["work"] = ["claude"]
+        msg, _ = self.gave_up()
+        self.assertEqual((self.t["engine"], self.t["status"]), ("claude", "need"))
+        self.assertIn("unresolved after three review rounds", self.t["needs"])
+        self.assertEqual(msg["state"], "failed")
+
+    def test_with_continuity_off_the_given_up_handoff_asks_the_user_as_before(self):
+        self.cfg["enabled"] = False
+        self.cfg["order"]["work"] = ["claude", "codex"]
+        self.gave_up()
+        self.assertEqual((self.t["engine"], self.t["status"]), ("claude", "need"))
+
+    def test_a_cloud_thread_without_a_provider_probe_is_not_moved(self):
+        from board import rounds
+        self.cfg["order"]["work"] = ["antigravity", "claude"]
+        msg = self.message(state="failed")
+        self.t.update(run="idle", cloud=True, cloudProvider="antigravity", engine="antigravity",
+                      handoff={"item": "x", "why": "y", "msg": msg["id"], "at": store.now(), "fromAgent": False})
+        with store.lock:
+            rounds.box()["seen"]["T1"] = {"misses": 2, "handoff": dict(self.t["handoff"]), "msg": self.round_msg()}
+            rounds.reconcile_handoffs(time.time())
+        self.assertEqual(self.t["status"], "need")
+
+
 if __name__ == "__main__":
     unittest.main()

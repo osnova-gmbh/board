@@ -117,6 +117,12 @@ Set by the user in `board-settings.json`. Failover is off by default, and turnin
   when a lost session has no engine left, the thread goes to needs-you with one question ("Retry it, or move it to
   done?") and `chainExhausted` is set. Then nothing continues it by itself: no retry rest and no wait for a reset. It
   survives a restart. A run that answers clears it.
+- Antigravity's cap on cloud environments running at once ("reached its running-environment limit") is kind
+  `capacity`: an account notice like a limit, out for 15 minutes (environments free up as runs end), and the thread
+  moves to the next engine.
+- A handoff the orchestrator leaves unresolved for three rounds is kind `handoff` (the thread's, not the account's):
+  the next engine takes it over with a hand-over and the handoff's message, within the same one-pass budget. Only
+  when continuity is off or no engine is left does it go to needs-you as before.
 - The decision engine doesn't log a retry for an engine already known to be out: it goes straight to the next one in
   the decider order. A limit that names no reset puts the engine out for `wait_minutes`.
 
