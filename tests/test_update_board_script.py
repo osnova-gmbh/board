@@ -38,7 +38,7 @@ def health(port):
 class SyntaxTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("bash"), "bash needed")
     def test_script_parses(self):
-        subprocess.run(["bash", "-n", str(ROOT / "update-board.sh")], check=True)
+        subprocess.run(["bash", "-n", "update-board.sh"], cwd=ROOT, check=True)   # relative: a WSL bash cannot read a C:\\ path
         self.assertTrue(os.access(ROOT / "update-board.sh", os.X_OK))
 
 
