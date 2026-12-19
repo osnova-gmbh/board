@@ -148,8 +148,9 @@ def card_class(t: dict[str, Any], card: dict[str, Any], *, may_orch: bool | None
     if tool in ("Bash", "PowerShell") and isinstance(inp.get("command"), str):
         if classes and set(classes) <= IN_FOLDER_CLASSES and not policy.outside_io(inp["command"], cwd):
             return "permission-own-folder"
-    if may_orch:
-        return "permission-policy"
+    if may_orch or (may_orch is None and classes == ["change-credentials"] and reads
+                    and all(policy.inside_folder(p, cwd) for p in reads)):
+        return "permission-policy"            # (settle_card asks permissions.false_alarm, which reads git)
     if classes and all(policy.tier(c) in (policy.T, policy.O) for c in classes):
         return "permission-policy"
     return "permission-owner"
