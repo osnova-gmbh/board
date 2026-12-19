@@ -75,7 +75,9 @@ as_board 'git config --global user.name >/dev/null || git config --global user.n
 as_board 'git config --global user.email >/dev/null || git config --global user.email "board@$(hostname).invalid"'
 
 step "the board's checkout ($BOARD_BRANCH)"
-as_board "if [ -d ~/board/.git ]; then git -C ~/board fetch -q origin && git -C ~/board checkout -q $BOARD_BRANCH && git -C ~/board merge -q --ff-only origin/$BOARD_BRANCH; else git clone -q --branch $BOARD_BRANCH $BOARD_REPO ~/board; fi"
+# an existing checkout moves to BOARD_BRANCH and takes GitHub's newer commits; a branch GitHub doesn't have yet (one
+# brought over as a git bundle) stays as it is
+as_board "set -e; if [ -d ~/board/.git ]; then cd ~/board; git fetch -q origin || echo 'warning: no fetch from origin'; git checkout -q $BOARD_BRANCH; if git rev-parse -q --verify origin/$BOARD_BRANCH >/dev/null; then git merge -q --ff-only origin/$BOARD_BRANCH; else echo 'note: origin has no $BOARD_BRANCH: the local branch stays'; fi; else git clone -q --branch $BOARD_BRANCH $BOARD_REPO ~/board; fi; git -C ~/board log --oneline -1"
 as_board 'cd ~/board && uv sync --no-dev -q && .venv/bin/python -c "import pydantic, cryptography; print(\"python ok\")"'
 
 step "service and relay command"

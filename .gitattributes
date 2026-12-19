@@ -5,3 +5,4 @@ patches/*.patch text eol=lf
 
 # a real answer kept byte for byte: no end-of-line conversion on checkout (tests/test_cloud_answer_parts.py)
 tests/fixtures/cloud_answer/* -text
+deploy/linux/* text eol=lf

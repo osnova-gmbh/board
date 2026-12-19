@@ -412,13 +412,15 @@ class H(BaseHTTPRequestHandler):
     def _tailnet(self) -> str:
         """"tailnet:<login>" when this request comes from the owner's own device through Tailscale Serve (see
         board/tailnet.py), else "". Worked out once per request."""
+        headers = getattr(self, "headers", None)
+        if headers is None:
+            return ""
         cached = getattr(self, "_tailnet_seen", None)
-        if cached is not None and cached[0] is self.headers:
+        if cached is not None and cached[0] is headers:
             return cached[1]
         addr = getattr(getattr(self, "server", None), "server_address", None)
-        who = tailnet.device(self.headers, getattr(self, "client_address", None), int(addr[1])) \
-            if isinstance(addr, tuple) and getattr(self, "headers", None) is not None else ""
-        self._tailnet_seen = (self.headers, who)
+        who = tailnet.device(headers, getattr(self, "client_address", None), int(addr[1])) if isinstance(addr, tuple) else ""
+        self._tailnet_seen = (headers, who)
         return who
 
     def _host_ok(self) -> bool:

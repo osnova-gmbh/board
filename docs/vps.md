@@ -43,17 +43,17 @@ never give it sudo.
 
 ## Cost
 
-Hetzner bills by the hour, at most the monthly price. Prices exclude VAT and are the April 2026 prices for Germany
-and Finland:
+Hetzner bills by the hour, at most the monthly price. The prices below were read from Hetzner's API on 20 Dec 2026
+(EUR, Germany and Finland, excluding VAT). A primary IPv4 address adds €0.50 a month.
 
-| Type | vCPU (dedicated) | RAM | Disk | €/month |
-|---|---|---|---|---|
-| CCX33 | 8 | 32 GB | 240 GB | 138.49 |
-| **CCX43** (the first server) | 16 | 64 GB | 360 GB | 275.99 |
-| CCX53 | 32 | 128 GB | 600 GB | 533.49 |
+| Type | vCPU | RAM | Disk | €/month | |
+|---|---|---|---|---|---|
+| **CX23** | 2 (shared) | 4 GB | 40 GB | 5.49 | the first server: the board and a few agent runs |
+| CX33 | 4 (shared) | 8 GB | 80 GB | 8.49 | |
+| CCX33 | 8 (dedicated) | 32 GB | 240 GB | 138.49 | many agent runs at once |
 
-A primary IPv4 address costs a little extra. `hcloud server change-type` resizes a server in a few minutes, keeping
-its disk.
+`hcloud server change-type <name> <type>` resizes a server in a few minutes and keeps its disk (stop it first). Move to
+a bigger type only when the small one is shown to be too small. Run `hcloud server-type list` for today's types.
 
 ## Create a server
 
@@ -61,7 +61,7 @@ On the owner's PC, with the Hetzner API token only in the environment:
 
 ```sh
 export HCLOUD_TOKEN=...            # from the owner's secret store; never on a command line or in a file here
-python -I deploy/hetzner/create_board_server.py --name board-1 --type ccx43 --location fsn1,nbg1 \
+python -I deploy/hetzner/create_board_server.py --name board-1 --type cx23 --location fsn1,nbg1 \
     --ssh-key ~/.ssh/id_board.pub --admin-ip <the PC's public IPv4>
 ```
 
