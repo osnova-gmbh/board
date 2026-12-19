@@ -70,7 +70,7 @@ class Repo(unittest.TestCase):
         self.git("reset", "--hard", self.first)
         original = '{"threads":{"T1":{"run":"running","status":"working"}},"messages":[],"permissions":[]}'
         config.STATE_FILE.write_text(original, encoding="utf-8")
-        ok, why = su.canary_check(target)
+        ok, why = su.canary_check(target, 90)     # the 10 s observation window plus a start that a busy PC may slow
         self.clean(self.first)
         self.assertTrue(ok, why)
         self.assertEqual(config.STATE_FILE.read_text(encoding="utf-8"), original)
@@ -79,7 +79,7 @@ class Repo(unittest.TestCase):
         self.server.write_text("def oops(:\n", encoding="utf-8")
         target = self.commit()
         self.git("reset", "--hard", self.first)
-        ok, why = su.canary_check(target)
+        ok, why = su.canary_check(target, 90)     # the 10 s observation window plus a start that a busy PC may slow
         self.clean(self.first)
         self.assertFalse(ok)
         self.assertIn("SyntaxError", why)

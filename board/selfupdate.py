@@ -521,7 +521,9 @@ def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
         finally:
             removed = False
             try:
-                removed = _git("worktree", "remove", "--force", str(wt))[0] == 0
+                # two --force: a "git worktree add" that the deadline killed halfway leaves its worktree locked as "initializing",
+                # which one --force leaves in place
+                removed = _git("worktree", "remove", "--force", "--force", str(wt))[0] == 0
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
                 if removed:
