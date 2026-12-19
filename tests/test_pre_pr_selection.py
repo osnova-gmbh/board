@@ -569,3 +569,20 @@ def test_real_board_repo_isolated_helper_narrowing_with_ast(tmp_path: pathlib.Pa
             payload_src.replace("The live updates:", "The current live updates:", 1),
         )
         assert kind_payload_doc == "non_functional"
+
+
+@pytest.mark.parametrize("rel", ["eslint.config.mjs", "package.json", "package-lock.json", "static/board.js"])
+def test_lint_config_or_npm_manifest_edit_alone_still_runs_js_checks(rel: str) -> None:
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+const changed = 1;\n"
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+    labels = [label for label, _cmd, _env in pre_pr_check._static_check_steps(ROOT, "HEAD", "2.5.0", discovery=res)]
+    assert "node --check static/board.js" in labels, labels
+    assert not any(label.startswith("mypy") or label == "ruff" for label in labels), labels
+
+
+def test_docs_only_edit_runs_no_js_checks() -> None:
+    rel = "docs/engines.md"
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+A note.\n"
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+    labels = [label for label, _cmd, _env in pre_pr_check._static_check_steps(ROOT, "HEAD", "2.5.0", discovery=res)]
+    assert "node --check static/board.js" not in labels, labels

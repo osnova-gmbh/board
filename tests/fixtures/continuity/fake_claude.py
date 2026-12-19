@@ -355,7 +355,15 @@ def helper_call(c):
     if action == "create":
         trig = "trig_" + uuid.uuid4().hex[:10]
         sid = "session_" + trig.split("_", 1)[1]
-        save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
+        made = pathlib.Path(c["dir"]) / "creates.txt"       # how many sessions were made so far
+        made.parent.mkdir(parents=True, exist_ok=True)
+        n = int(made.read_text() or 0) + 1 if made.exists() else 1
+        made.write_text(str(n))
+        if n <= int(c.get("busy_creates") or 0):          # the cloud refuses the sandbox: the session never runs
+            save_session(c, sid, {"archived": True, "events": [[now + 1, "env[info]", "Allocating sandbox"],
+                                                               [now + 2, "env[error]", "Too many tasks at once. Try again in a few minutes."]]})
+        else:
+            save_session(c, sid, {"events": [[now + 3, "assistant", "ready"], [now + 4, "result", "success is_error=false — ready"]]})
         body = "HTTP 200\n" + json.dumps({"trigger": {"id": trig}})
     elif action == "list_runs":
         rid = str(inp.get("trigger_id") or "").split("_", 1)[-1]
@@ -379,6 +387,12 @@ def cloud_send(c):
     if limited(c):
         print(json.dumps({"ok": False, "error": c.get("notice") or "limit"}))
         return
+    if load_session(c, sid).get("archived"):              # as `claude --cloud` answers for an archived session
+        print(json.dumps({"ok": False, "session": sid,
+                          "error": f"cloud session {sid} is archived and cannot accept new messages"}))
+        print(f"Error: failed to send message to cloud session {sid}: cloud session {sid} is archived and cannot "
+              "accept new messages", file=sys.stderr)
+        sys.exit(1)
     d = pathlib.Path(c.get("dir") or ".")
     fails = d / "send-fails.txt"
     failed = int(fails.read_text() or 0) if fails.is_file() else 0
