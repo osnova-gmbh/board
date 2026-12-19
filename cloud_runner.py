@@ -2,13 +2,16 @@
 
 Started detached by the board:  python -I cloud_runner.py <run.json>
 run.json: {claude, name, repos: [https://github.com/owner/repo, ...], model, env_id, text, session, poll,
-           skills_check: null | {skill, expect}, launch_file, end_on_limit, handover}
+           skills_check: null | {skill, expect}, launch_file, helper_file, end_on_limit, handover}
 
 How (the route a board thread proved on 11 Dec 2026):
   start   a session is made from a one-off cloud scheduled task (Claude Code's RemoteTrigger tool, "create" with every
           repository as a source and run_once_at a minute ahead), so the session gets all of them cloned and never
-          asks to add one. RemoteTrigger is a tool inside Claude Code, not a command: a short `claude -p` call in auto
-          permission mode makes the call and the runner takes the tool's raw answer from the event stream.
+          asks to add one. RemoteTrigger is a tool inside Claude Code, not a command. The board keeps one process
+          that makes these calls for all its cloud runs (cloud_helper.py: `claude mcp serve`, no model in between);
+          the run finds it through run.json's helper_file. Without it, or when it gives no answer, a short
+          `claude -p` call in auto permission mode makes the call and the runner takes the tool's raw answer from
+          the event stream, as every call was made until 20 Dec 2026.
           The task's own first message only says the task comes next; the board's message then goes in as below,
           unchanged (a model never copies it).
   message `claude -p <text> --cloud <session>` puts a message into the session (it answers on its own).
@@ -21,7 +24,9 @@ How (the route a board thread proved on 11 Dec 2026):
           read while the turn goes on ends with {"type": "board.alive"}: the session still works. A read that fails
           says so: {"type": "board.unread", "at": <epoch>, "said": <the helper's own words>}. When those words are
           the account's usage limit, the board waits for the reset instead of counting the silence; the reads go on,
-          slower, until one gets through.
+          slower, until one gets through. A read through the board's helper costs no model call and still works at
+          the limit, so it no longer tells: a session with nothing new for PROBE_QUIET has the helper ask the account
+          (one small model call for all runs together), and a limit notice there is told the same way.
   launch  session creations are spaced out across all the board's cloud runs (launch_file holds when the next may
           go), and a create refused with HTTP 429 ("Try again in Ns") waits N seconds and tries again: 20 sessions at
           once got 429 for half of them (Dec 2026). A run waiting for its slot says so every WAIT_REPORT seconds
@@ -79,6 +84,9 @@ import time
 import uuid
 import zlib
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # started with -I
+import cloud_helper
+
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
 # Windows: a process without a console (started detached, from an agent's shell, from a test) gives every console
 # program it starts a window of its own (19 Dec: dozens popped up on the owner's desktop during test runs). A hidden
@@ -133,6 +141,10 @@ ARCHIVED = re.compile(r"cloud session \S+ is archived|archived and cannot accept
 ATTACH_IDLE = float(os.environ.get("BOARD_CLOUD_ATTACH_IDLE_S") or 15 * 60)   # quiet this long: not working any more
 SLOW_POLL = 600                           # failed reads in a row are tried again ever slower, up to this
 spent = 0.0
+helper_file = ""                          # run.json's helper_file: the board's shared helper; '' = every call the old way
+HELPER_WAIT = float(os.environ.get("BOARD_CLOUD_HELPER_WAIT_S") or 10)   # a run started just before its board's helper
+# a session with nothing new for this long has the helper ask whether the account can still make a model call
+PROBE_QUIET = float(os.environ.get("BOARD_CLOUD_PROBE_QUIET_S") or 300)
 usage_seen: dict | None = None              # the session's last BOARD_USAGE line in this run
 usage_nonce = ""                           # this run's own usage command carries it: only its output is read
 MAX_TOKENS = 10 ** 12                       # a count at or above this is not a real one and is dropped
@@ -323,8 +335,23 @@ class NotMade(RuntimeError):
 
 
 def remote(claude, inp, timeout=240):
-    """One RemoteTrigger call, made by a short Claude Code run. Returns the API's JSON answer, or raises."""
+    """One RemoteTrigger call: through the board's helper where the run has one (no Claude Code start, no model), else
+    made by a short Claude Code run. Returns the API's answer as a model is shown it, or raises."""
     global spent
+    if helper_file:
+        if inp.get("action") == "create":
+            # the helper's create gets through at the usage limit too, and would leave a session that can't work:
+            # as before, no session is made while the account is out (the helper asks it, once for all runs)
+            said = cloud_helper.account(helper_file, claude=claude)[:300]
+            if ACCOUNT_OUT.search(said):
+                raise NotMade("the RemoteTrigger call was not made: " + said, said)
+        try:
+            return cloud_helper.call(helper_file, inp, timeout, claude)
+        except cloud_helper.Unavailable:
+            pass                                 # nothing went out: the call is made the old way
+        except cloud_helper.Lost as e:
+            if inp.get("action") == "create":    # it may have reached the cloud: a second create is a second session
+                raise RuntimeError(f"no answer to the new cloud task, which may exist all the same: {e}") from e
     # Claude Code may defer RemoteTrigger (no schema until ToolSearch loads it): the helper may load it, never anything
     # else. 19 Dec: after a restart, helpers that looked it up first ended with "done" and no call (ToolSearch denied)
     ask = ("Call the RemoteTrigger tool exactly once, with exactly this input (copy it unchanged, add or drop no "
@@ -957,6 +984,7 @@ def watch(cfg, sid, since, sent="", usage_since=""):
     tool_seq = 0
     started, busy = False, 0                     # the task began (the session answered or called a tool); refusals
     checked = not sent                          # the message's own user event: how much of it the session got
+    quiet_from = time.time()                    # when the session last showed something new
     while True:
         poll = cfg.get("poll", 45)
         time.sleep(min(max(poll, SLOW_POLL), poll * 2 ** min(failed, 4)) if failed else poll)
@@ -975,10 +1003,12 @@ def watch(cfg, sid, since, sent="", usage_since=""):
                 say(f"· couldn't read the cloud session just now ({str(e)[:120]}); trying again")
             continue
         failed = 0
+        fresh = False
         for at, kind, text in lines:
             if at <= since or (at, kind) in seen:
                 continue
             seen.add((at, kind))
+            fresh = True
             if kind in ("init", "assistant", "result") or kind.startswith(("tool_use", "tool_result")):
                 started = True
             if kind.startswith("env[error]") and BUSY.search(text) and not started:
@@ -1030,6 +1060,18 @@ def watch(cfg, sid, since, sent="", usage_since=""):
             elif kind == "result":
                 answer, incomplete = complete(cfg, sid, last or text.split(" — ", 1)[-1])
                 finish(answer, error="is_error=true" in text, incomplete=incomplete)
+        if fresh:
+            quiet_from = time.time()
+        elif helper_file and time.time() - quiet_from >= PROBE_QUIET:
+            # the helper's reads get through at the usage limit too, so a read that works says nothing about the
+            # account: a session gone quiet has the helper ask it (at most one model call in a while, for all runs)
+            said = cloud_helper.account(helper_file, claude=cfg["claude"])[:300]
+            if ACCOUNT_OUT.search(said):
+                emit({"type": "board.unread", "session": sid, "at": round(time.time(), 3), "said": said})
+                if cfg.get("end_on_limit"):
+                    say("· the account is out and the cloud session has gone quiet: " + said[:200])
+                    finish(said, error=True)
+                continue                         # not working while the account is out: no "board.alive"
         if working(since, lines):
             emit({"type": "board.alive", "session": sid})
 
@@ -1059,7 +1101,11 @@ def attach_point(cfg, sid):
 
 
 def main():
+    global helper_file
     cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+    helper_file = str(cfg.get("helper_file") or "")
+    if helper_file:
+        cloud_helper.await_helper(helper_file, HELPER_WAIT)
     sid = cfg.get("session") or ""
     try:
         if not sid:
