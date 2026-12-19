@@ -164,7 +164,7 @@ def test_owned_cloud_pr_reaches_trunk_over_http(board, monkeypatch):
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
 
     def transport(args, cwd):

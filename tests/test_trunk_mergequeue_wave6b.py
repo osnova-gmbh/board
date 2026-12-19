@@ -784,7 +784,7 @@ class Queue(unittest.TestCase):
                 pass
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), GitHub)
-        worker = threading.Thread(target=server.serve_forever)
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         worker.start()
 
         def transport(args: list[str], cwd: str) -> dict[str, Any]:
