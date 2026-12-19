@@ -59,7 +59,7 @@ class RealBoardHTTPBase(unittest.TestCase):
     """Real ThreadingHTTPServer + HTTPConnection against an isolated BOARD_DATA directory (zero mocks)."""
 
     def setUp(self) -> None:
-        self.data = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="board-t908-")))
+        self.data = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory(prefix="board-t908-", ignore_cleanup_errors=True)))
         self.bin_dir = self.data / "bin"
         self.bin_dir.mkdir(parents=True, exist_ok=True)
         # Real executable stub scripts for codex (codex exec JSONL) and claude (stream-json)
