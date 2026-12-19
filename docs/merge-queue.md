@@ -8,21 +8,24 @@ authorization. Queue failures never trigger a bypass.
 ## Connect Trunk
 
 1. Sign in at [Trunk](https://app.trunk.io/) with GitHub, select **osnova-gmbh**, and authorize the GitHub App for the repositories you want to queue. Public and private repositories use the same setup. The free tier covers up to five active human committers, excluding bots.
-2. Trunk's default draft-PR mode tests queued commits by opening temporary `trunk-merge/pr-*` draft pull requests, which trigger `on.pull_request`. Omit `on.push` on `main` from `checks.yml` so Trunk-tested merges do not re-run the entire suite post-merge (`nightly-windows.yml`, `nightly-fuzz-mutation.yml`, and `workflow_dispatch` cover `main`). Path filters in `lint` run on all `pull_request` events (including `trunk-merge/*`) so `ui-gate` runs only when UI paths change and `tests (windows-latest)` smoke runs only when Windows-critical files change (or on `merge_group` / `workflow_dispatch`), while `.trunk/trunk.yaml` keeps `lint`, `ui-gate`, `tests (ubuntu-latest)`, and `tests (windows-latest)` as required statuses. (Only branch-only Trunk configurations that disable draft PRs need `'trunk-merge/**'` under `on.push.branches`.)
+2. Trunk's default draft-PR mode tests queued commits by opening temporary `trunk-merge/pr-*` draft pull requests, which trigger `on.pull_request`. `checks.yml` runs required CI checks on `pull_request` and `push` for both `staging` and `main` (never `on.push` for `trunk-merge/**`) so feature/fix PRs into `staging` get post-merge push verification for `board-staging` auto-updates, while `main` stays gated for explicit `staging -> main` promotion PRs through Trunk. Path filters in `lint` run on all `pull_request` events (including `trunk-merge/*`) so `ui-gate` runs only when UI paths change and `tests (windows-latest)` smoke runs only when Windows-critical files change (or on `push`, `merge_group`, or `workflow_dispatch`), while `.trunk/trunk.yaml` keeps `lint`, `ui-gate`, `tests (ubuntu-latest)`, and `tests (windows-latest)` as required statuses.
 3. Enable Merge Queue for the repository's default branch in Trunk. Select its required checks and verify they run once on a queue branch. Board also runs CI on GitHub's `merge_group` event. Only non-Trunk PR runs cancel earlier runs in progress.
 
 ## Select how Board lands cloud requests
 
-Add this setting to `board-settings.json` to opt in one repository.
+Add this setting to `board-settings.json` to opt in one repository (and optionally configure its integration/target branch):
 
 ```json
 {
   "merge_queue": {
     "default": "direct",
-    "repos": {"osnova-gmbh/board": "trunk-direct"}
+    "repos": {"osnova-gmbh/board": "trunk-direct"},
+    "target_branches": {"osnova-gmbh/board": "staging"}
   }
 }
 ```
+
+For `osnova-gmbh/board`, when `origin/staging` exists (or when `target_branches` / `target_branch` is configured in `board-settings.json`, or `BOARD_TARGET_BRANCH` is set), feature and fix PRs default to targeting `staging` and land directly into unprotected `staging` without hitting `main`'s Trunk/admin bottlenecks. Explicit `staging -> main` promotion PRs stay gated through Trunk on `main`.
 
 When a repository keeps strict branch protection (`required_approving_review_count: 1`) with Trunk Sudo installed as an `exempt` bypass actor, use `trunk-direct` (or `trunk_direct`) so admin-authorized Board merges post `/trunk merge --direct` instead of `/trunk merge`. Trunk enqueues the verified green PR straight into its speculative CI queue without weakening branch protection.
 

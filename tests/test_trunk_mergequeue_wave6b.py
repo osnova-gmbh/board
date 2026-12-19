@@ -27,13 +27,17 @@ HEAD = "a" * 40
 
 
 def _eval_checks_workflow(workflow_doc: dict, *, event_name: str, head_ref: str = "",
-                          ref_branch: str = "", ui_changed: bool = False, windows_changed: bool = False) -> dict:
+                          ref_branch: str = "", base_ref: str = "main", ui_changed: bool = False, windows_changed: bool = False) -> dict:
     """Evaluate checks.yml trigger matching, concurrency cancellation, and job/status names."""
     triggers: dict[str, Any] = workflow_doc["on"] if "on" in workflow_doc else workflow_doc[True]
     triggered = False
     if event_name == "push":
         branches = (triggers.get("push") or {}).get("branches") or []
         triggered = any(fnmatch.fnmatch(ref_branch, pat) for pat in branches)
+    elif event_name == "pull_request" and "pull_request" in triggers:
+        pr_cfg = triggers.get("pull_request")
+        branches = (pr_cfg.get("branches") or []) if isinstance(pr_cfg, dict) else []
+        triggered = True if not branches else any(fnmatch.fnmatch(base_ref, pat) for pat in branches)
     elif event_name in triggers:
         triggered = True
     if not triggered:
@@ -147,8 +151,10 @@ class Queue(unittest.TestCase):
         doc = yaml.safe_load(workflow)
         self.assertIsInstance(doc, dict)
         triggers = doc.get("on") if "on" in doc else doc[True]
-        self.assertNotIn("push", triggers)
+        self.assertIn("push", triggers)
+        self.assertEqual(set((triggers["push"] or {}).get("branches") or []), {"main", "staging"})
         self.assertIn("pull_request", triggers)
+        self.assertEqual(set((triggers["pull_request"] or {}).get("branches") or []), {"main", "staging"})
         self.assertIn("merge_group", triggers)
         self.assertIn("workflow_dispatch", triggers)
 
@@ -254,33 +260,38 @@ class Queue(unittest.TestCase):
         required_statuses = trunk_cfg["merge"]["required_statuses"]
         self.assertEqual(required_statuses, ["lint", "ui-gate", "tests (ubuntu-latest)", "tests (windows-latest)"])
 
-        # Trunk creates temporary draft PRs on trunk-merge/pr-*; push to trunk-merge/** or main must NOT trigger.
+        # Trunk creates temporary draft PRs on trunk-merge/pr-*; push to trunk-merge/** must NOT trigger,
+        # while push to both staging and main runs all required statuses without cancelling in progress.
         trunk_branch = "trunk-merge/pr-580/11111111-2222-3333-4444-555555555555"
         push_trunk = _eval_checks_workflow(doc, event_name="push", ref_branch=trunk_branch)
         self.assertFalse(push_trunk["triggered"])
-        push_main = _eval_checks_workflow(doc, event_name="push", ref_branch="main")
-        self.assertFalse(push_main["triggered"])
+        for push_branch in ("main", "staging"):
+            push_res = _eval_checks_workflow(doc, event_name="push", ref_branch=push_branch)
+            self.assertTrue(push_res["triggered"], push_branch)
+            self.assertFalse(push_res["cancel_in_progress"], push_branch)
+            self.assertEqual(set(push_res["statuses"]), set(required_statuses), push_branch)
 
         # Trunk temporary PR runs path filtering so docs/backend PRs skip UI/Windows jobs without cancelling.
-        pr_trunk = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=False, windows_changed=False)
+        pr_trunk = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, base_ref="main", ui_changed=False, windows_changed=False)
         self.assertTrue(pr_trunk["triggered"])
         self.assertFalse(pr_trunk["cancel_in_progress"])
         self.assertEqual(pr_trunk["statuses"], ["lint", "tests (ubuntu-latest)"])
 
-        pr_trunk_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=True, windows_changed=False)
+        pr_trunk_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, base_ref="main", ui_changed=True, windows_changed=False)
         self.assertEqual(pr_trunk_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
 
-        pr_trunk_win = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, ui_changed=False, windows_changed=True)
+        pr_trunk_win = _eval_checks_workflow(doc, event_name="pull_request", head_ref=trunk_branch, base_ref="main", ui_changed=False, windows_changed=True)
         self.assertEqual(pr_trunk_win["statuses"], ["lint", "tests (ubuntu-latest)", "tests (windows-latest)"])
 
-        # Regular PR keeps path filtering and cancels superseded runs.
-        pr_docs = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/docs-only", ui_changed=False)
-        self.assertTrue(pr_docs["triggered"])
-        self.assertTrue(pr_docs["cancel_in_progress"])
-        self.assertEqual(pr_docs["statuses"], ["lint", "tests (ubuntu-latest)"])
+        # Regular PRs targeting staging and main keep path filtering and cancel superseded runs.
+        for base_ref in ("staging", "main"):
+            pr_docs = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/docs-only", base_ref=base_ref, ui_changed=False)
+            self.assertTrue(pr_docs["triggered"], base_ref)
+            self.assertTrue(pr_docs["cancel_in_progress"], base_ref)
+            self.assertEqual(pr_docs["statuses"], ["lint", "tests (ubuntu-latest)"], base_ref)
 
-        pr_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/ui", ui_changed=True)
-        self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"])
+            pr_ui = _eval_checks_workflow(doc, event_name="pull_request", head_ref="feat/ui", base_ref=base_ref, ui_changed=True)
+            self.assertEqual(pr_ui["statuses"], ["lint", "ui-gate", "tests (ubuntu-latest)"], base_ref)
 
         # merge_group and workflow_dispatch run all 4 required statuses without cancelling in progress.
         for ev in ("merge_group", "workflow_dispatch"):

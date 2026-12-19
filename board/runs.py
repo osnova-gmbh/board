@@ -1205,7 +1205,7 @@ def _read_run(
         if held:
             classifier.record(tid, run_id, *held)
             held = None
-        store.save_soon()
+        store.save_soon(tid)
 
     with store.lock:
         _t_cur = store.state["threads"].get(tid) or {}
@@ -1282,7 +1282,10 @@ def _read_run(
                 _steer_replies(tid, replies, live, msg, watch.in_report)
                 _steer_nudges(tid, nudges)
                 keep_place()
-            (store.save_and_push if replies or nudges else store.save_soon)()   # live text alone: one save a second
+            if replies or nudges:
+                store.save_and_push()
+            else:
+                store.save_soon(tid)   # live text alone: one save a second
         elif ev.get("type") == "user" and ev.get("isReplay"):  # Claude took a message into the conversation
             c = (ev.get("message") or {}).get("content")
             watch.took_in(c if isinstance(c, str) else " ".join(
@@ -2174,24 +2177,40 @@ def stop_held(t) -> bool:
 def stranded(now_s=None) -> list[tuple[str, dict]]:
     """(thread, its next queued message) for every thread whose queue waits on nothing (call with the lock)."""
     now_s = time.time() if now_s is None else now_s
-    # Recover any ORCH messages left in "merged" when their lead failed or stopped without settling them.
-    by_id = {m.get("id"): m for m in store.state["messages"]}
-    intake_cur = intake.running() or {}
-    intake_ids = set(intake_cur.get("msgs") or ())
-    for m in store.state["messages"]:
-        if m.get("thread") == "ORCH" and m.get("state") == "merged" and m.get("id") not in intake_ids:
-            lead = by_id.get(m.get("mergedInto"))
-            if not lead or lead.get("state") in ("failed", "stopped", "deleted"):
-                m.update(state="queued")
-                m.pop("mergedInto", None)
-                m.pop("lane", None)
+    # Recover any ORCH messages left in "merged" when their lead failed or stopped without settling them,
+    # and index queued messages by thread in a single pass.
+    messages = store.state["messages"]
+    by_id: dict[Any, dict] = {}
+    orch_merged: list[dict] = []
+    queued_by_tid: dict[str, list[dict]] = {}
+    for m in messages:
+        by_id[m.get("id")] = m
+        st = m.get("state")
+        if st == "queued":
+            queued_by_tid.setdefault(m["thread"], []).append(m)
+        elif st == "merged" and m.get("thread") == "ORCH":
+            orch_merged.append(m)
+    if orch_merged:
+        intake_cur = intake.running() or {}
+        intake_ids = set(intake_cur.get("msgs") or ())
+        for m in orch_merged:
+            if m.get("id") not in intake_ids:
+                lead = by_id.get(m.get("mergedInto"))
+                if not lead or lead.get("state") in ("failed", "stopped", "deleted"):
+                    m.update(state="queued")
+                    m.pop("mergedInto", None)
+                    m.pop("lane", None)
+                    queued_by_tid.setdefault("ORCH", []).append(m)
     out = []
     for tid, t in store.state["threads"].items():
-        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending")                 or t.get("driver") not in ("board", None) or stop_held(t):
+        if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
+                or t.get("driver") not in ("board", None) or stop_held(t):
+            continue
+        queued = queued_by_tid.get(tid)
+        if not queued:
             continue
         if store.ts(t.get("updated")) > now_s - SWEEP_AFTER:
             continue
-        queued = [m for m in store.state["messages"] if m["thread"] == tid and m["state"] == "queued"]
         if t.get("waitingProbe"):            # only the probe's own result goes in while the thread waits for its probe
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "probe"]
         if t.get("waitingWinVerify"):        # only the verification receipt goes in while staging verification runs

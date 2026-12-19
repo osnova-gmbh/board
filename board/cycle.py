@@ -15,7 +15,28 @@ def transition(state: Row) -> None:
     from . import status
 
     waiting = {p.get("thread") for p in state.get("permissions", []) if p.get("state") in ("waiting", "deciding")}
-    for tid, t in state["threads"].items():
+    threads = state["threads"]
+    # Pre-index latest non-review message in ONE reverse pass for threads that might satisfy asks_user().
+    need_last: set[str] = set()
+    for tid, t in threads.items():
+        if tid == "ORCH" or t.get("kind") in ("review", "probe") or not t.get("created") or t.get("status") == "done":
+            continue
+        if t.get("complete") or tid in waiting or t.get("deciding") or t.get("run") == "running" or t.get("localWorktreePending"):
+            continue
+        ld = t.get("lastDecision")
+        if isinstance(ld, dict) and (ld.get("kind") in status.ASKS_USER_KINDS or (ld.get("kind") == "park" and ld.get("words") == "asks you")):
+            need_last.add(tid)
+    last_by_tid: dict[str, Any] = {}
+    if need_last:
+        for m in reversed(state.get("messages") or ()):
+            if not isinstance(m, dict):
+                continue
+            mtid = m.get("thread")
+            if mtid in need_last and mtid not in last_by_tid and m.get("state") != "deleted" and not m.get("review") and not m.get("reviewThread"):
+                last_by_tid[mtid] = m
+                if len(last_by_tid) == len(need_last):
+                    break
+    for tid, t in threads.items():
         if tid == "ORCH" or t.get("kind") in ("review", "probe") or not t.get("created"):
             continue
         episode = t.get("episodeId", tid)
@@ -25,7 +46,7 @@ def transition(state: Row) -> None:
         flags = set()
         if t.get("hold") or t.get("snoozeUntil") or t.get("held"):
             flags.add("paused")
-        if t.get("complete") or tid in waiting or status.asks_user(tid, t):
+        if t.get("complete") or tid in waiting or status.asks_user(tid, t, last_msg=last_by_tid.get(tid)):
             flags.add("human")
         if status.waiting_review(t):
             flags.add("review")
