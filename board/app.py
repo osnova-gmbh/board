@@ -248,7 +248,13 @@ def warm_request_paths() -> None:
     threading.Thread(target=_page, daemon=True, name="page-warm").start()
 
 
+SWITCH_INTERVAL_S = 0.001   # how long a busy Python thread keeps the GIL while another waits for it (Python: 5 ms)
+
+
 def main() -> None:
+    # A quick request (GET /api/health, a click, the cookie handoff) hands the GIL over at each socket read and write;
+    # behind ~100 ms of pure-Python page-state building each hand-over waited a full interval.
+    sys.setswitchinterval(SWITCH_INTERVAL_S)
     selfupdate.mark_start()
     if os.environ.get("BOARD_CANARY") == "1":
         store.state = store.load()

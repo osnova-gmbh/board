@@ -75,7 +75,7 @@ class LiveRequestPathAtScale(unittest.TestCase):
     def test_health_stays_fast_while_the_page_state_is_built_in_parallel(self) -> None:
         r = self.result["health_under_load"]
         self.assertLess(r["median"], HEALTH_MS, r)
-        self.assertLess(r["p95"], 2 * HEALTH_MS, r)
+        self.assertLess(r["p95"], HEALTH_MS, r)
 
     def test_page_state_first_paint_page_and_send_stay_under_budget(self) -> None:
         r = self.result
