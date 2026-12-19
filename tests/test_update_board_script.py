@@ -89,8 +89,9 @@ class RunningThreadsTest(unittest.TestCase):
 class ScriptSyntaxTest(unittest.TestCase):
     @unittest.skipUnless(WINDOWS and POWERSHELL, "PowerShell needed")
     def test_powershell_script_parses(self):
-        code = "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($args[0],[ref]$null,[ref]$e); exit $e.Count"
-        done = subprocess.run([POWERSHELL, "-NoProfile", "-Command", code, str(ROOT / "update-board.ps1")], capture_output=True, text=True)
+        code = "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:SCRIPT_UNDER_TEST,[ref]$null,[ref]$e); $e | ForEach-Object { $_.Message }; exit $e.Count"
+        done = subprocess.run([POWERSHELL, "-NoProfile", "-Command", code], capture_output=True, text=True,
+                              env={**os.environ, "SCRIPT_UNDER_TEST": str(ROOT / "update-board.ps1")})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
 
@@ -99,7 +100,7 @@ class UpdateBoardTest(unittest.TestCase):
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="update-board-")))
         self.tmp = tmp
-        subprocess.run(["git", "clone", "-q", "--bare", str(ROOT), str(tmp / "origin.git")], check=True)
+        subprocess.run(["git", "clone", "-q", "--bare", "--depth", "1", ROOT.as_uri(), str(tmp / "origin.git")], check=True)   # one commit: the clones stay small
         head = git(ROOT, "rev-parse", "HEAD")
         git(tmp / "origin.git", "update-ref", "refs/heads/main", head)
         git(tmp / "origin.git", "symbolic-ref", "HEAD", "refs/heads/main")
