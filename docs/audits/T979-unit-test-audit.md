@@ -1,5 +1,15 @@
 # T979 · Board unit tests and nightly invariant coverage
 
+## Re-check on staging, 2026-12-19
+
+Checked `staging` at `877b569` (568 commits after #955) with Linux, CPython 3.13.18, pytest 9.1.1, Node 22.23.5, strict policy and a temporary `BOARD_DATA`. Ran the same commands as the original audit:
+
+- Fuzz, `BOARD_FUZZ_ITERS=1000 BOARD_FUZZ_SEED=979`: **7 passed in 4.06s**, exit 0.
+- `scripts/mutation_gate.py --min-kill 85`: **20/20 killed (100.00%)**, exit 0, JSON report written. **P0 below is resolved** by #984 (merged into main 2026-12-19 10:15 UTC). That change re-anchors M04, M10 and M11, points M06 at `test_send_clears_sending_after_error_so_next_send_works`, and adds `validate_mutations` (unique site plus selector collection) with `tests/test_mutation_gate.py`.
+- `check_test_quality.py`: exit 0. The diff against main counted 562 tests, 0 pure source searches, 36 FakeRequest and 142 real HTTP/subprocess/browser, with 2,543 production lines and 603 added assertions. `--audit` counted 3,824 tests, 19 source searches, 338 FakeRequest and 805 real HTTP/subprocess/browser.
+- Nightly runs (REST): the scheduled runs on 2026-12-17, 18 and 19 at 03:06 UTC failed. The 19 Dec mutation log shows the same `Unmodified HEAD failed ... test_send_button_and_box_never_depend_on_a_running_thread` error, on `2b8d5e87`, before #984 landed. The manual run `50495404212` at 13:52 UTC on `5a66ef50` passed all three jobs. In the 19 Dec scheduled run, the strict-mode **Gemini video review** step also failed. Tonight's 03:00 scheduled run on main will be the first scheduled run to include #984.
+- **Still open:** the inventory is still 20 sentinels, with none for merge queue, cleanup or SQLite WAL/transactions. `test_paths_and_commands` still asserts only types and non-None. `test_startup_order`, `test_a_broken_ledger_never_stops_a_run`, `test_a_thread_the_orchestrator_makes_runs_at_once` and the `test_index_ui.py:416` fragment check have not been rewritten. P1 and P2 below therefore still stand. A 100% score covers only the domains that have sentinels.
+
 **The mutation gate is blocked before scoring.** The 1,000-iteration fuzz suite passed, but randomized checks give little assurance about durable state or authorization decisions. Repair the three sentinels first. A lower threshold would leave the baseline failure intact.
 
 ## Cloud evidence
