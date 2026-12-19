@@ -2255,8 +2255,8 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
     out = []
     for tid, t in store.state["threads"].items():
         if tid in store.procs or t.get("run") == "running" or t.get("deciding") or t.get("limit") or t.get("slotWait") or t.get("localWorktreePending") \
-                or t.get("driver") not in ("board", None) or stop_held(t):
-            continue
+                or t.get("driver") not in ("board", None) or stop_held(t) or status.cloud_blocked(t):
+            continue                         # a cloud-blocked thread goes on only by its cloud observer or the user
         queued = queued_by_tid.get(tid)
         if not queued:
             continue
@@ -2267,13 +2267,30 @@ def stranded(now_s=None) -> list[tuple[str, dict]]:
         if t.get("waitingWinVerify"):        # only the verification receipt goes in while staging verification runs
             queued = [m for m in queued if not m.get("by_orch") or m.get("orch_kind") == "win-verify"]
         nxt = next((m for m in queued if m.get("now")), queued[0] if queued else None)
-        if nxt and not any(m.get("remoteWait") for m in queued) and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER:
+        if nxt and not any(m.get("remoteWait") for m in queued) and store.ts(nxt.get("at")) <= now_s - SWEEP_AFTER \
+                and float(nxt.get("sweepNext") or 0) <= now_s:
             out.append((tid, nxt))
     return out
 
 
+SWEEP_TRIES = 3                              # starts the sweep tries for one queued message before it asks the user
+
+
+def _sweep_waits(tid: str) -> bool:
+    """The thread is in a wait of its own after a start (call with the lock): not a refusal of the sweep's start."""
+    t = store.state["threads"].get(tid) or {}
+    return bool(t.get("slotWait") or t.get("localWorktreePending") or t.get("limit") or t.get("deciding")
+                or status.cloud_blocked(t) or stop_held(t) or t.get("status") == "done")
+
+
 def sweep_queue() -> list[str]:
-    """Start what waits on nothing; returns the threads started."""
+    """Start what waits on nothing; returns the threads started.
+
+    A start the board refuses (nothing runs afterwards, the message still queued, the thread in no wait of its own)
+    is tried again after a doubling pause, SWEEP_TRIES times in all, counted on the message so a restart does not
+    reset it. After the last refusal the message fails with the reason and the thread asks the user, once; nothing
+    starts it again by itself. A decision line is written for a real start, the first refusal and the give-up only:
+    on 18-19 Dec four cloud-blocked threads logged ~1,400 queue-unstuck lines an hour each without one start."""
     started = free_slots()                   # what waits for a local slot, when one is free (after a restart too)
     with store.lock:
         todo = stranded()
@@ -2281,8 +2298,37 @@ def sweep_queue() -> list[str]:
         with store.lock:                     # still so (a run may have started meanwhile)
             if tid in store.procs or m.get("state") != "queued":
                 continue
-        store.log_decision({"thread": tid, "decision": "queue-unstuck", "source": "rule", "message": textrules.short(m["text"], 200),
-                            "reason": "a queued message waited while no run was going: it starts now"})
         start_run(tid, m)
-        started.append(tid)
+        with store.lock:
+            t = store.state["threads"].get(tid) or {}
+            ran = tid in store.procs or t.get("run") == "running" or m.get("state") == "running"
+            went = ran or m.get("state") != "queued" or _sweep_waits(tid)
+            tries = int(m.get("sweepTries") or 0) + (0 if went else 1)
+            why = textrules.short(str(t.get("needs") or "the board did not start a run for it"), 200)
+            gave_up = not went and tries >= SWEEP_TRIES
+            if went:
+                m.pop("sweepTries", None)
+                m.pop("sweepNext", None)
+            elif gave_up:
+                m.pop("sweepNext", None)
+                m.update(state="failed", sweepTries=tries, answeredAt=store.now(),
+                         answer=f"the queued message couldn't start after {tries} tries: {why}")
+                if t:
+                    t.update(run="idle", status="need", updated=store.now(),
+                             needs=f"The queued message couldn't start: {why}. Retry, or move it to done?"[:300],
+                             options=[{"label": "retry", "rec": True, "text": str(m.get("text") or "")}])
+            else:
+                m.update(sweepTries=tries, sweepNext=time.time() + SWEEP_AFTER * (2 ** tries))
+        if went:
+            if ran:
+                store.log_decision({"thread": tid, "decision": "queue-unstuck", "source": "rule",
+                                    "message": textrules.short(m["text"], 200),
+                                    "reason": "a queued message waited while no run was going: it started"})
+                started.append(tid)
+            continue
+        if tries == 1 or gave_up:
+            store.log_decision({"thread": tid, "decision": "queue-gave-up" if gave_up else "queue-start-refused",
+                                "source": "rule", "message": textrules.short(m["text"], 200), "reason": why,
+                                "tries": tries})
+        store.save_and_push()
     return started
