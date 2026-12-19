@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import socket
@@ -24,8 +25,9 @@ from . import config, store
 REPO: pathlib.Path = config.HERE                     # tests point this at a throwaway clone
 LOG: pathlib.Path = config.DATA / "updates.jsonl"
 BRANCH = "main"
-CHECK_EVERY = float(os.environ.get("BOARD_UPDATE_CHECK_S") or 300)     # s between looks at origin/main
-SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after main last moved: a burst is one update
+_BRANCH_NAME_RE = re.compile(r"^[A-Za-z0-9._/-]{1,128}$")
+CHECK_EVERY = float(os.environ.get("BOARD_UPDATE_CHECK_S") or 300)     # s between looks at origin/<branch>
+SETTLE = float(os.environ.get("BOARD_UPDATE_SETTLE_S") or 180)         # s after tracked branch last moved: a burst is one update
 MIN_GAP = float(os.environ.get("BOARD_UPDATE_GAP_S") or 1800)          # s between two updates
 QUIET = float(os.environ.get("BOARD_UPDATE_QUIET_S") or 180)           # s without a click or key on the page
 # a change only to these needs no restart: the page is served from the last commit, docs and tests aren't loaded
@@ -35,6 +37,48 @@ _lock = threading.Lock()
 _last_active = 0.0                                   # time.time() of the page's last click or key (seen())
 _s: dict[str, Any] = {"checked": 0.0, "target": "", "seenAt": 0.0, "state": "current", "why": "", "logged": "",
                       "busy": False}
+
+
+def _valid_branch(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    name = value.strip()
+    if (
+        not name
+        or not _BRANCH_NAME_RE.fullmatch(name)
+        or name.startswith(("-", "/", "."))
+        or name.endswith(("/", "."))
+        or ".." in name
+        or "//" in name
+    ):
+        return ""
+    return name
+
+
+def _upstream_branch() -> str:
+    """Return `<branch>` when REPO's checked-out branch tracks `origin/<branch>`, else ''."""
+    if not (REPO / ".git").exists():
+        return ""
+    rc, upstream = _git_safe("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}", timeout=10)
+    if rc != 0 or not upstream.startswith("origin/"):
+        return ""
+    return _valid_branch(upstream.split("/", 1)[1])
+
+
+def target_branch() -> str:
+    """Resolve the branch this checkout tracks: explicit env/settings, checkout upstream, or BRANCH."""
+    env_branch = _valid_branch(os.environ.get("BOARD_SELF_UPDATE_BRANCH"))
+    if env_branch:
+        return env_branch
+    settings = config.setting("self_update", {})
+    if isinstance(settings, dict):
+        cfg_branch = _valid_branch(settings.get("branch"))
+        if cfg_branch:
+            return cfg_branch
+    upstream = _upstream_branch()
+    if upstream:
+        return upstream
+    return BRANCH
 
 
 def mode() -> str:
@@ -173,11 +217,12 @@ def main_checks(commit: str) -> str:
 
 
 def main_runs() -> dict[str, list[dict[str, Any]]] | None:
-    """main's recent push runs by commit (one gh call for all of them), or None when gh can't tell."""
+    """The tracked branch's recent push runs by commit (one gh call for all of them), or None when gh can't tell."""
     if not shutil.which("gh"):
         return None
     from . import ghcalls
-    got = ghcalls.json_call("selfupdate", ["run", "list", "--branch", BRANCH, "--event", "push", "--limit", "40",
+    branch = target_branch()
+    got = ghcalls.json_call("selfupdate", ["run", "list", "--branch", branch, "--event", "push", "--limit", "40",
                                            "--json", "headSha,status,conclusion"], cwd=str(REPO), timeout=30, ttl=60)
     if not isinstance(got, list):
         return None
@@ -189,14 +234,14 @@ def main_runs() -> dict[str, list[dict[str, Any]]] | None:
 
 
 def main_green(commit: str) -> bool:
-    """main's checks ran on that commit and passed (a cancelled run, superseded by a newer merge, is no pass)."""
+    """The tracked branch's checks ran on that commit and passed (a cancelled run, superseded by a newer merge, is no pass)."""
     runs = (main_runs() or {}).get(commit) or []
     return bool(runs) and all(x.get("status") == "completed" for x in runs)         and any(x.get("conclusion") == "success" for x in runs)         and not any(x.get("conclusion") in ("failure", "timed_out") for x in runs)
 
 
 def newest_green(head: str, tip: str, most: int = 30) -> str:
-    """The newest commit on main after the folder's whose checks passed, "" if none. While merges come in all day,
-    main's tip is nearly always still being checked (or its run was cancelled by the next merge's): waiting for a
+    """The newest commit on the tracked branch after the folder's whose checks passed, "" if none. While merges come in all day,
+    the branch tip is nearly always still being checked (or its run was cancelled by the next merge's): waiting for a
     green tip would mean never updating (13 Dec)."""
     rc, out = _git("rev-list", "--first-parent", f"--max-count={most}", f"{head}..{tip}", timeout=20)
     if rc != 0:
@@ -235,27 +280,28 @@ def _set(state: str, why: str = "", target: str = "", log_it: bool = False, **ex
 
 
 def tick(now: float | None = None, force: bool = False) -> str:
-    """One look: fetch main, and apply what came when nothing stands in the way. Returns the state it left."""
+    """One look: fetch the tracked branch, and apply what came when nothing stands in the way. Returns the state it left."""
     now = time.time() if now is None else now
     fetch = force or now - _s["checked"] >= CHECK_EVERY
     if not fetch and not _s["target"]:
         return str(_s["state"])                       # nothing pending: the next look fetches
+    tracked = target_branch()
     rc, branch = _git("symbolic-ref", "--short", "-q", "HEAD", timeout=10)
-    if rc != 0 or branch != BRANCH:
-        _set("off", f"the board's folder is on {branch or 'no branch'}, not {BRANCH}")
+    if rc != 0 or branch != tracked:
+        _set("off", f"the board's folder is on {branch or 'no branch'}, not {tracked}")
         return "off"
     if fetch:
         _s["checked"] = now
-        rc, _out = _git("fetch", "-q", "origin", BRANCH)
+        rc, _out = _git("fetch", "-q", "origin", tracked)
         if rc != 0:
-            _set("waiting", "main could not be fetched")
+            _set("waiting", f"{tracked} could not be fetched")
             return "waiting"
-    head, target = _rev("HEAD"), _rev(f"origin/{BRANCH}")
+    head, target = _rev("HEAD"), _rev(f"origin/{tracked}")
     if not head or not target:
-        _set("waiting", "git could not name the folder's commit or main's")
+        _set("waiting", f"git could not name the folder's commit or {tracked}'s")
         return "waiting"
     # the code that runs is START's: the folder may have moved without a restart (a pull by hand, or a pull that
-    # reached main but reported an error), and then the Python that came with it still waits to be loaded
+    # reached the tracked branch but reported an error), and then the Python that came with it still waits to be loaded
     running = START if START and _git("merge-base", "--is-ancestor", START, head, timeout=10)[0] == 0 else head
     if head == target and (running == head or not needs_restart(running, head)):
         _s["target"] = ""
@@ -263,7 +309,7 @@ def tick(now: float | None = None, force: bool = False) -> str:
         return "current"
     rc, _ = _git("merge-base", "--is-ancestor", head, target, timeout=10)
     if rc != 0:
-        _set("held", "the board's folder has commits main doesn't: only a fast-forward is done", target, True)
+        _set("held", f"the board's folder has commits {tracked} doesn't: only a fast-forward is done", target, True)
         return "held"
     rc, dirty = _git("status", "--porcelain", "--untracked-files=no", timeout=20)
     if rc != 0 or dirty:
@@ -271,22 +317,22 @@ def tick(now: float | None = None, force: bool = False) -> str:
         return "held"
     checks = main_checks(target) if head != target else ""
     if checks and not force:
-        green = newest_green(head, target)            # an older commit of main that passed is still an update
+        green = newest_green(head, target)            # an older commit of the tracked branch that passed is still an update
         if green:
             target = green
         else:
             if target != _s["target"]:
                 _s["target"], _s["seenAt"] = target, now   # looked at again each round, not only at the next fetch
             if checks == "red":
-                _set("held", "main's checks are red on the new commit", target, True)
+                _set("held", f"{tracked}'s checks are red on the new commit", target, True)
                 return "held"
-            _set("waiting", "GitHub can't say right now whether main's checks passed" if checks == "unknown"
-                 else "main's checks are still running on the new commit")
+            _set("waiting", f"GitHub can't say right now whether {tracked}'s checks passed" if checks == "unknown"
+                 else f"{tracked}'s checks are still running on the new commit")
             return "waiting"
     if rejected(target):
         _set("held", "this commit failed its health check", target)
         return "held"
-    if target != _s["target"]:                        # settles per commit to take, not per move of main's tip
+    if target != _s["target"]:                        # settles per commit to take, not per move of the tip
         _s["target"], _s["seenAt"] = target, now
     restart = needs_restart(running, target)
     if restart and not force:
@@ -298,7 +344,7 @@ def tick(now: float | None = None, force: bool = False) -> str:
             return "held"
     if not force:
         if now - _s["seenAt"] < SETTLE:
-            _set("ready", "main moved a moment ago: waiting for more merges")
+            _set("ready", f"{tracked} moved a moment ago: waiting for more merges")
             return "ready"
         gap = now - last_applied()
         if gap < MIN_GAP:
@@ -486,8 +532,9 @@ def canary_check(target_sha: str, timeout_s: float = 12.0) -> tuple[bool, str]:
 
 def mark_lkg() -> bool:
     """Only promote the release we actually observed serving."""
+    tracked = target_branch()
     return bool(START and START == _rev("HEAD")
-                and _git("symbolic-ref", "--short", "-q", "HEAD") == (0, BRANCH)
+                and _git("symbolic-ref", "--short", "-q", "HEAD") == (0, tracked)
                 and _git("status", "--porcelain", "--untracked-files=no") == (0, "")
                 and _git("tag", "-f", "lkg-live", START)[0] == 0)
 
@@ -495,8 +542,9 @@ def mark_lkg() -> bool:
 def rollback_to(sha: str) -> bool:
     """Never reset a moved branch or discard local edits during probation."""
     old = _rev("HEAD")
+    tracked = target_branch()
     if (not sha or old != START or old == sha or _rev(sha) != sha
-            or _git("symbolic-ref", "--short", "-q", "HEAD") != (0, BRANCH)
+            or _git("symbolic-ref", "--short", "-q", "HEAD") != (0, tracked)
             or _git("status", "--porcelain", "--untracked-files=no") != (0, "")
             or _git("merge-base", "--is-ancestor", sha, old)[0]):
         return False
@@ -593,7 +641,8 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
         log({"event": "canary-failed", "old": head, "new": target, "why": reason})
         events.record_event("BOARD", "blocked", f"Update {target[:12]} failed its canary: {reason}", level="now")
         return "held"
-    if (_rev("HEAD") != head or _git("symbolic-ref", "--short", "-q", "HEAD") != (0, BRANCH)
+    tracked = target_branch()
+    if (_rev("HEAD") != head or _git("symbolic-ref", "--short", "-q", "HEAD") != (0, tracked)
             or _git("status", "--porcelain", "--untracked-files=no") != (0, "")):
         _set("held", "the folder changed during the canary", target, True)
         return "held"
@@ -619,15 +668,79 @@ def apply(head: str, target: str, restart: bool, now: float, force: bool) -> str
     return restart_now(START or head, new, now)
 
 
+RESTART_TRIES = 2                                     # restarts onto one commit that did not take effect, then it asks
+
+
+def failed_restarts(old: str, new: str) -> int:
+    """Restarts from old onto new logged since anything else moved the board: each one left this code running (a
+    restart that took effect runs new, and its next restart names another old). 18 Dec: Staging logged 13 restarts
+    a0ad67f -> d12ff58, every one failed on a locked log file, and it tried again every 30 min."""
+    try:
+        lines = LOG.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return 0
+    n = 0
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        ev = e.get("event")
+        if ev in ("restart-failed", "held", "waiting", "ready", "restart-gave-up"):
+            continue                                  # the same attempts, or a status: they move nothing
+        if ev == "restart" and e.get("old") == old and e.get("new") == new:
+            n += 1
+            continue
+        break
+    return n
+
+
+def _restart_card(new: str, why: str) -> None:
+    """One need card for a restart that keeps failing: a thread of its own that waits for the user, never a run."""
+    text = f"Board couldn't restart onto {new[:8]}: {why}"[:300]
+    with store.lock:
+        threads = store.state["threads"]
+        if any(t.get("selfupdateCard") == new and t.get("status") != "done" for t in threads.values()):
+            return
+        nums = [int(k[1:]) for k in threads if k[:1] == "T" and k[1:].isdigit()]
+        tid = f"T{max(nums or [0]) + 1:02d}"
+        threads[tid] = {"id": tid, "title": "Board couldn't restart onto new code", "goal": text, "where": str(REPO),
+                        "whereShort": REPO.name, "status": "need", "needs": text, "done": "", "left": "", "now": "",
+                        "options": [], "ccid": "", "cwd": str(REPO), "driver": "board", "driverNote": "", "run": "idle",
+                        "updated": store.now(), "created": store.now(), "selfupdateCard": new}
+    store.save_and_push()
+
+
+def _restart(new: str, restart: Any) -> None:
+    """runs.restart_board, and what it raised in the log: a restart that fails leaves this process running."""
+    try:
+        restart()
+    except Exception as exc:                          # any failure leaves the old code running
+        _s["restartError"] = f"{type(exc).__name__}: {exc}"[:240]
+        log({"event": "restart-failed", "old": START, "new": new, "error": _s["restartError"]})
+        _set("ready", "the restart failed: " + _s["restartError"])
+
+
 def restart_now(old: str, new: str, now: float | None = None, why: str = "") -> str:
     global ROLLBACK_SHA
-    from . import runs
+    old = START or old
+    tries = failed_restarts(old, new)
+    if tries >= RESTART_TRIES:
+        err = str(_s.get("restartError") or "the board kept running the old code after the restart")
+        _s["target"] = new                            # stays this commit: the next look holds again, not settles anew
+        _set("held", f"couldn't restart onto {new[:8]} after {tries} tries: {err}. Restart the board by hand", new, True)
+        if _s.get("cardFor") != new:
+            _s["cardFor"] = new
+            log({"event": "restart-gave-up", "old": old, "new": new, "tries": tries, "error": err})
+            _restart_card(new, err)
+        return "held"
     previous = _rev("refs/tags/lkg-live")
-    ROLLBACK_SHA = previous if previous and previous != new and not _git("merge-base", "--is-ancestor", previous, new)[0] else START or old
-    log({"event": "restart", "ts": time.time() if now is None else now, "old": START or old, "new": new,
+    ROLLBACK_SHA = previous if previous and previous != new and not _git("merge-base", "--is-ancestor", previous, new)[0] else old
+    log({"event": "restart", "ts": time.time() if now is None else now, "old": old, "new": new,
          **({"why": why} if why else {})})
     _set("restarting")
-    threading.Timer(0.5, runs.restart_board).start()
+    from . import runs
+    threading.Timer(0.5, _restart, args=(new, runs.restart_board)).start()
     return "restarting"
 
 
@@ -672,18 +785,73 @@ def _git_safe(*args: str, timeout: float = 10) -> tuple[int, str]:
         return 1, type(e).__name__
 
 
-def health_info() -> dict[str, Any]:
-    """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
+_health_git_lock = threading.Lock()
+_health_git_cache: tuple[str, tuple[int, int], float, tuple[str, str, bool]] | None = None
+
+
+def _git_stat_sig(repo: pathlib.Path) -> tuple[int, int]:
+    git_dir = repo / ".git"
+    if git_dir.is_file():
+        # Linked worktree: .git is a file pointing to the gitdir; use its mtime and repo dir mtime.
+        try:
+            st = git_dir.stat()
+            return (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return (0, 0)
+    sig0 = sig1 = 0
+    try:
+        sig0 = int((git_dir / "HEAD").stat().st_mtime_ns)
+    except OSError:
+        pass
+    try:
+        sig1 = int((git_dir / "index").stat().st_mtime_ns)
+    except OSError:
+        pass
+    return (sig0, sig1)
+
+
+def _health_git_status(*, max_age: float = 0.0) -> tuple[str, str, bool]:
+    global _health_git_cache
+    if not (REPO / ".git").exists():
+        return "", "", False
+    repo_key = str(REPO)
+    sig = _git_stat_sig(REPO) if max_age > 0 else (0, 0)
+    now = time.monotonic()
+    if max_age > 0:
+        with _health_git_lock:
+            cached = _health_git_cache
+            if cached is not None and cached[0] == repo_key and cached[1] == sig and now - cached[2] < max_age:
+                return cached[3]
+    rc, out = _git_safe("status", "--porcelain=v2", "--branch", "--untracked-files=no")
     folder = ""
     branch = ""
     dirty = False
-    if (REPO / ".git").exists():
-        rc_head, head = _git_safe("rev-parse", "--verify", "-q", "HEAD^{commit}")
-        folder = head if rc_head == 0 else ""
-        rc_br, br_out = _git_safe("symbolic-ref", "--short", "-q", "HEAD")
-        branch = br_out if rc_br == 0 else ("HEAD" if folder else "")
-        rc_st, dirty_out = _git_safe("status", "--porcelain", "--untracked-files=no")
-        dirty = bool(rc_st == 0 and dirty_out)
+    if rc == 0:
+        for line in out.splitlines():
+            if line.startswith("# branch.oid "):
+                oid = line[len("# branch.oid "):].strip()
+                if oid and oid != "(initial)":
+                    folder = oid
+            elif line.startswith("# branch.head "):
+                head = line[len("# branch.head "):].strip()
+                if head == "(detached)":
+                    branch = "HEAD"
+                elif head:
+                    branch = head
+            elif line and not line.startswith("# "):
+                dirty = True
+        if branch == "HEAD" and not folder:
+            branch = ""
+    result = (folder, branch, dirty)
+    if max_age > 0:
+        with _health_git_lock:
+            _health_git_cache = (repo_key, sig, time.monotonic(), result)
+    return result
+
+
+def health_info(*, max_age: float = 0.0) -> dict[str, Any]:
+    """GET /api/health: non-sensitive server health and environment identity for probes and dual-env scripts."""
+    folder, branch, dirty = _health_git_status(max_age=max_age)
     from . import storage
     effective_mode = mode()
     return {
@@ -695,8 +863,9 @@ def health_info() -> dict[str, Any]:
         "branch": branch,
         "dirty": dirty,
         "selfUpdateMode": effective_mode,
+        "selfUpdateBranch": target_branch(),
         "selfUpdateState": "off" if effective_mode == "off" else _s["state"],
-        "saveProblem": bool(store.save_problem()),
+        "saveProblem": store.has_save_problem(),
         "pageFromDisk": os.environ.get("BOARD_PAGE_FROM_DISK") == "1",
         "canary": bool(store.CANARY),
         "storage": storage.health_summary(),
@@ -709,7 +878,8 @@ def view() -> dict[str, Any]:
     folder, effective_mode = _rev("HEAD"), mode()
     off = effective_mode == "off"
     why = "turned off" if off else _s["why"]
-    return {"running": START[:7], "folder": folder[:7], "state": "off" if off else _s["state"], "why": why,
+    return {"running": START[:7], "folder": folder[:7], "branch": target_branch(),
+            "state": "off" if off else _s["state"], "why": why,
             "target": str(_s.get("target") or "")[:7], "enabled": effective_mode == "auto",
             "saveProblem": store.save_problem(),     # state.json or board.db fault: the page's header says so
             "saveFault": store.save_fault_view(),

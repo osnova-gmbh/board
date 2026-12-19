@@ -23,9 +23,10 @@ def deciding(t: Thread) -> bool:
 
 
 ASKS_USER_KINDS = ("ask-user", "pause")
+_UNSET: Any = object()
 
 
-def asks_user(tid: str, t: Thread | None = None) -> bool:
+def asks_user(tid: str, t: Thread | None = None, *, last_msg: Any = _UNSET) -> bool:
     """The thread's open question is the user's: its last decision put a question (or a pause) to them, nothing has run,
     been queued or been written in it since, and its row still shows that question. Nothing may re-run, re-decide or
     nudge such a thread until the user writes or clicks (a new message in it ends this). The thread a decision is still
@@ -41,8 +42,11 @@ def asks_user(tid: str, t: Thread | None = None) -> bool:
     needs = (t.get("needs") or "").strip()
     if textrules.is_none(needs) or needs == DECIDING_NOTE or needs.startswith("the board restarted while"):
         return False
-    last = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"
-                 and not m.get("review") and not m.get("reviewThread")), None)
+    if last_msg is _UNSET:
+        last = next((m for m in reversed(store.state["messages"]) if isinstance(m, dict) and m.get("thread") == tid and m.get("state") != "deleted"
+                     and not m.get("review") and not m.get("reviewThread")), None)
+    else:
+        last = last_msg
     if last is None:
         return True
     if last.get("state") in ("queued", "running", "steering", "pending", "intake"):
@@ -386,12 +390,16 @@ def resurface_expired_snoozes(now_s: float | None = None) -> list[str]:
     return resurfaced
 
 
-def first_task(tid: str) -> str:
-    """The thread's original task: its first message (what it was started to do), cut to a readable size."""
+def first_task(tid: str, whole: bool = False) -> str:
+    """The thread's original task: its first message (what it was started to do), cut to a readable size; `whole`
+    gives it unchanged, as an agent that takes the work over needs it (19 Dec: cloud sessions handed a thread got
+    its first 3,000 characters on one line, and the evidence branch named at character 7,232 never reached them)."""
     # in a review thread the review request itself is the task; elsewhere a review run is never the task
     rv = (store.state["threads"].get(tid) or {}).get("kind") == "review"
     m = next((m for m in store.state["messages"] if isinstance(m, dict) and m.get("thread") == tid and (rv or not m.get("review"))), None)
-    return textrules.short(str(m.get("text") or ""), 3000) if m else ""
+    if not m:
+        return ""
+    return str(m.get("text") or "") if whole else textrules.short(str(m.get("text") or ""), 3000)
 
 
 def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
@@ -412,23 +420,37 @@ def fallback_options(t: Thread, stamp: str | None = None) -> list[Option]:
     return cast(list[Option], out)
 
 
+CLOUD_BLOCKED_PREFIXES = ("Cloud request unresolved:", "Cloud request already collected/retired")
+
+
+def cloud_blocked(t: dict[str, Any]) -> bool:
+    """True when submission is blocked waiting on an unresolved or already-retired remote cloud request."""
+    return str(t.get("needs") or "").startswith(CLOUD_BLOCKED_PREFIXES)
+
+
 def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: list[dict[str, Any]],
-              now_s: float | None = None) -> str:
+              now_s: float | None = None, *, waiting_cards: set[str] | frozenset[str] | None = None) -> str:
     """Exclusive page category, mirrored by tabOf in board.js for live clock changes.
 
-    Genuinely running or runnable work stays in working. Legitimate active waits
-    (active snooze, unblocked startWhen, waitFor, active Trunk merge queue wait,
-    active handoff within ORCH retry budget, waitingReview, waitingProbe, legacy
-    held proposals, and non-continue / non-outage board rests) stay in waiting.
-    Stagnant/blocked limbo threads (non-done hold, outside outages/quota limits,
-    continue-streak brakes, and unwaited parked threads) surface in need unless
+    Genuinely running or runnable work stays in working. Held or stopped non-done
+    threads (hold or legacy held) live in the dedicated paused tab unless actively
+    snoozed. Legitimate automatic/deferred waits (active snooze, unblocked
+    startWhen, waitFor, cloud/local slotWait, active Trunk merge queue wait,
+    active handoff within ORCH retry budget, waitingReview, waitingProbe,
+    waitingWinVerify, and non-continue / non-outage board rests) stay in waiting.
+    Stagnant/blocked limbo threads (outside outages/quota limits, continue-streak
+    brakes, blocked startWhen, and unwaited parked threads) surface in need unless
     actively snoozed.
     Stored status=working alone is not evidence that any work is running.
     """
     now_s = time.time() if now_s is None else now_s
-    snoozed = store.ts(t.get("snoozeUntil")) > now_s
+    snooze_raw = t.get("snoozeUntil")
+    snoozed = bool(snooze_raw) and store.ts(snooze_raw) > now_s
     tid = t.get("id")
-    if any(p.get("thread") == tid and p.get("state") == "waiting" for p in permissions):
+    has_card = (str(tid) in waiting_cards) if waiting_cards is not None else any(
+        p.get("thread") == tid and p.get("state") == "waiting" for p in permissions
+    )
+    if has_card:
         return "waiting" if snoozed else "need"
     hold = t.get("hold") if t.get("status") != "done" else None
     summary = False
@@ -438,7 +460,7 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
                        and (not m.get("answeredAt") or now_s - store.ts(m.get("answeredAt")) <= 240))
             break
     runnable = {"running", "steering", "intake"}
-    if not t.get("startWhen") and not hold and not t.get("held"):
+    if not t.get("startWhen") and not hold and not t.get("held") and not t.get("slotWait") and not cloud_blocked(t):
         runnable.add("queued")
     if (t.get("run") == "running" or t.get("deciding") or t.get("needs") == DECIDING_NOTE or summary
             or any(m.get("thread") == tid and m.get("state") in runnable for m in messages)):
@@ -447,11 +469,11 @@ def board_tab(t: dict[str, Any], messages: list[dict[str, Any]], permissions: li
         return "done"
     if snoozed:
         return "waiting"
-    if hold:
-        return "need"
+    if hold or t.get("held"):
+        return "paused"
     if (t.get("startWhen") or {}).get("blocked"):
         return "need"
-    if (any(t.get(k) for k in ("held", "startWhen", "waitFor", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify"))
+    if (any(t.get(k) for k in ("startWhen", "waitFor", "slotWait", "handoff", "waitingReview", "waitingProbe", "waitingWinVerify"))
             or (isinstance(t.get("trunkQueue"), dict) and t["trunkQueue"].get("state") == "queued")):
         return "waiting"
     if isinstance(t.get("limit"), dict) and not is_continue_brake(t) and not is_outside_limit(t):

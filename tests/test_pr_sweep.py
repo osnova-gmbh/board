@@ -22,6 +22,18 @@ with urllib.request.urlopen(os.environ["FIXTURES"], json.dumps(args).encode(), t
 '''
 
 
+def _install_fake_gh(tmp_path):
+    """Install a cross-platform fake gh executable (avoids WinError 193 from extensionless `gh` alongside `gh.cmd`)."""
+    script = tmp_path / "gh_cli.py"
+    script.write_text(GH, encoding="utf-8")
+    if os.name == "nt":
+        (tmp_path / "gh.cmd").write_text(f'@"{sys.executable}" "{script}" %*\n', encoding="utf-8")
+    else:
+        gh = tmp_path / "gh"
+        gh.write_text("#!/usr/bin/env python\n" + GH, encoding="utf-8")
+        gh.chmod(0o755)
+
+
 def pull(n, **fields):
     return {"number": n, "state": "OPEN", "headRefOid": str(n)*40, "headRefName": f"feature/{n}", "baseRefName": "main",
             "isDraft": False, "isCrossRepository": False, "mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE",
@@ -70,13 +82,10 @@ def test_standing_sweep(tmp_path):
             self.wfile.write((data if isinstance(data, str) else json.dumps(data)).encode())
 
     server = HTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
     try:
-        gh = tmp_path / "gh"
-        gh.write_text("#!/usr/bin/env python\n" + GH)
-        gh.chmod(0o755)
-        (tmp_path / "gh.cmd").write_text(f'@"{sys.executable}" "{gh}" %*\n')
+        _install_fake_gh(tmp_path)
         policy = tmp_path / "policy.json"
         policy.write_text(json.dumps({"own_orgs": ["osnova-gmbh"], "repo_rules": [{"repo": REPO, "allow": ["admin-merge"]}]}))
         env = dict(os.environ, BOARD_POLICY=str(policy), BOARD_DATA=str(tmp_path / "data"), BOARD_SETTINGS=str(tmp_path / "settings"),
@@ -165,13 +174,10 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
             pass
 
     server = HTTPServer(("127.0.0.1", 0), GitHub)
-    worker = threading.Thread(target=server.serve_forever)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
     worker.start()
     try:
-        gh = tmp_path / "gh"
-        gh.write_text("#!/usr/bin/env python\n" + GH)
-        gh.chmod(0o755)
-        (tmp_path / "gh.cmd").write_text(f'@"{sys.executable}" "{gh}" %*\n')
+        _install_fake_gh(tmp_path)
         policy_file = tmp_path / "policy.json"
         policy_file.write_text(json.dumps({
             "own_orgs": ["osnova-gmbh"],
@@ -210,6 +216,120 @@ def test_sweep_owned_idle_parked_checks_and_modes(tmp_path):
     assert merges == [
         ["pr", "merge", "21", "-R", protected_other, "--admin", "--merge", "--match-head-commit", "3" * 40]
     ], merges
+
+
+def test_pr_sweep_honors_configured_engine_escalates_drafts_and_redispatches_cloud_blocked(tmp_path):
+    """PR recovery uses configured antigravity cloud, escalates stale/conflicting drafts,
+    and re-dispatches non-draft PRs whose owner is stuck on an unresolved cloud guard."""
+    pulls = [
+        pull(51, headRefName="feat/cloud-blocked-conflict", headRefOid="a" * 40,
+             mergeable="CONFLICTING", mergeStateStatus="DIRTY"),
+        pull(52, headRefName="feat/stale-draft", headRefOid="b" * 40,
+             isDraft=True, mergeable="CONFLICTING", mergeStateStatus="DIRTY", updatedAt="2020-01-01T00:00:00Z"),
+    ]
+
+    class GitHub(BaseHTTPRequestHandler):
+        def do_POST(self):
+            args = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            data = {}
+            if args[:2] == ["pr", "list"]:
+                data = pulls
+            elif args[:2] == ["pr", "view"]:
+                num = int(args[2])
+                data = next(p for p in pulls if p["number"] == num)
+            elif f"repos/{REPO}" in args:
+                data = {"default_branch": "main"}
+            elif "/files?" in str(args):
+                data = [{"filename": "board/pr_sweep.py"}]
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(data).encode())
+
+        def log_message(self, *_args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), GitHub)
+    worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    worker.start()
+    try:
+        _install_fake_gh(tmp_path)
+        policy_file = tmp_path / "policy.json"
+        policy_file.write_text(json.dumps({"own_orgs": ["osnova-gmbh"], "repo_rules": [{"repo": REPO, "allow": ["admin-merge"]}]}))
+        env = dict(
+            os.environ,
+            BOARD_POLICY=str(policy_file),
+            BOARD_DATA=str(tmp_path / "data"),
+            BOARD_SETTINGS=str(tmp_path / "settings"),
+            FIXTURES=f"http://127.0.0.1:{server.server_port}",
+            PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
+            SWEEP_SCENARIO="cloud_blocked_and_drafts",
+            # The repair thread is a cloud thread that never starts agy, but its engine is chosen only if agy is on the PC
+            # (a developer PC has it, a cloud sandbox doesn't): point the board at an existing program so both agree.
+            BOARD_AGY=sys.executable,
+        )
+        subprocess.run([sys.executable, "-I", __file__], env=env, cwd=tmp_path, check=True, timeout=90)
+    finally:
+        server.shutdown()
+        worker.join()
+        server.server_close()
+
+
+def _run_cloud_blocked_and_drafts_scenario():
+    from board import agents, ciwatch, cloudturns, config, ownbranches, pr_sweep, quiet, store
+    quiet.RESTARTING.set()
+    board_dir = pathlib.Path.cwd() / "board-repo"
+    board_dir.mkdir(parents=True)
+    subprocess.run(["git", *config.GIT_SAFE, "init", "-q"], cwd=board_dir, check=True)
+    subprocess.run(["git", *config.GIT_SAFE, "remote", "add", "origin", f"https://github.com/{REPO}.git"],
+                   cwd=board_dir, check=True)
+    config.SETTINGS_FILE.write_text(json.dumps({
+        "ci_watch": True,
+        "agents": "antigravity",
+        "continuity": {"enabled": True, "order": {"work": ["antigravity", "codex", "claude"]}},
+    }))
+    # the scenario's engines are installed whatever this machine has (a cloud VM has no Antigravity CLI): the stub
+    # stays for the whole scenario, so the repair thread is placed by settings, not by this PC's programs
+    from board.engines import antigravity_cloud
+    agents.engine_missing = lambda e: "" if e in ("antigravity", "claude") else "missing"
+    antigravity_cloud.missing = lambda: ""
+    assert pr_sweep._repair_engine() == ("antigravity", "antigravity")
+    assert pr_sweep._repair_engine(exclude={"antigravity"})[0] == "claude"
+
+    store.state.update(
+        threads={
+            "ORCH": {"id": "ORCH", "run": "idle"},
+            "T_CODEX_STUCK": {
+                "id": "T_CODEX_STUCK", "cwd": str(board_dir), "status": "need", "run": "idle",
+                "cloud": True, "cloudProvider": "codex", "engine": "codex", "needs": cloudturns.WAIT,
+            },
+            "T_DRAFT_STUCK": {
+                "id": "T_DRAFT_STUCK", "cwd": str(board_dir), "status": "need", "run": "idle",
+                "cloud": True, "cloudProvider": "codex", "engine": "codex", "needs": cloudturns.WAIT,
+            },
+        },
+        messages=[
+            {"id": "m_q", "thread": "T_CODEX_STUCK", "state": "queued", "text": "retry", "at": store.now()},
+        ],
+    )
+    ownbranches.record("T_CODEX_STUCK", "git checkout -b feat/cloud-blocked-conflict")
+    ownbranches.record("T_DRAFT_STUCK", "git checkout -b feat/stale-draft")
+
+    ciwatch.run_watch(force=True)
+    # Conflicting non-draft PR owned by cloud-blocked codex thread spawns an antigravity repair thread.
+    adopted = [t for t in store.state["threads"].values() if t.get("adoptedPr") == f"{REPO}#51"]
+    assert len(adopted) == 1, adopted
+    assert adopted[0]["cloud"] and adopted[0]["cloudProvider"] == adopted[0]["engine"] == "antigravity", adopted[0]
+    assert not any(m["thread"] == "T_CODEX_STUCK" and m.get("repairPr") == 51 for m in store.state["messages"])
+
+    # Both the cloud-blocked conflict AND the stale/conflicting draft emit deduplicated pr-recovery events.
+    pending = (store.state.get("orchEvents") or {}).get("pending", [])
+    ev_kinds = [(e.get("thread"), e.get("decision"), e.get("line")) for e in pending]
+    assert any(th == "T_CODEX_STUCK" and k == "pr-recovery" and "#51" in det for th, k, det in ev_kinds), ev_kinds
+    assert any(th == "T_DRAFT_STUCK" and k == "pr-recovery" and "#52" in det and "stale draft" in det
+               for th, k, det in ev_kinds), ev_kinds
+    before = len(pending)
+    ciwatch.run_watch(force=True)
+    assert len((store.state.get("orchEvents") or {}).get("pending", [])) == before, "duplicate pr-recovery event emitted"
 
 
 def _run_owned_and_modes_scenario():
@@ -318,6 +438,9 @@ if __name__ == "__main__":
     if os.environ.get("SWEEP_SCENARIO") == "owned_and_modes":
         _run_owned_and_modes_scenario()
         sys.exit(0)
+    if os.environ.get("SWEEP_SCENARIO") == "cloud_blocked_and_drafts":
+        _run_cloud_blocked_and_drafts_scenario()
+        sys.exit(0)
     from board import ciwatch, config, quiet, store
     quiet.RESTARTING.set()  # Real admission, with external agent launches paused during restart.
     orch = {"id": "ORCH", "run": "idle"}
@@ -341,7 +464,7 @@ if __name__ == "__main__":
     assert set(ciwatch.watched(store.ts(store.now()) + 8*86400)) == {REPO, OTHER, "osnova-gmbh/active"}
     config.SETTINGS_FILE.write_text('{"ci_watch":false}')
     ciwatch.run_watch(force=True)
-    config.SETTINGS_FILE.write_text(json.dumps({"default_folder": orch["cwd"]}))
+    config.SETTINGS_FILE.write_text(json.dumps({"default_folder": orch["cwd"], "target_branches": {REPO: "main"}}))
     orch["hold"] = {"by": "user"}
     ciwatch.run_watch(force=True)
     assert not store.state["messages"]

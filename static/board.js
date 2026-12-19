@@ -54,7 +54,7 @@
   const loadedTabs=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   const hydrating=typeof Set!=="undefined"?new Set():{has:()=>false,add:()=>{},delete:()=>{},clear:()=>{}};
   let loadingTab="";
-  const LABEL={need:"needs you",working:"working",waiting:"waiting",done:"done"};
+  const LABEL={need:"needs you",working:"working",paused:"paused",waiting:"waiting",done:"done"};
   // the line above a tab's rows that says what the tab holds (no tab has one now)
   const TAB_NOTE={};
   const SNOOZE=[["1 hour",1],["1 day",24],["3 days",72],["1 week",168],["1 month",720]];
@@ -99,7 +99,7 @@
   // its row says what is open (the server's own line, or this note from an older server)
   const parked=t=>!!(t&&t.parked&&t.status==="need"&&!t.complete&&nothing(t.needs));
   // a thread the board moved to another engine because its account ran out (board/continuity.py row_note)
-  const movedLine=t=>{ const m=t&&t.movedFrom; return m&&m.from&&m.to ? `<div class="row-snooze" title="${esc((m.at||"")+(m.when?" · resets "+m.when:""))}">moved from ${esc(m.from)} to ${esc(m.to)}: ${esc(m.why||"")}</div>` : ""; };
+  const movedLine=t=>{ const m=t&&t.movedFrom; return m&&m.from&&m.to ? `<div class="row-snooze" title="${esc((m.at||"")+(m.when?" · resets "+m.when:""))}">${m.note ? esc(m.note) : `moved from ${esc(m.from)} to ${esc(m.to)}: ${esc(m.why||"")}`}</div>` : ""; };
   // what a parked thread waits for, in its note's own words; "" when that is just its LEFT line (shown on the row anyway)
   const parkOwn=t=>{ const n=((t.parked||{}).note||"").trim(); return n&&n!==(t.left||"").trim() ? n : ""; };
   // the same, or the plain words when it has no note of its own
@@ -502,17 +502,17 @@
     return {acts,again}; }
   function renderTable(){ const _y=window.scrollY, _tc=document.querySelector(".table-container"), _ty=_tc?_tc.scrollTop:0, _tx=_tc?_tc.scrollLeft:0; try{ renderTable0(); } finally { if(_tc){ _tc.scrollTop=_ty; _tc.scrollLeft=_tx; } if(Math.abs(window.scrollY-_y)>1) window.scrollTo(window.scrollX,_y); } }
   function renderTable0(){
-    const c={need:0,working:0,waiting:0,done:0};
+    const c={need:0,working:0,paused:0,waiting:0,done:0};
     threads.filter(t=>!isOrch(t)).forEach(t=>{ const k=tabOf(t); c[k]=(c[k]||0)+1; });
     const tc=S.tabCounts;
     const lazyDone=!!(tc&&!loadedTabs.has("done")&&!loadedTabs.has("all"));
-    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-waiting").textContent=c.waiting||0;
+    $("n-need").textContent=c.need||0; $("n-working").textContent=c.working||0; $("n-paused").textContent=c.paused||0; $("n-waiting").textContent=c.waiting||0;
     $("n-done").textContent=lazyDone?(tc.done||0):(c.done||0);
     $("n-all").textContent=lazyDone?(tc.all||0):threads.filter(t=>!isOrch(t)).length;
-    const accBtn=$("accept-done"); if(accBtn){ const readyN=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length).length; accBtn.textContent=readyN?`accept (${readyN})`:"accept"; accBtn.disabled=!readyN; }
+    syncPrimaryAction();
+    syncWaitingBar();
     document.querySelectorAll(".toolbar .tab").forEach(b=>b.setAttribute("aria-selected",String(b.dataset.f===filter)));
     const tn=$("tab-note"); if(tn){ tn.textContent=TAB_NOTE[filter]||""; tn.hidden=!TAB_NOTE[filter]; }
-    syncWaitingBar();
     // snoozed threads stay in their tab but sink to the bottom, dimmed, and don't count as "needs you"
     const shown=visibleThreads();
     if(!threads.length) return;
@@ -536,8 +536,8 @@
       const zz = snoozed(t), hold = onHold(t), ws = waitStart(t);
       const dTitle = displayTitle(t);
       return `<tr data-t="${esc(t.id)}" class="${isOrch(t)?"orch":""}${t.isBatchMember?" in-batch":""}${t.isBatchLast?" in-batch-last":""}${zz?" snoozed":""}${t.pinned?" pinned":""}" tabindex="0">
-      <td><div class="row-id">${esc(t.id)}</div>${rowIcons(t)}</td>
-      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill parked">${holdWho(t)}</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(tabOf(t))}">${esc(t.status!=="done"&&t.complete?"complete · accept":LABEL[tabOf(t)])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
+      <td><div class="row-id">${esc(t.displayId||t.id)}</div>${rowIcons(t)}</td>
+      <td><div class="row-name" title="${esc(dTitle)}">${esc(dTitle)}</div><div class="row-meta">${perms.length&&!isOrch(t)?`<span class="pill need">${LABEL.need}</span>`:hold&&!busy(t)?`<span class="pill paused">${holdWho(t)}</span>`:t.held&&!busy(t)?`<span class="pill paused">paused</span>`:withOrch?`<span class="pill parked">with orchestrator</span>`:busy(t)&&!isOrch(t)?`<span class="pill working">working</span>`:t.slotWait&&!busy(t)?`<span class="pill parked">waiting for slot</span>`:waitsQuietly(t)?`<span class="pill parked">waiting to start</span>`:tabOf(t)==="waiting"?`<span class="pill parked">waiting</span>`:`<span class="pill ${esc(tabOf(t))}">${esc(t.status!=="done"&&t.complete?"complete · accept":LABEL[tabOf(t)])}</span>`}${t.kind==="probe"?`<span class="pill probe" title="${esc(t.probeQuestion||"")}">probe for ${esc(t.spawned_by||"?")}</span>`:""}${t.whereShort?`<span class="row-where" title="${esc(t.where||t.cwd||"")}">${esc(t.whereShort)}</span>`:""}${engineTag(t)}</div><div class="row-now clamp">${esc(nowText)}</div>${decLine(t)}${next?`<div class="row-next-mobile"><b>${you?"you":"next"}</b> ${esc(clip(next,100))}</div>`:""}</td>
       <td>${movedLine(t)}${reviewLine(t)}${followLine(t)}${(t.waitFor&&t.status!=="done")?`<div class="row-snooze">waits for: ${esc(t.waitFor.text||"")}</div>`:""}${(t.slotWait&&t.run!=="running")?`<div class="row-snooze">${esc(t.slotWait.text||"waits for a free local slot")}</div>`:""}${ws?(t.startWhen.blocked?`<div class="row-wait clamp"><b>blocked</b> ${esc(t.startWhen.blocked)}</div><div class="row-why clamp">was waiting to start: ${esc(t.startWhen.text||"")}</div>`:`<div class="row-snooze">waiting to start: ${esc(t.startWhen.text||"")}</div>`):""}${hold?holdLine(t):""}${zz?`<div class="row-dim clamp"><b>snoozed</b> until ${esc(untilText(t.snoozeUntil))} · back in its tab then</div>`:""}${you?`<div class="row-wait clamp"><b>you</b> ${esc(you)}</div>`:""}${youWhy?`<div class="row-why clamp">${esc(youWhy)}</div>`:""}${parked(t)&&!you?parkLine(t):""}${(t.left&&!nothing(t.left))?`<div class="row-miss clamp"><b>left</b> ${esc(t.left)}</div>`:""}${(!you&&!hold&&!ws&&!t.slotWait&&!parked(t)&&!reviewLine(t)&&(!t.left||nothing(t.left)))?"—":""}</td>
       <td>${acts||again?`<div class="acts">${acts}${again}</div>`:"—"}</td>
       <td><span class="number">${act?esc(since(act)):""}</span></td></tr>`;}).join("");
@@ -581,13 +581,13 @@
   // the batch a row is grouped under ("" for none): a batch needs a known record and two threads; a probe goes with its parent
   const batchOf=t=>{ if(!t) return ""; if(t.kind==="probe") return t.spawned_by&&S.threads[t.spawned_by]?batchOf(S.threads[t.spawned_by]):"";
     return t.batch&&S.batches&&S.batches[t.batch]&&batchMembers(t.batch).length>1?t.batch:""; };
-  function batchProgress(bid){ const c={n:0,done:0,accept:0,working:0,need:0,wait:0};
-    batchMembers(bid).forEach(t=>{ c.n++; if(t.status==="done") c.done++; else if(t.complete) c.accept++; else if(waitStart(t)) c.wait++;
+  function batchProgress(bid){ const c={n:0,done:0,accept:0,working:0,paused:0,need:0,wait:0};
+    batchMembers(bid).forEach(t=>{ c.n++; if(t.status==="done") c.done++; else if(t.complete) c.accept++; else if(tabOf(t)==="paused") c.paused++; else if(waitStart(t)) c.wait++;
       else if(tabOf(t)==="working") c.working++; else if(tabOf(t)==="waiting") c.wait++; else c.need++; });
     return c; }
   function batchLine(bid){ const p=batchProgress(bid);
     return [`${p.done} of ${p.n} done`, p.accept?`${p.accept} to accept`:"", p.working?`${p.working} working`:"",
-            p.need?`${p.need} needs you`:"", p.wait?`${p.wait} waiting`:""].filter(Boolean).join(" · "); }
+            p.paused?`${p.paused} paused`:"", p.need?`${p.need} needs you`:"", p.wait?`${p.wait} waiting`:""].filter(Boolean).join(" · "); }
   const batchFold=(()=>{ try{ return JSON.parse(localStorage.getItem("batchFold")||"{}")||{}; }catch(e){ return {}; } })();
   const folded=bid=>{ if(bid in batchFold) return !!batchFold[bid]; const p=batchProgress(bid); return p.n>0&&p.done===p.n; };
   function foldBatch(bid){ batchFold[bid]=!folded(bid); try{ localStorage.setItem("batchFold",JSON.stringify(batchFold)); }catch(e){} }
@@ -621,7 +621,8 @@
   // running, deciding or summarizing: the thread is working, whatever its status says
   // Idle waits belong to waiting; only active or runnable queued work counts as working.
   // a permission card waiting for you: the thread stands still until you answer, so it needs you, run or not
-  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held?["queued"]:[])].includes(m.state)));
+  const cloudBlocked=t=>/^Cloud request (unresolved:|already collected\/retired)/.test(String((t&&t.needs)||""));
+  const busy=t=>!waitingPerms(t.id).length&&(t.run==="running"||deciding(t)||summarizing(t)||S.messages.some(m=>m.thread===t.id&&["running","steering","intake",...(!t.startWhen&&!onHold(t)&&!t.held&&!t.slotWait&&!cloudBlocked(t)?["queued"]:[])].includes(m.state)));
   // a message that waits or runs (or waits to start): it counts as sent until it is answered
   const ACTIVE_ST=["queued","running","steering","pending","held","intake"];
   // a thread's messages the board hasn't answered yet: those after its latest answer, and every one still waiting or
@@ -640,7 +641,7 @@
   const stopAsked=new Map();
   const markStopping=tid=>{ const t=S.threads[tid]||{}; stopAsked.set(tid,{at:Date.now(),runId:String(t.runId||"")}); };
   const stopping=tid=>{ const t=S.threads[tid]; if(t&&t.stopping) return true; const s=stopAsked.get(tid); if(!s) return false; if(!t||t.run!=="running"||Date.now()-s.at>=30000||(s.runId&&t.runId&&String(t.runId)!==s.runId)){ stopAsked.delete(tid); return false; } return true; };
-  // Every thread belongs to one of needs you, working, waiting or done.
+  // Every thread belongs to one of needs you, working, paused, waiting or done.
   // a thread's own icons: move to done (or reopen), snooze, pin. the table's rows and the screens both carry them
   function rowIcons(t){ if(isOrch(t)) return ""; const zz=snoozed(t);
     const snoozeBtn = (isOrch(t)||t.status==="done") ? "" : `<div class="snooze-wrap"><button class="done-ico${zz?" is-snoozed":""}" data-snooze-open="${esc(t.id)}" title="${zz?"snoozed until "+esc(untilText(t.snoozeUntil))+" · click to change":"snooze"}" aria-label="snooze ${esc(t.id)}" aria-haspopup="menu" aria-expanded="${snoozeOpen===t.id}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="7"/><path d="M12 9.5V13l2.5 1.8M5 4.5L3 6.5M19 4.5l2 2"/></svg></button>${snoozeOpen===t.id?`<div class="snooze-menu" role="menu"><div class="snooze-head">snooze for</div>${SNOOZE.map(([l,h])=>`<button role="menuitem" data-snooze="${h}" data-thread="${esc(t.id)}">${l}</button>`).join("")}${zz?`<button role="menuitem" data-snooze="0" data-thread="${esc(t.id)}">wake now</button>`:""}</div>`:""}</div>`;
@@ -656,9 +657,9 @@
     if(busy(t)) return "working";
     if(t.status==="done") return "done";
     if(snoozed(t)) return "waiting";
-    if(onHold(t)) return "need";
+    if(onHold(t)||t.held) return "paused";
     if(t.startWhen&&t.startWhen.blocked) return "need";
-    if(t.held||t.startWhen||t.waitFor||t.handoff||t.waitingReview||t.waitingProbe||t.waitingWinVerify||(t.trunkQueue&&t.trunkQueue.state==="queued")) return "waiting";
+    if(t.startWhen||t.waitFor||t.slotWait||t.handoff||t.waitingReview||t.waitingProbe||t.waitingWinVerify||(t.trunkQueue&&t.trunkQueue.state==="queued")) return "waiting";
     const lim=t.limit&&typeof t.limit==="object"?t.limit:null;
     if(lim&&lim.rest){
       const w=String(lim.why||"").toLowerCase();
@@ -667,7 +668,60 @@
     }
     return "need";
   };
-  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  let stopConfirmOpen=false;
+  const needAcceptable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="need"&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
+  const workingStoppable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="working"&&t.run==="running"&&!stopping(t.id));
+  const resumableHeld=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="paused"&&t.status!=="done"&&t.driver==="board"&&heldByYou(t));
+  const waitingStartable=()=>threads.filter(t=>!isOrch(t)&&tabOf(t)==="waiting"&&((waitStart(t)&&!t.startWhen.blocked&&!onHold(t)&&!t.held)||snoozed(t)));
+  function primaryActionSpec(tab){
+    if(tab==="need"){
+      const list=needAcceptable();
+      return {show:true,kind:"accept",targets:list,label:list.length?`accept (${list.length})`:"accept",disabled:!list.length,
+              title:list.length?`Close ${list.length} thread${list.length>1?"s":""} marked complete`:"Close threads marked complete"};
+    }
+    if(tab==="working"){
+      const list=workingStoppable();
+      return {show:true,kind:"stop",targets:list,label:list.length?`stop (${list.length})`:"stop",disabled:!list.length,
+              title:list.length?`Stop ${list.length} running agent${list.length>1?"s":""} and move to Paused`:"No running agents to stop"};
+    }
+    if(tab==="paused"){
+      const list=resumableHeld();
+      return {show:true,kind:"resume",targets:list,label:list.length?`resume (${list.length})`:"resume",disabled:!list.length,
+              title:list.length?`Lift user holds and resume ${list.length} paused thread${list.length>1?"s":""}`:"No user-held threads to resume"};
+    }
+    if(tab==="waiting"){
+      const list=waitingStartable();
+      return {show:true,kind:"start",targets:list,label:list.length?`start (${list.length})`:"start",disabled:!list.length,
+              title:list.length?`Start scheduled threads and wake snoozed (${list.length}); keeps slot and dependency waits queued`:"No scheduled or snoozed threads to start"};
+    }
+    return {show:false,kind:"",targets:[],label:"",disabled:true,title:""};
+  }
+  function syncPrimaryAction(){
+    const btn=$("accept-done"), conf=$("stop-confirm"), msg=$("stop-confirm-msg");
+    if(!btn) return;
+    const spec=primaryActionSpec(filter);
+    if(!spec.show){
+      stopConfirmOpen=false;
+      btn.hidden=true; btn.disabled=true; btn.dataset.action="";
+      if(conf) conf.hidden=true;
+      return;
+    }
+    if(spec.kind!=="stop"||!spec.targets.length) stopConfirmOpen=false;
+    if(stopConfirmOpen&&spec.kind==="stop"&&conf){
+      btn.hidden=true;
+      conf.hidden=false;
+      if(msg) msg.textContent=`stop ${spec.targets.length} running?`;
+      return;
+    }
+    if(conf) conf.hidden=true;
+    btn.hidden=false;
+    btn.dataset.action=spec.kind;
+    btn.textContent=spec.label;
+    btn.disabled=spec.disabled;
+    btn.title=spec.title;
+  }
+  // Waiting tab's own controls (#962): Release Hold lifts holds on snoozed held threads still on Waiting, Run All force-starts
+  // every runnable Waiting thread after a warning. They sit beside the contextual primary action (start).
   const waitingEligible=t=>!!t&&!isOrch(t)&&t.status!=="done"&&t.driver==="board"&&!t.localWorktreePending&&!waitingPerms(t.id).length&&tabOf(t)==="waiting";
   const isWaitingDep=t=>waitingEligible(t)&&!!(t.startWhen||t.waitFor);
   const isWaitingHeld=t=>waitingEligible(t)&&!t.startWhen&&!t.waitFor&&!!(t.held||onHold(t));
@@ -707,12 +761,19 @@
   }
   async function hydrateThread(tid){
     if(!tid||hydrating.has(tid)) return;
-    hydrating.add(tid);
+    const requested=tid;
+    hydrating.add(requested);
     try{
       const r=await fetchWithin("/api/threads?thread="+encodeURIComponent(tid),{cache:"no-store"},POST_WAIT);
       if(r.status===404&&S.threads&&tid in S.threads){ const th={...S.threads}; delete th[tid]; S={...S,threads:th}; return; }
       if(!r.ok) return;
       const d=await r.json();
+      const code=Object.keys(d.threads||{}).find(k=>d.threads[k].uuid===tid.toLowerCase());
+      if(code){
+        if(sel===tid) sel=code;
+        if(scrPin===tid) scrPin=code;
+        tid=code;
+      }
       const t=(d.threads||{})[tid];
       if(!t) return;
       const wasMissing=!(S.threads&&tid in S.threads)||Boolean(S.threads[tid]&&S.threads[tid].lazyStub);
@@ -722,7 +783,7 @@
       (d.permissions||[]).forEach(x=>byP.set(String(x.id),x));
       S={...S, threads:{...(S.threads||{}),[tid]:t}, messages:[...byM.values()], permissions:[...byP.values()], ...(d.tabCounts?{tabCounts:d.tabCounts}:{})};
       if(wasMissing&&view==="screens"&&(sel===tid||scrPin===tid)) scrFresh=true;
-    }catch(_){} finally{ hydrating.delete(tid); render(); }
+    }catch(_){} finally{ hydrating.delete(requested); render(); }
   }
   // "decide again": the orchestrator looks at a thread once more under the rules as they are now (POST /api/redecide).
   // it is offered where a thread rests on the orchestrator's own call: a waiting (parked) thread, and a thread that is
@@ -1155,6 +1216,8 @@
     finally{ clearTimeout(timer); }
   }
   async function post(path, body, wait=POST_WAIT){
+    const uid=body?.thread&&S.threads?.[body.thread]?.uuid;
+    if(uid) body={...body,thread:uid};
     const ac=new AbortController(), timer=setTimeout(()=>ac.abort(),wait);
     let r, j;
     try{
@@ -1170,15 +1233,53 @@
   }
 
   $("accept-done").addEventListener("click",async e=>{
-    const button=e.currentTarget, ready=threads.filter(t=>!isOrch(t)&&t.complete&&t.status==="need"&&!busy(t)&&!waitingPerms(t.id).length);
-    if(!ready.length) return status("No completed threads to accept.");
+    const button=e.currentTarget, spec=primaryActionSpec(filter);
+    if(!spec.show||!spec.targets.length){
+      return status(spec.kind==="accept"?"No completed threads to accept.":spec.kind==="resume"?"No paused threads to resume.":spec.kind==="stop"?"No running agents to stop.":"No waiting threads to start.");
+    }
+    if(spec.kind==="stop"){
+      stopConfirmOpen=true;
+      syncPrimaryAction();
+      const go=$("stop-confirm-go"); if(go) try{ go.focus(); }catch(_){}
+      return;
+    }
     button.disabled=true;
     try{
-      const result=await post("/api/accept-done",{threads:Object.fromEntries(ready.map(t=>[t.id,t.updated]))},SLOW_WAIT);
-      status(result.closed.length ? "Accepted "+result.closed.join(", ") : "No completed threads to accept.");
+      if(spec.kind==="accept"){
+        const result=await post("/api/accept-done",{threads:Object.fromEntries(spec.targets.map(t=>[t.id,t.updated]))},SLOW_WAIT);
+        status(result.closed.length ? "Accepted "+result.closed.join(", ") : "No completed threads to accept.");
+      }else if(spec.kind==="resume"){
+        const result=await post("/api/resume-held",{threads:spec.targets.map(t=>t.id)},SLOW_WAIT);
+        const r=result.resumed||[];
+        status(r.length ? "Resumed "+r.join(", ") : "No paused threads to resume.");
+      }else if(spec.kind==="start"){
+        const result=await post("/api/start-waiting",{threads:spec.targets.map(t=>t.id)},SLOW_WAIT);
+        const parts=[];
+        if((result.started||[]).length) parts.push("Started "+result.started.join(", "));
+        if((result.woken||[]).length) parts.push("Woke "+result.woken.join(", "));
+        status(parts.length ? parts.join(" · ") : "No scheduled or snoozed threads to start.");
+      }
     }catch(err){ status(err.message,true); }
     finally{ renderTable(); }
   });
+  if($("stop-confirm-no")) $("stop-confirm-no").addEventListener("click",()=>{
+    stopConfirmOpen=false; syncPrimaryAction();
+    const btn=$("accept-done"); if(btn&&!btn.hidden) try{ btn.focus(); }catch(_){}
+  });
+  if($("stop-confirm-go")) $("stop-confirm-go").addEventListener("click",async e=>{
+    const btn=e.currentTarget, targets=workingStoppable();
+    if(!targets.length){ stopConfirmOpen=false; syncPrimaryAction(); return status("No running agents to stop."); }
+    btn.disabled=true;
+    try{
+      const result=await post("/api/stop-all",{threads:targets.map(t=>t.id)},SLOW_WAIT);
+      const stopped=result.stopped||[];
+      stopped.forEach(id=>markStopping(id));
+      stopConfirmOpen=false;
+      status(stopped.length ? `Stopping ${stopped.join(", ")} (moving to Paused).` : "No running agents to stop.");
+    }catch(err){ status(err.message,true); }
+    finally{ btn.disabled=false; render(); }
+  });
+  document.addEventListener("keydown",e=>{ if(e.key==="Escape"&&stopConfirmOpen){ stopConfirmOpen=false; syncPrimaryAction(); } });
 
   { const relBtn=$("waiting-release-hold"), runBtn=$("waiting-run-all"), dlg=$("run-all-confirm"),
           desc=$("run-all-desc"), detail=$("run-all-detail"), cancelBtn=$("run-all-cancel"),
@@ -1301,6 +1402,12 @@
   const settingsPanels={"Runs":"settings-runs","Reviews":"settings-reviews","Limits & Safety":"settings-limits","Decisions":"settings-decisions"};
   const engineOptions=(value)=>["codex","claude","antigravity","pi"].map(e=>`<option${e===value?" selected":""}>${e}</option>`).join("");
   function routeRow(from="codex",to="claude") { return `<div class="settings-route"><select aria-label="From engine">${engineOptions(from)}</select><span>→</span><select aria-label="To engine">${engineOptions(to)}</select><button type="button" class="qb" data-remove-route aria-label="Remove route">×</button></div>`; }
+  function envOverrideHtml(it){
+    const ov=it&&it.env_override;
+    if(!ov) return "";
+    const eff=ov.effective===0?"off":`${ov.effective} min`;
+    return `Overridden by <code>${esc(ov.var)}=${esc(ov.value)}</code> (effective: ${esc(eff)}). Saved value applies when unset.`;
+  }
   function settingField(it){
     const attrs=`data-setting="${esc(it.key)}" id="setting-${esc(it.key)}"`;
     let input;
@@ -1309,7 +1416,9 @@
     else if(it.type==="routes") input=`<div ${attrs}>${Object.entries(it.value).map(([f,t])=>routeRow(f,t)).join("")}<button class="button" type="button" data-add-route>Add route</button></div>`;
     else if(it.type==="mapping") input=`<textarea ${attrs} rows="3" placeholder='{"owner/repo":"trunk"}'>${esc(JSON.stringify(it.value,null,2))}</textarea>`;
     else input=`<input ${attrs} type="${["int","number"].includes(it.type)?"number":"text"}" ${it.min!==undefined?`min="${it.min}"`:""} ${it.max!==undefined?`max="${it.max}"`:""} value="${esc(it.type==="order"?it.value.join(" → "):it.value)}">`;
-    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}</div>`;
+    const envHtml=envOverrideHtml(it);
+    const hintHtml=envHtml?`<p class="who-note settings-env-hint" data-env-override="${esc(it.key)}">${envHtml}</p>`:"";
+    return `<div class="settings-field"><label for="setting-${esc(it.key)}">${esc(it.title)}</label>${input}${hintHtml}</div>`;
   }
 
   function renderDecisionSettings(){
@@ -1377,7 +1486,7 @@
     $("setting-default_where")?.addEventListener("change",syncRunsSummary);
     $("settings-reviews").insertAdjacentHTML("afterbegin",`<p>Auto chooses a different available subscription engine. On quota or failure, subscriptions are tried first; Pi is the last resort.</p>`);
     $("settings-reviews").insertAdjacentHTML("beforeend",`<p>Reviews match the coding tier and effort. Vision runs in the order above; Pi is disabled for vision.</p>`);
-    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Subscription engines have no enforced USD tracking.</p>`);
+    $("settings-limits").insertAdjacentHTML("afterbegin",usageHtml(await u.json())+`<p>Enforced caps: Pi stops before its next run when recorded paid usage reaches either cap. Codex and Antigravity are subscriptions: their USD is an API-equivalent estimate, not a bill, and is capped only if you set cost_caps_usd for them.</p>`);
     settingsRules=(pol.never_touch||[]).map(r=>({...r})); drawRules();
     $("settings-status").textContent=settingsData.problem||"Changes apply to the next run.";
     const heldN=resumableHeld().length;
@@ -1434,7 +1543,7 @@
         else if(it.type==="routes"){value={};for(const row of el.querySelectorAll(".settings-route")){const [f,t]=row.querySelectorAll("select");if(value[f.value])throw new Error("Each From engine may appear only once");value[f.value]=t.value;}}
         else if(it.type==="mapping")value=JSON.parse(value);
         else if(it.type==="order")value=value.split(/\s*(?:→|,)\s*/).filter(Boolean);
-        else if(["int","number"].includes(it.type))value=Number(value);
+        else if(["int","number"].includes(it.type))value=String(value).trim()===""?"":Number(value);
         if(JSON.stringify(value)!==JSON.stringify(it.value)){ latest=await post("/api/run-settings",{key:it.key,value}); it.value=value; }
       }
       if(latest&&latest.groups){
@@ -1445,6 +1554,10 @@
           else if(it.type==="order") el.value=Array.isArray(it.value)?it.value.join(" → "):String(it.value||"");
           else if(it.type==="mapping") el.value=JSON.stringify(it.value,null,2);
           else if(it.type!=="routes") el.value=String(it.value??"");
+          const hintEl=document.querySelector(`[data-env-override="${it.key}"]`);
+          const hintHtml=envOverrideHtml(it);
+          if(hintEl){ if(hintHtml) hintEl.innerHTML=hintHtml; else hintEl.remove(); }
+          else if(hintHtml&&el.closest(".settings-field")) el.closest(".settings-field").insertAdjacentHTML("beforeend",`<p class="who-note settings-env-hint" data-env-override="${esc(it.key)}">${hintHtml}</p>`);
         }
         renderDecisionSettings();
       }
@@ -1932,7 +2045,11 @@
     else if(!S.threads[tid]&&S.tabCounts) hydrateThread(tid);
     if(view==="screens"){ scrPin=isOrch(S.threads[tid])?null:tid; scrFresh=true; }
     render(); }
-  function goHash(){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&(S.threads[h]||(/^T\d+$/.test(h)&&S.tabCounts))){ selectThread(h); } }
+  function hashThread(){
+    const h=decodeURIComponent(location.hash.slice(1));
+    return Object.values(S.threads).find(t=>t.uuid===h.toLowerCase())?.id||h;
+  }
+  function goHash(){ const h=hashThread(); if(h&&(S.threads[h]||(/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts))){ selectThread(h); } }
   window.addEventListener("hashchange",goHash);
 
   document.addEventListener("click",e=>{ const g=e.target.closest("[data-goto]"); if(!g) return; e.preventDefault(); if(S.threads[g.dataset.goto]){ selectThread(g.dataset.goto); } });
@@ -1964,7 +2081,7 @@
     const ov=e.target.closest("[data-override]"); if(ov){ e.preventDefault(); e.stopPropagation(); const qm=S.messages.find(x=>x.id===ov.dataset.mid);
       try{ if(qm&&qm.state==="queued") await post("/api/delete",{id:qm.id}); else await post("/api/stop",{thread:ov.dataset.override},SLOW_WAIT); status("overridden: write what you want instead."); $("msg").focus({preventScroll:true}); }catch(err){ status(err.message,true); } return; }
     const bt=e.target.closest("[data-batch-toggle]"); if(bt){ foldBatch(bt.dataset.batchToggle); render(); return; }
-    const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; scrPin=null; scrFresh=true; render(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); return; }
+    const tab=e.target.closest(".toolbar .tab[data-f]"); if(tab){ filter=tab.dataset.f; stopConfirmOpen=false; scrPin=null; scrFresh=true; render(); if(filter==="done"||filter==="all") ensureTabLoaded(filter); return; }
     const row=e.target.closest("tbody tr[data-t]"); if(row){ status(""); selectThread(row.dataset.t);
       if(view==="chat"&&!$("msg").disabled) $("msg").focus({preventScroll:true});
       if(matchMedia("(max-width:820px)").matches) document.querySelector(".panel").scrollIntoView({block:"start",behavior:"smooth"});   // narrow: back up to the panel
@@ -2476,7 +2593,7 @@
         if(filter==="done"||filter==="all") ensureTabLoaded(filter);
         if(view==="chat"&&sel&&d.threads.del.includes(sel)) hydrateThread(sel);
       }
-      if(!sel){ const h=decodeURIComponent(location.hash.slice(1)); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^T\d+$/.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
+      if(!sel){ const h=hashThread(); if(h&&S.threads[h]){ sel=h; if(S.threads[h].lazyStub) hydrateThread(h); if(view==="screens"&&!isOrch(S.threads[h])) scrPin=h; } else if(h&&/^(?:T\d+|[a-f0-9-]{36})$/i.test(h)&&S.tabCounts){ sel=h; if(view==="screens") scrPin=h; hydrateThread(h); } else if(S.threads.ORCH) sel="ORCH"; else { const first=Object.values(S.threads).sort((a,b)=>a.id.localeCompare(b.id)).find(t=>t.status==="need"); if(first) sel=first.id; } }
       if(first) render(); else renderSoon(); };
     if(!pressGuard.on){ pressGuard.on=true; pressGuard(ev=>landNow(ev)); }
     landNow=land;
@@ -2570,14 +2687,43 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       ${m.observedAt?" · observed "+date(m.observedAt)+" UTC":""}
       ${m.daily?"<br>Daily UTC counts · "+Object.values(m.daily).map(num).join(" / "):""}
       <br>${date(m.from)} – ${date(m.to)} UTC · ${esc(m.generationScope.map(x=>x.slice(0,8)).join(", ")||"generation unknown")}</p>`:"";
-    const section=(id,title,html)=>`<details data-evidence="${id}"${q.open?.[id]?" open":""}><summary>${title}</summary>${html}</details>`;
+    const section=(id,title,html,cls)=>`<details data-evidence="${id}"${cls?` class="${cls}"`:""}${q.open?.[id]?" open":""}><summary>${title}</summary>${html}</details>`;
     const table=(headers,rows)=>`<div class="sc-scroll"><table><thead><tr>${headers.map(x=>`<th>${x}</th>` ).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(x=>`<td>${x}</td>` ).join("")}</tr>` ).join("")}</tbody></table></div>`;
     const group=(list,source=metrics,base=ref)=>table(["Measure","Current","Reference","Change"],list.map(k=>{
       const a=source[k], b=base[k]; return [section((source===metrics?"row":"reopen")+k,labels[k],detail(a)+detail(b)),fmt(a.value,a.unit),fmt(b?.value,a.unit),source===metrics?delta(k):"—"]; }));
-    const cards=keys.slice(0,4).map((k,i)=>section(k,`<span>${labels[k]}</span><strong>${fmt(metrics[k].value,metrics[k].unit)}</strong><small>${delta(k)}</small>`,`<p>${definitions[i]}</p>${detail(metrics[k])}${detail(ref[k])}`)).join("");
-    const tokens=c.tokens.map(t=>`<h4>${t.label} · ${num(t.totals.tokens)} tokens</h4>
-        <p>${t.runsWithoutFigures} runs without figures · ${t.helpersWithoutFigures} helpers without matched figures</p>`
-        +table(["Engine / model","Input","Writes","Output","Reads","API USD"],[...t.rows,...t.helpers,{...t.totals,engine:"Total"}].map(r=>[esc([r.kind,r.engine,r.model].filter(Boolean).join(" · ")),num(r.new),num(r.cacheWrite),num(r.output),num(r.cacheRead),fmt(r.spend,"USD")]))).join("");
+    // Option A (docs/design/stats-redesign): two north stars, then cost and first-pass green, then the engine ledger
+    const deltaOf=(k,u)=>{const a=metrics[k],b=ref[k]; if(!c.comparable) return "Not comparable";
+      if(a?.value==null||b?.value==null) return a?.value==null?"Not measured":"No comparable observation";
+      const v=a.value-b.value; return (v>0?"+":"")+num(v)+" "+u+" vs "+(q.baseline?"baseline":"previous");};
+    const pow=metrics.powerOfSwarm||{}, pc=pow.components||{}, px=pow.complexity||{};
+    const dpt=metrics.decisionsPerThread||{}, dpd=metrics.decisionsPerDay||{}, scope=dpd.decisionsScope||dpt.decisionsScope||{};
+    const pts=v=>v==null?"—":num(v);
+    const powerCard=section("powerOfSwarm",`<span class="sc-kicker">North star · output</span><span>Power of the Swarm</span>`
+      +`<strong>${pts(pow.value)}<em>pts/day</em></strong><small>${deltaOf("powerOfSwarm","pts/day")}</small>`
+      +`<span class="sc-line">${num(pow.swarmPoints||0)} pts · ${num(pc.mergedPRs||0)} merged PRs (${num(pc.weightedMergedPRs||0)}p) + ${num(pc.completedThreadsWithoutPR||0)} done without a PR (${num(pc.weightedCompletedThreadsWithoutPR||0)}p)${px.mean!=null?` · avg size ${num(px.mean)}`:""}${px.triagedShare!=null?` · ${num(100*px.triagedShare)}% sized by the orchestrator`:""}</span><span class="sc-more">formula & size breakdown</span>`,
+      `<p>Merged pull requests and finished work threads without a pull request, each weighted by its size (small 1, medium 2, large 3, hierarchical 4), per day. A thread with a merged pull request counts once. ${pow.prSource==="heuristic"?"No canonical merge was recorded, so pull requests named in answers stand in.":"Merges come from the board's merge records."}</p>${detail(pow)}${detail(ref.powerOfSwarm)}`,"sc-star");
+    const sw=["work","orch","stale"], stot=sw.reduce((a,k)=>a+(scope[k]||0),0);
+    const bar=stot?`<span class="sc-bar" aria-hidden="true">${sw.map(k=>scope[k]?`<i class="sc-${k}" style="flex:${scope[k]}"></i>`:"").join("")}</span>`:"";
+    const reasons=Object.entries(dpd.decisionsBy||{}).filter(([,v])=>v).map(([k,v])=>`${num(v)} ${esc(k)}`).join(" · ");
+    const decisionsCard=section("decisions",`<span class="sc-kicker">North star · autonomy</span><span>Decisions reaching you</span>`
+      +`<span class="sc-pair"><strong>${dpt.value==null?"—":num(dpt.value)}<em>/thread</em></strong><strong>${dpd.value==null?"—":num(dpd.value)}<em>/day</em></strong></span>`
+      +`<small>${deltaOf("decisionsPerThread","/thread")} · ${deltaOf("decisionsPerDay","/day")}</small>${bar}`
+      +`<span class="sc-line">${num(scope.work||0)} on work (${num(dpt.denominator||0)} threads) · ${num(scope.orch||0)} orchestrator · ${num(scope.stale||0)} other · ${num(stot)} total${dpd.decisionsPerWorkHour!=null?` · ${num(dpd.decisionsPerWorkHour)} per agent hour`:""}</span><span class="sc-more">scope & reason evidence</span>`,
+      `<p>Per thread: user-facing decisions on active work threads divided by those threads. Per day: every decision that reached the user, the orchestrator's included, divided by the days in the window. Fewer is better.</p><p>${reasons?"Why · "+reasons:"No decisions in this window."}</p>${detail(dpt)}${detail(dpd)}`,"sc-star sc-auto");
+    const cards=powerCard+decisionsCard+keys.slice(0,2).map((k,i)=>section(k,`<span>${labels[k]}</span><strong>${fmt(metrics[k].value,metrics[k].unit)}</strong><small>${delta(k)}</small><span class="sc-more">${i?"check evidence":"cohort & coverage"}</span>`,`<p>${definitions[i]}</p>${detail(metrics[k])}${detail(ref[k])}`)).join("");
+    const tw=c.tokens.find(t=>t.key===(q.period==="day"?"1d":"7d"))||c.tokens[c.tokens.length-1];
+    const usd=r=>r.spend!=null?fmt(r.spend,"USD"):r.knownUSD?fmt(r.knownUSD,"USD")+" known":"—";
+    const big=n=>{n=Number(n)||0; return n>=1e9?(n/1e9).toFixed(2)+"B":n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?Math.round(n/1e3)+"K":String(n);};
+    const tokRow=r=>[`<b>${esc(r.engine||r.kind||"")}</b>${[r.kind&&r.engine?r.kind:"",r.model].filter(Boolean).map(x=>" · "+esc(x)).join("")}`,num(r.runs),big(r.new),big(r.cacheWrite),big(r.output),big(r.cacheRead),usd(r)];
+    const tokHead=["Engine / model","Runs","Input","Writes","Output","Cache reads","API USD"];
+    const polls=tw?.pollHelpers||[], pollRuns=polls.reduce((a,r)=>a+r.runs,0);
+    const engines=tw?`<section class="sc-engines" data-evidence="tokens"><div class="sc-engines-h"><h3>Engines & tokens · ${esc(tw.label)}</h3><span>${num(tw.runsWithoutFigures)} runs without figures · ${num(tw.helpersWithoutFigures)} helpers without figures${tw.failedHelpers?` · ${num(tw.failedHelpers)} failed helpers`:""}</span></div>`
+      +table(tokHead,[...tw.rows,...(tw.coreHelpers||[])].map(tokRow).concat([[`<b>Total</b>`,num(tw.totals.runs),big(tw.totals.new),big(tw.totals.cacheWrite),big(tw.totals.output),big(tw.totals.cacheRead),usd(tw.totals)]]))
+      +`<p>All runs · filters do not apply. Input, writes and output are new tokens; cache reads are separate. USD is the API-list equivalent; subscription engines show what is known.</p>`
+      +(polls.length?section("polls",`Cloud relay polls · ${num(pollRuns)} calls`,table(tokHead,polls.map(tokRow))):"")
+      +((tw.byKind||[]).length?section("bykind","By run kind",table(["Kind","Runs","Input","Writes","Output","Cache reads","API USD"],tw.byKind.map(tokRow))):"")
+      +section("gens",`Runtime generations · ${now.generations.length}`,now.generations.map(g=>`<p>${esc(g.gen.slice(0,8))} · ${g.runs} runs · ${esc(JSON.stringify(g.details)||"Unknown generation")}</p>`).join("")||"<p>None recorded.</p>")
+      +`</section>`:"";
     const displayName=s=>({ci:"CI",pr:"PR",api:"API",sse:"SSE",usd:"USD",github:"GitHub"}[s]||s);
     const eta=e=>`<span>${esc(e.status)} · ${duration(e.p50)} / ${duration(e.p90)}</span><br>${esc((e.dimensions||[]).join(" · "))} ${esc(e.tier||"")} · cohort ${num(e.samples)} · ${num(e.events)} endpoints · ${num(e.atRisk)} at risk · ${num(e.censored)} censored · ${num(e.competing)} competing`;
     const quotaCell=pools=>pools?.map(p=>{
@@ -2598,10 +2744,10 @@ ${statCard(m,"failovers","moved to another engine",false,Object.entries(n.failov
       <label>Compare with <select data-sc-baseline><option value="">Previous period</option>${c.baselines.map(b=>`<option value="${esc(b.id)}"${q.baseline===b.id?" selected":""}>${esc(b.name)}</option>` ).join("")}</select></label></div>
       <p>${date(now.from)} – ${date(now.to)} UTC${d.stale?" · stale snapshot":""}${c.dropped?" · missing measurements "+num(c.dropped):""}${Object.values(q.f).some(Boolean)?" · filtered":""}</p>
       <div class="sc-grid">${cards}</div>
+      ${engines}
       ${section("leading","Leading quality · 9 measures",group([keys[1],...keys.slice(4,12)]))}
       ${section("delivery","Delivery · 6 measures",group([...keys.slice(12,15),keys[2],keys[3],keys[0]]))}
       ${section("cycle","Time-based cycle & velocity",cycle)}
-      ${section("tokens","Tokens & generation","<p>All runs · filters do not apply. Cache reads are separate. Spend is API equivalent.</p>"+tokens+now.generations.map(g=>section("gen"+esc(g.gen),esc(g.gen.slice(0,8))+" · "+g.runs+" runs",`<p>${esc(g.gen)} · ${esc(JSON.stringify(g.details)||"Unknown generation")}</p>`)).join(""))}
       ${section("method","How the numbers are counted",`<p>UTC windows include the start and exclude the end. Rates use counts. Changes in rates are percentage points. Missing observations are shown as —. Duration rows report p50, with p90 in the evidence. Runtime generations can change with policy or prompts.</p><p>Replies · ${now.via.button||0} button · ${now.via.typed||0} typed. Older messages without provenance are excluded.</p>`)}
       ${section("filters","Filter work",`<div class="dash-filters">${filt}</div>`)}</div>`; }
 

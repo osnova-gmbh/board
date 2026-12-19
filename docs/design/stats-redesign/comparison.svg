@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 650" width="1440" height="650" role="img" aria-label="Board Stats Redesign — Side-by-Side Comparison of Options A, B, and C">
+<title>Board Stats Redesign — Side-by-Side Comparison of Options A, B, and C</title>
+
+  <style>
+    .bg { fill: #f4f2eb; }
+    .paper { fill: #fbfaf5; stroke: #d9d9cd; stroke-width: 1; }
+    .hero { fill: #fbfaf5; stroke: #939d84; stroke-width: 1.2; }
+    .wash { fill: #e7ecdf; }
+    .pill { fill: #eceee2; stroke: #939d84; stroke-width: 1; }
+    .pill-on { fill: #3b5948; stroke: #2f493a; stroke-width: 1; }
+    .rule { stroke: #939d84; stroke-width: 1; }
+    .hair { stroke: #d9d9cd; stroke-width: 1; }
+    .serif { font-family: Newsreader, Georgia, serif; fill: #292d27; }
+    .kpi { font-family: Newsreader, Georgia, serif; fill: #3b5948; }
+    .sans { font-family: 'DM Sans', system-ui, sans-serif; fill: #292d27; }
+    .muted { font-family: 'DM Sans', system-ui, sans-serif; fill: #595c53; }
+    .mono { font-family: 'JetBrains Mono', ui-monospace, monospace; fill: #292d27; }
+    .mono-m { font-family: 'JetBrains Mono', ui-monospace, monospace; fill: #595c53; }
+    .green-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #3b5948; font-weight: 600; }
+    .orange-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #ad5c3a; font-weight: 600; }
+    .btn-on-t { font-family: 'DM Sans', system-ui, sans-serif; fill: #fbfaf5; font-weight: 600; }
+    .bar-g { fill: #3b5948; }
+    .bar-s { fill: #8aa07a; }
+    .bar-o { fill: #ad5c3a; }
+    .bar-m { fill: #e0e3d6; }
+  </style>
+
+<rect class="bg" x="0" y="0" width="1440" height="650"/>
+<text class="serif" x="40" y="54" font-size="30">Board Stats Redesign — Structural Comparison (Options A / B / C)</text>
+<text class="muted" x="40" y="78" font-size="13">Same verified backend data (4 engines · Power of the Swarm · Decisions/thread &amp; day · Cost/clean PR · First-pass green) in three distinct layout architectures</text>
+<rect class="hero" x="40" y="102" width="438" height="520" rx="10"/>
+<rect class="bar-g" x="40" y="102" width="438" height="4" rx="2"/>
+<text class="green-t" x="58" y="130" font-size="12">Option A (Recommended)</text>
+<text class="serif" x="58" y="156" font-size="22">Editorial Two-Tier Hierarchy</text>
+<rect class="bg" x="58" y="174" width="284" height="210" rx="6" stroke="#d9d9cd"/>
+<text class="mono-m" x="66" y="190" font-size="9">1440px desktop</text>
+<rect class="bg" x="354" y="174" width="106" height="210" rx="6" stroke="#d9d9cd"/>
+<text class="mono-m" x="362" y="190" font-size="9">390px phone</text>
+<rect class="hero" x="80" y="200" width="116" height="44" rx="4"/>
+<rect class="bar-g" x="80" y="200" width="116" height="3"/>
+<text class="mono" x="86" y="226" font-size="9">Swarm 6.43</text>
+<rect class="hero" x="204" y="200" width="116" height="44" rx="4"/>
+<rect class="bar-o" x="204" y="200" width="116" height="3"/>
+<text class="mono" x="210" y="226" font-size="9">Dec 0.64/3.14</text>
+<rect class="paper" x="80" y="250" width="116" height="28" rx="4"/>
+<text class="mono-m" x="86" y="268" font-size="8">$8.40 / PR</text>
+<rect class="paper" x="204" y="250" width="116" height="28" rx="4"/>
+<text class="mono-m" x="210" y="268" font-size="8">86% green</text>
+<rect class="paper" x="80" y="284" width="240" height="58" rx="4"/>
+<text class="mono" x="86" y="304" font-size="8">4-Engine Ledger (open)</text>
+<rect class="wash" x="84" y="322" width="232" height="14" rx="2"/>
+<line class="rule" x1="80" y1="354" x2="320" y2="354"/>
+<line class="rule" x1="80" y1="368" x2="320" y2="368"/>
+<rect class="paper" x="362" y="200" width="90" height="34" rx="3"/>
+<rect class="paper" x="362" y="240" width="90" height="34" rx="3"/>
+<rect class="paper" x="362" y="280" width="90" height="24" rx="3"/>
+<rect class="paper" x="362" y="310" width="90" height="52" rx="3"/>
+<text class="sans" x="58" y="414" font-size="11">• North Star hero pair on top (Power of Swarm + Decisions /th &amp; /day)</text>
+<text class="sans" x="58" y="440" font-size="11">• Delivery pair (Cost/PR + First-pass green) directly beneath</text>
+<text class="sans" x="58" y="466" font-size="11">• Open 4-engine token table + nested poll-helper disclosure</text>
+<text class="sans" x="58" y="492" font-size="11">• Best calm reading flow on 1440px &amp; 390px; matches Board style</text>
+<text class="mono-m" x="58" y="596" font-size="11">Files: option-a-1440.svg · option-a-390.svg</text>
+<rect class="paper" x="500" y="102" width="438" height="520" rx="10"/>
+<text class="muted" x="518" y="130" font-size="12">Option B</text>
+<text class="serif" x="518" y="156" font-size="22">Sticky KPI Rail + Tabbed Workspace</text>
+<rect class="bg" x="518" y="174" width="284" height="210" rx="6" stroke="#d9d9cd"/>
+<text class="mono-m" x="526" y="190" font-size="9">1440px desktop</text>
+<rect class="bg" x="814" y="174" width="106" height="210" rx="6" stroke="#d9d9cd"/>
+<text class="mono-m" x="822" y="190" font-size="9">390px phone</text>
+<rect class="paper" x="528" y="200" width="84" height="172" rx="4"/>
+<rect class="bar-g" x="534" y="208" width="3" height="30"/>
+<rect class="wash" x="540" y="208" width="64" height="30" rx="2"/>
+<rect class="bar-o" x="534" y="248" width="3" height="30"/>
+<rect class="wash" x="540" y="248" width="64" height="30" rx="2"/>
+<rect class="bar-g" x="534" y="288" width="3" height="30"/>
+<rect class="wash" x="540" y="288" width="64" height="30" rx="2"/>
+<rect class="bar-g" x="534" y="328" width="3" height="30"/>
+<rect class="wash" x="540" y="328" width="64" height="30" rx="2"/>
+<rect class="paper" x="620" y="200" width="172" height="172" rx="4"/>
+<rect class="pill-on" x="626" y="208" width="54" height="16" rx="3"/>
+<rect class="bar-o" x="626" y="224" width="54" height="2"/>
+<line class="rule" x1="626" y1="226" x2="786" y2="226"/>
+<rect class="wash" x="626" y="234" width="160" height="86" rx="3"/>
+<rect class="paper" x="626" y="328" width="160" height="34" rx="3"/>
+<rect class="paper" x="822" y="200" width="43" height="26" rx="3"/>
+<rect class="paper" x="869" y="200" width="43" height="26" rx="3"/>
+<rect class="paper" x="822" y="230" width="43" height="26" rx="3"/>
+<rect class="paper" x="869" y="230" width="43" height="26" rx="3"/>
+<rect class="pill-on" x="822" y="264" width="46" height="14" rx="3"/>
+<rect class="paper" x="822" y="284" width="90" height="86" rx="3"/>
+<text class="sans" x="518" y="414" font-size="11">• 340px sticky left rail keeps all 4 KPIs visible while scrolling</text>
+<text class="sans" x="518" y="440" font-size="11">• Reuses Board .tabs/.tab strip for Engines / Quality / Cycle / Compare</text>
+<text class="sans" x="518" y="466" font-size="11">• Eliminates deep vertical page scroll on desktop</text>
+<text class="sans" x="518" y="492" font-size="11">• Trade-off: narrower KPI rail; collapses to 2x2 + tabs on 390px phone</text>
+<text class="mono-m" x="518" y="596" font-size="11">Files: option-b-1440.svg · option-b-390.svg</text>
+<rect class="paper" x="960" y="102" width="438" height="520" rx="10"/>
+<text class="muted" x="978" y="130" font-size="12">Option C</text>
+<text class="serif" x="978" y="156" font-size="22">Compact Executive Ledger</text>
+<rect class="bg" x="978" y="174" width="284" height="210" rx="6" stroke="#d9d9cd"/>
+<text class="mono-m" x="986" y="190" font-size="9">1440px desktop</text>
+<rect class="bg" x="1274" y="174" width="106" height="210" rx="6" stroke="#d9d9cd"/>
+<text class="mono-m" x="1282" y="190" font-size="9">390px phone</text>
+<rect class="hero" x="990" y="200" width="260" height="44" rx="4"/>
+<line class="hair" x1="1055" y1="206" x2="1055" y2="238"/>
+<line class="hair" x1="1120" y1="206" x2="1120" y2="238"/>
+<line class="hair" x1="1185" y1="206" x2="1185" y2="238"/>
+<rect class="paper" x="990" y="252" width="156" height="94" rx="4"/>
+<rect class="wash" x="996" y="322" width="144" height="16" rx="2"/>
+<rect class="paper" x="1152" y="252" width="98" height="94" rx="4"/>
+<rect class="bar-g" x="1160" y="268" width="64" height="8" rx="2"/>
+<rect class="bar-s" x="1160" y="284" width="48" height="8" rx="2"/>
+<rect class="bar-o" x="1160" y="314" width="54" height="8" rx="2"/>
+<line class="rule" x1="990" y1="360" x2="1250" y2="360"/>
+<rect class="hero" x="1282" y="200" width="90" height="58" rx="4"/>
+<line class="hair" x1="1327" y1="204" x2="1327" y2="254"/>
+<line class="hair" x1="1286" y1="229" x2="1368" y2="229"/>
+<rect class="paper" x="1282" y="266" width="90" height="54" rx="3"/>
+<rect class="paper" x="1282" y="326" width="90" height="44" rx="3"/>
+<text class="sans" x="978" y="414" font-size="11">• Single hairline 4-cell KPI band at top (minimal vertical height)</text>
+<text class="sans" x="978" y="440" font-size="11">• Side-by-side 4-engine ledger + Swarm/Decision composition charts</text>
+<text class="sans" x="978" y="466" font-size="11">• Highest above-the-fold information density on desktop</text>
+<text class="sans" x="978" y="492" font-size="11">• Trade-off: denser scan; less visual emphasis separating North Stars</text>
+<text class="mono-m" x="978" y="596" font-size="11">Files: option-c-1440.svg · option-c-390.svg</text>
+</svg>

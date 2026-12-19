@@ -517,12 +517,15 @@ with open(sys.argv[1], encoding="utf-8") as cfg:
         answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
         self.assertEqual(answers, ["answer 1"])
         turn = next(e for e in evs if e.get("type") == "turn.completed")
-        self.assertEqual(turn["usage"], {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 12})
+        self.assertEqual(turn["usage"], {"input_tokens": 1000, "cached_input_tokens": 900, "output_tokens": 12,
+                                         "reasoning_output_tokens": 7})
+        self.assertEqual(turn["model"], "gemini-4-hydrogen-low")
         tc = usage.TokenCount()
         tc.see(turn)
         got = tc.fields()
         self.assertEqual((got["tokens"], got["cum"]), (112, False))
-        self.assertEqual(got["use"][""], {"in": 100, "cw": 0, "out": 12, "cr": 900, "usd": None})
+        self.assertEqual(got["use"]["gemini-4-hydrogen-low"], {"in": 100, "cw": 0, "out": 12, "cr": 900, "re": 7,
+                                                               "usd": round((100 * 1.25 + 12 * 10 + 900 * 0.31) / 1e6, 6)})
         self.assertEqual(evs[-1]["type"], "board.finished")
 
     def test_a_message_sent_while_it_works_is_its_next_turn(self):
@@ -574,6 +577,44 @@ with open(sys.argv[1], encoding="utf-8") as cfg:
         answers = [e["item"]["text"] for e in evs if e.get("type") == "item.completed" and e["item"].get("text")]
         self.assertEqual(len(answers), 1)
         self.assertIn("authentication required", answers[0])
+
+
+class Ask(unittest.TestCase):
+    """antigravity.ENGINE.ask isolates decider (read-only allowlist) vs summary (deny-all), and surfaces denied/empty replies."""
+
+    def test_decider_allows_readonly_and_summary_denies_tools_without_mode_plan(self):
+        seen = []
+
+        def fake_run(cmd, cwd=None, input=None, **_kw):
+            seen.append((cmd, input))
+            return mock.Mock(returncode=0, stderr="", stdout=json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "DECISION: park"}}) + "\n")
+
+        with mock.patch.object(config, "agy_command", return_value=sys.executable), \
+                mock.patch("subprocess.run", side_effect=fake_run):
+            reply, info = antigravity.ENGINE.ask("Decide", str(TMP), summary_thread="decider")
+            self.assertEqual((reply, info), ("DECISION: park", {}))
+            sreply, sinfo = antigravity.ENGINE.ask("Summarize", str(TMP), summary_thread="T9")
+            self.assertEqual((sreply, sinfo), ("DECISION: park", {}))
+
+        dec_cmd, dec_in = seen[0]
+        sum_cmd, sum_in = seen[1]
+        self.assertNotIn("--mode", dec_cmd)
+        self.assertNotIn("--mode", sum_cmd)
+        dec_settings = json.loads(dec_cmd[dec_cmd.index("--settings") + 1])
+        sum_settings = json.loads(sum_cmd[sum_cmd.index("--settings") + 1])
+        self.assertIn("read_file", dec_settings["permissions"]["allow"])
+        self.assertIn("command(*)", dec_settings["permissions"]["deny"])
+        self.assertEqual(sum_settings["permissions"], {"deny": ["*"]})
+        self.assertIn("Do not run shell commands or modify files", json.loads(dec_in)["message"]["content"])
+        self.assertIn("without calling any tools", json.loads(sum_in)["message"]["content"])
+
+    def test_empty_success_with_denied_actions_returns_error_not_silent_empty(self):
+        payload = json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": "", "denied_actions": ["command"]}}) + "\n"
+        with mock.patch.object(config, "agy_command", return_value=sys.executable), \
+                mock.patch("subprocess.run", return_value=mock.Mock(returncode=0, stdout=payload, stderr="")):
+            reply, info = antigravity.ENGINE.ask("Decide", str(TMP), summary_thread="decider")
+        self.assertEqual(reply, "")
+        self.assertIn("denied actions", info.get("error", ""))
 
 
 class Notices(unittest.TestCase):

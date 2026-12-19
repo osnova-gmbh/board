@@ -81,8 +81,10 @@ def engine_prompt(tid: str, t: Thread, msg: Message, summ: Summary, msgs: list[M
     approvals = t.get("approvals") or []
     # only what is current: the threads still open (a closed thread is nobody to notify; on 13 Dec they were 37% of the
     # prompt), and the decisions about the course of this thread from the last day (not renames, settings or steps)
+    with store.lock:                     # a snapshot: another thread adding one mid-iteration raised RuntimeError (19 Dec)
+        threads = list(store.state["threads"].items())
     others = "; ".join(f"{k}: {textrules.short(v.get('title', ''), 60)} ({v.get('status', '')})"
-                       for k, v in store.state["threads"].items() if k not in (tid, "ORCH") and v.get("status") != "done")
+                       for k, v in threads if k not in (tid, "ORCH") and v.get("status") != "done")
     cut = time.time() - PAST_HOURS * 3600
     past = "\n".join(f"- {d.get('at')}: {d.get('decision')}: {textrules.short(d.get('message') or d.get('ask_user') or '', 160)} "
                      f"(why: {textrules.short(d.get('reason'), 120)})"
@@ -1990,11 +1992,11 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
                     review_msg_id: str | None = None) -> list[tuple[str, Message]]:
     """The threads a new decision could move: they wait on a question or are parked, nothing runs or is queued in
     them, and their last turn is a finished run of their own (the user has not written since). Under the lock."""
-    out: list[tuple[str, Message]] = []
-    for tid, t in store.state["threads"].items():
-        if only is not None and tid not in only:
-            continue
-        if status.asks_user(tid, t):
+    only_set = set(only) if only is not None else None
+    threads = store.state["threads"]
+    cands: list[tuple[str, Thread]] = []
+    for tid, t in threads.items():
+        if only_set is not None and tid not in only_set:
             continue
         if (tid == "ORCH" or t.get("driver") != "board" or t.get("status") != "need" or t.get("held") or t.get("hold") or t.get("complete")
                 or t.get("startWhen") or t.get("waitFor")
@@ -2007,10 +2009,29 @@ def waiting_threads(only: list[str] | None = None, picked: bool = False,
         if t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t) or (t.get("kind") in ("probe", "review") and not
                                                                (t.get("probeDone") or t.get("reviewDone"))):
             continue
-        if any(p.get("thread") == tid and p.get("state") in ("waiting", "deciding") for p in store.state["permissions"]):
+        cands.append((tid, t))
+    if not cands:
+        return []
+    cand_tids = {tid for tid, _ in cands}
+    open_cards = {p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding")}
+    last_any: dict[str, Message] = {}
+    last_non_review: dict[str, Message] = {}
+    for m in store.state["messages"]:
+        if not isinstance(m, dict) or m.get("state") == "deleted":
+            continue
+        mtid = m.get("thread")
+        if mtid not in cand_tids:
+            continue
+        last_any[mtid] = m
+        if not m.get("review") and not m.get("reviewThread"):
+            last_non_review[mtid] = m
+    out: list[tuple[str, Message]] = []
+    for tid, t in cands:
+        if status.asks_user(tid, t, last_msg=last_non_review.get(tid)):
+            continue
+        if tid in open_cards:
             continue                                 # a card is open: that is the question now
-        mine = [m for m in store.state["messages"] if m["thread"] == tid and m.get("state") != "deleted"]
-        last = mine[-1] if mine else None
+        last = last_any.get(tid)
         if not last or last.get("state") != "answered" or not last.get("answer"):
             continue
         if review_msg_id is not None:
@@ -2079,12 +2100,16 @@ def stale_deciding() -> list[str]:
     user: its last answer is decided again. One that can't be picked up again loses the note and waits as it stood.
     Returns the threads picked."""
     with store.lock:
+        active_tids: set[str] | None = None
         stale = []
         for tid, t in store.state["threads"].items():
             if (tid == "ORCH" or t.get("needs") != DECIDING_NOTE or t.get("deciding") or tid in _engine_busy or tid in _again
                     or tid in store.procs or t.get("run") == "running" or t.get("limit") or t.get("needAfterSummary")
-                    or t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t)
-                    or any(m["thread"] == tid and m["state"] in ("queued", "running", "steering") for m in store.state["messages"])):
+                    or t.get("waitingProbe") or t.get("waitingWinVerify") or status.waiting_review(t)):
+                continue
+            if active_tids is None:
+                active_tids = {m["thread"] for m in store.state["messages"] if m["state"] in ("queued", "running", "steering")}
+            if tid in active_tids:
                 continue
             if t.get("status") == "working":
                 t["status"] = "need"                 # nothing is going: it waits to be decided again (waiting_threads)
@@ -2225,24 +2250,34 @@ def auto_accept_due(now_s: float | None = None) -> list[str]:
     now = time.time() if now_s is None else float(now_s)
     candidates: list[tuple[str, Thread, Message | None, str]] = []
     with store.lock:
-        busy = {m["thread"] for m in store.state["messages"]
-                if m.get("state") in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing")}
+        busy: set[Any] = set()
+        last_non_review: dict[str, Message] = {}
+        last_answered: dict[str, Message] = {}
+        for m in store.state["messages"]:
+            mtid = m.get("thread")
+            mst = m.get("state")
+            if mst in ("queued", "running", "steering", "pending", "intake") or m.get("summarizing"):
+                busy.add(mtid)
+            if mst != "deleted" and not m.get("review"):
+                if not m.get("reviewThread"):
+                    last_non_review[mtid] = m
+                if mst == "answered" and m.get("answer"):
+                    last_answered[mtid] = m
         busy.update(p.get("thread") for p in store.state["permissions"] if p.get("state") in ("waiting", "deciding"))
         for tid, t in store.state["threads"].items():
             if (tid == "ORCH" or t.get("kind") in ("review", "probe") or t.get("status") != "need"
                     or not t.get("complete") or tid in busy or tid in store.procs or t.get("run") == "running"
                     or status.deciding(t) or tid in _engine_busy or tid in _again
                     or t.get("held") or t.get("hold") or t.get("waitFor") or startwhen.waiting(t)
-                    or status.waiting_review(t) or active_probes_of(tid, t) or status.asks_user(tid, t)):
+                    or status.waiting_review(t) or active_probes_of(tid, t)
+                    or status.asks_user(tid, t, last_msg=last_non_review.get(tid))):
                 continue
             completed_at = (store.ts(t.get("completedAt"))
                             or store.ts((t.get("lastDecision") or {}).get("at"))
                             or store.ts(t.get("updated")))
             if not completed_at or now - completed_at < delay:
                 continue
-            last_msg = next((m for m in reversed(store.state["messages"])
-                             if m.get("thread") == tid and m.get("state") == "answered"
-                             and m.get("answer") and not m.get("review")), None)
+            last_msg = last_answered.get(tid)
             candidates.append((tid, cast(Thread, dict(t)), last_msg, str(t.get("updated") or "")))
     if not candidates:
         return []

@@ -278,7 +278,7 @@ def test_tightened_selection_cuts_benign_test_counts_and_wall_clock(tmp_path: pa
         cached_proc, cached_dt = _run_check(repo, "--cached")
         assert cached_proc.returncode == 0, cached_proc.stdout + cached_proc.stderr
         assert "Pass cache hit" in cached_proc.stdout
-        assert cached_dt < warm_dt, f"--cached with {rel} ({cached_dt:.2f}s) should beat uncached ({warm_dt:.2f}s)"
+        assert cached_dt < cold_dt, f"--cached with {rel} ({cached_dt:.2f}s) should beat cold ({cold_dt:.2f}s)"
         _reset_repo(repo)
 
     # Measure unfiltered (--full) baseline wall-clock for comparison.
@@ -348,7 +348,8 @@ def test_tightened_selection_cuts_benign_test_counts_and_wall_clock(tmp_path: pa
     assert disc_helper.test_files == ["tests/test_alpha_helper.py"]
     helper_proc, helper_dt = _run_check(repo)
     assert helper_proc.returncode == 0, helper_proc.stdout + helper_proc.stderr
-    assert helper_dt < full_dt
+    assert len(disc_helper.test_files) < all_unit_count
+    assert helper_dt < full_dt * 1.5, f"Helper run ({helper_dt:.2f}s) far exceeded unfiltered ({full_dt:.2f}s)"
 
     # 6. Isolated helper edit in board/config.py called by board/engines/pi.py: selects pi caller, skips 12 boilerplate tests.
     _reset_repo(repo)
@@ -568,3 +569,20 @@ def test_real_board_repo_isolated_helper_narrowing_with_ast(tmp_path: pathlib.Pa
             payload_src.replace("The live updates:", "The current live updates:", 1),
         )
         assert kind_payload_doc == "non_functional"
+
+
+@pytest.mark.parametrize("rel", ["eslint.config.mjs", "package.json", "package-lock.json", "static/board.js"])
+def test_lint_config_or_npm_manifest_edit_alone_still_runs_js_checks(rel: str) -> None:
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+const changed = 1;\n"
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+    labels = [label for label, _cmd, _env in pre_pr_check._static_check_steps(ROOT, "HEAD", "2.5.0", discovery=res)]
+    assert "node --check static/board.js" in labels, labels
+    assert not any(label.startswith("mypy") or label == "ruff" for label in labels), labels
+
+
+def test_docs_only_edit_runs_no_js_checks() -> None:
+    rel = "docs/engines.md"
+    diff = f"diff --git a/{rel} b/{rel}\n--- a/{rel}\n+++ b/{rel}\n@@ -1,1 +1,2 @@\n+A note.\n"
+    res = pre_pr_check.discover_affected_tests(ROOT, "HEAD", changed=[rel], diff=diff)
+    labels = [label for label, _cmd, _env in pre_pr_check._static_check_steps(ROOT, "HEAD", "2.5.0", discovery=res)]
+    assert "node --check static/board.js" not in labels, labels

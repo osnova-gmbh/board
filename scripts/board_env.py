@@ -210,8 +210,7 @@ def _find_python(repo_dir: pathlib.Path | None = None) -> list[str]:
         venv_py = repo_dir / ".venv" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
         if venv_py.is_file() and _has_pydantic(str(venv_py)):
             return [str(venv_py)]
-    if _has_pydantic(sys.executable):
-        return [sys.executable]
+    # no usable .venv yet: make it from pyproject.toml/uv.lock first, so the board never runs on a stray Python
     if repo_dir is not None and venv_py is not None and shutil.which("uv") and (repo_dir / "pyproject.toml").is_file():
         with suppress(OSError, subprocess.SubprocessError):
             r = subprocess.run(
@@ -224,6 +223,8 @@ def _find_python(repo_dir: pathlib.Path | None = None) -> list[str]:
             )
             if r.returncode == 0 and venv_py.is_file():
                 return [str(venv_py)]
+    if _has_pydantic(sys.executable):
+        return [sys.executable]
     if shutil.which("uv"):
         with suppress(OSError, subprocess.SubprocessError):
             r = subprocess.run(["uv", "python", "find", "3.11"], capture_output=True, text=True,
@@ -343,7 +344,7 @@ def init_staging(
     *,
     source: str,
     port: int = 7821,
-    branch: str = "main",
+    branch: str = "staging",
     source_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
     """Initialize an isolated staging checkout with its own data, settings, and .env."""
@@ -387,9 +388,12 @@ def init_staging(
         settings_data = json.loads(ex_path.read_text(encoding="utf-8")) if ex_path.exists() else {}
     su = settings_data.get("self_update")
     if not isinstance(su, dict):
-        settings_data["self_update"] = {"mode": "auto"}
-    elif not existed or "mode" not in su:
-        su["mode"] = "auto"
+        settings_data["self_update"] = {"mode": "auto", "branch": branch}
+    else:
+        if not existed or "mode" not in su:
+            su["mode"] = "auto"
+        if not existed or "branch" not in su:
+            su["branch"] = branch
     settings_path.write_text(json.dumps(settings_data, indent=2) + "\n", encoding="utf-8")
 
     env_lines = [
@@ -410,6 +414,7 @@ def init_staging(
                            timeout=120, creationflags=_creationflags())
     return {
         "stagingDir": str(staging_dir),
+        "branch": branch,
         "port": int(port),
         "dataDir": str(data_dir),
         "envFile": str(staging_dir / ".env"),
@@ -439,7 +444,12 @@ def start_env(repo_dir: pathlib.Path, *, open_browser: bool = False, wait_s: flo
     env.setdefault("BOARD_NO_BROWSER", "1")
     py = _find_python(repo_dir)
     cmd = [*py, "-I", str(repo_dir / "server.py")]
-    with log_path.open("a", encoding="utf-8") as log_file:
+    try:
+        log_file = log_path.open("a", encoding="utf-8")
+    except OSError:                  # held without sharing (an editor, a tail): as board/runs.server_log does
+        log_path = logs_dir / f"board-server-{os.getpid()}-{int(time.time())}.log"
+        log_file = log_path.open("a", encoding="utf-8")
+    with log_file:
         proc = subprocess.Popen(
             cmd,
             cwd=str(repo_dir),
@@ -542,7 +552,7 @@ def _syntax_check(repo_dir: pathlib.Path) -> None:
 def update_staging(
     staging_dir: pathlib.Path,
     *,
-    ref: str = "origin/main",
+    ref: str = "origin/staging",
     allow_main: bool = False,
     restart: bool = False,
     check_only: bool = False,
@@ -561,10 +571,15 @@ def update_staging(
         raise RuntimeError(f"{staging_dir} has uncommitted tracked changes; commit/stash before updating or keep editing live")
 
     old_head = state["head"]
-    if ref == "origin/main":
-        if state["branch"] != "main":
-            _git_ok(staging_dir, "checkout", "main")
-        _git_ok(staging_dir, "merge", "--ff-only", "origin/main")
+    if ref in ("origin/staging", "origin/main"):
+        target_branch = ref.split("/", 1)[1]
+        if state["branch"] != target_branch:
+            rc_local, _ = _git(staging_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{target_branch}")
+            if rc_local == 0:
+                _git_ok(staging_dir, "checkout", target_branch)
+            else:
+                _git_ok(staging_dir, "checkout", "-b", target_branch, "--track", ref)
+        _git_ok(staging_dir, "merge", "--ff-only", ref)
     else:
         rc_local, _ = _git(staging_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{ref}")
         if rc_local == 0:
@@ -587,6 +602,23 @@ def update_staging(
         "ref": ref,
         "restarted": restarted,
     }
+
+
+def _promotion_commit_on_main(main_dir: pathlib.Path, main_head: str, target_sha: str) -> str:
+    """Resolve the fast-forward target on origin/main that integrates target_sha.
+
+    Walks origin/main's first-parent history after main_head and returns the earliest commit
+    that contains target_sha. For a fast-forward promotion, that commit is target_sha itself;
+    for a Trunk merge-commit promotion (staging -> main), it is the promotion merge commit.
+    """
+    if target_sha == main_head:
+        return target_sha
+    rc_line, out = _git(main_dir, "rev-list", "--first-parent", "--reverse", f"{main_head}..origin/main")
+    if rc_line == 0:
+        for commit in out.split():
+            if commit == target_sha or _git(main_dir, "merge-base", "--is-ancestor", target_sha, commit)[0] == 0:
+                return commit
+    return target_sha
 
 
 def promote(
@@ -620,24 +652,26 @@ def promote(
         raise RuntimeError(f"main {main_dir} has uncommitted tracked changes")
 
     _git_ok(main_dir, "fetch", "origin", "main")
+    promote_sha = target_sha
     if not allow_unpushed:
         rc_origin, _ = _git(main_dir, "merge-base", "--is-ancestor", target_sha, "origin/main")
         if rc_origin != 0:
             raise RuntimeError(
-                f"target {target_sha[:7]} is not on origin/main; merge PR first or pass --allow-unpushed"
+                f"target {target_sha[:7]} is not on origin/main; merge the staging -> main promotion PR through Trunk first or pass --allow-unpushed"
             )
+        promote_sha = _promotion_commit_on_main(main_dir, main_state["head"], target_sha)
     else:
         rc_obj, _ = _git(main_dir, "cat-file", "-e", f"{target_sha}^{{commit}}")
         if rc_obj != 0:
             _git_ok(main_dir, "fetch", str(staging_dir), target_sha)
 
-    rc_ff, _ = _git(main_dir, "merge-base", "--is-ancestor", main_state["head"], target_sha)
+    rc_ff, _ = _git(main_dir, "merge-base", "--is-ancestor", main_state["head"], promote_sha)
     if rc_ff != 0:
-        raise RuntimeError(f"cannot fast-forward main ({main_state['head'][:7]}) to {target_sha[:7]}")
+        raise RuntimeError(f"cannot fast-forward main ({main_state['head'][:7]}) to {promote_sha[:7]}")
 
     old_main = main_state["head"]
-    if old_main != target_sha:
-        _git_ok(main_dir, "merge", "--ff-only", target_sha)
+    if old_main != promote_sha:
+        _git_ok(main_dir, "merge", "--ff-only", promote_sha)
         try:
             _syntax_check(main_dir)
         except Exception:
@@ -687,7 +721,7 @@ def main(argv: list[str] | None = None) -> int:
     p_init.add_argument("--source", default="https://github.com/osnova-gmbh/board.git", help="Git clone source URL or path")
     p_init.add_argument("--source-dir", default=None, help="Main checkout path to guard against port/data collision")
     p_init.add_argument("--port", type=int, default=7821, help="Listening port for staging (default: 7821)")
-    p_init.add_argument("--branch", default="main", help="Initial branch to clone (default: main)")
+    p_init.add_argument("--branch", default="staging", help="Initial branch to clone (default: staging)")
 
     p_start = sub.add_parser("start", help="Start a Board environment and wait for /api/health + /")
     p_start.add_argument("--dir", default=".", help="Board directory")
@@ -701,9 +735,9 @@ def main(argv: list[str] | None = None) -> int:
     p_status = sub.add_parser("status", help="Show git, port, data dir, and /api/health status")
     p_status.add_argument("--dir", default=".", help="Board directory")
 
-    p_upd = sub.add_parser("update-staging", help="Fetch origin/main or switch branch in staging")
+    p_upd = sub.add_parser("update-staging", help="Fetch origin/staging or switch branch in staging")
     p_upd.add_argument("--dir", default=".", help="Staging Board directory")
-    p_upd.add_argument("--ref", default="origin/main", help="Git ref or branch to test (default: origin/main)")
+    p_upd.add_argument("--ref", default="origin/staging", help="Git ref or branch to test (default: origin/staging)")
     p_upd.add_argument("--allow-main", action="store_true", help="Allow running against port 7820")
     p_upd.add_argument("--restart", action="store_true", help="Restart staging if currently running")
     p_upd.add_argument("--check-only", action="store_true", help="Report dirty local state instead of failing")

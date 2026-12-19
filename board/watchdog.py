@@ -38,6 +38,7 @@ from . import (
     delivery,
     holds,
     limits,
+    mergequeue,
     ownbranches,
     policy,
     pr_recovery,
@@ -121,6 +122,11 @@ def _default_base(cwd: str) -> str:
     return "main"
 
 
+def _target_base(repo: str, cwd: str) -> str:
+    """Resolve the repository's integration/target branch (e.g. staging) outside store.lock."""
+    return mergequeue.target_branch_for(repo, default_branch=_default_base(cwd), cwd=cwd)
+
+
 # ---- 1. Active-repo open/conflicted PR recovery ----------------------------------------------------------------------
 
 
@@ -187,7 +193,7 @@ def check_pr_recovery(now_s: float | None = None, *, limit: int = PR_BATCH) -> d
             continue
         owned = [b for b in sorted(ownbranches.of(tid)) if b and not cloudmerge.PROTECTED.match(b)]
         if cwd not in bases:
-            bases[cwd] = _default_base(cwd)
+            bases[cwd] = _target_base(repo, cwd)
         base = bases[cwd]
 
         if tq and tq.get("state") == "queued":
@@ -942,9 +948,10 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
     dirty = False
     exhausted_tids: list[str] = []
     idle_working_tids: list[str] = []
+    ready = cloud.available_providers()          # probed outside the lock (CLI checks)
     with store.lock:
         handoffs_before = {tid for tid, t in store.state["threads"].items() if isinstance(t, dict) and t.get("handoff")}
-        if rounds.reconcile_handoffs(now):
+        if rounds.reconcile_handoffs(now, available_cloud=ready):
             handoffs_after = {tid for tid, t in store.state["threads"].items() if isinstance(t, dict) and t.get("handoff")}
             report["handoffsEscalated"] = len(handoffs_before - handoffs_after)
             dirty = True
@@ -956,6 +963,12 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
             dirty = True
 
         msgs = store.state["messages"]
+        last_non_review: dict[str, dict[str, Any]] = {}
+        for m in msgs:
+            if isinstance(m, dict) and m.get("state") != "deleted" and not m.get("review") and not m.get("reviewThread"):
+                mtid = m.get("thread")
+                if isinstance(mtid, str):
+                    last_non_review[mtid] = m
         checked = 0
         for tid, t in store.state["threads"].items():
             if checked >= budget:
@@ -995,7 +1008,7 @@ def check_stalled_threads(now_s: float | None = None, *, limit: int = THREAD_BAT
 
             # Unrecoverable 3-retry park/outage resurfacing to Needs You.
             reason = _exhausted_park_reason(tid, t, msgs)
-            if reason and not status.asks_user(tid, t):
+            if reason and not status.asks_user(tid, t, last_msg=last_non_review.get(tid)):
                 raw_parked = t.get("parked")
                 parked: dict[str, Any] = raw_parked if isinstance(raw_parked, dict) else {}
                 raw_lim = t.get("limit")

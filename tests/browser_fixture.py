@@ -63,7 +63,7 @@ def serve(page, *, report=False):
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         try:
             yield f"http://127.0.0.1:{server.server_port}{prefix}{page.name}", result
         finally:
@@ -269,6 +269,11 @@ def _browser(launch_args, profile):
     try:
         if job:
             launch_args = [*launch_args, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=0"]
+        if pathlib.Path(str(launch_args[0])).name.lower() == "msedge.exe":
+            # Edge 159 starts the real browser again outside a Windows compatibility layer and exits 0 at once: the
+            # fixture would follow a launcher that already ended while the browser escapes its job. Edge's own flag for
+            # that second start keeps it in this one process.
+            launch_args = [*launch_args, "--edge-skip-compat-layer-relaunch"]
         browser = subprocess.Popen(launch_args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                    start_new_session=job is None, creationflags=0x4 if job else 0)  # CREATE_SUSPENDED: assign before children exist.
         if job:

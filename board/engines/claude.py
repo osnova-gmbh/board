@@ -83,9 +83,11 @@ class Claude:
                     "--no-session-persistence", "--strict-mcp-config", "--permission-mode", "default",
                     "--allowedTools", ",".join(ENGINE_READ_TOOLS), "--disallowedTools", "Edit,MultiEdit,Write,NotebookEdit,SendMessage,ListAgents"]
         kind = "summary" if summary_thread is not None else "decider"
-        call_id = usage.record_call(kind, usage.facts_of(args), cwd, summary_thread or "")
+        facts = usage.facts_of(args)
+        call_id = usage.record_call(kind, facts, cwd, summary_thread or "")
         env = config.clean_env(strip_session=True)
         final, info, t0 = "", {}, time.time()
+        recorded_use = False
         try:
             if config.refused_exe(args[0]):
                 raise RuntimeError(config.refused_exe(args[0]))
@@ -97,7 +99,9 @@ class Claude:
                 out = {}
             spent = usage.TokenCount(fresh=True)          # what the call used, for the run ledger
             spent.see(out if isinstance(out, dict) else {})
-            usage.record_call_use(kind, usage.facts_of(args), spent, summary_thread or "", call_id)
+            if spent.fields().get("use"):
+                usage.record_call_use(kind, facts, spent, summary_thread or "", call_id)
+                recorded_use = True
             if not out.get("is_error"):
                 final = (out.get("result") or "").strip()
             if out.get("total_cost_usd") is not None:
@@ -116,6 +120,9 @@ class Claude:
                     info["error"] = f"claude exited with code {r.returncode}" if r.returncode else "claude gave no answer"
         except Exception as e:
             info["error"] = type(e).__name__
+        if not recorded_use:
+            outcome = "limit" if info.get("usage_limit") else ("error" if info.get("error") else "empty")
+            usage.record_call_end(call_id, kind, facts, outcome=outcome, reason=str(info.get("error") or ""), thread=summary_thread or "")
         info["secs"] = round(time.time() - t0, 1)
         return final, info
 

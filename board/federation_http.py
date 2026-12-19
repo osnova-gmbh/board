@@ -12,6 +12,7 @@ from collections.abc import Callable
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 import sys
 import threading
 import time
@@ -109,10 +110,23 @@ class RemoteFederationServer(ThreadingHTTPServer):
                     + body
                 )
                 request.sendall(resp)
+                try:
+                    request.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                # Drain unread client bytes before closing: on Windows, closing a socket with
+                # unread request data emits a TCP RST (WinError 10053) before the client reads 503.
+                try:
+                    request.settimeout(0.05)
+                    for _ in range(4):
+                        if not request.recv(4096):
+                            break
+                except OSError:
+                    pass
             except OSError:
                 pass
             finally:
-                self.shutdown_request(request)
+                self.close_request(request)
             return
         try:
             super().process_request(request, client_address)

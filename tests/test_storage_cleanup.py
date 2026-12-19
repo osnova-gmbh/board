@@ -29,6 +29,7 @@ for _name in [n for n in sys.modules if n == "board" or n.startswith("board.")]:
 
 from board import cleanup, config, events, runsettings, selfupdate, storage, store, web
 
+BOARD_PKG = sys.modules["board"]
 assert config.DATA == TMP, "tests must never touch the real data folder"
 
 HOUR = 3600
@@ -483,6 +484,21 @@ class TempArtifactsCachesAndBounds(unittest.TestCase):
 
 class DiskPressureAndLiveHttp(unittest.TestCase):
     def setUp(self) -> None:
+        # Pytest collects later test files that clear/re-import sys.modules["board.*"];
+        # bind our own module instances while lazy sibling imports run inside this test.
+        self._saved_mods = {
+            name: sys.modules.get(name)
+            for name in ("board", "board.cleanup", "board.config", "board.events", "board.storage", "board.store")
+        }
+        sys.modules.update({
+            "board": BOARD_PKG,
+            "board.cleanup": cleanup,
+            "board.config": config,
+            "board.events": events,
+            "board.storage": storage,
+            "board.store": store,
+        })
+        self._saved_env = {k: os.environ.pop(k, None) for k in ("BOARD_CLEANUP", "BOARD_STORAGE_CLEANUP")}
         self.work = pathlib.Path(tempfile.mkdtemp(prefix="storage-http-"))
         self.addCleanup(shutil.rmtree, self.work, True)
         self.saved_threads = json.loads(json.dumps(store.state.get("threads") or {}))
@@ -502,6 +518,16 @@ class DiskPressureAndLiveHttp(unittest.TestCase):
         store.state["orchEvents"] = self.saved_events
         config.SETTINGS_FILE = self.saved_settings
         cleanup.LOG = self.saved_log
+        for name, mod in self._saved_mods.items():
+            if mod is None:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = mod
+        for k, v in self._saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
     def test_low_disk_pressure_watch_triggers_cleanup_and_throttled_orch_event(self) -> None:
         # Use real shutil.disk_usage; set thresholds above current free space to trigger real critical pressure.
@@ -526,6 +552,12 @@ class DiskPressureAndLiveHttp(unittest.TestCase):
                 "repo_roots": [],
             }
         }), encoding="utf-8")
+
+        empty_tmp = self.work / "empty-tmp"
+        empty_tmp.mkdir(exist_ok=True)
+        orig_temp_root = cleanup.temp_root
+        cleanup.temp_root = lambda: empty_tmp
+        self.addCleanup(setattr, cleanup, "temp_root", orig_temp_root)
 
         now = time.time()
         first = storage.pressure_watch_tick(now=now, force=True, paths=[self.work])
@@ -566,7 +598,7 @@ class DiskPressureAndLiveHttp(unittest.TestCase):
         saved_hosts, saved_origins = web.HOSTS, web.ORIGINS
         web.HOSTS = {f"127.0.0.1:{port}"}
         web.ORIGINS = {f"http://127.0.0.1:{port}"}
-        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
 
         def _stop_srv() -> None:

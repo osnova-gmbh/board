@@ -75,11 +75,19 @@ def reconcile(row, now):
     if tid == "ORCH" or not t or t.get("kind") in ("review", "probe") or t.get("status") == "done" or t.get("hold") or t.get("held") or t.get("run") == "running":
         return
     info = ghcalls.json_call("pr_recovery", ["pr", "view", str(pr), "-R", repo, "--json",
-        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,mergeCommit,mergedAt,url"], timeout=12)
+        "state,headRefOid,headRefName,baseRefName,isCrossRepository,isDraft,mergeable,mergeStateStatus,statusCheckRollup,createdAt,mergeCommit,mergedAt,url"], timeout=12)
     if not isinstance(info, dict):
         return
+    from . import measurements
+    ep = str(t.get("episodeId") or tid)
+    measurements.emit_pr_observation(repo, int(pr), thread=tid, episode_id=ep, info=info, source="GitHub")
     pr_state = str(info.get("state") or "").upper()
     if pr_state in ("CLOSED", "MERGED"):
+        if pr_state == "MERGED":
+            mc0 = info.get("mergeCommit")
+            commit0 = str(mc0.get("oid") or "") if isinstance(mc0, dict) else ""
+            measurements.emit_merge_and_allocations(repo, int(pr), thread=tid, episode_id=ep, commit=commit0,
+                                                    merged_at=store.ts(info.get("mergedAt")) or now, source="GitHub")
         SqliteBoardStore.finish_pr(config.DATA, repo, pr)
         mc = info.get("mergeCommit")
         merge_commit = str(mc.get("oid") or "").strip().lower() if isinstance(mc, dict) else ""
@@ -159,10 +167,11 @@ def reconcile(row, now):
                 and not any(m["thread"] == tid and m.get("state") in ("queued", "running") for m in store.state["messages"]))
 
     if not reason:
-        if not review_required(repo, pr, tid, head):
+        if (not review_required(repo, pr, tid, head) or reviewgate.empty_exhausted(t, "quality", head)
+                or reviewgate.starts(t) >= reviewgate.MAX_REVIEWS):
             return
         msg = threads.enqueue(tid, f"Independently review repaired PR {ref}.", auto=True, review="quality",
-                              recoveryHead=head, recoveryPr=pr, recoveryRepo=repo, eligible=eligible)
+                              reviewLevel="deep", recoveryHead=head, recoveryPr=pr, recoveryRepo=repo, eligible=eligible)
         if msg and msg.get("recoveryHead") == head and msg.get("reviewThread"):
             SqliteBoardStore.reviewed_pr(config.DATA, repo, pr, head)
         return
@@ -200,6 +209,7 @@ def discover():
     from .cloudmerge import PROTECTED
     while True:
         origins: dict[str, str] = {}
+        repo_cwds: dict[str, str] = {}
         claims: dict[str, dict[str, str]] = {}
         for i, path in enumerate((config.DATA / "own-branches").glob("*.json")):
             if i and i % 256 == 0:
@@ -216,11 +226,12 @@ def discover():
                 origins[cwd] = policy.repo_identity(cwd)
             repo = origins[cwd]
             if repo:
+                repo_cwds.setdefault(repo, cwd)
                 owners = claims.setdefault(repo, {})
                 for branch in ownbranches.of(tid):
                     if branch and not PROTECTED.match(branch):
                         owners[branch] = "" if branch in owners else tid
-        from . import pr_sweep
+        from . import mergequeue, pr_sweep
         for repo, owners in claims.items():
             if pr_sweep.excluded(repo):
                 continue
@@ -233,8 +244,10 @@ def discover():
                     head, base = item.get("head") or {}, item.get("base") or {}
                     branch = str(head.get("ref") or "")
                     owner = owners.get(branch)
+                    default_branch = str((base.get("repo") or {}).get("default_branch") or "")
+                    target_branch = mergequeue.target_branch_for(repo, default_branch=default_branch, cwd=repo_cwds.get(repo, ""))
                     if (owner and str((head.get("repo") or {}).get("full_name")).lower() == repo and
-                            base.get("ref") == (base.get("repo") or {}).get("default_branch") and type(item.get("number")) is int):
+                            target_branch and base.get("ref") == target_branch and type(item.get("number")) is int):
                         track(repo, item["number"], owner, branch, base.get("ref"))
                 if len(items) < 100:
                     break

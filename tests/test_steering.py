@@ -79,12 +79,9 @@ class BoardSide(unittest.TestCase):
         store.procs[tid] = type("P", (), {"pid": 1})()
         return t, d
 
-    def test_send_to_a_busy_thread_always_waits_in_the_queue(self):
-        self.addCleanup(setattr, web.agents, "engine_missing", web.agents.engine_missing)
-        web.agents.engine_missing = lambda engine: ""
-        # the user's rule (5 Dec): a message to a running thread, ORCH included, goes into the visible queue and is
-        # delivered only by "send now" or when the run ends; nothing is steered or delivered on its own
-        for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi"), ("ORCH", "claude")):
+    def test_send_to_a_busy_work_thread_waits_in_the_queue(self):
+        # ORCH has its own immediate intake or auto-steering path. Work threads still require "send now".
+        for tid, engine in (("T1", "claude"), ("T2", "codex"), ("T3", "pi")):
             _t, d = self.running(tid, engine)
             code, out = post("/api/send", {"thread": tid, "text": f"also do X ({engine})", "by": "you"})
             self.assertEqual((code, out.get("queued"), out.get("steered")), (200, True, None), tid)
@@ -204,6 +201,7 @@ FAKE_CLAUDE = textwrap.dedent('''
         got = [m]
         print(json.dumps({"type": "user", "isReplay": True, "uuid": m["uuid"], "message": m["message"]}), flush=True)
         print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "sleep"}}]}}), flush=True)
+        open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "in-tool-call"), "w").close()   # readiness: the tool call has begun
         time.sleep(1.5)
         while not q.empty():                       # read at the tool boundary, same turn
             x = q.get()
@@ -239,6 +237,7 @@ FAKE_PI = textwrap.dedent('''
     out({"id": m["id"], "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
     out({"type": "agent_start", "pid": os.getpid()})
     out({"type": "tool_execution_start", "toolName": "bash", "args": {"command": "sleep 1"}})
+    open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "in-tool-call"), "w").close()   # readiness: the tool call has begun
     time.sleep(1.5)
     texts = [m["message"]]
     for s in list(steers):
@@ -259,6 +258,7 @@ FAKE_CODEX = textwrap.dedent('''
             print(json.dumps(o), flush=True)
     def run_turn():
         out({"method": "turn/started", "params": {"turn": {"id": "turn1"}}})
+        open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "in-tool-call"), "w").close()   # readiness: the tool call has begun
         time.sleep(1.5)
         text = " + ".join([turn["text"]] + steers)
         out({"method": "item/completed", "params": {"item": {"type": "agentMessage", "text": "ANSWER: " + text}}})
@@ -287,7 +287,11 @@ class RunnersWithFakeAgents(unittest.TestCase):
         (rdir / "run.json").write_text(json.dumps(cfg), encoding="utf-8")
         p = subprocess.Popen([sys.executable, "-I", str(HERE / runner), str(rdir / "run.json")], stdout=subprocess.PIPE,
                              text=True, encoding="utf-8")
-        time.sleep(0.8)                                               # the agent is in its tool call now
+        ready = rdir / "in-tool-call"                                 # the fake agent says when it is in its tool call
+        end = time.time() + 30
+        while not ready.exists() and p.poll() is None and time.time() < end:
+            time.sleep(0.02)
+        self.assertTrue(ready.exists(), "the agent never reached its tool call")
         (rdir / "steer" / "s1.json").write_text(json.dumps({"id": "s1", "text": "STEER"}), encoding="utf-8")
         out, _ = p.communicate(timeout=60)
         evs = [json.loads(ln) for ln in out.splitlines() if ln.strip().startswith("{")]
