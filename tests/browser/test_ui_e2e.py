@@ -2831,3 +2831,40 @@ def test_waiting_tab_release_hold_and_warned_run_all(tmp_path):
         browser.close()
     _update_manifest(lambda m: _merge_manifest_media(m, screenshots=screenshots))
 
+
+
+@pytest.mark.parametrize("width", [1440, 390])
+def test_rehomed_row_says_where_the_next_run_goes(tmp_path, width):
+    """A thread the board re-homed off an engine that is out (continuity.rehome_due) says on its row where and when its
+    next run is; an ordinary failover keeps its 'moved from' line."""
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    note = "next run on claude at 11:01 (codex out until 22 Dec)"
+    hold = {"by": "user", "why": "rendering only", "at": stamp}
+    threads = {
+        "T1013": {"id": "T1013", "title": "land the trunk PR", "goal": "PR merged", "engine": "claude", "cwd": str(tmp_path),
+                  "status": "need", "run": "idle", "hold": hold, "now": note,
+                  "movedFrom": {"from": "codex", "to": "claude", "why": "usage limit", "kind": "rehome", "note": note,
+                                "until": "2026-12-22T09:00:00Z", "at": stamp}},
+        "T1075": {"id": "T1075", "title": "fix the parser", "goal": "tests pass", "engine": "codex", "cwd": str(tmp_path),
+                  "status": "need", "run": "idle", "hold": hold,
+                  "movedFrom": {"from": "claude", "to": "codex", "why": "usage limit", "kind": "limit", "at": stamp}},
+        "ORCH": {"id": "ORCH", "status": "need", "driver": "board", "run": "idle",
+                 "hold": {"by": "user", "why": "isolated", "stop": True, "at": stamp}},
+    }
+    (tmp_path / "state.json").write_text(json.dumps({"threads": threads, "messages": [], "permissions": [],
+                                                    "alwaysAllowed": {}, "orchRounds": {"on": False}}))
+    (tmp_path / "settings.json").write_text(json.dumps({"ci_watch": False, "continuity": {"enabled": False}}))
+    with server(tmp_path, reset=False) as (url, _), sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("BOARD_CHROMIUM"))
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.goto(url)
+        page.locator('[data-f="all"]').click()
+        rehomed = page.locator('#rows tr[data-t="T1013"]')
+        expect(rehomed).to_contain_text(note)
+        expect(rehomed).not_to_contain_text("moved from codex")
+        expect(page.locator('#rows tr[data-t="T1075"]')).to_contain_text("moved from claude to codex: usage limit")
+        line = rehomed.locator(".row-snooze", has_text="next run on claude")
+        assert line.evaluate("el => el.scrollWidth <= el.parentElement.clientWidth + 1")
+        OUT.mkdir(parents=True, exist_ok=True)
+        capture(page, [], f"rehomed-row-{width}.png", "rehome")
+        browser.close()
